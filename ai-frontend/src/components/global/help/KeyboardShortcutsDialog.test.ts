@@ -5,6 +5,7 @@ import { nextTick } from "vue";
 
 import KeyboardShortcutsDialog from "./KeyboardShortcutsDialog.vue";
 import { i18n } from "@/lib/i18n";
+import { formatShortcut } from "@/lib/shortcut";
 
 /**
  * 键盘快捷键对话框：五组齐备；已确认键位 vs 「未分配 / 拟议」显式区分。
@@ -32,7 +33,7 @@ describe("KeyboardShortcutsDialog", () => {
     const keys = Array.from(
       document.querySelectorAll(".shortcuts-dialog__row-keys")
     ).map(el => el.textContent?.trim());
-    expect(keys).toContain("Cmd/Ctrl+K");
+    expect(keys).toContain(formatShortcut("{mod}+K"));
     expect(keys).toContain("↑ / ↓");
     expect(keys).toContain("Enter");
     expect(keys).toContain("Esc");

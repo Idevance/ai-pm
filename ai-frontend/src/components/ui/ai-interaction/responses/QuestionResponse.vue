@@ -1,4 +1,5 @@
 ﻿<script setup lang="ts">
+import { formatDateTime } from "@/api/format";
 import { computed, nextTick, reactive, ref, useId } from "vue";
 import { useI18n } from "vue-i18n";
 import { CheckCircle2, CircleAlert, Clock, Save, Send } from "lucide-vue-next";
@@ -128,7 +129,7 @@ const isReadonly = computed(() => submitted.value);
 const submittedAtText = computed(() => {
   if (!submittedAt.value) return "";
   try {
-    return new Date(submittedAt.value).toLocaleString();
+    return formatDateTime(submittedAt.value);
   } catch {
     return submittedAt.value;
   }

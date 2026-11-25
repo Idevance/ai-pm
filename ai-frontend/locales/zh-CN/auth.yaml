@@ -16,10 +16,10 @@ auth:
     subtitle: 输入账号信息以继续。
     accountLabel: 邮箱或用户名
     accountPlaceholder: "you{'@'}company.com"
-    passwordLabel: 口令
-    passwordPlaceholder: 请输入口令
+    passwordLabel: 密码
+    passwordPlaceholder: 请输入密码
     rememberMe: 记住我
-    forgotPassword: 忘记口令？
+    forgotPassword: 忘记密码？
     submit: 登录
     submitting: 正在登录…
     divider: 或使用以下方式继续
@@ -28,11 +28,11 @@ auth:
     ssoUnavailable: 该工作区尚未启用单点登录。
     guidance: 需要访问权限？请向工作区管理员索取邀请。
     errorTitle: 无法登录
-    errorDetail: 邮箱、用户名或口令不正确。请检查后重试。
+    errorDetail: 邮箱、用户名或密码不正确。请检查后重试。
     validation:
       accountRequired: 请输入邮箱或用户名。
       accountInvalid: 请输入有效的邮箱地址。
-      passwordRequired: 请输入口令。
+      passwordRequired: 请输入密码。
   setup:
     title: 初始化系统管理员
     subtitle: 系统尚未初始化。注册的第一个账号将成为全系统最高管理员。
@@ -40,9 +40,9 @@ auth:
     usernamePlaceholder: 请输入用户名（登录用）
     nicknameLabel: 显示名称
     nicknamePlaceholder: 请输入显示名称
-    passwordLabel: 设置口令
-    passwordPlaceholder: 请输入口令
-    confirmLabel: 确认口令
+    passwordLabel: 设置密码
+    passwordPlaceholder: 请输入密码
+    confirmLabel: 确认密码
     emailLabel: 邮箱（可选）
     emailPlaceholder: "you{'@'}company.com"
     submit: 注册并进入系统
@@ -50,21 +50,21 @@ auth:
     closedTitle: 系统已初始化
     closedDetail: 系统已存在管理员账号，请直接登录。
     autoSignInFailedTitle: 账号已创建
-    autoSignInFailedDetail: 自动登录未完成，请用刚设置的账号口令登录。
+    autoSignInFailedDetail: 自动登录未完成，请用刚设置的账号密码登录。
     errorTitle: 注册失败
     errorDetail: 网络异常或服务暂不可用，请稍后重试。
-    guidance: 该账号将拥有系统全部管理权限，请妥善保管口令。
+    guidance: 该账号将拥有系统全部管理权限，请妥善保管密码。
     backToSignIn: 返回登录
     validation:
       usernameRequired: 请输入用户名。
       nicknameRequired: 请输入显示名称。
-      passwordRequired: 请输入口令。
-      passwordTooShort: 口令至少 8 个字符。
-      mismatch: 两次输入的口令不一致。
+      passwordRequired: 请输入密码。
+      passwordTooShort: 密码至少 8 个字符。
+      mismatch: 两次输入的密码不一致。
       emailInvalid: 请输入有效的邮箱地址。
       duplicate: 该用户名已被占用。
   forgot:
-    title: 忘记口令？
+    title: 忘记密码？
     subtitle: 输入账号邮箱，我们会发送重置链接。
     emailLabel: 邮箱地址
     emailPlaceholder: "you{'@'}company.com"
@@ -73,40 +73,40 @@ auth:
     hint: 若账号存在，你将很快收到邮件。链接 30 分钟后失效。
     backToSignIn: 返回登录
     useAnotherEmail: 换一个邮箱
-    guidance: 使用单点登录？请在组织的身份提供方处重置口令。
+    guidance: 使用单点登录？请在组织的身份提供方处重置密码。
     successTitle: 请查收邮件
     successDetail: 若账号存在，重置链接已在路上。请检查垃圾邮件，或 60 秒后重试。
     validation:
       emailRequired: 请输入邮箱地址。
       emailInvalid: 请输入有效的邮箱地址。
   reset:
-    title: 设置新口令
-    subtitle: 选择一个你此前未使用过的强口令。
+    title: 设置新密码
+    subtitle: 选择一个你此前未使用过的强密码。
     account: "账号 · {account}"
-    newPasswordLabel: 新口令
-    confirmLabel: 确认新口令
+    newPasswordLabel: 新密码
+    confirmLabel: 确认新密码
     matchHint: 两次输入一致。
     requirementLength: 至少 12 个字符
     requirementMix: 含大写字母、小写字母与数字
     requirementSymbol: 至少一个特殊字符
-    submit: 重置口令
+    submit: 重置密码
     submitting: 正在重置…
     hint: 重置后需要重新登录，其他活跃会话将被登出。
     backToSignIn: 返回登录
-    successTitle: 口令已更新
-    successDetail: 请用新口令登录。
+    successTitle: 密码已更新
+    successDetail: 请用新密码登录。
     expiredTitle: 该重置链接已过期
     expiredDetail: 请重新申请重置链接。
     validation:
-      passwordRequired: 请输入新口令。
-      mismatch: 两次输入的口令不一致。
+      passwordRequired: 请输入新密码。
+      mismatch: 两次输入的密码不一致。
   invitation:
     title: 加入工作区
-    subtitle: 设置一个口令以激活你的账号。
-    passwordLabel: 设置口令
-    passwordPlaceholder: 请输入口令
-    confirmLabel: 确认口令
-    submit: 设置口令并加入
+    subtitle: 设置一个密码以激活你的账号。
+    passwordLabel: 设置密码
+    passwordPlaceholder: 请输入密码
+    confirmLabel: 确认密码
+    submit: 设置密码并加入
     submitting: 正在加入…
     note: 加入即表示你同意该工作区的条款与访问策略。
     notYourAccount: 不是你的账号？
@@ -114,9 +114,9 @@ auth:
     errorTitle: 该邀请已失效
     errorDetail: 请联系工作区管理员重新发送邀请。
     validation:
-      passwordRequired: 请输入口令。
-      passwordTooShort: 口令至少 8 个字符。
-      mismatch: 两次输入的口令不一致。
+      passwordRequired: 请输入密码。
+      passwordTooShort: 密码至少 8 个字符。
+      mismatch: 两次输入的密码不一致。
   loading:
     title: 正在为你登录
     subtitle: 正在核验账号并建立安全会话。
@@ -155,9 +155,9 @@ auth:
       focusHint: 2px accent 聚焦指示
       invalidLabel: "邮箱地址 · 错误"
       invalidHint: 请输入有效的邮箱地址。
-      visibleLabel: "口令 · 可见"
-      visibleHint: "眼睛控件：隐藏口令，取值不变。"
-      hiddenLabel: "口令 · 隐藏"
+      visibleLabel: "密码 · 可见"
+      visibleHint: "眼睛控件：隐藏密码，取值不变。"
+      hiddenLabel: "密码 · 隐藏"
       disabledLabel: "邮箱地址 · 禁用"
       placeholder: "you{'@'}company.com"
       visibleValue: Orbit-Research!26
@@ -177,12 +177,12 @@ auth:
       title: 反馈与键盘可达
       description: 消息必须可执行，不得仅靠颜色区分。
       errorTitle: 无法登录
-      errorDetail: 邮箱、用户名或口令不正确。请检查后重试。
+      errorDetail: 邮箱、用户名或密码不正确。请检查后重试。
       infoTitle: 请查收邮件
       infoDetail: 若账号存在，重置链接已在路上。请检查垃圾邮件，或 60 秒后重试。
       expiredTitle: 该重置链接已过期
       expiredDetail: 请重新申请重置链接。
-      success: 口令已更新，请用新口令登录。
+      success: 密码已更新，请用新密码登录。
       keyboardTitle: 键盘约定
       keyTab: "Tab / Shift + Tab"
       keyTabDesc: 在控件间向后 / 向前移动
@@ -190,7 +190,7 @@ auth:
       keyEnterDesc: 提交当前聚焦的表单
       keySpace: Space
       keySpaceDesc: 切换复选框或激活控件
-      note: "提交后聚焦第一个无效字段并播报反馈；可见性切换带「显示 / 隐藏口令」标签。"
+      note: "提交后聚焦第一个无效字段并播报反馈；可见性切换带「显示 / 隐藏密码」标签。"
     summary:
       metrics: "4px 基数 · 13px 正文 · 22px 标题 · 36px 行高 · 8px 圆角"
       accent: "AI 强调色 #8B83F6 · 默认深色 / 浅色参照"

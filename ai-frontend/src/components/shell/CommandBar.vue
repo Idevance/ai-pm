@@ -11,6 +11,7 @@ import {
 } from "lucide-vue-next";
 
 import IconTooltip from "./IconTooltip.vue";
+import { formatShortcut } from "@/lib/shortcut";
 import { useShellStore } from "@/stores/shell";
 
 /** AI 建议芯片（交互选项，不是数据）：explain / setup */
@@ -154,7 +155,7 @@ function applySuggestion(key: string) {
         :aria-label="t('shell.app.commandbar.title')"
         @keydown="onKeydown"
       />
-      <kbd class="shell-commandbar__kbd">⌘ J</kbd>
+      <kbd class="shell-commandbar__kbd">{{ formatShortcut("{mod} J") }}</kbd>
       <!-- 附件按钮诚实禁用（D-IC-6）：能力未建成，不做空头摆设 -->
       <IconTooltip
         :content="t('shell.app.commandbar.attachPending')"

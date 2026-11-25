@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "@/api/format";
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
@@ -166,9 +167,7 @@ watch(projectId, load);
           <span class="bl-page__hint">
             {{
               t("s01.baseline.status.confirmedAt", {
-                time: new Date(
-                  overview.current_confirmed_at ?? ""
-                ).toLocaleString()
+                time: formatDateTime(overview.current_confirmed_at ?? "")
               })
             }}
           </span>
@@ -255,7 +254,7 @@ watch(projectId, load);
             <span class="bl-page__hint">
               {{
                 t("s01.baseline.status.confirmedAt", {
-                  time: new Date(entry.confirmed_at).toLocaleString()
+                  time: formatDateTime(entry.confirmed_at)
                 })
               }}
             </span>

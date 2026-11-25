@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "@/api/format";
 import { onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { HttpCore, type Announcement } from "notification-services";
@@ -124,7 +125,7 @@ function statusLabel(status: string) {
 }
 
 function formatTime(value: string) {
-  return new Date(value).toLocaleString();
+  return formatDateTime(value);
 }
 
 onMounted(load);

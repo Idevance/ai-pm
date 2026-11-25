@@ -1,4 +1,5 @@
 ﻿<script setup lang="ts">
+import { formatDateTime } from "@/api/format";
 import { computed, ref, useId } from "vue";
 import { useI18n } from "vue-i18n";
 import { Check, CheckCircle2, Sparkles, X } from "lucide-vue-next";
@@ -100,7 +101,7 @@ const recordReference = computed(() => result.value?.reference ?? "");
 const submittedAtText = computed(() => {
   if (!submittedAt.value) return "";
   try {
-    return new Date(submittedAt.value).toLocaleString();
+    return formatDateTime(submittedAt.value);
   } catch {
     return submittedAt.value;
   }

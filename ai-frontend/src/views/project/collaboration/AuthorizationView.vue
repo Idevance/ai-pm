@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "@/api/format";
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
@@ -64,7 +65,7 @@ const CONFIRM_ITEMS = [
 ] as const;
 
 function historyLine(row: (typeof decidedApprovals.value)[number]): string {
-  const time = row.decided_at ? new Date(row.decided_at).toLocaleString() : "—";
+  const time = row.decided_at ? formatDateTime(row.decided_at) : "—";
   const reason = row.decision_reason ?? "";
   return `${time} · ${row.status}\n${reason}`;
 }

@@ -6,6 +6,8 @@ import {
   ChevronRight,
   CircleAlert
 } from "lucide-vue-next";
+import { computed } from "vue";
+import { useI18n } from "vue-i18n";
 import { cn } from "@/lib/cn";
 
 /**
@@ -35,24 +37,42 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {
-  label: "Due date",
-  modelValue: "Choose a date",
-  helpText: "Date format: MMM DD, YYYY",
+  label: undefined,
+  modelValue: undefined,
+  helpText: undefined,
   error: undefined,
   open: false,
   size: "md",
   disabled: false,
-  monthLabel: "November 2026",
-  weeks: () => [
-    ["26", "27", "28", "29", "30", "31", "1"],
-    ["2", "3", "4", "5", "6", "7", "8"],
-    ["9", "10", "11", "12", "13", "14", "15"],
-    ["16", "17", "18", "19", "20", "21", "22"],
-    ["23", "24", "25", "26", "27", "28", "29"],
-    ["30", "1", "2", "3", "4", "5", "6"]
-  ],
+  monthLabel: undefined,
+  weeks: undefined,
   selectedDay: "18"
 });
+
+const { t, tm } = useI18n();
+const DEMO_WEEKS = [
+  ["26", "27", "28", "29", "30", "31", "1"],
+  ["2", "3", "4", "5", "6", "7", "8"],
+  ["9", "10", "11", "12", "13", "14", "15"],
+  ["16", "17", "18", "19", "20", "21", "22"],
+  ["23", "24", "25", "26", "27", "28", "29"],
+  ["30", "1", "2", "3", "4", "5", "6"]
+];
+/** 文案默认走 i18n；调用方显式传入时优先（演示页仍可注入任意样例）。 */
+const labelText = computed(() => props.label ?? t("common.datePicker.label"));
+const valueText = computed(
+  () => props.modelValue ?? t("common.datePicker.chooseDate")
+);
+const helpTextResolved = computed(
+  () => props.helpText ?? t("common.datePicker.dateFormat")
+);
+const monthText = computed(
+  () => props.monthLabel ?? t("common.datePicker.monthLabel")
+);
+const weeksResolved = computed(() => props.weeks ?? DEMO_WEEKS);
+const weekdaysResolved = computed(() => tm("common.datePicker.weekdays") as string[]);
+const todayText = computed(() => t("common.datePicker.today"));
+const clearText = computed(() => t("common.datePicker.clear"));
 
 const emit = defineEmits<{
   "update:modelValue": [value: string];
@@ -61,8 +81,6 @@ const emit = defineEmits<{
   today: [];
   clear: [];
 }>();
-
-const WEEKDAYS = ["M", "T", "W", "T", "F", "S", "S"];
 
 function onToggle() {
   if (!props.disabled) emit("update:open", !props.open);
@@ -88,7 +106,7 @@ const hasError = () => Boolean(props.error);
       })
     "
   >
-    <p class="ui-datepicker__label">{{ label }}</p>
+    <p class="ui-datepicker__label">{{ labelText }}</p>
 
     <button
       type="button"
@@ -98,7 +116,7 @@ const hasError = () => Boolean(props.error);
       @click="onToggle"
     >
       <CalendarDays class="ui-datepicker__icon" aria-hidden="true" />
-      <span class="ui-datepicker__value">{{ modelValue }}</span>
+      <span class="ui-datepicker__value">{{ valueText }}</span>
       <CircleAlert
         v-if="hasError()"
         class="ui-datepicker__alert"
@@ -107,7 +125,7 @@ const hasError = () => Boolean(props.error);
     </button>
 
     <p :class="cn('ui-datepicker__help', { 'is-error': hasError() })">
-      {{ error ?? helpText }}
+      {{ error ?? helpTextResolved }}
     </p>
 
     <div v-if="open" class="ui-datepicker__calendar">
@@ -120,7 +138,7 @@ const hasError = () => Boolean(props.error);
         >
           <ChevronLeft aria-hidden="true" />
         </button>
-        <span class="ui-datepicker__month-label">{{ monthLabel }}</span>
+        <span class="ui-datepicker__month-label">{{ monthText }}</span>
         <button
           type="button"
           class="ui-datepicker__month-nav"
@@ -134,7 +152,7 @@ const hasError = () => Boolean(props.error);
       <div class="ui-datepicker__grid" role="grid">
         <div class="ui-datepicker__week ui-datepicker__week--head">
           <span
-            v-for="(d, i) in WEEKDAYS"
+            v-for="(d, i) in weekdaysResolved"
             :key="`wd-${i}`"
             class="ui-datepicker__day ui-datepicker__day--head"
             aria-hidden="true"
@@ -143,7 +161,7 @@ const hasError = () => Boolean(props.error);
           </span>
         </div>
         <div
-          v-for="(week, wi) in weeks"
+          v-for="(week, wi) in weeksResolved"
           :key="`wk-${wi}`"
           class="ui-datepicker__week"
         >
@@ -170,14 +188,14 @@ const hasError = () => Boolean(props.error);
           class="ui-datepicker__action ui-datepicker__action--today"
           @click.stop="emit('today')"
         >
-          Today
+          {{ todayText }}
         </button>
         <button
           type="button"
           class="ui-datepicker__action"
           @click.stop="emit('clear')"
         >
-          Clear
+          {{ clearText }}
         </button>
       </div>
     </div>

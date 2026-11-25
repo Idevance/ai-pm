@@ -38,7 +38,7 @@ settings:
     projectMembers: 项目成员
     repositories: 仓库
     sshKeys: SSH 私钥
-    runners: Runners
+    runners: 执行器
     development: 开发配置
     projectAi: AI 配置
     aiProviders: AI模型
@@ -150,6 +150,11 @@ settings:
       shortcutPalette: 命令面板
       shortcutCommandBar: 切换 AI 指令栏
       shortcutSearch: 全局搜索
+      timezoneBeijing: "UTC+08:00 · 北京"
+      timezoneTokyo: "UTC+09:00 · 东京"
+      timezoneBerlin: "UTC+01:00 · 柏林"
+      timezoneLondon: "UTC+00:00 · 伦敦"
+      timezoneNewYork: "UTC-05:00 · 纽约"
     notifications:
       categoriesTitle: 通知类别
       categoriesDesc: 选择你希望接收的通知类型。
@@ -544,7 +549,7 @@ settings:
         catalog: null
         title: 模型目录与策略
         hint: 登记 Provider 的可用模型并完成授权与策略——四项齐备后 AI 才具备回复条件（Provider 已启用 → 模型已启用 →
-          team_wide 授权 → general 策略）。
+          全员授权 → 通用策略）。
         loading: 正在加载模型目录…
         empty: 尚无模型目录行——先启用 Provider，再登记模型。
         loadFailed: 模型目录加载失败
@@ -562,13 +567,13 @@ settings:
         colAuthorization: 授权
         on: 已启用
         off: 已停用
-        grant: 授权 team_wide
+        grant: 授权全员使用
         revoke: 撤销授权
-        grantDone: 已授权 team_wide
+        grantDone: 已授权全员使用
         revokeDone: 已撤销授权
         revokeImpact: 仍有 {count} 条策略/覆盖引用该模型（未自动改写，解析将失败——请同步调整策略）。
         policiesTitle: Role 模型策略
-        generalMissing: 尚未配置 general 策略——未配置时 AI 无法选模（general_policy_missing）。
+        generalMissing: 尚未配置通用策略——未配置时 AI 无法选模。
         inheritGeneral: 继承 general
         savePolicies: 保存策略
         policiesSaved: 策略已保存
@@ -580,7 +585,7 @@ settings:
           vision: 视觉
           long_context: 长上下文
         roles:
-          general: general（兜底）
+          general: 通用（兜底）
           ai_pm_lead: AI 项目负责人
           requirement_analysis: 需求分析
           task_analysis: 任务分析
@@ -590,7 +595,7 @@ settings:
       catalog:
         title: 模型目录与策略
         hint: 登记 Provider 的可用模型并完成授权与策略——四项齐备后 AI 才具备回复条件（Provider 已启用 → 模型已启用 →
-          team_wide 授权 → general 策略）。
+          全员授权 → 通用策略）。
         loading: 正在加载模型目录…
         empty: 尚无模型目录行——先启用 Provider，再登记模型。
         loadFailed: 模型目录加载失败
@@ -608,13 +613,13 @@ settings:
         colAuthorization: 授权
         on: 已启用
         off: 已停用
-        grant: 授权 team_wide
+        grant: 授权全员使用
         revoke: 撤销授权
-        grantDone: 已授权 team_wide
+        grantDone: 已授权全员使用
         revokeDone: 已撤销授权
         revokeImpact: 仍有 {count} 条策略/覆盖引用该模型（未自动改写，解析将失败——请同步调整策略）。
         policiesTitle: Role 模型策略
-        generalMissing: 尚未配置 general 策略——未配置时 AI 无法选模（general_policy_missing）。
+        generalMissing: 尚未配置通用策略——未配置时 AI 无法选模。
         inheritGeneral: 继承 general
         savePolicies: 保存策略
         policiesSaved: 策略已保存
@@ -626,7 +631,7 @@ settings:
           vision: 视觉
           long_context: 长上下文
         roles:
-          general: general（兜底）
+          general: 通用（兜底）
           ai_pm_lead: AI 项目负责人
           requirement_analysis: 需求分析
           task_analysis: 任务分析

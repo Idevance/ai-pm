@@ -147,11 +147,13 @@
   --ease-decelerate: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
 
-  /* Font */
+  /* Font —— 设计字体本地落地（见 styles/fonts.css）。
+   * Inter 只含 latin 字形，CJK 自动回落到 MiSans；再往后是各平台中文兜底。
+   * 顺序：西文 Inter → 中文 MiSans → 系统中文 → 系统西文。 */
   --font-ui:
     "Inter", "MiSans", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC",
     "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
-  /* Figma 修正：密码输入等 mono 场景用 IBM Plex Mono */
+  /* Figma 修正：密码输入等 mono 场景用 IBM Plex Mono（latin 本地加载） */
   --font-mono:
     "IBM Plex Mono", "JetBrains Mono", "SF Mono", "Cascadia Code",
     "Roboto Mono", "Consolas", "Noto Sans Mono CJK SC", monospace;
@@ -168,7 +170,8 @@
   --font-size-small: 13px;
   --font-size-caption: 12px;
   --font-size-micro: 11px;
-  --font-size-nano: 10px;
+  /* nano 原 10px 低于中文可读下限，提到 11px；micro 已是 11px 不再上调，避免撑破固定高度的外壳行 */
+  --font-size-nano: 11px;
   --font-size-mono-num: 15px;
   --font-size-kbd: 11px;
   /* StatCard 大数字 —— 本地延伸（Figma 组件库无对应组件；数值展示字阶） */
@@ -188,12 +191,14 @@
   --line-height-stat: 38px;
 
   /* 字重上限 650 */
+  /* 字重收敛为 400/500 两级：本地字体只加载 Regular/Medium 两档，
+   * 600/650 会触发浏览器合成假粗（中文发糊）。别名保留，调用方无需改动。 */
   --weight-regular: 400;
   --weight-medium: 500;
-  --weight-caption: 450;
-  --weight-body-strong: 550;
-  --weight-semibold: 600;
-  --weight-bold: 650;
+  --weight-caption: 400;
+  --weight-body-strong: 500;
+  --weight-semibold: 500;
+  --weight-bold: 500;
 
   --tracking-display: -0.015em;
   --tracking-h1: -0.01em;

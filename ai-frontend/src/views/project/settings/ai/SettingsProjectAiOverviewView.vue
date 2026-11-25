@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "@/api/format";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
@@ -136,7 +137,7 @@ function runStatusTone(
 }
 
 function formatTime(value: string | null): string {
-  return value ? new Date(value).toLocaleString() : "—";
+  return value ? formatDateTime(value) : "—";
 }
 
 const monitorLink = computed(() =>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "@/api/format";
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -245,7 +246,7 @@ watch(projectId, load);
                 baselineDoc
                   ? $t("pa06.knowledge.baselineMeta", {
                       rev: baselineDoc.revision_no,
-                      time: new Date(baselineDoc.updated_at).toLocaleString()
+                      time: formatDateTime(baselineDoc.updated_at)
                     })
                   : $t("pa06.knowledge.baselineMissing")
               }}

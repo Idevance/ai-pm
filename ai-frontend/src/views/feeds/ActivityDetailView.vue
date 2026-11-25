@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "@/api/format";
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
@@ -101,7 +102,7 @@ watch(activityId, () => void load());
         <span class="ad-meta__time">{{
           $t("pm.feeds.detailMeta", {
             time: relative(activity.created_at),
-            full: new Date(activity.created_at).toLocaleString()
+            full: formatDateTime(activity.created_at)
           })
         }}</span>
       </div>

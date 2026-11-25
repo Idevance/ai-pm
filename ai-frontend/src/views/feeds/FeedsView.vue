@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "@/api/format";
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
@@ -359,7 +360,7 @@ watch(
               : $t("pm.feeds.actorHuman")
           }}</span>
           <span class="fd-item__time">{{
-            new Date(row.created_at).toLocaleString()
+            formatDateTime(row.created_at)
           }}</span>
           <Badge variant="neutral">{{ row.activity_type }}</Badge>
           <Badge v-if="row.read_at === null" variant="accent">

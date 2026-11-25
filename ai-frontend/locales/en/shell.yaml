@@ -181,7 +181,7 @@ shell:
       tenant: Organization
       project: Current project
       searchPlaceholder: Search or jump to…
-      searchShortcut: ⌘ K
+      searchShortcut: "{mod} K"
       notifications: Notifications
       assistant: Assistant
       help: Help

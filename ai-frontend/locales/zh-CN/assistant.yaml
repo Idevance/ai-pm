@@ -32,7 +32,7 @@ assistant:
     title: AI 助手尚未就绪——发消息不会得到回复
     missingProvider: 未启用任何模型 Provider
     missingModel: 模型目录中没有启用的模型
-    missingAuthorization: 尚无 team_wide 模型授权
+    missingAuthorization: 尚无全员可用的模型授权
     missingGeneralPolicy: 尚未配置 general 模型策略
     hint: 完成以下配置后 AI 才能回复；配置前其他项目功能不受影响。
     settingsLink: 前往团队设置 → AI 服务配置

@@ -2,6 +2,7 @@
 import { mount } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
 
+import { formatShortcut } from "@/lib/shortcut";
 import SearchInput from "./SearchInput.vue";
 
 describe("SearchInput", () => {
@@ -16,7 +17,7 @@ describe("SearchInput", () => {
 
   it("shortcut chip 默认渲染，可关闭", () => {
     const withChip = mount(SearchInput, { props: {} });
-    expect(withChip.find("kbd").text()).toBe("⌘ F");
+    expect(withChip.find("kbd").text()).toBe(formatShortcut("{mod} F"));
     const withoutChip = mount(SearchInput, { props: { shortcut: "" } });
     expect(withoutChip.find("kbd").exists()).toBe(false);
   });

@@ -11,6 +11,7 @@ import {
 import { X } from "lucide-vue-next";
 
 import Button from "@/components/ui/button/Button.vue";
+import { formatShortcut } from "@/lib/shortcut";
 
 /**
  * 键盘快捷键对话框（Figma Global/Help/KeyboardShortcutsDialog 33:87688，736 面板）。
@@ -47,7 +48,7 @@ const groups = computed<ShortcutGroup[]>(() => [
     rows: [
       {
         labelKey: "global.help.shortcutOpenSearch",
-        keys: "Cmd/Ctrl+K",
+        keys: formatShortcut("{mod}+K"),
         state: "assigned"
       },
       {

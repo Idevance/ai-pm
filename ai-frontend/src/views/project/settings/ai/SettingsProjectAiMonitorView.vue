@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "@/api/format";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { RefreshCw } from "lucide-vue-next";
@@ -75,7 +76,7 @@ function actorName(event: AiTeamEventRow): string {
 }
 
 function formatTime(value: string | null): string {
-  return value ? new Date(value).toLocaleString() : "—";
+  return value ? formatDateTime(value) : "—";
 }
 
 const runsDetail = computed(() =>

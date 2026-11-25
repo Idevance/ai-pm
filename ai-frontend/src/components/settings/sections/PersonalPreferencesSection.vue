@@ -10,6 +10,7 @@ import Select from "@/components/ui/select/Select.vue";
 import { SUPPORTED_LOCALES, setLocale } from "@/lib/i18n";
 import type { SupportedLocale } from "@/lib/i18n";
 import { applyTheme, currentTheme } from "@/lib/theme";
+import { formatShortcut } from "@/lib/shortcut";
 
 /**
  * 个人偏好节内容（共享）：主题三态 + 语言（真实 setLocale）+
@@ -85,11 +86,14 @@ const languageOptions = SUPPORTED_LOCALES.map(value => ({
 }));
 
 const timezoneOptions = [
-  { value: "utc8", label: "UTC+08:00 · Shanghai" },
-  { value: "utc9", label: "UTC+09:00 · Tokyo" },
-  { value: "utc1", label: "UTC+01:00 · Berlin" },
-  { value: "utc0", label: "UTC+00:00 · London" },
-  { value: "utc-5", label: "UTC-05:00 · New York" }
+  { value: "utc8", label: t("settings.personal.preferences.timezoneBeijing") },
+  { value: "utc9", label: t("settings.personal.preferences.timezoneTokyo") },
+  { value: "utc1", label: t("settings.personal.preferences.timezoneBerlin") },
+  { value: "utc0", label: t("settings.personal.preferences.timezoneLondon") },
+  {
+    value: "utc-5",
+    label: t("settings.personal.preferences.timezoneNewYork")
+  }
 ];
 
 const language = ref<string>(locale.value);
@@ -98,15 +102,15 @@ const timezone = ref<string>("utc8");
 const shortcuts = [
   {
     actionKey: "settings.personal.preferences.shortcutPalette",
-    keys: "⌘ / Ctrl + K"
+    keys: formatShortcut("{mod} + K")
   },
   {
     actionKey: "settings.personal.preferences.shortcutCommandBar",
-    keys: "⌘ / Ctrl + J"
+    keys: formatShortcut("{mod} + J")
   },
   {
     actionKey: "settings.personal.preferences.shortcutSearch",
-    keys: "⌘ / Ctrl + K"
+    keys: formatShortcut("{mod} + K")
   }
 ];
 

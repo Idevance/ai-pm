@@ -20,6 +20,7 @@ import {
   type ProjectSwitcherProject,
   type ProjectSwitcherText
 } from "@/components/global/project-switcher";
+import { formatShortcut } from "@/lib/shortcut";
 import { AUTH_PATHS } from "@/router/auth";
 import { useAuthStore } from "@/stores/auth";
 import { useShellStore } from "@/stores/shell";
@@ -246,7 +247,7 @@ async function onSignOutConfirm() {
         t("shell.app.topbar.searchPlaceholder")
       }}</span>
       <kbd class="shell-topbar__kbd">{{
-        t("shell.app.topbar.searchShortcut")
+        formatShortcut(t("shell.app.topbar.searchShortcut"))
       }}</kbd>
     </button>
 

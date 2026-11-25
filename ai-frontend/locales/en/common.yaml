@@ -19,3 +19,11 @@ common:
   password:
     show: Show password
     hide: Hide password
+  datePicker:
+    label: Due date
+    chooseDate: Choose a date
+    dateFormat: "Date format: MM/DD/YYYY"
+    monthLabel: "November 2026"
+    weekdays: ["M", "T", "W", "T", "F", "S", "S"]
+    today: Today
+    clear: Clear

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "@/api/format";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Badge } from "@/components/ui/badge";
@@ -56,7 +57,7 @@ function statusVariant(
 function lastTestedText(): string {
   if (!props.lastTestedAt) return t("settings.team.ai.neverTested");
   return t("settings.team.ai.lastTested", {
-    time: new Date(props.lastTestedAt).toLocaleString()
+    time: formatDateTime(props.lastTestedAt)
   });
 }
 </script>

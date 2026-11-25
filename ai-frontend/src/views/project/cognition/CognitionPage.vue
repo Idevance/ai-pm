@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "@/api/format";
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
@@ -221,7 +222,7 @@ watch(projectId, load);
                   total: run.item_count
                 })
               }}
-              · {{ new Date(run.created_at).toLocaleString() }}
+              · {{ formatDateTime(run.created_at) }}
             </span>
           </li>
         </ul>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "@/api/format";
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { GitCommitHorizontal, RefreshCw } from "lucide-vue-next";
@@ -358,7 +359,7 @@ watch(statusFilter, () => {
                 <span class="ec-row__meta">
                   {{ row.repository_name ?? row.repository_id.slice(0, 8) }} ·
                   {{ row.author_name }} ·
-                  {{ new Date(row.committed_at).toLocaleString() }}
+                  {{ formatDateTime(row.committed_at) }}
                 </span>
                 <span class="ec-row__badges">
                   <Badge :variant="statusVariant(row.status)">
@@ -393,7 +394,7 @@ watch(statusFilter, () => {
                 <p class="ec-detail__meta">
                   {{ detail.commit_sha }} · {{ detail.branch }} ·
                   {{ detail.author_name }} ·
-                  {{ new Date(detail.committed_at).toLocaleString() }}
+                  {{ formatDateTime(detail.committed_at) }}
                 </p>
                 <ul class="ec-files">
                   <li

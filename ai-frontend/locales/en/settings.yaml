@@ -162,6 +162,11 @@ settings:
       shortcutPalette: Command palette
       shortcutCommandBar: Toggle AI command bar
       shortcutSearch: Global search
+      timezoneBeijing: "UTC+08:00 · Beijing"
+      timezoneTokyo: "UTC+09:00 · Tokyo"
+      timezoneBerlin: "UTC+01:00 · Berlin"
+      timezoneLondon: "UTC+00:00 · London"
+      timezoneNewYork: "UTC-05:00 · New York"
     notifications:
       categoriesTitle: Notification categories
       categoriesDesc: Choose which notification types you want to receive.

@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import { Search, LoaderCircle } from "lucide-vue-next";
 import { cn } from "@/lib/cn";
+import { formatShortcut } from "@/lib/shortcut";
 
 /**
  * SearchInput —— Figma DS/Forms/SearchInput（13:32905）。
@@ -26,7 +27,7 @@ interface Props {
 const props = withDefaults(defineProps<Props>(), {
   modelValue: "",
   placeholder: "Search items…",
-  shortcut: "⌘ F",
+  shortcut: formatShortcut("{mod} F"),
   emptyText: "",
   loading: false,
   disabled: false,

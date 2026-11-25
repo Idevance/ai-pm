@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "@/api/format";
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
@@ -73,7 +74,7 @@ function affectedWork(item: DecisionQueueItem): string {
 }
 
 function historyLine(item: DecisionQueueItem): string {
-  const raised = new Date(item.createdAt).toLocaleString();
+  const raised = formatDateTime(item.createdAt);
   if (item.status === "decided") {
     return `${raised} · ${item.decisionContent ?? ""}`;
   }
