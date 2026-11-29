@@ -1,7 +1,7 @@
 name: SEM Inbox PostgreSQL Contract Tests
 
 # Runs the standalone SEM callback-inbox acceptance harness (candidate DDL +
-# transaction algorithm, 53 scenarios) against a dedicated PostgreSQL 16
+# transaction algorithm, 55 scenarios) against a dedicated PostgreSQL 16
 # service container. Test-only: this workflow never touches production
 # databases, never runs ai-pm migrations, reads no secrets and no local .env.
 on:

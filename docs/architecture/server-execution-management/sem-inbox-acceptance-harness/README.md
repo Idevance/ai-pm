@@ -16,7 +16,7 @@
 Real-PostgreSQL, two-connection execution of the §13 transaction algorithm
 (authoritative lock order: Run FOR UPDATE → execution projection FOR UPDATE →
 Inbox uniqueness arbitration → Run observation → cursor CAS → COMMIT) and the
-§14 canonical single-table projection rules, across 53 scenarios:
+§14 canonical single-table projection rules, across 55 scenarios:
 
 - INBOX-01..09/19/20/21/24/25/26/34/36..38 baseline + idempotency + atomicity
 - INBOX-50..57 sixth-event tombstone and projection races
@@ -25,7 +25,8 @@ Inbox uniqueness arbitration → Run observation → cursor CAS → COMMIT) and 
 - INBOX-60..66 eligible/last_event semantics (R2-03)
 - INBOX-67..71 host-isolation resolution event application (R2-05)
 - INBOX-72..76 seventh-event field completeness: missing/empty launch_id/containment_id/reason rejections with full rollback + replay, disposition-independent requiredness, launch/containment exact-match (R2-P1)
-- INBOX-77..80 fail-closed identity: physical isolation rejected while the process identity is unrecorded (partial identity is unrepresentable by DDL CHECK), same-event_id replay after identity recording, `inspection_inconclusive` gated by binding identity before its observation-only branch (R2-P1-FIX2)
+- INBOX-77..80 fail-closed identity: physical isolation rejected while the process identity is unrecorded (partial identity is unrepresentable by DDL CHECK), scheme-A legal order (started precedes resolution; identical-envelope replay is duplicate), `inspection_inconclusive` gated by binding identity before its observation-only branch (R2-P1-FIX2)
+- INBOX-81..82 envelope identity immutability: same event_id with mutated payload or mutated sequence is IDEMPOTENCY_CONFLICT; sequence skips are EVENT_SEQUENCE_GAP; recovery is a new superseding event, never an envelope rewrite (R2-P1-FIX3)
 - BIND-01..14 binding-projection rules and races
 - UNBOUND-01..10 unbound-release tombstone semantics
 - DDL backstops: partial unique sequence index, observation detail CHECK,
@@ -56,6 +57,6 @@ The CI workflow performs the same check and fails if any
 
 - `fixture_schema.sql` — test-only fixture schema (mirrored baseline
   constraints + candidate §3/§14 DDL). Never apply to a shared database.
-- `run_acceptance.py` — the 53-scenario driver with deterministic barriers,
+- `run_acceptance.py` — the 55-scenario driver with deterministic barriers,
   injected mid-transaction failures, and at-least-once gap-retry semantics.
 - `RESULTS.md` — recorded run output.

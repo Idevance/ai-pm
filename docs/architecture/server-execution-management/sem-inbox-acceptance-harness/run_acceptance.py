@@ -461,8 +461,12 @@ def apply_host_isolation_resolution(ctx: Ctx, event: dict) -> None:
     match. R2-P1 (D07-F01..F03): launch_id, containment_id and reason are
     mandatory non-empty copies of the D-03 resolution record for every
     disposition; an incomplete event is rejected, never ACKed, never updates
-    the projection and never advances the cursor (whole-transaction rollback),
-    so the repaired original may be replayed. R2-P1-FIX2 fail-closed:
+    the projection and never advances the cursor (whole-transaction rollback);
+    recovery is a NEW superseding D-03 record (new resolution_id/event_id),
+    never a mutated envelope. R2-P1-FIX3: the resolution arrives only after
+    the started observation per the SEM emission-order contract (scheme A);
+    the only legal redelivery of an un-ACKed event is the identical canonical
+    envelope. R2-P1-FIX2 fail-closed:
     BOTH dispositions lock the projection and verify existence, a real binding
     and the exact runner tuple + binding_epoch BEFORE any branch; an
     inspection_inconclusive observation is never accepted for another
@@ -1699,13 +1703,21 @@ def run_scenarios(h: Harness, conn1, conn2, acur) -> None:
         except Rejected as r:
             assert r.code == "RESOLUTION_INCOMPLETE", r.code
         assert count_rows(acur, run_id) == baseline
-        ev["payload"]["launch_id"] = launch
-        assert receive_sem_event(conn1, ev) == "accepted"
+        # R2-P1-FIX3: recovery is a NEW superseding event — a corrected D-03
+        # record carries a new resolution_id, hence a new event_id and the next
+        # sequence. Mutating the rejected envelope on the same event_id would
+        # be a durable-stream rewrite, not a replay.
+        corrected = envelope("execution.host_isolation_resolution_applied", run_id, 3,
+                             resolution_payload(run_id, 1, launch=launch, containment=containment))
+        assert corrected["event_id"] != ev["event_id"]
+        assert corrected["payload"]["resolution_id"] != ev["payload"]["resolution_id"]
+        assert receive_sem_event(conn1, corrected) == "accepted"
         assert fetch_projection(acur, run_id)["dispatch_state"] == "host_isolated"
-    h.check("H-45 INBOX-72 D07-F01 resolution without launch_id: full rollback, replay allowed", inbox72)
+    h.check("H-45 INBOX-72 D07-F01 resolution without launch_id: full rollback, corrected superseding event applies", inbox72)
 
     def inbox73():
-        # D07-F02: missing containment_id is rejected identically.
+        # D07-F02: missing containment_id is rejected identically; recovery is
+        # the same NEW superseding event as H-45 (envelope never mutated).
         run_id = str(uuid.uuid4())
         launch, containment = str(uuid.uuid4()), f"sem-exec-{run_id[:8]}"
         h.new_run(conn1, run_id)
@@ -1722,10 +1734,13 @@ def run_scenarios(h: Harness, conn1, conn2, acur) -> None:
         except Rejected as r:
             assert r.code == "RESOLUTION_INCOMPLETE", r.code
         assert count_rows(acur, run_id) == baseline
-        ev["payload"]["containment_id"] = containment
-        assert receive_sem_event(conn1, ev) == "accepted"
+        corrected = envelope("execution.host_isolation_resolution_applied", run_id, 3,
+                             resolution_payload(run_id, 1, launch=launch, containment=containment))
+        assert corrected["event_id"] != ev["event_id"]
+        assert corrected["payload"]["resolution_id"] != ev["payload"]["resolution_id"]
+        assert receive_sem_event(conn1, corrected) == "accepted"
         assert fetch_projection(acur, run_id)["dispatch_state"] == "host_isolated"
-    h.check("H-46 INBOX-73 D07-F02 resolution without containment_id: full rollback, replay allowed", inbox73)
+    h.check("H-46 INBOX-73 D07-F02 resolution without containment_id: full rollback, corrected superseding event applies", inbox73)
 
     def inbox74():
         # D07-F03 + empties: missing/empty reason and empty containment_id are
@@ -1754,6 +1769,7 @@ def run_scenarios(h: Harness, conn1, conn2, acur) -> None:
             assert count_rows(acur, run_id) == baseline
         complete = envelope("execution.host_isolation_resolution_applied", run_id, 3,
                             resolution_payload(run_id, 1, launch=launch, containment=containment))
+        assert complete["event_id"] != ev["event_id"]  # superseding event, envelope never mutated
         assert receive_sem_event(conn1, complete) == "accepted"
         assert fetch_projection(acur, run_id)["dispatch_state"] == "host_isolated"
     h.check("H-47 INBOX-74 D07-F03 missing/empty reason and empty containment_id rejected; complete event commits", inbox74)
@@ -1884,35 +1900,42 @@ def run_scenarios(h: Harness, conn1, conn2, acur) -> None:
     h.check("H-51 INBOX-78 partial process identity is unrepresentable (DDL all-or-nothing CHECK)", inbox78)
 
     def inbox79():
-        # H-52 / INBOX-79: an event rejected for unavailable identity may be
-        # replayed once the identity is recorded. Protocol-legal replay order:
-        # the SAME event_id with the SAME payload content is redelivered — the
-        # per-execution contiguous cursor assigns it sequence 3 because
-        # sequence 2 was durably consumed by the process_observed event that
-        # recorded the identity. No cursor bypass, no fabricated events, no
-        # direct state edits; acceptance happens only on exact identity match.
+        # H-52 / INBOX-79 (rewritten R2-P1-FIX3, scheme A): the per-execution
+        # SEM event stream is emission-ordered — harness.process_observed
+        # (started) is durable and ACKed BEFORE the physical-isolation
+        # resolution is generated, so the resolution arrives at sequence 3
+        # against an already-recorded process identity. The ORIGINAL envelope
+        # (event_id, execution_id, sequence 3, payload, occurred_at,
+        # schema_version) is accepted verbatim; the ONLY legal retry is the
+        # identical canonical envelope, which returns duplicate. Mutating any
+        # hash-relevant field (sequence included) on the same event_id is
+        # IDEMPOTENCY_CONFLICT (H-54/H-55) — never a recovery path.
         run_id = str(uuid.uuid4())
         launch, containment = str(uuid.uuid4()), f"sem-exec-{run_id[:8]}"
         h.new_run(conn1, run_id)
         receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
-        ev = envelope("execution.host_isolation_resolution_applied", run_id, 2,
+        started = envelope("harness.process_observed", run_id, 2,
+                           process_started_payload(1, launch=launch, containment=containment))
+        assert receive_sem_event(conn1, started) == "accepted"
+        proj = fetch_projection(acur, run_id)
+        assert str(proj["launch_id"]) == launch and proj["containment_id"] == containment
+        ev = envelope("execution.host_isolation_resolution_applied", run_id, 3,
                       resolution_payload(run_id, 1, launch=launch, containment=containment))
-        try:
-            receive_sem_event(conn1, ev)
-            raise AssertionError("first delivery must be rejected: identity not yet recorded")
-        except Rejected as r:
-            assert r.code == "RESOLUTION_PROCESS_IDENTITY_UNAVAILABLE", r.code
-        assert count_rows(acur, run_id) == (1, 1, 1, "bound")
-        receive_sem_event(conn1, envelope("harness.process_observed", run_id, 2,
-                                          process_started_payload(1, launch=launch, containment=containment)))
-        replay = envelope("execution.host_isolation_resolution_applied", run_id, 3, ev["payload"], event_id=ev["event_id"])
-        assert receive_sem_event(conn1, replay) == "accepted"
+        assert receive_sem_event(conn1, ev) == "accepted"
         proj = fetch_projection(acur, run_id)
         assert proj["dispatch_state"] == "host_isolated"
         assert str(proj["host_isolation_disposition_id"]) == ev["payload"]["resolution_id"]
         assert str(proj["last_event_id"]) == ev["event_id"] and proj["last_event_sequence"] == 3
         assert count_rows(acur, run_id) == (3, 3, 3, "host_isolated")
-    h.check("H-52 INBOX-79 identity recorded after rejection: same event_id replays to host_isolated exactly once", inbox79)
+        # identical canonical envelope replayed at-least-once: duplicate ACK,
+        # no second observation, no projection rewrite
+        duplicate = json.loads(json.dumps(ev))
+        assert receive_sem_event(conn1, duplicate) == "duplicate"
+        assert count_rows(acur, run_id) == (3, 3, 3, "host_isolated")
+        proj_after = fetch_projection(acur, run_id)
+        assert proj_after["updated_at"] == proj["updated_at"]
+        assert proj_after["host_isolation_disposition_id"] == proj["host_isolation_disposition_id"]
+    h.check("H-52 INBOX-79 scheme-A legal order: started precedes resolution; original envelope accepted; identical replay is duplicate", inbox79)
 
     def inbox80():
         # H-53 / INBOX-80: inspection_inconclusive passes the SAME binding
@@ -1966,6 +1989,77 @@ def run_scenarios(h: Harness, conn1, conn2, acur) -> None:
         assert proj["last_event_sequence"] == 1  # observation-only: projection row untouched
         assert count_rows(acur, run_id) == (2, 2, 2, "bound")
     h.check("H-53 INBOX-80 inconclusive passes the binding gate (epoch/boot/supervisor/no-binding reject); complete one stays observation-only", inbox80)
+
+    print("\n== Group 11: R2-P1-FIX3 envelope identity immutability (INBOX-81..82) ==")
+
+    def inbox81():
+        # H-54 / INBOX-81: the same event_id with a MUTATED payload is
+        # IDEMPOTENCY_CONFLICT — envelope identity is immutable after the
+        # event is durably accepted; no payload rewrite, no observation or
+        # projection change.
+        run_id = str(uuid.uuid4())
+        launch, containment = str(uuid.uuid4()), f"sem-exec-{run_id[:8]}"
+        h.new_run(conn1, run_id)
+        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
+        receive_sem_event(conn1, envelope("harness.process_observed", run_id, 2,
+                                          process_started_payload(1, launch=launch, containment=containment)))
+        ev = envelope("execution.host_isolation_resolution_applied", run_id, 3,
+                      resolution_payload(run_id, 1, launch=launch, containment=containment))
+        assert receive_sem_event(conn1, ev) == "accepted"
+        baseline = count_rows(acur, run_id)
+        mutated = json.loads(json.dumps(ev))
+        mutated["payload"]["reason"] = mutated["payload"]["reason"] + " (amended)"
+        try:
+            receive_sem_event(conn1, mutated)
+            raise AssertionError("same event_id with changed payload must conflict")
+        except Rejected as r:
+            assert r.code == "IDEMPOTENCY_CONFLICT", r.code
+        assert count_rows(acur, run_id) == baseline
+        proj = fetch_projection(acur, run_id)
+        assert proj["dispatch_state"] == "host_isolated"
+    h.check("H-54 INBOX-81 same event_id with mutated payload is IDEMPOTENCY_CONFLICT", inbox81)
+
+    def inbox82():
+        # H-55 / INBOX-82: the same event_id with a MUTATED
+        # execution_event_sequence is IDEMPOTENCY_CONFLICT (sequence is part
+        # of the immutable envelope). A fresh event skipping the next sequence
+        # is EVENT_SEQUENCE_GAP; the cursor only advances contiguously — no
+        # sequence bypass, no history rewrite.
+        run_id = str(uuid.uuid4())
+        launch, containment = str(uuid.uuid4()), f"sem-exec-{run_id[:8]}"
+        h.new_run(conn1, run_id)
+        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
+        receive_sem_event(conn1, envelope("harness.process_observed", run_id, 2,
+                                          process_started_payload(1, launch=launch, containment=containment)))
+        ev = envelope("execution.host_isolation_resolution_applied", run_id, 3,
+                      resolution_payload(run_id, 1, launch=launch, containment=containment))
+        assert receive_sem_event(conn1, ev) == "accepted"
+        baseline = count_rows(acur, run_id)
+        resequenced = json.loads(json.dumps(ev))
+        resequenced["execution_event_sequence"] = 4
+        try:
+            receive_sem_event(conn1, resequenced)
+            raise AssertionError("same event_id with changed sequence must conflict")
+        except Rejected as r:
+            assert r.code == "IDEMPOTENCY_CONFLICT", r.code
+        assert count_rows(acur, run_id) == baseline
+        skip = envelope("execution.host_isolation_resolution_applied", run_id, 5,
+                        resolution_payload(run_id, 1, launch=launch, containment=containment,
+                                           disposition="inspection_inconclusive"))
+        try:
+            receive_sem_event(conn1, skip)
+            raise AssertionError("sequence 5 while cursor expects 4 must be a gap")
+        except Rejected as r:
+            assert r.code == "EVENT_SEQUENCE_GAP", r.code
+        assert count_rows(acur, run_id) == baseline
+        contiguous = envelope("execution.host_isolation_resolution_applied", run_id, 4,
+                              resolution_payload(run_id, 1, launch=launch, containment=containment,
+                                                 disposition="inspection_inconclusive"))
+        assert receive_sem_event(conn1, contiguous) == "accepted"
+        proj = fetch_projection(acur, run_id)
+        assert proj["dispatch_state"] == "host_isolated"  # inconclusive stays observation-only
+        assert count_rows(acur, run_id) == (4, 4, 4, "host_isolated")
+    h.check("H-55 INBOX-82 same event_id with mutated sequence is IDEMPOTENCY_CONFLICT; cursor stays contiguous", inbox82)
 
 
 if __name__ == "__main__":

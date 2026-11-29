@@ -351,7 +351,7 @@ Added 2026-11-28 for `execution.unbound_release_applied` and the canonical execu
 | INBOX-56 | Projection row attempted with `released_unbound` but NULL `dispatch_fence_id` or any non-null binding-tuple column | DDL state/tuple CHECK rejects the write; whole callback transaction rolls back; no ACK |
 | INBOX-57 | Sixth event payload carries a runner/binding field or `disposition <> 'released_unbound'` | Application semantic validation rejects before the transaction; cursor unchanged (mirrors SEM schema D04-F05) |
 
-### 6.2 R2 additions (INBOX-58..INBOX-71, 2026-11-29; INBOX-72..76 R2-P1; INBOX-77..80 R2-P1-FIX2)
+### 6.2 R2 additions (INBOX-58..INBOX-71, 2026-11-29; INBOX-72..76 R2-P1; INBOX-77..80 R2-P1-FIX2; INBOX-81..82 R2-P1-FIX3)
 
 | ID | Scenario | Required result |
 |---|---|---|
@@ -376,10 +376,12 @@ Added 2026-11-28 for `execution.unbound_release_applied` and the canonical execu
 | INBOX-76 | Projection records launch/containment identity via `harness.process_observed` (started); resolution copies then match or differ | Exact-match rules cover both fields: mismatched `launch_id`/`containment_id` → `RESOLUTION_LAUNCH_MISMATCH`/`RESOLUTION_CONTAINMENT_MISMATCH` rejection, projection unchanged; matching copies apply (`host_isolated`) |
 | INBOX-77 | Complete, well-formed `host_physically_isolated` event while NO process identity is recorded on the projection (R2-P1-FIX2) | Fail-closed `RESOLUTION_PROCESS_IDENTITY_UNAVAILABLE` rejection — no skip-when-empty comparison, no default/inferred identity; Inbox/observation/projection/last_event/cursor all unchanged; replay allowed after identity is recorded (INBOX-79) |
 | INBOX-78 | Partially recorded process identity (launch without containment, containment without launch) | Unrepresentable: `task_run_sem_execution_process_identity_check` (all-or-nothing) rejects both UPDATE shapes; the consumer never faces a half-identity row |
-| INBOX-79 | Identity recorded after an INBOX-77 rejection; the SAME event_id with the SAME payload content is redelivered | Per-execution contiguous cursor assigns the replay the next sequence (2 was consumed by the process_observed event); acceptance only on exact identity match; projection `host_isolated` exactly once, no duplicate observation |
+| INBOX-79 | Scheme-A legal order (SEM emission contract): `harness.process_observed` (started) is durable and ACKed BEFORE the physical-isolation resolution is generated; the ORIGINAL resolution envelope is then accepted; the identical canonical envelope is redelivered at-least-once | `host_isolated` exactly once with disposition reference; identical-envelope replay returns `duplicate` with no second observation and no projection rewrite; envelope mutation on the same event_id is never a recovery path (INBOX-81/82) |
 | INBOX-80 | `inspection_inconclusive` with wrong `binding_epoch`, wrong `boot_id`/`supervisor_instance_id`, or without any binding | The binding gate (existence + real binding + exact tuple+epoch) runs BEFORE the observation-only branch: `RESOLUTION_IDENTITY_MISMATCH`/`RESOLUTION_WITHOUT_BINDING` rejection, full rollback; a complete matching inconclusive stays observation-only (projection untouched, cursor advances) |
+| INBOX-81 | Same event_id redelivered with a MUTATED payload (envelope hash differs) | `409 IDEMPOTENCY_CONFLICT`; Inbox/observation/projection unchanged — envelope identity is immutable after durable acceptance (protocol §13.8) |
+| INBOX-82 | Same event_id redelivered with a MUTATED `execution_event_sequence`; then a fresh event skipping the next sequence; then the contiguous event | Mutated sequence = `IDEMPOTENCY_CONFLICT` (sequence participates in the envelope hash; rewriting it is stream-history falsification, never a recovery path); skipped sequence = `409 EVENT_SEQUENCE_GAP` with no writes; only the contiguous sequence commits and advances the cursor |
 
-Harness mapping: INBOX-58..71 = H-31..H-44 in `sem-inbox-acceptance-harness/run_acceptance.py`; INBOX-72..76 = H-45..H-49 (R2-P1 seventh-event field completeness); INBOX-77..80 = H-50..H-53 (R2-P1-FIX2 fail-closed identity); all 53 harness scenarios run in CI (see §15 and `.github/workflows/sem-inbox-contract-tests.yml`).
+Harness mapping: INBOX-58..71 = H-31..H-44 in `sem-inbox-acceptance-harness/run_acceptance.py`; INBOX-72..76 = H-45..H-49 (R2-P1 seventh-event field completeness); INBOX-77..80 = H-50..H-53 (R2-P1-FIX2 fail-closed identity); INBOX-81..82 = H-54..H-55 (R2-P1-FIX3 envelope identity immutability); all 55 harness scenarios run in CI (see §15 and `.github/workflows/sem-inbox-contract-tests.yml`).
 
 ## 7. Response contract
 
@@ -816,7 +818,7 @@ SEM self-asserted host state (heartbeat, WSS session, telemetry) is never AI-PM 
 The candidate §3/§13/§14 contract has a standalone real-PostgreSQL acceptance
 harness on this branch: [sem-inbox-acceptance-harness](./sem-inbox-acceptance-harness/README.md).
 
-- 53 scenarios executed on a disposable PostgreSQL 16 instance in an ephemeral
+- 55 scenarios executed on a disposable PostgreSQL 16 instance in an ephemeral
   database created and dropped by the harness (no ai-pm migration touched, no
   shared database touched; `pg_database` zero residue verified after runs).
 - R1 evidence: 30/30 green (2026-11-28) — baseline Inbox/idempotency, global
@@ -838,6 +840,16 @@ harness on this branch: [sem-inbox-acceptance-harness](./sem-inbox-acceptance-ha
   absent; no skip-when-empty comparison, no inference); `inspection_inconclusive`
   passes the same binding gate before its observation-only branch. 4 new
   scenarios — INBOX-77..80. Final result: **53 passed, 0 failed** (2026-11-29).
+- R2-P1-FIX3: event ordering and replay contract (scheme A) — the SEM
+  emission-order guarantee makes `harness.process_observed` (started) precede
+  the physical-isolation resolution on the per-execution stream; the durable
+  envelope is immutable (sequence assigned at stream append; redelivery is
+  byte-identical; same event_id with any hash-relevant mutation =
+  `IDEMPOTENCY_CONFLICT`); recovery from an invalid event is a NEW superseding
+  D-03 record (new resolution_id/event_id), never an envelope rewrite.
+  H-52 rewritten to the legal order (no sequence mutation), H-45..47 corrected
+  to superseding-event recovery, 2 new scenarios — INBOX-81..82. Final result:
+  **55 passed, 0 failed** (2026-11-29).
 - The harness now runs in GitHub Actions:
   `.github/workflows/sem-inbox-contract-tests.yml`
   (`SEM Inbox PostgreSQL Contract Tests`) — PostgreSQL 16 service container,

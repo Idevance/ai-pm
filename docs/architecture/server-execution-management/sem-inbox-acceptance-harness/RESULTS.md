@@ -1,5 +1,36 @@
 # Harness run record
 
+## R2-P1-FIX3 run — 2026-11-29 (55 scenarios)
+
+- Environment: disposable PostgreSQL 16 instance (existing local
+  `aipm-dev-postgres` container) on 127.0.0.1:16433, ephemeral database
+  `sem_inbox_acceptance_<ts>` created from `fixture_schema.sql`, dropped after
+  the run (`pg_database` residue check: 0).
+- Static checks: `py_compile` clean, `pyflakes` clean.
+- Final result: **55 passed, 0 failed** (all 53 FIX2 scenarios retained and
+  green; 1 rewritten in place, 2 new).
+- R2-P1-FIX3 (event ordering and replay contract, scheme A):
+  - Protocol decision recorded in sem PR #5 protocol draft §7.3: SEM assigns
+    `execution_event_sequence` when the event enters the per-execution durable
+    stream; the durable envelope is immutable; `host_physically_isolated` may
+    only be appended after the execution's started observation is ACK-contiguous
+    (scheme A emission precondition); a resolution whose precondition cannot be
+    met is never emitted (the D-03 record remains the SEM-side audit object;
+    the AI-PM cursor is not blocked); the only legal redelivery of an un-ACKed
+    event is the byte-identical canonical envelope.
+  - H-52 rewritten (INBOX-79): legal order — binding(1) → started(2) →
+    resolution(3) accepted → identical canonical envelope redelivered →
+    `duplicate` (no second observation, no projection rewrite). The FIX2
+    mutated-sequence recovery (same event_id, sequence 2→3) was a protocol
+    violation and is removed.
+  - H-45/H-46/H-47 corrected: recovery from an invalid resolution is a NEW
+    superseding D-03 record (new resolution_id/event_id, next sequence) —
+    never a mutated envelope on the same event_id.
+  - New scenarios: H-54 INBOX-81 same event_id + mutated payload =
+    `IDEMPOTENCY_CONFLICT`; H-55 INBOX-82 same event_id + mutated sequence =
+    `IDEMPOTENCY_CONFLICT`, fresh event skipping the next sequence =
+    `EVENT_SEQUENCE_GAP`, contiguous event commits (cursor 3→4).
+
 ## R2-P1-FIX2 run — 2026-11-29 (53 scenarios)
 
 - Environment: disposable PostgreSQL 16 instance (existing local
