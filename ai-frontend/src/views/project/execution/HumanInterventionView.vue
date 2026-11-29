@@ -123,7 +123,9 @@ function idempotencyKey(itemId: string) {
       globalThis.crypto.getRandomValues(bytes);
       bytes[6] = (bytes[6] & 0x0f) | 0x40;
       bytes[8] = (bytes[8] & 0x3f) | 0x80;
-      const hex = [...bytes].map(value => value.toString(16).padStart(2, "0"));
+      const hex = [...bytes].map(value =>
+        value.toString(16).padStart(2, "0")
+      );
       idempotencyKeys[itemId] = [
         hex.slice(0, 4).join(""),
         hex.slice(4, 6).join(""),
@@ -139,16 +141,21 @@ function idempotencyKey(itemId: string) {
 async function submitResponse(item: InteractionItem) {
   if (!canSubmitResponse(item) || submittingId.value) return;
   const options = responseOptions(item);
-  const payload = options.length > 0
-    ? { decision: selectedDecisions[item.id] }
-    : responseContents[item.id]?.trim()
-      ? { content: responseContents[item.id].trim() }
-      : {};
+  let payload: Record<string, unknown> = {};
+  if (options.length > 0) {
+    payload = { decision: selectedDecisions[item.id] };
+  } else if (responseContents[item.id]?.trim()) {
+    payload = { content: responseContents[item.id].trim() };
+  }
   submittingId.value = item.id;
   responseErrors[item.id] = "";
   responseSuccess.value = "";
   try {
-    await submitInteractionResponse(item.id, payload, idempotencyKey(item.id));
+    await submitInteractionResponse(
+      item.id,
+      payload,
+      idempotencyKey(item.id)
+    );
     delete idempotencyKeys[item.id];
     responseSuccess.value = t("s05.execution.intervention.responseSuccess");
     await load();
