@@ -1,10 +1,17 @@
 import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect, test } from "@playwright/test";
 
 import { api } from "./team/stack";
-import { buildOwner, createProjectFor, psql, type TestOwner } from "./p0/fixtures";
+import {
+  buildOwner,
+  createProjectFor,
+  psql,
+  signInVia,
+  type TestOwner
+} from "./p0/fixtures";
 import {
   bindTaskRepositories,
   createLocalRepoFixture,
@@ -458,6 +465,108 @@ test("P0-021 running 中取消 → cancelled；终态后迟到交付被拒；wai
     return status === "cancelled" || status === "succeeded" ? status : null;
   }, 60_000, 500, "run terminal after cancel");
   expect(["cancelled", "succeeded"]).toContain(finalStatus);
+
+
+/** P0-022 · 浏览器人工答复：真实 Runner marker → 前端表单 → REST/DB/continue 命令 */
+test("P0-022 Human Intervention 页面提交答复 → response 落库并下发 continue", async ({
+  page
+}) => {
+  test.setTimeout(240_000);
+  const { taskIdByPlanKey } = await materializePlan(owner, projectId, [
+    {
+      key: "t-human-response",
+      title: "需要人工答复的任务",
+      acceptance_criteria: ["人工答复通过前端提交"]
+    }
+  ]);
+  const taskId = taskIdByPlanKey["t-human-response"];
+  await bindTaskRepositories(owner, taskId, [repoA1.repositoryId]);
+  const ready = await api(
+    "POST",
+    `/v1/pm/projects/${projectId}/tasks/mark-ready`,
+    owner.token,
+    { task_ids: [taskId] }
+  );
+  expect(ready.status).toBe(200);
+
+  const { runId } = await waitForRunningRun(taskId);
+  const eventId = `evt-ui-${runId.slice(0, 8)}-${Date.now()}`;
+  const workspaceRoot = process.env.P0_WORKSPACE_ROOT;
+  if (!workspaceRoot) throw new Error("P0_WORKSPACE_ROOT is required");
+  const markerDir = join(workspaceRoot, runId, ".aipm");
+  mkdirSync(markerDir, { recursive: true });
+  writeFileSync(
+    join(markerDir, `interaction.${eventId}.json`),
+    JSON.stringify({
+      schema_version: "aipm.interaction.v1",
+      event_id: eventId,
+      reason: "needs_info",
+      title: "浏览器人工介入验证",
+      question: "请确认采用方案 A 吗？",
+      options: [],
+      required_response: true,
+      checkpoint: { path: ".aipm/checkpoint.json", available: true }
+    })
+  );
+
+  try {
+    const interactionId = await waitFor(
+      () =>
+        psql(
+          `SELECT id FROM delivery.task_interaction
+            WHERE run_id = '${runId}' AND event_id = '${eventId}'
+              AND status = 'pending'`
+        ) || null,
+      90_000,
+      1000,
+      "runner reports UI interaction marker"
+    );
+
+    await signInVia(page.context(), owner.sub, owner.tid);
+    await page.goto(
+      `/project/execution/intervention?project_id=${projectId}`
+    );
+    const interaction = page.getByTestId(`hi-interaction-${interactionId}`);
+    await expect(interaction).toBeVisible({ timeout: 30_000 });
+    await interaction
+      .getByTestId(`hi-response-content-${interactionId}`)
+      .locator("textarea")
+      .fill("采用方案 A。");
+    await interaction.getByTestId(`hi-submit-${interactionId}`).click();
+
+    await expect(page.locator(".hi-feedback--success")).toContainText(
+      "答复已提交",
+      { timeout: 30_000 }
+    );
+    const responseId = await waitFor(
+      () =>
+        psql(
+          `SELECT id FROM delivery.interaction_response
+            WHERE interaction_id = '${interactionId}'`
+        ) || null,
+      30_000,
+      1000,
+      "human response persisted"
+    );
+    expect(responseId).toBeTruthy();
+    expect(
+      psql(
+        `SELECT status FROM delivery.task_interaction
+          WHERE id = '${interactionId}'`
+      )
+    ).toBe("responded");
+    expect(
+      psql(
+        `SELECT count(*) FROM delivery.worker_command
+          WHERE run_id = '${runId}'
+            AND command_type = 'agent.task.continue'`
+      )
+    ).toBe("1");
+  } finally {
+    // 即使浏览器断言失败，也释放 fake executor，避免遗留挂起进程。
+    releaseRun(runId);
+  }
+});
 
   // 迟到交付：对终态 Run 提交（lease 已清）→ 服务层拒绝（ fencing / 条件 UPDATE 先到先得）
   if (finalStatus === "cancelled") {
