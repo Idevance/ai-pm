@@ -17,6 +17,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import sys
 import threading
@@ -147,6 +148,107 @@ class Rejected(Exception):
 
 class IntegrityFailure(Exception):
     """Generic integrity failure: rollback, never ACK."""
+
+
+class SemStreamError(Exception):
+    """Refusal by the SEM-side append path (protocol §7.3 R2-P1-FIX4):
+    pre-append validation failure (case A) or a stream-sequence conflict on an
+    already-appended position (case B guard). Raised by the TEST MODEL below,
+    not by any production component."""
+
+
+class SemStream:
+    """TEST MODEL of one execution's SEM durable event stream (protocol §7.3
+    R2-P1-FIX4, §13.8). It records what a CONFORMANT SEM has appended, runs
+    the §7.3 pre-append validation BEFORE any sequence is allocated, and
+    enforces single-assignment sequence identity so the harness can assert
+    sequence retention and envelope immutability.
+
+    This is a test model, NOT the production sequencer: it proves the model's
+    rules and the AI-PM contract exercised around them, and claims nothing
+    about a production SEM implementation (the operator-resolution runtime is
+    a D-03 runtime item, NOT IMPLEMENTED)."""
+
+    def __init__(self) -> None:
+        self._events: list[dict] = []  # deep copies of appended envelopes
+
+    @property
+    def length(self) -> int:
+        return len(self._events)
+
+    def event_at(self, sequence: int) -> Optional[dict]:
+        """Byte-identical copy of the durable envelope at `sequence`."""
+        if not 1 <= sequence <= len(self._events):
+            return None
+        return copy.deepcopy(self._events[sequence - 1])
+
+    def current_epoch(self) -> Optional[int]:
+        for e in reversed(self._events):
+            if e["event_type"] == "execution.binding_established":
+                return e["payload"]["binding_epoch"]
+        return None
+
+    def started_sequence(self, epoch: int) -> Optional[int]:
+        for e in self._events:
+            if (
+                e["event_type"] == "harness.process_observed"
+                and e["payload"].get("observation") == "started"
+                and e["payload"].get("binding_epoch") == epoch
+            ):
+                return e["execution_event_sequence"]
+        return None
+
+    def append(self, event: dict) -> dict:
+        """Stream-level append rules only: FIFO sequence, single-assignment
+        (one event per sequence, never overwritten), appended envelopes are
+        never rewritten. Returns a deep copy of what became durable."""
+        expected = len(self._events) + 1
+        if event["execution_event_sequence"] != expected:
+            raise SemStreamError(
+                f"STREAM_SEQUENCE_TAKEN_OR_SKIPPED: got {event['execution_event_sequence']},"
+                f" the stream expects {expected}; an appended sequence is never re-allocated"
+            )
+        if any(e["event_id"] == event["event_id"] for e in self._events):
+            raise SemStreamError("STREAM_EVENT_ID_ALREADY_APPENDED")
+        stored = copy.deepcopy(event)
+        self._events.append(stored)
+        return copy.deepcopy(stored)
+
+    def append_resolution(self, event: dict, *, ai_pm_ack_through: int) -> dict:
+        """§7.3 R2-P1-FIX4 pre-append validation for a resolution event
+        (case A): every check below is locally decidable by SEM, and a failure
+        means NO durable event and NO sequence allocation. Only after all
+        checks pass is the sequence allocated by the first (and only) append."""
+        p = event["payload"]
+        # D-03 record completeness + disposition/event-type agreement
+        if p.get("disposition") not in ("host_physically_isolated", "inspection_inconclusive"):
+            raise SemStreamError(f"RESOLUTION_PRECHECK_FAILED: disposition {p.get('disposition')!r} is not a D-03 value")
+        for field in ("resolution_id", "launch_id", "containment_id", "reason"):
+            if not isinstance(p.get(field), str) or not p[field]:
+                raise SemStreamError(
+                    f"RESOLUTION_PRECHECK_FAILED: {field} must be a non-empty copy of the D-03 record"
+                )
+        if not isinstance(p.get("binding_epoch"), int) or isinstance(p.get("binding_epoch"), bool) or p["binding_epoch"] < 1:
+            raise SemStreamError("RESOLUTION_PRECHECK_FAILED: binding_epoch must be a positive integer")
+        # binding_epoch must match the execution's current binding in the stream
+        epoch = self.current_epoch()
+        if p["binding_epoch"] != epoch:
+            raise SemStreamError(
+                f"RESOLUTION_PRECHECK_FAILED: epoch {p['binding_epoch']} != current binding {epoch}"
+            )
+        # scheme A: host_physically_isolated requires the started observation
+        # to exist in the stream and be ACK-contiguous (AI-PM cursor at/beyond it)
+        started = self.started_sequence(p["binding_epoch"])
+        if started is None:
+            raise SemStreamError(
+                f"RESOLUTION_PRECHECK_FAILED: no durable started observation for epoch {p['binding_epoch']}"
+            )
+        if p["disposition"] == "host_physically_isolated" and ai_pm_ack_through < started:
+            raise SemStreamError(
+                f"RESOLUTION_PRECHECK_FAILED: started at sequence {started} is not ACK-contiguous"
+                f" (AI-PM has ACKed through {ai_pm_ack_through})"
+            )
+        return self.append(event)
 
 
 @dataclass
@@ -461,12 +563,16 @@ def apply_host_isolation_resolution(ctx: Ctx, event: dict) -> None:
     match. R2-P1 (D07-F01..F03): launch_id, containment_id and reason are
     mandatory non-empty copies of the D-03 resolution record for every
     disposition; an incomplete event is rejected, never ACKed, never updates
-    the projection and never advances the cursor (whole-transaction rollback);
-    recovery is a NEW superseding D-03 record (new resolution_id/event_id),
-    never a mutated envelope. R2-P1-FIX3: the resolution arrives only after
+    the projection and never advances the cursor (whole-transaction rollback).
+    R2-P1-FIX3: the resolution arrives only after
     the started observation per the SEM emission-order contract (scheme A);
     the only legal redelivery of an un-ACKed event is the identical canonical
-    envelope. R2-P1-FIX2 fail-closed:
+    envelope. R2-P1-FIX4: a rejection NEVER has an event-level recovery — an
+    appended-but-rejected event keeps its event_id/sequence/payload (nothing
+    re-occupies its sequence, later events get EVENT_SEQUENCE_GAP) and a
+    payload-invalid resolution should never have been appended (the §7.3
+    pre-append validation refuses it before any sequence is allocated);
+    business continuation is a NEW execution_id. R2-P1-FIX2 fail-closed:
     BOTH dispositions lock the projection and verify existence, a real binding
     and the exact runner tuple + binding_epoch BEFORE any branch; an
     inspection_inconclusive observation is never accepted for another
@@ -1682,97 +1788,217 @@ def run_scenarios(h: Harness, conn1, conn2, acur) -> None:
     print("\n== Group 9: R2-P1 seventh-event field completeness (INBOX-72..76) ==")
 
     def inbox72():
-        # D07-F01: a resolution without launch_id is rejected before any Inbox
-        # insert, observation, projection write or cursor advance; the repaired
-        # original (same event id) may be replayed at the same sequence.
-        # R2-P1-FIX2: process identity is recorded first so the repaired event
-        # can match it exactly (fail-closed acceptance path).
+        # H-45 / INBOX-72 (rewritten R2-P1-FIX4, case A — refusal BEFORE
+        # append): a D-03 resolution record without launch_id fails the §7.3
+        # pre-append validation. No durable event is created, NO sequence is
+        # allocated, and nothing is delivered to AI-PM — there is no ACK, no
+        # rejection and no rollback on the AI-PM side at all. The corrected
+        # D-03 record (new superseding RECORD, new resolution_id) passes the
+        # precheck, and its event is appended ONCE at sequence 3 — the first
+        # and only event that ever occupies that sequence — then AI-PM accepts
+        # it and the projection enters host_isolated.
         run_id = str(uuid.uuid4())
         launch, containment = str(uuid.uuid4()), f"sem-exec-{run_id[:8]}"
+        stream = SemStream()
         h.new_run(conn1, run_id)
-        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
-        receive_sem_event(conn1, envelope("harness.process_observed", run_id, 2,
-                                          process_started_payload(1, launch=launch, containment=containment)))
-        baseline = count_rows(acur, run_id)
-        ev = envelope("execution.host_isolation_resolution_applied", run_id, 3,
-                      resolution_payload(run_id, 1, launch=launch, containment=containment))
-        del ev["payload"]["launch_id"]
-        try:
-            receive_sem_event(conn1, ev)
-            raise AssertionError("resolution without launch_id must be rejected")
-        except Rejected as r:
-            assert r.code == "RESOLUTION_INCOMPLETE", r.code
-        assert count_rows(acur, run_id) == baseline
-        # R2-P1-FIX3: recovery is a NEW superseding event — a corrected D-03
-        # record carries a new resolution_id, hence a new event_id and the next
-        # sequence. Mutating the rejected envelope on the same event_id would
-        # be a durable-stream rewrite, not a replay.
+        binding = envelope("execution.binding_established", run_id, 1, binding_payload(1))
+        started = envelope("harness.process_observed", run_id, 2,
+                           process_started_payload(1, launch=launch, containment=containment))
+        assert receive_sem_event(conn1, binding) == "accepted"
+        assert receive_sem_event(conn1, started) == "accepted"
+        stream.append(binding)
+        stream.append(started)
+        assert count_rows(acur, run_id) == (2, 2, 2, "bound")
+        # defective D-03 record: launch_id missing (also probe the empty-string
+        # variant of D07-F01) → pre-append refusal, stream untouched
+        for label, mutate in (
+            ("missing launch_id", lambda p: p.pop("launch_id")),
+            ("empty launch_id", lambda p: p.update(launch_id="")),
+        ):
+            defective = envelope("execution.host_isolation_resolution_applied", run_id, 3,
+                                 resolution_payload(run_id, 1, launch=launch, containment=containment))
+            mutate(defective["payload"])
+            try:
+                stream.append_resolution(defective, ai_pm_ack_through=2)
+                raise AssertionError(f"resolution with {label} must fail the §7.3 pre-append validation")
+            except SemStreamError as e:
+                assert "launch_id" in str(e), str(e)
+            # no durable event, no sequence allocated, nothing reached AI-PM
+            assert stream.length == 2 and stream.event_at(3) is None
+            assert count_rows(acur, run_id) == (2, 2, 2, "bound")
+        # corrected D-03 record (new superseding record, new resolution_id):
+        # the FIRST append allocates sequence 3
         corrected = envelope("execution.host_isolation_resolution_applied", run_id, 3,
                              resolution_payload(run_id, 1, launch=launch, containment=containment))
-        assert corrected["event_id"] != ev["event_id"]
-        assert corrected["payload"]["resolution_id"] != ev["payload"]["resolution_id"]
-        assert receive_sem_event(conn1, corrected) == "accepted"
-        assert fetch_projection(acur, run_id)["dispatch_state"] == "host_isolated"
-    h.check("H-45 INBOX-72 D07-F01 resolution without launch_id: full rollback, corrected superseding event applies", inbox72)
+        assert corrected["event_id"] != defective["event_id"]
+        assert corrected["payload"]["resolution_id"] != defective["payload"]["resolution_id"]
+        stored = stream.append_resolution(corrected, ai_pm_ack_through=2)
+        assert stored["execution_event_sequence"] == 3 and stream.length == 3
+        # byte-identical delivery of the first formal event: accepted
+        assert receive_sem_event(conn1, json.loads(json.dumps(stored))) == "accepted"
+        proj = fetch_projection(acur, run_id)
+        assert proj["dispatch_state"] == "host_isolated"
+        assert str(proj["host_isolation_disposition_id"]) == stored["payload"]["resolution_id"]
+        assert count_rows(acur, run_id) == (3, 3, 3, "host_isolated")
+    h.check("H-45 INBOX-72 case A: resolution without launch_id fails pre-append validation (no event, no sequence); corrected record first-appends sequence 3", inbox72)
 
     def inbox73():
-        # D07-F02: missing containment_id is rejected identically; recovery is
-        # the same NEW superseding event as H-45 (envelope never mutated).
+        # H-46 / INBOX-73 (rewritten R2-P1-FIX4, case A — refusal BEFORE
+        # append): the same pre-append class as H-45 for containment_id, and
+        # the D07-F03 reason family (missing/empty reason) which H-47's slot
+        # used to cover — every incomplete candidate is refused BEFORE any
+        # sequence is allocated, then the corrected record first-appends
+        # sequence 3 exactly once and AI-PM accepts it.
         run_id = str(uuid.uuid4())
         launch, containment = str(uuid.uuid4()), f"sem-exec-{run_id[:8]}"
+        stream = SemStream()
         h.new_run(conn1, run_id)
-        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
-        receive_sem_event(conn1, envelope("harness.process_observed", run_id, 2,
-                                          process_started_payload(1, launch=launch, containment=containment)))
-        baseline = count_rows(acur, run_id)
-        ev = envelope("execution.host_isolation_resolution_applied", run_id, 3,
-                      resolution_payload(run_id, 1, launch=launch, containment=containment))
-        del ev["payload"]["containment_id"]
-        try:
-            receive_sem_event(conn1, ev)
-            raise AssertionError("resolution without containment_id must be rejected")
-        except Rejected as r:
-            assert r.code == "RESOLUTION_INCOMPLETE", r.code
-        assert count_rows(acur, run_id) == baseline
-        corrected = envelope("execution.host_isolation_resolution_applied", run_id, 3,
-                             resolution_payload(run_id, 1, launch=launch, containment=containment))
-        assert corrected["event_id"] != ev["event_id"]
-        assert corrected["payload"]["resolution_id"] != ev["payload"]["resolution_id"]
-        assert receive_sem_event(conn1, corrected) == "accepted"
-        assert fetch_projection(acur, run_id)["dispatch_state"] == "host_isolated"
-    h.check("H-46 INBOX-73 D07-F02 resolution without containment_id: full rollback, corrected superseding event applies", inbox73)
-
-    def inbox74():
-        # D07-F03 + empties: missing/empty reason and empty containment_id are
-        # all rejected; only the complete event commits.
-        run_id = str(uuid.uuid4())
-        launch, containment = str(uuid.uuid4()), f"sem-exec-{run_id[:8]}"
-        h.new_run(conn1, run_id)
-        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
-        receive_sem_event(conn1, envelope("harness.process_observed", run_id, 2,
-                                          process_started_payload(1, launch=launch, containment=containment)))
-        baseline = count_rows(acur, run_id)
-        mutations = (
+        binding = envelope("execution.binding_established", run_id, 1, binding_payload(1))
+        started = envelope("harness.process_observed", run_id, 2,
+                           process_started_payload(1, launch=launch, containment=containment))
+        assert receive_sem_event(conn1, binding) == "accepted"
+        assert receive_sem_event(conn1, started) == "accepted"
+        stream.append(binding)
+        stream.append(started)
+        assert count_rows(acur, run_id) == (2, 2, 2, "bound")
+        for label, mutate in (
+            ("missing containment_id (D07-F02)", lambda p: p.pop("containment_id")),
+            ("empty containment_id", lambda p: p.update(containment_id="")),
             ("missing reason (D07-F03)", lambda p: p.pop("reason", None)),
             ("empty reason", lambda p: p.update(reason="")),
-            ("empty containment_id", lambda p: p.update(containment_id="")),
-        )
-        for label, mutate in mutations:
-            ev = envelope("execution.host_isolation_resolution_applied", run_id, 3,
-                          resolution_payload(run_id, 1, launch=launch, containment=containment))
-            mutate(ev["payload"])
+        ):
+            defective = envelope("execution.host_isolation_resolution_applied", run_id, 3,
+                                 resolution_payload(run_id, 1, launch=launch, containment=containment))
+            mutate(defective["payload"])
             try:
-                receive_sem_event(conn1, ev)
-                raise AssertionError(f"resolution with {label} must be rejected")
-            except Rejected as r:
-                assert r.code == "RESOLUTION_INCOMPLETE", r.code
-            assert count_rows(acur, run_id) == baseline
-        complete = envelope("execution.host_isolation_resolution_applied", run_id, 3,
-                            resolution_payload(run_id, 1, launch=launch, containment=containment))
-        assert complete["event_id"] != ev["event_id"]  # superseding event, envelope never mutated
-        assert receive_sem_event(conn1, complete) == "accepted"
+                stream.append_resolution(defective, ai_pm_ack_through=2)
+                raise AssertionError(f"resolution with {label} must fail the §7.3 pre-append validation")
+            except SemStreamError as e:
+                assert "RESOLUTION_PRECHECK_FAILED" in str(e), str(e)
+            assert stream.length == 2 and stream.event_at(3) is None
+            assert count_rows(acur, run_id) == (2, 2, 2, "bound")
+        corrected = envelope("execution.host_isolation_resolution_applied", run_id, 3,
+                             resolution_payload(run_id, 1, launch=launch, containment=containment))
+        assert corrected["event_id"] != defective["event_id"]
+        assert corrected["payload"]["resolution_id"] != defective["payload"]["resolution_id"]
+        stored = stream.append_resolution(corrected, ai_pm_ack_through=2)
+        assert stored["execution_event_sequence"] == 3 and stream.length == 3
+        assert receive_sem_event(conn1, json.loads(json.dumps(stored))) == "accepted"
         assert fetch_projection(acur, run_id)["dispatch_state"] == "host_isolated"
-    h.check("H-47 INBOX-74 D07-F03 missing/empty reason and empty containment_id rejected; complete event commits", inbox74)
+        assert count_rows(acur, run_id) == (3, 3, 3, "host_isolated")
+    h.check("H-46 INBOX-73 case A: containment_id/reason failures fail pre-append validation (no event, no sequence); corrected record first-appends sequence 3", inbox73)
+
+    def inbox74():
+        # H-47 / INBOX-74 (rewritten R2-P1-FIX4, case B — rejection AFTER
+        # append): a resolution whose record is complete, epoch-matched and
+        # started-ACK-contiguous passes the §7.3 pre-append validation and IS
+        # appended at sequence 3 — but it lists a launch_id that differs from
+        # the process identity AI-PM recorded, which only AI-PM can decide.
+        # AI-PM rejects it (fail-closed identity match) with a whole-
+        # transaction rollback: cursor stays at 2. The appended event keeps
+        # its event_id/sequence/payload — no alternative event_id can occupy
+        # sequence 3, a later event is answered EVENT_SEQUENCE_GAP, and the
+        # cursor never advances. With no automatic recovery, business
+        # continuation uses a NEW execution_id that works from its own
+        # sequence 1 while the old execution stays blocked. (The D07-F03
+        # missing/empty required-field probes this slot used to cover moved to
+        # the pre-append class in H-45/H-46: under the §7.3 precheck they can
+        # no longer reach the stream; AI-PM-side requiredness stays covered by
+        # INBOX-75.)
+        run_id = str(uuid.uuid4())
+        launch, containment = str(uuid.uuid4()), f"sem-exec-{run_id[:8]}"
+        stream = SemStream()
+        h.new_run(conn1, run_id)
+        binding = envelope("execution.binding_established", run_id, 1, binding_payload(1))
+        started = envelope("harness.process_observed", run_id, 2,
+                           process_started_payload(1, launch=launch, containment=containment))
+        assert receive_sem_event(conn1, binding) == "accepted"
+        assert receive_sem_event(conn1, started) == "accepted"
+        stream.append(binding)
+        stream.append(started)
+        # appended at sequence 3: complete record, faithful copies EXCEPT the
+        # operator recorded a wrong launch — locally undecidable by the §7.3
+        # pre-append validation, rejected by AI-PM's fail-closed identity match
+        appended = stream.append_resolution(
+            envelope("execution.host_isolation_resolution_applied", run_id, 3,
+                     resolution_payload(run_id, 1, launch=str(uuid.uuid4()), containment=containment)),
+            ai_pm_ack_through=2)
+        assert appended["execution_event_sequence"] == 3 and stream.length == 3
+        baseline = count_rows(acur, run_id)
+        assert baseline == (2, 2, 2, "bound")
+        try:
+            receive_sem_event(conn1, json.loads(json.dumps(appended)))
+            raise AssertionError("resolution listing another launch must be rejected")
+        except Rejected as r:
+            assert r.code == "RESOLUTION_LAUNCH_MISMATCH", r.code
+        # full rollback: cursor stays 2, projection untouched
+        assert count_rows(acur, run_id) == baseline
+        # the rejected event KEEPS sequence 3 in the durable stream,
+        # byte-identical (envelope immutability)
+        kept = stream.event_at(3)
+        assert kept == appended
+        assert kept["event_id"] == appended["event_id"]
+        assert kept["execution_event_sequence"] == 3
+        assert kept["payload"] == appended["payload"]
+        # a different event_id cannot re-occupy sequence 3 (SEM-side
+        # single-assignment rule); the substitute is never delivered to AI-PM
+        substitute = envelope("execution.host_isolation_resolution_applied", run_id, 3,
+                              resolution_payload(run_id, 1, launch=launch, containment=containment))
+        assert substitute["event_id"] != kept["event_id"]
+        try:
+            stream.append(substitute)
+            raise AssertionError("sequence 3 is occupied: a substitute event must not be appended")
+        except SemStreamError as e:
+            assert "STREAM_SEQUENCE_TAKEN_OR_SKIPPED" in str(e), str(e)
+        assert count_rows(acur, run_id) == baseline  # substitute never reached AI-PM
+        # the byte-identical envelope is the only legal retry: re-enters the
+        # same deterministic validation and is rejected again, cursor stays 2
+        try:
+            receive_sem_event(conn1, json.loads(json.dumps(kept)))
+            raise AssertionError("byte-identical retry stays rejected (deterministic validation)")
+        except Rejected as r:
+            assert r.code == "RESOLUTION_LAUNCH_MISMATCH", r.code
+        assert count_rows(acur, run_id) == baseline
+        # a conformant SEM may keep appending; the later event at sequence 4
+        # is answered EVENT_SEQUENCE_GAP by the blocked cursor
+        later = stream.append_resolution(
+            envelope("execution.host_isolation_resolution_applied", run_id, 4,
+                     resolution_payload(run_id, 1, launch=launch, containment=containment,
+                                        disposition="inspection_inconclusive")),
+            ai_pm_ack_through=2)
+        assert later["execution_event_sequence"] == 4
+        try:
+            receive_sem_event(conn1, json.loads(json.dumps(later)))
+            raise AssertionError("later event while cursor expects 3 must be a gap")
+        except Rejected as r:
+            assert r.code == "EVENT_SEQUENCE_GAP", r.code
+        assert count_rows(acur, run_id) == baseline
+        # nothing deleted or rewritten: sequence 3 still holds the original bytes
+        assert stream.length == 4 and stream.event_at(3) == kept
+        # business continuation: a NEW execution_id works from its own sequence 1
+        run2 = str(uuid.uuid4())
+        launch2, containment2 = str(uuid.uuid4()), f"sem-exec-{run2[:8]}"
+        stream2 = SemStream()
+        h.new_run(conn1, run2)
+        b2 = envelope("execution.binding_established", run2, 1, binding_payload(1))
+        s2 = envelope("harness.process_observed", run2, 2,
+                      process_started_payload(1, launch=launch2, containment=containment2))
+        assert receive_sem_event(conn1, b2) == "accepted"
+        assert receive_sem_event(conn1, s2) == "accepted"
+        stream2.append(b2)
+        stream2.append(s2)
+        r2 = stream2.append_resolution(
+            envelope("execution.host_isolation_resolution_applied", run2, 3,
+                     resolution_payload(run2, 1, launch=launch2, containment=containment2)),
+            ai_pm_ack_through=2)
+        assert r2["execution_event_sequence"] == 3  # the new execution's own sequence
+        assert receive_sem_event(conn1, json.loads(json.dumps(r2))) == "accepted"
+        assert fetch_projection(acur, run2)["dispatch_state"] == "host_isolated"
+        assert count_rows(acur, run2) == (3, 3, 3, "host_isolated")
+        # the old execution stays blocked exactly where it was
+        assert count_rows(acur, run_id) == baseline
+        assert stream.event_at(3) == kept
+    h.check("H-47 INBOX-74 case B: appended-then-rejected resolution keeps sequence 3 (no substitute event_id, later events EVENT_SEQUENCE_GAP); business continues on a new execution_id", inbox74)
 
     def inbox75():
         # Requiredness is disposition-independent: an inspection_inconclusive

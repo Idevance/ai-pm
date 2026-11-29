@@ -845,11 +845,25 @@ harness on this branch: [sem-inbox-acceptance-harness](./sem-inbox-acceptance-ha
   the physical-isolation resolution on the per-execution stream; the durable
   envelope is immutable (sequence assigned at stream append; redelivery is
   byte-identical; same event_id with any hash-relevant mutation =
-  `IDEMPOTENCY_CONFLICT`); recovery from an invalid event is a NEW superseding
-  D-03 record (new resolution_id/event_id), never an envelope rewrite.
-  H-52 rewritten to the legal order (no sequence mutation), H-45..47 corrected
-  to superseding-event recovery, 2 new scenarios — INBOX-81..82. Final result:
-  **55 passed, 0 failed** (2026-11-29).
+  `IDEMPOTENCY_CONFLICT`). H-52 rewritten to the legal order (no sequence
+  mutation), 2 new scenarios — INBOX-81..82. Final result:
+  **55 passed, 0 failed** (2026-11-29). (FIX3's "recovery is a new superseding
+  record with a new event at the next sequence" claim for REJECTED events was
+  self-contradictory — a blocked cursor answers that next sequence with
+  EVENT_SEQUENCE_GAP — and was withdrawn by R2-P1-FIX4 below.)
+- R2-P1-FIX4: two-class rejection rule (protocol §7.3) — case A: an invalid
+  resolution candidate fails the SEM pre-append validation BEFORE any sequence
+  is allocated (no durable event, nothing delivered; the corrected D-03 record
+  first-appends once all checks pass); case B: an appended-but-rejected event
+  keeps its event_id/sequence/payload un-ACKed, no substitute event_id can
+  occupy the taken sequence, later events are answered EVENT_SEQUENCE_GAP,
+  there is no automatic recovery, and business continuation uses a new
+  execution_id with its own sequence. H-45/H-46 rewritten to case A, H-47
+  rewritten to case B (the D07-F03 required-field probes moved to the case-A
+  precheck in H-45/H-46; AI-PM-side requiredness stays covered by INBOX-75),
+  enforced against a minimal SEM durable-stream TEST MODEL in the harness
+  (not the production sequencer). Final result: **55 passed, 0 failed**
+  (2026-11-29).
 - The harness now runs in GitHub Actions:
   `.github/workflows/sem-inbox-contract-tests.yml`
   (`SEM Inbox PostgreSQL Contract Tests`) — PostgreSQL 16 service container,

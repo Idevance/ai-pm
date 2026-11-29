@@ -1,5 +1,48 @@
 # Harness run record
 
+## R2-P1-FIX4 run — 2026-11-29 (55 scenarios)
+
+- Environment: disposable PostgreSQL 16 instance (existing local
+  `aipm-dev-postgres` container) on 127.0.0.1:16433, ephemeral database
+  `sem_inbox_acceptance_<ts>` created from `fixture_schema.sql`, dropped after
+  the run (`pg_database` residue check: 0).
+- Static checks: `py_compile` clean, `pyflakes` clean.
+- Final result: **55 passed, 0 failed** (all 55 FIX3 scenarios retained and
+  green; H-45/H-46/H-47 rewritten in place, no scenario added or removed).
+- R2-P1-FIX4 (two-class rejection rule, protocol §7.3; sem PR #5 protocol
+  draft + matrix cases H116/H117):
+  - FIX3's superseding-event recovery claim was withdrawn: it promised a
+    corrected event "at the next sequence" while the blocked cursor answers
+    that sequence with `EVENT_SEQUENCE_GAP` — and its harness scenarios
+    (H-45..47) let a replacement event_id re-occupy the rejected event's
+    sequence, violating durable-stream single-assignment and envelope
+    immutability.
+  - New in the harness: `SemStream` — a minimal SEM durable-stream TEST MODEL
+    (FIFO sequences, single-assignment positions, envelope snapshots) with
+    the §7.3 pre-append validation. It is explicitly NOT the production
+    sequencer; it exists so the harness can assert sequence retention and
+    envelope immutability.
+  - H-45 rewritten (INBOX-72, case A): missing/empty launch_id fails the
+    pre-append validation BEFORE any sequence is allocated (no durable event,
+    nothing delivered to AI-PM); the corrected D-03 record (new superseding
+    RECORD, new resolution_id) first-appends sequence 3 exactly once, and
+    AI-PM accepts it to `host_isolated`.
+  - H-46 rewritten (INBOX-73, case A): same for missing/empty containment_id
+    plus the D07-F03 reason family (missing/empty reason), all refused
+    pre-append; corrected record first-appends sequence 3, accepted.
+  - H-47 rewritten (INBOX-74, case B): a precheck-passing resolution listing
+    a wrong launch_id IS appended at sequence 3 and rejected by AI-PM
+    (`RESOLUTION_LAUNCH_MISMATCH`, whole-transaction rollback, cursor stays 2);
+    the event keeps its bytes at sequence 3; a substitute event_id at
+    sequence 3 is refused by the stream model (`STREAM_SEQUENCE_TAKEN_OR_SKIPPED`)
+    and never delivered; the byte-identical retry re-enters the deterministic
+    validation and is rejected again; a later event at sequence 4 gets
+    `EVENT_SEQUENCE_GAP`; nothing is deleted or rewritten; a NEW execution_id
+    works from its own sequence 1 to `host_isolated` while the old execution
+    stays blocked.
+  - H-52/H-54/H-55 unchanged and green (scheme-A order, IDEMPOTENCY_CONFLICT
+    on payload/sequence mutation, EVENT_SEQUENCE_GAP on skips).
+
 ## R2-P1-FIX3 run — 2026-11-29 (55 scenarios)
 
 - Environment: disposable PostgreSQL 16 instance (existing local

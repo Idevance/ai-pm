@@ -24,9 +24,10 @@ Inbox uniqueness arbitration → Run observation → cursor CAS → COMMIT) and 
   its duplicate concurrently)
 - INBOX-60..66 eligible/last_event semantics (R2-03)
 - INBOX-67..71 host-isolation resolution event application (R2-05)
-- INBOX-72..76 seventh-event field completeness: missing/empty launch_id/containment_id/reason rejections with full rollback + replay, disposition-independent requiredness, launch/containment exact-match (R2-P1)
+- INBOX-72..74 rejection classes (R2-P1-FIX4): INBOX-72/73 = case A — incomplete resolution candidates (missing/empty launch_id/containment_id/reason) fail the §7.3 SEM pre-append validation BEFORE any sequence is allocated (no durable event, nothing delivered to AI-PM); the corrected D-03 record first-appends sequence 3 exactly once and is accepted; INBOX-74 = case B — an appended-but-rejected resolution keeps its sequence (no substitute event_id, later events EVENT_SEQUENCE_GAP, cursor blocked) and business continues on a new execution_id via a minimal SEM durable-stream TEST MODEL (not the production sequencer)
+- INBOX-75..76 seventh-event requiredness and exact-match at the AI-PM boundary: disposition-independent requiredness (`RESOLUTION_INCOMPLETE` with full rollback), launch/containment exact-match against the recorded process identity (R2-P1)
 - INBOX-77..80 fail-closed identity: physical isolation rejected while the process identity is unrecorded (partial identity is unrepresentable by DDL CHECK), scheme-A legal order (started precedes resolution; identical-envelope replay is duplicate), `inspection_inconclusive` gated by binding identity before its observation-only branch (R2-P1-FIX2)
-- INBOX-81..82 envelope identity immutability: same event_id with mutated payload or mutated sequence is IDEMPOTENCY_CONFLICT; sequence skips are EVENT_SEQUENCE_GAP; recovery is a new superseding event, never an envelope rewrite (R2-P1-FIX3)
+- INBOX-81..82 envelope identity immutability: same event_id with mutated payload or mutated sequence is IDEMPOTENCY_CONFLICT; sequence skips are EVENT_SEQUENCE_GAP; an appended event is never replaced or rewritten (R2-P1-FIX3, tightened by R2-P1-FIX4)
 - BIND-01..14 binding-projection rules and races
 - UNBOUND-01..10 unbound-release tombstone semantics
 - DDL backstops: partial unique sequence index, observation detail CHECK,
