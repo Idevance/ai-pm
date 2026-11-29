@@ -351,7 +351,7 @@ Added 2026-11-28 for `execution.unbound_release_applied` and the canonical execu
 | INBOX-56 | Projection row attempted with `released_unbound` but NULL `dispatch_fence_id` or any non-null binding-tuple column | DDL state/tuple CHECK rejects the write; whole callback transaction rolls back; no ACK |
 | INBOX-57 | Sixth event payload carries a runner/binding field or `disposition <> 'released_unbound'` | Application semantic validation rejects before the transaction; cursor unchanged (mirrors SEM schema D04-F05) |
 
-### 6.2 R2 additions (INBOX-58..INBOX-71, 2026-11-29)
+### 6.2 R2 additions (INBOX-58..INBOX-71, 2026-11-29; INBOX-72..76 R2-P1)
 
 | ID | Scenario | Required result |
 |---|---|---|
@@ -369,8 +369,13 @@ Added 2026-11-28 for `execution.unbound_release_applied` and the canonical execu
 | INBOX-69 | Duplicate resolution event delivery | Duplicate ACK; `host_isolation_disposition_id` and `updated_at` unchanged |
 | INBOX-70 | Resolution with `disposition=inspection_inconclusive` | Observation recorded (Inbox+observation+cursor advance) but projection NOT `host_isolated`; quarantine semantics retained |
 | INBOX-71 | Full event-driven flow: binding → `host_physically_isolated` resolution → higher-epoch rebind | `host_isolated` then authorized rebind to epoch 2 via the §14.2 case-9 branch; disposition reference cleared by the rebind |
+| INBOX-72 | Resolution event without `launch_id` (sem D07-F01; sem schema requires it for every disposition) | `RESOLUTION_INCOMPLETE` rejection before any Inbox/observation/projection/cursor write; whole-transaction rollback; repaired original replayed at the same sequence then applies |
+| INBOX-73 | Resolution event without `containment_id` (sem D07-F02) | `RESOLUTION_INCOMPLETE` rejection + full rollback; replay after repair applies |
+| INBOX-74 | Resolution event without `reason`, or with an empty `reason`/`containment_id` (sem D07-F03 + empties) | `RESOLUTION_INCOMPLETE` rejection each time, no cursor advance; only the complete event commits |
+| INBOX-75 | Requiredness is disposition-independent: `inspection_inconclusive` missing `reason` vs complete `inspection_inconclusive` | Incomplete → `RESOLUTION_INCOMPLETE` rejection (never silently observation-only); complete → observation recorded, projection NOT `host_isolated` (INBOX-70 semantics) |
+| INBOX-76 | Projection records launch/containment identity via `harness.process_observed` (started); resolution copies then match or differ | Exact-match rules cover both fields: mismatched `launch_id`/`containment_id` → `RESOLUTION_LAUNCH_MISMATCH`/`RESOLUTION_CONTAINMENT_MISMATCH` rejection, projection unchanged; matching copies apply (`host_isolated`) |
 
-Harness mapping: INBOX-58..71 = H-31..H-44 in `sem-inbox-acceptance-harness/run_acceptance.py`; all 44 harness scenarios run in CI (see §15 and `.github/workflows/sem-inbox-contract-tests.yml`).
+Harness mapping: INBOX-58..71 = H-31..H-44 in `sem-inbox-acceptance-harness/run_acceptance.py`; INBOX-72..76 = H-45..H-49 (R2-P1 seventh-event field completeness); all 49 harness scenarios run in CI (see §15 and `.github/workflows/sem-inbox-contract-tests.yml`).
 
 ## 7. Response contract
 
@@ -807,7 +812,7 @@ SEM self-asserted host state (heartbeat, WSS session, telemetry) is never AI-PM 
 The candidate §3/§13/§14 contract has a standalone real-PostgreSQL acceptance
 harness on this branch: [sem-inbox-acceptance-harness](./sem-inbox-acceptance-harness/README.md).
 
-- 44 scenarios executed on a disposable PostgreSQL 16 instance in an ephemeral
+- 49 scenarios executed on a disposable PostgreSQL 16 instance in an ephemeral
   database created and dropped by the harness (no ai-pm migration touched, no
   shared database touched; `pg_database` zero residue verified after runs).
 - R1 evidence: 30/30 green (2026-11-28) — baseline Inbox/idempotency, global
@@ -817,6 +822,11 @@ harness on this branch: [sem-inbox-acceptance-harness](./sem-inbox-acceptance-ha
   (identical event id; first binding vs its duplicate concurrently), INBOX-60..66
   eligible/last_event semantics, INBOX-67..71 host-isolation resolution
   application. Final result: **44 passed, 0 failed** (2026-11-29).
+- R2-P1 additions: 5 new scenarios — INBOX-72..76 seventh-event field
+  completeness (missing/empty `launch_id`/`containment_id`/`reason` rejected
+  with full Inbox+observation+projection+cursor rollback and repair-replay,
+  disposition-independent requiredness, launch/containment exact-match against
+  recorded process identity). Final result: **49 passed, 0 failed** (2026-11-29).
 - The harness now runs in GitHub Actions:
   `.github/workflows/sem-inbox-contract-tests.yml`
   (`SEM Inbox PostgreSQL Contract Tests`) — PostgreSQL 16 service container,

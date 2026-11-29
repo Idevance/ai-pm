@@ -159,7 +159,7 @@ class Ctx:
 def fetch_projection(cur, execution_id: str) -> Optional[dict]:
     cur.execute(
         "SELECT dispatch_state, binding_epoch, runner_id, runner_key_version, boot_id,"
-        " supervisor_instance_id, delivery_id, launch_id, stop_fence_id, process_exit_evidence_id,"
+        " supervisor_instance_id, delivery_id, launch_id, containment_id, stop_fence_id, process_exit_evidence_id,"
         " host_isolation_disposition_id, dispatch_fence_id, binding_event_id, binding_event_sequence,"
         " last_event_id, last_event_sequence, updated_at"
         " FROM delivery.task_run_sem_execution WHERE task_run_id = %s",
@@ -170,7 +170,7 @@ def fetch_projection(cur, execution_id: str) -> Optional[dict]:
         return None
     cols = [
         "dispatch_state", "binding_epoch", "runner_id", "runner_key_version", "boot_id",
-        "supervisor_instance_id", "delivery_id", "launch_id", "stop_fence_id", "process_exit_evidence_id",
+        "supervisor_instance_id", "delivery_id", "launch_id", "containment_id", "stop_fence_id", "process_exit_evidence_id",
         "host_isolation_disposition_id", "dispatch_fence_id", "binding_event_id",
         "binding_event_sequence", "last_event_id", "last_event_sequence", "updated_at",
     ]
@@ -379,8 +379,13 @@ def apply_process_observed(ctx: Ctx, event: dict) -> None:
     validate_binding_tuple(proj, payload, event)
     observation = payload["observation"]
     if observation == "started":
+        # Protocol shape (platform-sem-v1.schema.yaml ProcessObservedPayload):
+        # launch_id/containment_id ride at the payload top level; process_identity
+        # carries pid/process_start_identity/cgroup_path/systemd_invocation_id.
         ident = payload["process_identity"]
-        if proj["launch_id"] is not None and proj["launch_id"] != ident["launch_id"] if "launch_id" in ident else False:
+        launch = payload["launch_id"]
+        containment = payload["containment_id"]
+        if proj["launch_id"] is not None and launch != str(proj["launch_id"]):
             raise Rejected("PROCESS_IDENTITY_REWRITE", "process identity is immutable within one binding epoch")
         ctx.cur.execute(
             "UPDATE delivery.task_run_sem_execution SET launch_id=%s, containment_id=%s,"
@@ -388,7 +393,7 @@ def apply_process_observed(ctx: Ctx, event: dict) -> None:
             " last_event_id=%s, last_event_sequence=%s, updated_at=now()"
             " WHERE task_run_id=%s AND launch_id IS NULL",
             (
-                ident["launch_id"], ident["containment_id"], ident["process_start_identity"],
+                launch, containment, ident["process_start_identity"],
                 ident["systemd_invocation_id"],
                 event["event_id"], event["execution_event_sequence"], ctx.execution_id,
             ),
@@ -453,9 +458,13 @@ def apply_unbound_release(ctx: Ctx, event: dict) -> None:
 def apply_host_isolation_resolution(ctx: Ctx, event: dict) -> None:
     """R2-05 seventh event: reference to the D-03 runner.quarantine.resolve
     resolution record. Anti-misuse: applies only on exact execution+epoch+tuple
-    match. inspection_inconclusive is observation-only and never sets
-    host_isolated. Never process-exit evidence; never a rebind authorization
-    by itself."""
+    match. R2-P1 (D07-F01..F03): launch_id, containment_id and reason are
+    mandatory non-empty copies of the D-03 resolution record for every
+    disposition; an incomplete event is rejected, never ACKed, never updates
+    the projection and never advances the cursor (whole-transaction rollback),
+    so the repaired original may be replayed. inspection_inconclusive is
+    observation-only and never sets host_isolated. Never process-exit
+    evidence; never a rebind authorization by itself."""
     payload = event["payload"]
     disposition = payload.get("disposition")
     if disposition not in ("host_physically_isolated", "inspection_inconclusive"):
@@ -463,6 +472,14 @@ def apply_host_isolation_resolution(ctx: Ctx, event: dict) -> None:
     for banned in ("stop_fence_id", "process_exit_evidence_id", "exit_code", "dispatch_fence_id"):
         if banned in payload:
             raise Rejected("RESOLUTION_CARRIES_PROCESS_FACTS", banned)
+    for field in ("launch_id", "containment_id", "reason"):
+        value = payload.get(field)
+        if not isinstance(value, str) or not value:
+            raise Rejected("RESOLUTION_INCOMPLETE", f"{field} must be a non-empty copy of the D-03 record")
+    try:
+        uuid.UUID(payload["launch_id"])
+    except ValueError:
+        raise Rejected("RESOLUTION_INCOMPLETE", "launch_id must be a UUID")
     if disposition == "inspection_inconclusive":
         # observation recorded by the caller; projection state must not change
         return
@@ -479,8 +496,10 @@ def apply_host_isolation_resolution(ctx: Ctx, event: dict) -> None:
     )
     if expected != current:
         raise Rejected("RESOLUTION_IDENTITY_MISMATCH", f"resolution {expected} != projection {current}")
-    if proj["launch_id"] is not None and payload.get("launch_id") not in (None, str(proj["launch_id"])):
+    if proj["launch_id"] is not None and payload["launch_id"] != str(proj["launch_id"]):
         raise Rejected("RESOLUTION_LAUNCH_MISMATCH", "listed launch differs from the recorded process identity")
+    if proj["containment_id"] is not None and payload["containment_id"] != proj["containment_id"]:
+        raise Rejected("RESOLUTION_CONTAINMENT_MISMATCH", "listed containment differs from the recorded process identity")
     ctx.cur.execute(
         "UPDATE delivery.task_run_sem_execution SET"
         " dispatch_state='host_isolated', host_isolation_disposition_id=%s,"
@@ -1515,7 +1534,9 @@ def run_scenarios(h: Harness, conn1, conn2, acur) -> None:
 
     print("\n== Group 8: R2-05 host-isolation resolution event (INBOX-67..71) ==")
 
-    def resolution_payload(run_id: str, epoch: int, *, disposition="host_physically_isolated", runner=RUNNER, key_version=1, boot=BOOT, supervisor=SUPERVISOR):
+    def resolution_payload(run_id: str, epoch: int, *, disposition="host_physically_isolated", runner=RUNNER, key_version=1, boot=BOOT, supervisor=SUPERVISOR, launch=None, containment=None):
+        # R2-P1: launch_id/containment_id/reason are mandatory copies of the
+        # D-03 record for every disposition (sem schema requires them).
         return {
             "resolution_id": str(uuid.uuid4()),
             "disposition": disposition,
@@ -1524,6 +1545,8 @@ def run_scenarios(h: Harness, conn1, conn2, acur) -> None:
             "boot_id": boot,
             "supervisor_instance_id": supervisor,
             "binding_epoch": epoch,
+            "launch_id": launch or str(uuid.uuid4()),
+            "containment_id": containment or f"sem-exec-{run_id[:8]}",
             "resolved_at": "2026-11-29T12:00:00Z",
             "reason": "on-site inspection: host powered off and storage removed from service",
         }
@@ -1598,6 +1621,151 @@ def run_scenarios(h: Harness, conn1, conn2, acur) -> None:
         assert proj["host_isolation_disposition_id"] is None
         _ = resolution_payload
     h.check("H-44 INBOX-71 event-driven isolation then authorized epoch-2 rebind completes the full flow", inbox71)
+
+    print("\n== Group 9: R2-P1 seventh-event field completeness (INBOX-72..76) ==")
+
+    def process_started_payload(epoch: int, *, launch: str, containment: str) -> dict:
+        # Protocol-conformant ProcessObservedPayload (observation=started):
+        # launch_id/containment_id at payload top level, process_identity nested.
+        return {
+            "binding_epoch": epoch,
+            "runner_id": RUNNER,
+            "runner_key_version": 1,
+            "boot_id": BOOT,
+            "supervisor_instance_id": SUPERVISOR,
+            "launch_id": launch,
+            "containment_id": containment,
+            "observation": "started",
+            "observed_at": "2026-11-29T12:00:00Z",
+            "process_identity": {
+                "pid": 4312,
+                "process_start_identity": "proc-start-76",
+                "cgroup_path": f"/system.slice/{containment}.scope",
+                "systemd_invocation_id": str(uuid.uuid4()),
+            },
+        }
+
+    def inbox72():
+        # D07-F01: a resolution without launch_id is rejected before any Inbox
+        # insert, observation, projection write or cursor advance; the repaired
+        # original (same event id) may be replayed at the same sequence.
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
+        baseline = count_rows(acur, run_id)
+        ev = envelope("execution.host_isolation_resolution_applied", run_id, 2, resolution_payload(run_id, 1))
+        del ev["payload"]["launch_id"]
+        try:
+            receive_sem_event(conn1, ev)
+            raise AssertionError("resolution without launch_id must be rejected")
+        except Rejected as r:
+            assert r.code == "RESOLUTION_INCOMPLETE", r.code
+        assert count_rows(acur, run_id) == baseline
+        ev["payload"]["launch_id"] = str(uuid.uuid4())
+        assert receive_sem_event(conn1, ev) == "accepted"
+        assert fetch_projection(acur, run_id)["dispatch_state"] == "host_isolated"
+    h.check("H-45 INBOX-72 D07-F01 resolution without launch_id: full rollback, replay allowed", inbox72)
+
+    def inbox73():
+        # D07-F02: missing containment_id is rejected identically.
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
+        baseline = count_rows(acur, run_id)
+        ev = envelope("execution.host_isolation_resolution_applied", run_id, 2, resolution_payload(run_id, 1))
+        del ev["payload"]["containment_id"]
+        try:
+            receive_sem_event(conn1, ev)
+            raise AssertionError("resolution without containment_id must be rejected")
+        except Rejected as r:
+            assert r.code == "RESOLUTION_INCOMPLETE", r.code
+        assert count_rows(acur, run_id) == baseline
+        ev["payload"]["containment_id"] = "sem-exec-73"
+        assert receive_sem_event(conn1, ev) == "accepted"
+        assert fetch_projection(acur, run_id)["dispatch_state"] == "host_isolated"
+    h.check("H-46 INBOX-73 D07-F02 resolution without containment_id: full rollback, replay allowed", inbox73)
+
+    def inbox74():
+        # D07-F03 + empties: missing/empty reason and empty containment_id are
+        # all rejected; only the complete event commits.
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
+        baseline = count_rows(acur, run_id)
+        mutations = (
+            ("missing reason (D07-F03)", lambda p: p.pop("reason", None)),
+            ("empty reason", lambda p: p.update(reason="")),
+            ("empty containment_id", lambda p: p.update(containment_id="")),
+        )
+        for label, mutate in mutations:
+            ev = envelope("execution.host_isolation_resolution_applied", run_id, 2, resolution_payload(run_id, 1))
+            mutate(ev["payload"])
+            try:
+                receive_sem_event(conn1, ev)
+                raise AssertionError(f"resolution with {label} must be rejected")
+            except Rejected as r:
+                assert r.code == "RESOLUTION_INCOMPLETE", r.code
+            assert count_rows(acur, run_id) == baseline
+        assert receive_sem_event(conn1, envelope("execution.host_isolation_resolution_applied", run_id, 2, resolution_payload(run_id, 1))) == "accepted"
+        assert fetch_projection(acur, run_id)["dispatch_state"] == "host_isolated"
+    h.check("H-47 INBOX-74 D07-F03 missing/empty reason and empty containment_id rejected; complete event commits", inbox74)
+
+    def inbox75():
+        # Requiredness is disposition-independent: an inspection_inconclusive
+        # event missing reason is rejected (never silently observation-only);
+        # a complete inconclusive event remains observation-only (INBOX-70).
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
+        baseline = count_rows(acur, run_id)
+        incomplete = envelope("execution.host_isolation_resolution_applied", run_id, 2,
+                              resolution_payload(run_id, 1, disposition="inspection_inconclusive"))
+        del incomplete["payload"]["reason"]
+        try:
+            receive_sem_event(conn1, incomplete)
+            raise AssertionError("incomplete inspection_inconclusive must be rejected")
+        except Rejected as r:
+            assert r.code == "RESOLUTION_INCOMPLETE", r.code
+        assert count_rows(acur, run_id) == baseline
+        assert receive_sem_event(conn1, envelope("execution.host_isolation_resolution_applied", run_id, 2,
+                                                 resolution_payload(run_id, 1, disposition="inspection_inconclusive"))) == "accepted"
+        proj = fetch_projection(acur, run_id)
+        assert proj["dispatch_state"] == "bound" and proj["host_isolation_disposition_id"] is None
+    h.check("H-48 INBOX-75 required fields apply to every disposition; complete inconclusive stays observation-only", inbox75)
+
+    def inbox76():
+        # Exact-match rules cover launch_id and containment_id once the process
+        # identity is recorded: mismatched copies reject without state change,
+        # matching copies apply.
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        launch = str(uuid.uuid4())
+        containment = "sem-exec-76"
+        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
+        receive_sem_event(conn1, envelope("harness.process_observed", run_id, 2,
+                                          process_started_payload(1, launch=launch, containment=containment)))
+        proj = fetch_projection(acur, run_id)
+        assert str(proj["launch_id"]) == launch and proj["containment_id"] == containment
+        baseline = count_rows(acur, run_id)
+        wrong_containment = envelope("execution.host_isolation_resolution_applied", run_id, 3,
+                                     resolution_payload(run_id, 1, launch=launch, containment="other-cgroup"))
+        try:
+            receive_sem_event(conn1, wrong_containment)
+            raise AssertionError("mismatched containment must be rejected")
+        except Rejected as r:
+            assert r.code == "RESOLUTION_CONTAINMENT_MISMATCH", r.code
+        wrong_launch = envelope("execution.host_isolation_resolution_applied", run_id, 3,
+                                resolution_payload(run_id, 1, launch=str(uuid.uuid4()), containment=containment))
+        try:
+            receive_sem_event(conn1, wrong_launch)
+            raise AssertionError("mismatched launch must be rejected")
+        except Rejected as r:
+            assert r.code == "RESOLUTION_LAUNCH_MISMATCH", r.code
+        assert count_rows(acur, run_id) == baseline
+        assert receive_sem_event(conn1, envelope("execution.host_isolation_resolution_applied", run_id, 3,
+                                                 resolution_payload(run_id, 1, launch=launch, containment=containment))) == "accepted"
+        assert fetch_projection(acur, run_id)["dispatch_state"] == "host_isolated"
+    h.check("H-49 INBOX-76 resolution launch/containment exact-match against recorded process identity", inbox76)
 
 
 if __name__ == "__main__":
