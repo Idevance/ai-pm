@@ -8,6 +8,7 @@ pub mod ai_conversations;
 pub mod ai_interaction_envelope;
 pub mod ai_interactions;
 pub mod ai_roles;
+pub mod sem_execution;
 pub mod ai_team_policies;
 pub mod analysis_report;
 pub mod approver;

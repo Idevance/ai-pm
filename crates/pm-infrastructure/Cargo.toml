@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+artifact-client.workspace = true
+cognivance-sem-protocol.workspace = true
+cognivance-sem-sdk.workspace = true
+url.workspace = true
 digua_common_jwt.workspace = true
 digua_file_sdk.workspace = true
 reqwest.workspace = true
