@@ -108,6 +108,12 @@ function canSubmitResponse(item: InteractionItem) {
   return !item.required_response || Boolean(responseContents[item.id]?.trim());
 }
 
+function invalidateResponse(itemId: string) {
+  delete idempotencyKeys[itemId];
+  responseErrors[itemId] = "";
+  responseSuccess.value = "";
+}
+
 function idempotencyKey(itemId: string) {
   if (!idempotencyKeys[itemId]) {
     if (globalThis.crypto?.randomUUID) {
@@ -269,6 +275,7 @@ async function submitResponse(item: InteractionItem) {
                 <Select
                   v-if="responseOptions(item).length > 0"
                   v-model="selectedDecisions[item.id]"
+                  @update:model-value="invalidateResponse(item.id)"
                   :options="
                     responseOptions(item).map(option => ({
                       value: option.value,
@@ -283,6 +290,7 @@ async function submitResponse(item: InteractionItem) {
                 <Textarea
                   v-else
                   v-model="responseContents[item.id]"
+                  @update:model-value="invalidateResponse(item.id)"
                   size="sm"
                   :rows="3"
                   :placeholder="t('s05.execution.intervention.responsePlaceholder')"
