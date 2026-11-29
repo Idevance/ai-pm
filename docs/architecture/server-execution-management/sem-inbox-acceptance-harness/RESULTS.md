@@ -1,5 +1,41 @@
 # Harness run record
 
+## R2-P1-FIX2 run — 2026-11-29 (53 scenarios)
+
+- Environment: disposable PostgreSQL 16 instance (existing local
+  `aipm-dev-postgres` container) on 127.0.0.1:16433, ephemeral database
+  `sem_inbox_acceptance_<ts>` created from `fixture_schema.sql`, dropped after
+  the run (`pg_database` residue check: 0).
+- Driver: `run_acceptance.py` — two independent connections + barriers,
+  injected mid-transaction failures, at-least-once gap-retry.
+- Static checks: `py_compile` clean, `pyflakes` clean.
+- Final result: **53 passed, 0 failed** (49 R2-P1 scenarios all retained and
+  green; 4 new).
+- R2-P1-FIX2 additions (fail-closed host-isolation identity):
+  - Consumer: BOTH dispositions lock the projection and verify existence +
+    real binding + exact runner tuple/binding_epoch BEFORE any branch;
+    `host_physically_isolated` additionally requires the recorded process
+    identity — `RESOLUTION_PROCESS_IDENTITY_UNAVAILABLE` when the projection
+    has no launch/containment identity (no skip-when-empty comparison, no
+    default/inferred identity), then exact `launch_id`/`containment_id`
+    equality (`RESOLUTION_LAUNCH_MISMATCH`/`RESOLUTION_CONTAINMENT_MISMATCH`).
+  - Group 10 (INBOX-77..80): H-50 complete physical isolation with unrecorded
+    identity → fail-closed rejection, Inbox/observation/projection/last_event
+    pair/cursor all unchanged; H-51 partial identity (launch-only,
+    containment-only) proven unrepresentable by the DDL all-or-nothing
+    process-identity CHECK; H-52 same event_id + same payload replayed after
+    the identity is recorded (sequence advances 2→3 per the contiguous cursor;
+    acceptance exactly once, Inbox=observation=cursor=3); H-53
+    `inspection_inconclusive` passes the binding gate — wrong epoch/boot/
+    supervisor and no-binding cases reject with full rollback, the complete
+    matching inconclusive stays observation-only (projection untouched,
+    cursor advances).
+  - Scenario adaptations forced by the tightened contract (no assertion
+    weakened): H-40/H-42/H-44/H-45/H-46/H-47 now record the process identity
+    via `harness.process_observed` (started) before the accepted
+    `host_physically_isolated` delivery; H-45/H-46 repaired replays reuse the
+    recorded identity values.
+
 ## R2-P1 run — 2026-11-29 (49 scenarios)
 
 - Environment: disposable PostgreSQL 16 instance (existing local

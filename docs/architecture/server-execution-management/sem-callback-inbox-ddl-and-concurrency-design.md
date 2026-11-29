@@ -351,7 +351,7 @@ Added 2026-11-28 for `execution.unbound_release_applied` and the canonical execu
 | INBOX-56 | Projection row attempted with `released_unbound` but NULL `dispatch_fence_id` or any non-null binding-tuple column | DDL state/tuple CHECK rejects the write; whole callback transaction rolls back; no ACK |
 | INBOX-57 | Sixth event payload carries a runner/binding field or `disposition <> 'released_unbound'` | Application semantic validation rejects before the transaction; cursor unchanged (mirrors SEM schema D04-F05) |
 
-### 6.2 R2 additions (INBOX-58..INBOX-71, 2026-11-29; INBOX-72..76 R2-P1)
+### 6.2 R2 additions (INBOX-58..INBOX-71, 2026-11-29; INBOX-72..76 R2-P1; INBOX-77..80 R2-P1-FIX2)
 
 | ID | Scenario | Required result |
 |---|---|---|
@@ -364,7 +364,7 @@ Added 2026-11-28 for `execution.unbound_release_applied` and the canonical execu
 | INBOX-64 | `last_event` pair CHECK truth table: `(sequence=0, id non-NULL)` and `(sequence>=1, id NULL)` | Both shapes rejected by `task_run_sem_execution_last_event_pair_check`; transaction rolls back |
 | INBOX-65 | `released_unbound` row without a real unbound-release event identity (sequence 0 / NULL id) | Tuple CHECK rejects; a tombstone always carries the real event_id/sequence |
 | INBOX-66 | Duplicate of the first binding event after commit | Duplicate ACK; projection `binding_event_id` and `updated_at` byte-unchanged |
-| INBOX-67 | `execution.host_isolation_resolution_applied` (SEM protocol §7.3) with `disposition=host_physically_isolated` and exact execution+epoch+tuple match | Projection → `host_isolated` with `host_isolation_disposition_id = resolution_id`; `last_event` = the resolution event |
+| INBOX-67 | `execution.host_isolation_resolution_applied` (SEM protocol §7.3) with `disposition=host_physically_isolated`, exact execution+epoch+tuple match AND the process identity already recorded on the projection (fail-closed, R2-P1-FIX2) | Projection → `host_isolated` with `host_isolation_disposition_id = resolution_id`; `last_event` = the resolution event |
 | INBOX-68 | Resolution names an older boot/key/supervisor or an older epoch than the projection binding | `RESOLUTION_IDENTITY_MISMATCH` rejection; projection unchanged; anti-misuse rule (D04-H109) |
 | INBOX-69 | Duplicate resolution event delivery | Duplicate ACK; `host_isolation_disposition_id` and `updated_at` unchanged |
 | INBOX-70 | Resolution with `disposition=inspection_inconclusive` | Observation recorded (Inbox+observation+cursor advance) but projection NOT `host_isolated`; quarantine semantics retained |
@@ -374,8 +374,12 @@ Added 2026-11-28 for `execution.unbound_release_applied` and the canonical execu
 | INBOX-74 | Resolution event without `reason`, or with an empty `reason`/`containment_id` (sem D07-F03 + empties) | `RESOLUTION_INCOMPLETE` rejection each time, no cursor advance; only the complete event commits |
 | INBOX-75 | Requiredness is disposition-independent: `inspection_inconclusive` missing `reason` vs complete `inspection_inconclusive` | Incomplete → `RESOLUTION_INCOMPLETE` rejection (never silently observation-only); complete → observation recorded, projection NOT `host_isolated` (INBOX-70 semantics) |
 | INBOX-76 | Projection records launch/containment identity via `harness.process_observed` (started); resolution copies then match or differ | Exact-match rules cover both fields: mismatched `launch_id`/`containment_id` → `RESOLUTION_LAUNCH_MISMATCH`/`RESOLUTION_CONTAINMENT_MISMATCH` rejection, projection unchanged; matching copies apply (`host_isolated`) |
+| INBOX-77 | Complete, well-formed `host_physically_isolated` event while NO process identity is recorded on the projection (R2-P1-FIX2) | Fail-closed `RESOLUTION_PROCESS_IDENTITY_UNAVAILABLE` rejection — no skip-when-empty comparison, no default/inferred identity; Inbox/observation/projection/last_event/cursor all unchanged; replay allowed after identity is recorded (INBOX-79) |
+| INBOX-78 | Partially recorded process identity (launch without containment, containment without launch) | Unrepresentable: `task_run_sem_execution_process_identity_check` (all-or-nothing) rejects both UPDATE shapes; the consumer never faces a half-identity row |
+| INBOX-79 | Identity recorded after an INBOX-77 rejection; the SAME event_id with the SAME payload content is redelivered | Per-execution contiguous cursor assigns the replay the next sequence (2 was consumed by the process_observed event); acceptance only on exact identity match; projection `host_isolated` exactly once, no duplicate observation |
+| INBOX-80 | `inspection_inconclusive` with wrong `binding_epoch`, wrong `boot_id`/`supervisor_instance_id`, or without any binding | The binding gate (existence + real binding + exact tuple+epoch) runs BEFORE the observation-only branch: `RESOLUTION_IDENTITY_MISMATCH`/`RESOLUTION_WITHOUT_BINDING` rejection, full rollback; a complete matching inconclusive stays observation-only (projection untouched, cursor advances) |
 
-Harness mapping: INBOX-58..71 = H-31..H-44 in `sem-inbox-acceptance-harness/run_acceptance.py`; INBOX-72..76 = H-45..H-49 (R2-P1 seventh-event field completeness); all 49 harness scenarios run in CI (see §15 and `.github/workflows/sem-inbox-contract-tests.yml`).
+Harness mapping: INBOX-58..71 = H-31..H-44 in `sem-inbox-acceptance-harness/run_acceptance.py`; INBOX-72..76 = H-45..H-49 (R2-P1 seventh-event field completeness); INBOX-77..80 = H-50..H-53 (R2-P1-FIX2 fail-closed identity); all 53 harness scenarios run in CI (see §15 and `.github/workflows/sem-inbox-contract-tests.yml`).
 
 ## 7. Response contract
 
@@ -812,7 +816,7 @@ SEM self-asserted host state (heartbeat, WSS session, telemetry) is never AI-PM 
 The candidate §3/§13/§14 contract has a standalone real-PostgreSQL acceptance
 harness on this branch: [sem-inbox-acceptance-harness](./sem-inbox-acceptance-harness/README.md).
 
-- 49 scenarios executed on a disposable PostgreSQL 16 instance in an ephemeral
+- 53 scenarios executed on a disposable PostgreSQL 16 instance in an ephemeral
   database created and dropped by the harness (no ai-pm migration touched, no
   shared database touched; `pg_database` zero residue verified after runs).
 - R1 evidence: 30/30 green (2026-11-28) — baseline Inbox/idempotency, global
@@ -827,6 +831,13 @@ harness on this branch: [sem-inbox-acceptance-harness](./sem-inbox-acceptance-ha
   with full Inbox+observation+projection+cursor rollback and repair-replay,
   disposition-independent requiredness, launch/containment exact-match against
   recorded process identity). Final result: **49 passed, 0 failed** (2026-11-29).
+- R2-P1-FIX2: fail-closed identity matching — BOTH dispositions lock the
+  projection and verify existence, real binding and exact runner tuple+epoch
+  before any branch; `host_physically_isolated` additionally REQUIRES the
+  recorded process identity (`RESOLUTION_PROCESS_IDENTITY_UNAVAILABLE` when
+  absent; no skip-when-empty comparison, no inference); `inspection_inconclusive`
+  passes the same binding gate before its observation-only branch. 4 new
+  scenarios — INBOX-77..80. Final result: **53 passed, 0 failed** (2026-11-29).
 - The harness now runs in GitHub Actions:
   `.github/workflows/sem-inbox-contract-tests.yml`
   (`SEM Inbox PostgreSQL Contract Tests`) — PostgreSQL 16 service container,
