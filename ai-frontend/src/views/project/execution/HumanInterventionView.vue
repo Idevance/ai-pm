@@ -87,7 +87,12 @@ function openRun(runId: string) {
 }
 
 function responseOptions(item: InteractionItem) {
-  return item.options ?? [];
+  if (!Array.isArray(item.options)) return [];
+  return item.options.filter((option: unknown): option is { value: string; label: string } => {
+    if (typeof option !== "object" || option === null) return false;
+    const candidate = option as Record<string, unknown>;
+    return typeof candidate.value === "string" && typeof candidate.label === "string";
+  });
 }
 
 function canSubmitResponse(item: InteractionItem) {
