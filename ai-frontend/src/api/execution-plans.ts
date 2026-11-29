@@ -143,7 +143,8 @@ export interface InteractionItem {
   title: string;
   /** 问题原文（人工答复的对象）。 */
   question: string;
-  options: InteractionOption[];
+  /** 后端 JSONB 原样读出；页面按 ACP `{value,label}` 契约做运行时校验。 */
+  options: unknown;
   required_response: boolean;
   deadline_at: string;
   created_at: string;
