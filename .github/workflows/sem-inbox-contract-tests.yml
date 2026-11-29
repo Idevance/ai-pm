@@ -1,0 +1,85 @@
+name: SEM Inbox PostgreSQL Contract Tests
+
+# Runs the standalone SEM callback-inbox acceptance harness (candidate DDL +
+# transaction algorithm, 44 scenarios) against a dedicated PostgreSQL 16
+# service container. Test-only: this workflow never touches production
+# databases, never runs ai-pm migrations, reads no secrets and no local .env.
+on:
+  pull_request:
+    paths:
+      - "docs/architecture/server-execution-management/sem-inbox-acceptance-harness/**"
+      - "docs/architecture/server-execution-management/sem-callback-inbox-ddl-and-concurrency-design.md"
+      - ".github/workflows/sem-inbox-contract-tests.yml"
+  push:
+    branches:
+      - docs/sem-02e-architecture-convergence
+    paths:
+      - "docs/architecture/server-execution-management/sem-inbox-acceptance-harness/**"
+      - "docs/architecture/server-execution-management/sem-callback-inbox-ddl-and-concurrency-design.md"
+      - ".github/workflows/sem-inbox-contract-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  postgres-contract:
+    name: PostgreSQL 16 / harness
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sem_contract
+          POSTGRES_PASSWORD: test-only-disposable
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sem_contract"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install harness dependency
+        run: python -m pip install --disable-pip-version-check psycopg2-binary==2.9.10
+      - name: Wait for PostgreSQL health
+        run: |
+          python - << 'PY'
+          import sys, time
+          import psycopg2
+          for attempt in range(30):
+              try:
+                  conn = psycopg2.connect(
+                      "postgres://sem_contract:test-only-disposable@127.0.0.1:5432/postgres",
+                      connect_timeout=3,
+                  )
+                  conn.close()
+                  print("postgres ready")
+                  sys.exit(0)
+              except Exception as exc:
+                  time.sleep(2)
+          print("postgres never became healthy")
+          sys.exit(1)
+          PY
+      - name: Run SEM Inbox acceptance harness
+        working-directory: docs/architecture/server-execution-management/sem-inbox-acceptance-harness
+        run: |
+          python run_acceptance.py --dsn postgres://sem_contract:test-only-disposable@127.0.0.1:5432/postgres | tee harness-output.txt
+          grep -E "^RESULT: [0-9]+ passed, 0 failed" harness-output.txt
+      - name: Verify no leaked test databases
+        run: |
+          leftover=$(PGPASSWORD=test-only-disposable psql -h 127.0.0.1 -U sem_contract -d postgres -tAc \
+            "SELECT count(*) FROM pg_database WHERE datname LIKE 'sem_inbox_acceptance_%'")
+          echo "leftover test databases: ${leftover}"
+          [ "${leftover}" = "0" ] || { echo "FAIL: harness leaked ephemeral databases"; exit 1; }
+      - name: Summarize
+        if: always()
+        run: |
+          if [ -f docs/architecture/server-execution-management/sem-inbox-acceptance-harness/harness-output.txt ]; then
+            grep -E "^(  (PASS|FAIL)|RESULT:)" docs/architecture/server-execution-management/sem-inbox-acceptance-harness/harness-output.txt || true
+          fi

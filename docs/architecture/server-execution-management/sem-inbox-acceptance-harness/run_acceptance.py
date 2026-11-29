@@ -159,7 +159,7 @@ class Ctx:
 def fetch_projection(cur, execution_id: str) -> Optional[dict]:
     cur.execute(
         "SELECT dispatch_state, binding_epoch, runner_id, runner_key_version, boot_id,"
-        " supervisor_instance_id, delivery_id, stop_fence_id, process_exit_evidence_id,"
+        " supervisor_instance_id, delivery_id, launch_id, stop_fence_id, process_exit_evidence_id,"
         " host_isolation_disposition_id, dispatch_fence_id, binding_event_id, binding_event_sequence,"
         " last_event_id, last_event_sequence, updated_at"
         " FROM delivery.task_run_sem_execution WHERE task_run_id = %s",
@@ -170,7 +170,7 @@ def fetch_projection(cur, execution_id: str) -> Optional[dict]:
         return None
     cols = [
         "dispatch_state", "binding_epoch", "runner_id", "runner_key_version", "boot_id",
-        "supervisor_instance_id", "delivery_id", "stop_fence_id", "process_exit_evidence_id",
+        "supervisor_instance_id", "delivery_id", "launch_id", "stop_fence_id", "process_exit_evidence_id",
         "host_isolation_disposition_id", "dispatch_fence_id", "binding_event_id",
         "binding_event_sequence", "last_event_id", "last_event_sequence", "updated_at",
     ]
@@ -210,8 +210,8 @@ def apply_binding_established(ctx: Ctx, event: dict) -> None:
     if epoch < 1:
         raise Rejected("INVALID_EPOCH", "binding_epoch >= 1 required")
     proj = projection_row_for_update(ctx.cur, ctx.execution_id)
-    if proj is None or proj["dispatch_state"] == "eligible":
-        # case 1: first bind
+    if proj is None:
+        # case 1: first bind creating the row directly
         if epoch != 1:
             raise Rejected("FIRST_BIND_EPOCH_MUST_BE_1", f"got {epoch}")
         runner = payload["runner"]
@@ -228,6 +228,30 @@ def apply_binding_established(ctx: Ctx, event: dict) -> None:
                 runner["supervisor_instance_id"], payload["delivery_id"],
                 event["event_id"], event["execution_event_sequence"],
                 event["event_id"], event["execution_event_sequence"],
+            ),
+        )
+        return
+    if proj["dispatch_state"] == "eligible":
+        # case 1 via the eventless eligible state (dispatch path created the row):
+        # transition to bound; the first binding must be epoch 1 and the first real
+        # SEM event becomes last_event (R2-03: never a fabricated id).
+        if epoch != 1:
+            raise Rejected("FIRST_BIND_EPOCH_MUST_BE_1", f"eligible row cannot take epoch {epoch} as its first binding")
+        runner = payload["runner"]
+        ctx.cur.execute(
+            "UPDATE delivery.task_run_sem_execution SET"
+            " dispatch_state='bound', binding_epoch=%s, runner_id=%s, runner_key_version=%s,"
+            " boot_id=%s, supervisor_instance_id=%s, delivery_id=%s,"
+            " binding_event_id=%s, binding_event_sequence=%s,"
+            " last_event_id=%s, last_event_sequence=%s,"
+            " first_bound_at=now(), updated_at=now()"
+            " WHERE task_run_id=%s AND dispatch_state='eligible'",
+            (
+                epoch, runner["runner_id"], runner["runner_key_version"], runner["boot_id"],
+                runner["supervisor_instance_id"], payload["delivery_id"],
+                event["event_id"], event["execution_event_sequence"],
+                event["event_id"], event["execution_event_sequence"],
+                ctx.execution_id,
             ),
         )
         return
@@ -426,12 +450,53 @@ def apply_unbound_release(ctx: Ctx, event: dict) -> None:
         )
 
 
+def apply_host_isolation_resolution(ctx: Ctx, event: dict) -> None:
+    """R2-05 seventh event: reference to the D-03 runner.quarantine.resolve
+    resolution record. Anti-misuse: applies only on exact execution+epoch+tuple
+    match. inspection_inconclusive is observation-only and never sets
+    host_isolated. Never process-exit evidence; never a rebind authorization
+    by itself."""
+    payload = event["payload"]
+    disposition = payload.get("disposition")
+    if disposition not in ("host_physically_isolated", "inspection_inconclusive"):
+        raise Rejected("BAD_RESOLUTION_DISPOSITION", str(disposition))
+    for banned in ("stop_fence_id", "process_exit_evidence_id", "exit_code", "dispatch_fence_id"):
+        if banned in payload:
+            raise Rejected("RESOLUTION_CARRIES_PROCESS_FACTS", banned)
+    if disposition == "inspection_inconclusive":
+        # observation recorded by the caller; projection state must not change
+        return
+    proj = projection_row_for_update(ctx.cur, ctx.execution_id)
+    if proj is None or proj["dispatch_state"] in ("eligible", "released_unbound"):
+        raise Rejected("RESOLUTION_WITHOUT_BINDING", "resolution requires a bound execution")
+    expected = (
+        payload["runner_id"], payload["runner_key_version"], payload["boot_id"],
+        payload["supervisor_instance_id"], payload["binding_epoch"],
+    )
+    current = (
+        proj["runner_id"], proj["runner_key_version"], proj["boot_id"],
+        proj["supervisor_instance_id"], proj["binding_epoch"],
+    )
+    if expected != current:
+        raise Rejected("RESOLUTION_IDENTITY_MISMATCH", f"resolution {expected} != projection {current}")
+    if proj["launch_id"] is not None and payload.get("launch_id") not in (None, str(proj["launch_id"])):
+        raise Rejected("RESOLUTION_LAUNCH_MISMATCH", "listed launch differs from the recorded process identity")
+    ctx.cur.execute(
+        "UPDATE delivery.task_run_sem_execution SET"
+        " dispatch_state='host_isolated', host_isolation_disposition_id=%s,"
+        " last_event_id=%s, last_event_sequence=%s, updated_at=now()"
+        " WHERE task_run_id=%s",
+        (payload["resolution_id"], event["event_id"], event["execution_event_sequence"], ctx.execution_id),
+    )
+
+
 EVENT_HANDLERS: dict[str, Callable[[Ctx, dict], None]] = {
     "execution.binding_established": apply_binding_established,
     "execution.infrastructure_uncertain": apply_infrastructure_uncertain,
     "execution.release_status": apply_release_status,
     "harness.process_observed": apply_process_observed,
     "execution.unbound_release_applied": apply_unbound_release,
+    "execution.host_isolation_resolution_applied": apply_host_isolation_resolution,
 }
 
 
@@ -857,7 +922,7 @@ def run_scenarios(h: Harness, conn1, conn2, acur) -> None:
 
     def worker(conn, ev, barrier, *, retries=False):
         barrier.wait()
-        key = ev["event_id"]
+        key = f"{ev['event_id']}@{id(conn)}"
         for attempt in range(3):
             try:
                 results[key] = receive_sem_event(conn, ev)
@@ -888,8 +953,8 @@ def run_scenarios(h: Harness, conn1, conn2, acur) -> None:
         t2 = threading.Thread(target=worker, args=(conn2, ev2, barrier), kwargs={"retries": True})
         t1.start(); t2.start(); t1.join(30); t2.join(30)
         assert not t1.is_alive() and not t2.is_alive(), "concurrent workers hung"
-        assert results[ev1["event_id"]] == "accepted", results
-        assert results[ev2["event_id"]] == "accepted", results
+        assert results[f"{ev1['event_id']}@{id(conn1)}"] == "accepted", results
+        assert results[f"{ev2['event_id']}@{id(conn2)}"] == "accepted", results
         inbox, obs, cursor, state = count_rows(acur, run_id)
         assert (inbox, obs, cursor) == (2, 2, 2), f"{inbox},{obs},{cursor}"
         assert state == "uncertain"
@@ -1026,8 +1091,8 @@ def run_scenarios(h: Harness, conn1, conn2, acur) -> None:
         inbox, obs, cursor, state = count_rows(acur, run_id)
         assert (inbox, obs, cursor) == (1, 1, 1), f"{inbox},{obs},{cursor}"
         assert state == "bound" and fetch_projection(acur, run_id)["binding_epoch"] == 1
-        assert results[e1["event_id"]] == "accepted", results
-        assert results[e2["event_id"]] == "REBIND_NOT_AUTHORIZED", results
+        assert results[f"{e1['event_id']}@{id(conn1)}"] == "accepted", results
+        assert results[f"{e2['event_id']}@{id(conn2)}"] == "REBIND_NOT_AUTHORIZED", results
     h.check("H-16 BIND-13 two epochs in flight: epoch1 wins, epoch2 has no release proof", bind13)
 
     def bind09():
@@ -1276,6 +1341,263 @@ def run_scenarios(h: Harness, conn1, conn2, acur) -> None:
         finally:
             cur.close()
     h.check("H-30 INBOX-36..38 source CHECK truth table: non-SEM row with SEM fields rejects", nonsem_check)
+
+    print("\n== Group 6: R2-04 lock-order concurrency (INBOX-58/59) ==")
+
+    def inbox58():
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        results.clear()
+        ev = envelope("execution.binding_established", run_id, 1, binding_payload(1))
+        barrier = threading.Barrier(2)
+        t1 = threading.Thread(target=worker, args=(conn1, ev, barrier))
+        t2 = threading.Thread(target=worker, args=(conn2, json.loads(json.dumps(ev)), barrier))
+        t1.start(); t2.start(); t1.join(30); t2.join(30)
+        assert not t1.is_alive() and not t2.is_alive(), "concurrent workers hung"
+        inbox, obs, cursor, state = count_rows(acur, run_id)
+        assert (inbox, obs, cursor) == (1, 1, 1), f"{inbox},{obs},{cursor}"
+        assert state == "bound"
+        assert sorted(results.values()) == ["accepted", "duplicate"], results
+    h.check("H-31 INBOX-58 two connections, identical event_id: exactly one applies, other duplicates", inbox58)
+
+    def inbox59():
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        results.clear()
+        ev = envelope("execution.binding_established", run_id, 1, binding_payload(1))
+        barrier = threading.Barrier(2)
+        t1 = threading.Thread(target=worker, args=(conn1, ev, barrier))
+        t2 = threading.Thread(target=worker, args=(conn2, json.loads(json.dumps(ev)), barrier))
+        t1.start(); t2.start(); t1.join(30); t2.join(30)
+        assert not t1.is_alive() and not t2.is_alive(), "concurrent workers hung"
+        inbox, obs, cursor, state = count_rows(acur, run_id)
+        assert (inbox, obs, cursor, state) == (1, 1, 1, "bound")
+        proj = fetch_projection(acur, run_id)
+        assert proj["binding_event_id"] == ev["event_id"] and proj["binding_event_sequence"] == 1
+        assert sorted(results.values()) == ["accepted", "duplicate"], results
+    h.check("H-32 INBOX-59 first binding vs its exact duplicate concurrently: bound exactly once, same lock order", inbox59)
+
+    print("\n== Group 7: R2-03 eligible/last_event semantics (INBOX-60..66) ==")
+
+    def make_eligible(run_id: str) -> None:
+        """Simulates the AI-PM dispatch-path writer: creates the eventless
+        projection row under the Run lock. last_event_id stays NULL — no SEM
+        event exists yet and request_id/release_id/task_run_id may never stand
+        in for one."""
+        cur = conn1.cursor()
+        try:
+            cur.execute("BEGIN")
+            cur.execute("SELECT id FROM delivery.task_run WHERE id=%s FOR UPDATE", (run_id,))
+            cur.execute(
+                "INSERT INTO delivery.task_run_sem_execution"
+                " (task_run_id, tenant_id, project_id, dispatch_state, last_event_sequence)"
+                " VALUES (%s,%s,%s,'eligible',0)",
+                (run_id, TENANT, PROJECT),
+            )
+            conn1.commit()
+        finally:
+            cur.close()
+
+    def inbox60():
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        make_eligible(run_id)
+        proj = fetch_projection(acur, run_id)
+        assert proj["dispatch_state"] == "eligible"
+        assert proj["last_event_id"] is None and proj["last_event_sequence"] == 0
+    h.check("H-33 INBOX-60 eligible row exists legally without any SEM event_id", inbox60)
+
+    def inbox61():
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        make_eligible(run_id)
+        ev = envelope("execution.binding_established", run_id, 1, binding_payload(1))
+        assert receive_sem_event(conn1, ev) == "accepted"
+        proj = fetch_projection(acur, run_id)
+        assert proj["dispatch_state"] == "bound" and proj["binding_epoch"] == 1
+        assert str(proj["last_event_id"]) == ev["event_id"] and proj["last_event_sequence"] == 1
+        assert str(proj["binding_event_id"]) == ev["event_id"]
+    h.check("H-34 INBOX-61 eligible + first epoch=1 binding event transitions to bound with real last_event", inbox61)
+
+    def inbox62():
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        make_eligible(run_id)
+        ev = envelope("execution.binding_established", run_id, 1, binding_payload(1))
+        try:
+            receive_sem_event(conn1, ev, fail_after="observation")
+            raise AssertionError("mid-transaction failure must abort")
+        except IntegrityFailure:
+            pass
+        proj = fetch_projection(acur, run_id)
+        assert proj["dispatch_state"] == "eligible"
+        assert proj["last_event_id"] is None and proj["last_event_sequence"] == 0
+        assert receive_sem_event(conn1, ev) == "accepted"
+    h.check("H-35 INBOX-62 first-bind transaction failure keeps eligible with last_event_id NULL; replay succeeds", inbox62)
+
+    def inbox63():
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        make_eligible(run_id)
+        ev = envelope("execution.binding_established", run_id, 1, binding_payload(2))
+        try:
+            receive_sem_event(conn1, ev)
+            raise AssertionError("eligible must reject epoch=2 as its first binding")
+        except Rejected as r:
+            assert r.code == "FIRST_BIND_EPOCH_MUST_BE_1", r.code
+        proj = fetch_projection(acur, run_id)
+        assert proj["dispatch_state"] == "eligible" and proj["last_event_id"] is None
+    h.check("H-36 INBOX-63 eligible rejects epoch=2 first binding", inbox63)
+
+    def inbox64():
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        cur = conn1.cursor()
+        try:
+            cur.execute("BEGIN")
+            cur.execute(
+                "INSERT INTO delivery.task_run_sem_execution"
+                " (task_run_id, tenant_id, project_id, dispatch_state, last_event_id, last_event_sequence)"
+                " VALUES (%s,%s,%s,'eligible',%s,0)",
+                (run_id, TENANT, PROJECT, str(uuid.uuid4())),
+            )
+            raise AssertionError("(seq=0, id non-null) must violate the pair CHECK")
+        except pg_errors.CheckViolation:
+            conn1.rollback()
+        try:
+            cur.execute("BEGIN")
+            cur.execute(
+                "INSERT INTO delivery.task_run_sem_execution"
+                " (task_run_id, tenant_id, project_id, dispatch_state, binding_epoch, runner_id,"
+                "  runner_key_version, boot_id, supervisor_instance_id, delivery_id,"
+                "  binding_event_id, binding_event_sequence, last_event_sequence, last_event_id, first_bound_at)"
+                " VALUES (%s,%s,%s,'bound',1,%s,1,'boot-x',%s,%s,%s,1,1,NULL,now())",
+                (run_id, TENANT, PROJECT, RUNNER, SUPERVISOR, DELIVERY, str(uuid.uuid4())),
+            )
+            raise AssertionError("(seq>=1, id NULL) must violate the pair CHECK")
+        except pg_errors.CheckViolation:
+            conn1.rollback()
+        finally:
+            cur.close()
+    h.check("H-37 INBOX-64 last_event pair CHECK truth table rejects both unpaired shapes", inbox64)
+
+    def inbox65():
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        cur = conn1.cursor()
+        try:
+            cur.execute("BEGIN")
+            cur.execute(
+                "INSERT INTO delivery.task_run_sem_execution"
+                " (task_run_id, tenant_id, project_id, dispatch_state, dispatch_fence_id,"
+                "  last_event_sequence, released_at)"
+                " VALUES (%s,%s,%s,'released_unbound',%s,0,now())",
+                (run_id, TENANT, PROJECT, str(uuid.uuid4())),
+            )
+            raise AssertionError("released_unbound without a real SEM event identity must violate the tuple CHECK")
+        except pg_errors.CheckViolation:
+            conn1.rollback()
+        finally:
+            cur.close()
+    h.check("H-38 INBOX-65 released_unbound requires a real unbound-release event identity", inbox65)
+
+    def inbox66():
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        ev = envelope("execution.binding_established", run_id, 1, binding_payload(1))
+        receive_sem_event(conn1, ev)
+        before = fetch_projection(acur, run_id)
+        assert receive_sem_event(conn1, ev) == "duplicate"
+        after = fetch_projection(acur, run_id)
+        assert before["binding_event_id"] == after["binding_event_id"]
+        assert before["updated_at"] == after["updated_at"]
+    h.check("H-39 INBOX-66 duplicate first binding event ACKs without rewriting the projection", inbox66)
+
+    print("\n== Group 8: R2-05 host-isolation resolution event (INBOX-67..71) ==")
+
+    def resolution_payload(run_id: str, epoch: int, *, disposition="host_physically_isolated", runner=RUNNER, key_version=1, boot=BOOT, supervisor=SUPERVISOR):
+        return {
+            "resolution_id": str(uuid.uuid4()),
+            "disposition": disposition,
+            "runner_id": runner,
+            "runner_key_version": key_version,
+            "boot_id": boot,
+            "supervisor_instance_id": supervisor,
+            "binding_epoch": epoch,
+            "resolved_at": "2026-11-29T12:00:00Z",
+            "reason": "on-site inspection: host powered off and storage removed from service",
+        }
+
+    def inbox67():
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
+        ev = envelope("execution.host_isolation_resolution_applied", run_id, 2, resolution_payload(run_id, 1))
+        assert receive_sem_event(conn1, ev) == "accepted"
+        proj = fetch_projection(acur, run_id)
+        assert proj["dispatch_state"] == "host_isolated"
+        assert str(proj["host_isolation_disposition_id"]) == ev["payload"]["resolution_id"]
+        assert str(proj["last_event_id"]) == ev["event_id"] and proj["last_event_sequence"] == 2
+    h.check("H-40 INBOX-67 host_physically_isolated resolution applies on exact tuple+epoch match", inbox67)
+
+    def inbox68():
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
+        stale_boot = envelope("execution.host_isolation_resolution_applied", run_id, 2,
+                              resolution_payload(run_id, 1, boot="boot-OLD"))
+        try:
+            receive_sem_event(conn1, stale_boot)
+            raise AssertionError("old-boot resolution must not match the current binding")
+        except Rejected as r:
+            assert r.code == "RESOLUTION_IDENTITY_MISMATCH", r.code
+        stale_epoch = envelope("execution.host_isolation_resolution_applied", run_id, 2, resolution_payload(run_id, 9))
+        try:
+            receive_sem_event(conn1, stale_epoch)
+            raise AssertionError("older-epoch resolution must not match the current binding")
+        except Rejected as r:
+            assert r.code == "RESOLUTION_IDENTITY_MISMATCH", r.code
+        proj = fetch_projection(acur, run_id)
+        assert proj["dispatch_state"] == "bound" and proj["host_isolation_disposition_id"] is None
+    h.check("H-41 INBOX-68 resolution for another boot/epoch never touches the current binding", inbox68)
+
+    def inbox69():
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
+        ev = envelope("execution.host_isolation_resolution_applied", run_id, 2, resolution_payload(run_id, 1))
+        receive_sem_event(conn1, ev)
+        before = fetch_projection(acur, run_id)
+        assert receive_sem_event(conn1, ev) == "duplicate"
+        after = fetch_projection(acur, run_id)
+        assert before["host_isolation_disposition_id"] == after["host_isolation_disposition_id"]
+        assert before["updated_at"] == after["updated_at"]
+    h.check("H-42 INBOX-69 duplicate resolution event ACKs without rewriting the projection", inbox69)
+
+    def inbox70():
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
+        ev = envelope("execution.host_isolation_resolution_applied", run_id, 2,
+                      resolution_payload(run_id, 1, disposition="inspection_inconclusive"))
+        assert receive_sem_event(conn1, ev) == "accepted"
+        proj = fetch_projection(acur, run_id)
+        assert proj["dispatch_state"] == "bound"
+        assert proj["host_isolation_disposition_id"] is None
+    h.check("H-43 INBOX-70 inspection_inconclusive is observation-only; no host_isolated transition", inbox70)
+
+    def inbox71():
+        run_id = str(uuid.uuid4())
+        h.new_run(conn1, run_id)
+        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 1, binding_payload(1)))
+        receive_sem_event(conn1, envelope("execution.host_isolation_resolution_applied", run_id, 2, resolution_payload(run_id, 1)))
+        assert fetch_projection(acur, run_id)["dispatch_state"] == "host_isolated"
+        receive_sem_event(conn1, envelope("execution.binding_established", run_id, 3, binding_payload(2)))
+        proj = fetch_projection(acur, run_id)
+        assert proj["dispatch_state"] == "bound" and proj["binding_epoch"] == 2
+        assert proj["host_isolation_disposition_id"] is None
+        _ = resolution_payload
+    h.check("H-44 INBOX-71 event-driven isolation then authorized epoch-2 rebind completes the full flow", inbox71)
 
 
 if __name__ == "__main__":

@@ -317,3 +317,27 @@ SEM branch `docs/d05-linux-proof-contract` (PR #5, which contains PR #3 `docs/se
 
 - OI-01..OI-06 ratification; live PostgreSQL catalog proof against the real ai-pm migrations when the migration is actually written; Rust JCS pin (§16 gate); SEM `runner.quarantine.resolve` disposition reference carrier event (D-03 dependency, not yet in the six-event schema); SEM dispatch/release sequencer runtime and failure-injection tests; bilateral signed-response verification in Rust.
 - PR #3, #5, #9 remain Draft. No PR is merged. No main-branch change.
+
+
+## 21. WP-SEM-P0-CLOSURE-R2 alignment round (2026-11-29)
+
+Round R2 closes the four contract defects found by expert review of R1 and adds executable CI. All artifacts remain Draft; no migration, route, runtime code or merge is authorized.
+
+### 21.1 SEM-side conditional contracts (authoritative at `smark-sem` PR #5 @ `f83c3b4`)
+
+1. **WP-R2-01 stop_policy conditionality.** `ExecutionReleaseRequest` is a strict two-branch oneOf: `UnboundReleaseRequest` requires only `execution_id`/`release_id`/`expected_binding(state=unbound)` and schema-rejects `stop_policy`, `binding_epoch` and every Runner/process identity; `BoundReleaseRequest` requires `binding_epoch >= 1` AND a well-formed `stop_policy`. Both branches are `additionalProperties:false`. OpenAPI now references the shared JSON Schema `$defs/ExecutionReleaseRequest` (no inline drift). Fixtures and validator negatives: D04-F11..F13 (unbound with stop_policy; bound without stop_policy; unknown `expected_binding` members; request carrying a Runner field).
+2. **WP-R2-02 BINDING_ALREADY_ESTABLISHED conditionality.** `ProtocolErrorEnvelope.error` gains if/then constraints mirrored in JSON Schema and OpenAPI: on `code=BINDING_ALREADY_ESTABLISHED` the error must carry `execution_id` and `binding_epoch >= 1` with `class=conflict` and `retryable=false`; `binding_epoch` is exclusive to that error code (any other code carrying it rejects); zero is never a placeholder. Coverage: D04-F14..F23, three positive error fixtures in `payload-fixtures-v1.json` (`protocol_errors` group).
+
+### 21.2 AI-PM-side projection and lock-order corrections
+
+3. **WP-R2-03 eligible/last_event semantics.** §14.1 DDL: `last_event_id` is nullable with the all-or-nothing pair CHECK (`sequence=0 AND id IS NULL` OR `sequence>=1 AND id IS NOT NULL`); the `eligible` state is the ONLY eventless state and requires sequence 0 + NULL id; `released_unbound` and all bound-family states require a real SEM event identity. No request_id/release_id/task_run_id may ever stand in for a SEM event. Coverage: INBOX-60..66 (H-33..H-39), including CHECK truth-table violations and the failure/replay path.
+4. **WP-R2-04 lock order.** §5 rewritten to the single authoritative sequence — Run FOR UPDATE → execution projection FOR UPDATE (create under the Run lock) → Inbox uniqueness arbitration → Run observation → cursor CAS → COMMIT — with the explicit distinction between lock-free reads, unique-key contention and the final idempotency determination. The exact-duplicate path follows the same order (never Inbox-first). Old "Run row → Inbox event → Run observation" text removed; §13 states duplicate writers use the identical order. Coverage: INBOX-58/59 (H-31/H-32) plus the R1 rollback scenarios.
+5. **WP-R2-05 host-isolation disposition carrier.** The seventh SEM event `execution.host_isolation_resolution_applied` (protocol §7.3, matrix §4.6 D04-H108..H113) references the D-03 append-only resolution record: `resolution_id`, `disposition` (`host_physically_isolated` | `inspection_inconclusive`), exact fenced host tuple, per-affected-binding `binding_epoch`, optional launch/containment and reason. One event per affected execution binding (the per-execution Inbox cursor contract forbids an array form). AI-PM applies `host_isolated` only on exact execution+epoch+tuple match; `inspection_inconclusive` is observation-only; the event is never process-exit evidence and never by itself a rebind authorization. The four facts (isolation happened / confirmed / AI-PM accepted / rebind allowed) are explicitly separated in protocol §7.3's state diagram. Coverage: INBOX-67..71 (H-40..H-44). OPEN items recorded in protocol §7.3 (host-scoped capacity notification, operator-facing inconclusive surface, disposition-ack event necessity, SEM-side runtime production).
+
+### 21.3 CI and evidence
+
+6. **WP-R2-06.** The 44-scenario harness runs in GitHub Actions: `.github/workflows/sem-inbox-contract-tests.yml` (`SEM Inbox PostgreSQL Contract Tests`) — PostgreSQL 16 service container, health gate, dedicated test-only account, ephemeral per-run database, mandatory `RESULT: N passed, 0 failed` line, leftover-database leak check, no production secrets or .env access.
+7. **WP-R2-07 (smark-sem).** `sem-contracts.yml` triggers on `docs/architecture/**` and `README.md` with identical pull_request/push path filters and runs the new `validate_sem_docs.py` gate (internal link resolution, D04-H case-ID uniqueness — 113 unique IDs — and schema/protocol/register seven-event catalogue agreement). Four pre-existing broken links repaired.
+8. Local evidence for this round: harness **44/44 green** on PostgreSQL 16.16 (ephemeral DB, dropped; zero residue), SEM validators 6/6 green locally, SEM CI `validate-contracts` green at `f83c3b4`. AI-PM workflow result recorded in the PR checks after push.
+
+No production migration, callback route, Rust application port, JCS pin, or runtime host-isolation production was implemented. OI-01..OI-06 remain open.

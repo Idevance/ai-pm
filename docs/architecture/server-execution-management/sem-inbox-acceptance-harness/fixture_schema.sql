@@ -197,8 +197,9 @@ CREATE TABLE delivery.task_run_sem_execution (
     dispatch_fence_id uuid,
     binding_event_id uuid,
     binding_event_sequence bigint,
-    last_event_id uuid NOT NULL,
-    last_event_sequence bigint NOT NULL,
+    -- R2-03: NULL only in the eventless `eligible` state; never a fabricated id
+    last_event_id uuid,
+    last_event_sequence bigint NOT NULL DEFAULT 0,
     first_bound_at timestamptz,
     released_at timestamptz,
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -221,6 +222,7 @@ CREATE TABLE delivery.task_run_sem_execution (
           AND host_isolation_disposition_id IS NULL AND dispatch_fence_id IS NULL
           AND binding_event_id IS NULL AND binding_event_sequence IS NULL
           AND first_bound_at IS NULL AND released_at IS NULL
+          AND last_event_sequence = 0 AND last_event_id IS NULL
         ) OR (
           dispatch_state = 'released_unbound'
           AND binding_epoch IS NULL AND runner_id IS NULL
@@ -233,6 +235,7 @@ CREATE TABLE delivery.task_run_sem_execution (
           AND dispatch_fence_id IS NOT NULL
           AND binding_event_id IS NULL AND binding_event_sequence IS NULL
           AND first_bound_at IS NULL AND released_at IS NOT NULL
+          AND last_event_sequence >= 1 AND last_event_id IS NOT NULL
         ) OR (
           dispatch_state IN ('bound', 'release_pending', 'released', 'uncertain', 'host_isolated')
           AND binding_epoch >= 1 AND runner_id IS NOT NULL
@@ -240,6 +243,7 @@ CREATE TABLE delivery.task_run_sem_execution (
           AND supervisor_instance_id IS NOT NULL AND delivery_id IS NOT NULL
           AND binding_event_id IS NOT NULL AND binding_event_sequence >= 1
           AND dispatch_fence_id IS NULL
+          AND last_event_sequence >= 1 AND last_event_id IS NOT NULL
         )
     ),
     CONSTRAINT task_run_sem_execution_process_identity_check CHECK (
@@ -273,5 +277,15 @@ CREATE TABLE delivery.task_run_sem_execution (
     CONSTRAINT task_run_sem_execution_sequence_check CHECK (
       last_event_sequence >= 0
       AND (binding_event_sequence IS NULL OR last_event_sequence >= binding_event_sequence)
+    ),
+    -- R2-03: event identity/sequence pairing is all-or-nothing.
+    CONSTRAINT task_run_sem_execution_last_event_pair_check CHECK (
+      (
+        last_event_sequence = 0 AND last_event_id IS NULL
+      )
+      OR
+      (
+        last_event_sequence >= 1 AND last_event_id IS NOT NULL
+      )
     )
 );

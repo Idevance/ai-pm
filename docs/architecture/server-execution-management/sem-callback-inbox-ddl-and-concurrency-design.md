@@ -197,6 +197,23 @@ Authenticate the SEM service principal and verify the RFC 9421 request signature
 
 The transaction MUST run at PostgreSQL READ COMMITTED. A serialization/snapshot conflict at a higher isolation level requires retrying the entire transaction with the exact same event_id and body; never continue querying inside an aborted transaction.
 
+**Authoritative lock order (R2, single sequence for every writer — including the exact-duplicate path):**
+
+```text
+Run FOR UPDATE
+  → execution projection FOR UPDATE (create under the Run lock if absent)
+    → Inbox event FOR UPDATE / uniqueness arbitration
+      → Run observation
+        → cursor CAS
+          → COMMIT
+```
+
+R2 clarifications that keep the order well-defined when rows do not exist yet:
+
+- A `FOR UPDATE` that matches zero rows locks nothing; every "row may not exist" step therefore pairs the lock with a creation/arbitration mechanism: the Run is created by the dispatch path before SEM acceptance (unknown Run = signed 404); the projection row is inserted while holding the Run row lock (its PK on task_run_id plus the Run lock serializes concurrent creation; a concurrent loser blocks on the Run lock and then sees the committed row); the Inbox event arbitrates through its global PK and the partial `(execution_id, execution_event_sequence)` unique index with `INSERT ... ON CONFLICT DO NOTHING` followed by a fresh READ COMMITTED re-read (§5 step 5 recovery). Locks, unique-key contention and the final idempotency determination are three distinct mechanisms and are never conflated.
+- The Inbox event_id/sequence lookups in steps 3–4 are **lock-free reads** used for early conflict classification; they are not locks and not final decisions. The final decision is always made after the unique-key arbitration (or the exact-duplicate verification) — never from the unlocked pre-read alone.
+- The exact-duplicate path follows the same lock sequence: Run lock first, projection lock second, and only then the duplicate verification. A duplicate callback must never lock the Inbox row first and the projection second — that would invert the order against concurrent first-time writers.
+
 1. Begin the transaction and lock the Run by the authenticated envelope execution_id:
 
    SELECT id, tenant_id, project_id, task_id, run_kind, lease_generation, lease_client_id, execution_event_sequence
@@ -205,7 +222,11 @@ The transaction MUST run at PostgreSQL READ COMMITTED. A serialization/snapshot 
     FOR UPDATE;
 
    Unknown Run or `run_kind <> 'delivery'` returns an authenticated non-enumerating signed 404. The event envelope does not supply tenant/project authority; tenant_id, project_id and task_id are derived from this locked Run row.
-2. Validate the current SEM infrastructure binding tuple and event-specific identity against the exact execution binding: runner_id, runner_key_version, boot_id, supervisor_instance_id, binding_epoch, and process/launch/containment/evidence references where applicable. A mismatch is an authenticated signed conflict/validation error; no Inbox write occurs.
+2. Lock or create the execution projection (§14) while holding the Run lock:
+
+   SELECT ... FROM delivery.task_run_sem_execution WHERE task_run_id = :execution_id FOR UPDATE;
+
+   Absent row: create it in `eligible` state under the same lock (dispatch path) or proceed to the event-driven creation rules of §14.2 — the Run-row lock guarantees exactly one creator; the PK is the backstop. Then validate the current SEM infrastructure binding tuple and event-specific identity against the projection: runner_id, runner_key_version, boot_id, supervisor_instance_id, binding_epoch, and process/launch/containment/evidence references where applicable. A mismatch is an authenticated signed conflict/validation error; no Inbox write occurs. The projection's `last_event_id`/`last_event_sequence` pairing follows the §14 R2-03 constraints (`eligible` is eventless: sequence 0 + NULL id).
 3. Check the global Inbox event_id before sequence ownership. If a row with this id exists:
    - If its source is not `sem`, or its execution_id differs from the incoming execution_id, return 409 IDEMPOTENCY_CONFLICT. This precedence applies even if the incoming execution/sequence is also owned by another row. Do not disclose the stored row's project/tenant.
    - If execution_id is the same but stored tenant_id/project_id disagree with the locked Run-derived scope, rollback and return a generic integrity error; never disclose the stored scope or ACK.
@@ -329,6 +350,27 @@ Added 2026-11-28 for `execution.unbound_release_applied` and the canonical execu
 | INBOX-55 | Sixth event arrives with a sequence gap (N+1 before N) | 409 EVENT_SEQUENCE_GAP with expected_sequence; no writes |
 | INBOX-56 | Projection row attempted with `released_unbound` but NULL `dispatch_fence_id` or any non-null binding-tuple column | DDL state/tuple CHECK rejects the write; whole callback transaction rolls back; no ACK |
 | INBOX-57 | Sixth event payload carries a runner/binding field or `disposition <> 'released_unbound'` | Application semantic validation rejects before the transaction; cursor unchanged (mirrors SEM schema D04-F05) |
+
+### 6.2 R2 additions (INBOX-58..INBOX-71, 2026-11-29)
+
+| ID | Scenario | Required result |
+|---|---|---|
+| INBOX-58 | Two connections concurrently deliver the SAME event_id + identical body | Exactly one application + one duplicate ACK; one Inbox row, one observation; both writers followed the single lock order |
+| INBOX-59 | First `binding_established` and its exact duplicate delivered concurrently | One accepted, one duplicate; projection `bound` exactly once with the winner's binding_event_id/sequence |
+| INBOX-60 | `eligible` projection row created by the dispatch path | Legal with `last_event_id IS NULL` and `last_event_sequence = 0`; no fabricated event identity |
+| INBOX-61 | `eligible` row receives the first `binding_established` (epoch = 1) | Transitions to `bound`; `binding_event_id`/`last_event_id` = the real event_id; `last_event_sequence = 1` |
+| INBOX-62 | First-bind transaction fails mid-way after an `eligible` row exists | Projection stays `eligible`, `last_event_id` remains NULL; exact replay then succeeds |
+| INBOX-63 | `eligible` row receives `binding_epoch = 2` as its first binding | Rejected (`FIRST_BIND_EPOCH_MUST_BE_1`); projection unchanged |
+| INBOX-64 | `last_event` pair CHECK truth table: `(sequence=0, id non-NULL)` and `(sequence>=1, id NULL)` | Both shapes rejected by `task_run_sem_execution_last_event_pair_check`; transaction rolls back |
+| INBOX-65 | `released_unbound` row without a real unbound-release event identity (sequence 0 / NULL id) | Tuple CHECK rejects; a tombstone always carries the real event_id/sequence |
+| INBOX-66 | Duplicate of the first binding event after commit | Duplicate ACK; projection `binding_event_id` and `updated_at` byte-unchanged |
+| INBOX-67 | `execution.host_isolation_resolution_applied` (SEM protocol §7.3) with `disposition=host_physically_isolated` and exact execution+epoch+tuple match | Projection → `host_isolated` with `host_isolation_disposition_id = resolution_id`; `last_event` = the resolution event |
+| INBOX-68 | Resolution names an older boot/key/supervisor or an older epoch than the projection binding | `RESOLUTION_IDENTITY_MISMATCH` rejection; projection unchanged; anti-misuse rule (D04-H109) |
+| INBOX-69 | Duplicate resolution event delivery | Duplicate ACK; `host_isolation_disposition_id` and `updated_at` unchanged |
+| INBOX-70 | Resolution with `disposition=inspection_inconclusive` | Observation recorded (Inbox+observation+cursor advance) but projection NOT `host_isolated`; quarantine semantics retained |
+| INBOX-71 | Full event-driven flow: binding → `host_physically_isolated` resolution → higher-epoch rebind | `host_isolated` then authorized rebind to epoch 2 via the §14.2 case-9 branch; disposition reference cleared by the rebind |
+
+Harness mapping: INBOX-58..71 = H-31..H-44 in `sem-inbox-acceptance-harness/run_acceptance.py`; all 44 harness scenarios run in CI (see §15 and `.github/workflows/sem-inbox-contract-tests.yml`).
 
 ## 7. Response contract
 
@@ -562,7 +604,7 @@ Sections 11 and 12 describe one projection, not two tables. The canonical candid
 
 Use §12's execution-projection table name and unbound semantics, and §11's binding validation/rebind rules as the lifecycle rules for its bound tuple. Before implementation, rewrite the illustrative SQL into one complete DDL block with exhaustive state/NULLability CHECK constraints. No duplicate projection or dual-write is permitted.
 
-Freeze the callback lock order as: **delivery.task_run FOR UPDATE → delivery.task_run_sem_execution FOR UPDATE (or insert under the Run lock) → integration.inbound_event insert/lookup → delivery.task_run_event insert → task_run cursor CAS → COMMIT**. All callback writers use this order. The per-execution Run lock serializes first-row creation; a unique PK on task_run_id is the backstop. Exact duplicate handling may verify existing Inbox/observation before projection mutation, but must not acquire locks in a different order.
+Freeze the callback lock order as: **delivery.task_run FOR UPDATE → delivery.task_run_sem_execution FOR UPDATE (or insert under the Run lock) → integration.inbound_event insert/lookup → delivery.task_run_event insert → task_run cursor CAS → COMMIT**. All callback writers use this order — the first-time path and the exact-duplicate path alike: a duplicate callback MUST lock the Run and the projection before verifying the Inbox row, and must never lock the Inbox row first and the projection second (R2-04; §5 states the full lock/arbitration/read distinction). The per-execution Run lock serializes first-row creation; a unique PK on task_run_id is the backstop. A `FOR UPDATE` matching zero rows locks nothing, so projection creation always happens under the already-held Run lock; the duplicate verification may use lock-free reads for early classification, but the final idempotency determination always follows the uniqueness arbitration or the post-lock duplicate verification.
 
 Add this as a required migration review gate: the projection row, Inbox, Run observation and cursor either all commit or all roll back. The projection is an AI-PM consumer reference only, never SEM dispatch authority.
 
@@ -607,9 +649,10 @@ CREATE TABLE delivery.task_run_sem_execution (
     binding_event_id uuid,
     binding_event_sequence bigint,
 
-    -- last accepted SEM event (any of the six types)
-    last_event_id uuid NOT NULL,
-    last_event_sequence bigint NOT NULL,
+    -- last accepted SEM event (any of the seven types); NULL only in the
+    -- eventless `eligible` state — never a fabricated request/release id
+    last_event_id uuid,
+    last_event_sequence bigint NOT NULL DEFAULT 0,
 
     first_bound_at timestamptz,
     released_at timestamptz,
@@ -624,7 +667,11 @@ CREATE TABLE delivery.task_run_sem_execution (
         'released_unbound', 'uncertain', 'host_isolated'
     )),
 
-    -- exhaustive per-state tuple constraints (no partial identity tuples)
+    -- exhaustive per-state tuple constraints (no partial identity tuples);
+    -- `eligible` is the only eventless state: last_event_id must be NULL and
+    -- last_event_sequence must be 0 (R2-03 — no SEM event exists before the
+    -- first binding, and request_id/release_id/task_run_id may never stand in
+    -- for a SEM event identity). Every other state carries a real SEM event.
     CONSTRAINT task_run_sem_execution_tuple_check CHECK (
         (
           dispatch_state = 'eligible'
@@ -637,6 +684,7 @@ CREATE TABLE delivery.task_run_sem_execution (
           AND host_isolation_disposition_id IS NULL AND dispatch_fence_id IS NULL
           AND binding_event_id IS NULL AND binding_event_sequence IS NULL
           AND first_bound_at IS NULL AND released_at IS NULL
+          AND last_event_sequence = 0 AND last_event_id IS NULL
         ) OR (
           dispatch_state = 'released_unbound'
           AND binding_epoch IS NULL AND runner_id IS NULL
@@ -649,6 +697,7 @@ CREATE TABLE delivery.task_run_sem_execution (
           AND dispatch_fence_id IS NOT NULL
           AND binding_event_id IS NULL AND binding_event_sequence IS NULL
           AND first_bound_at IS NULL AND released_at IS NOT NULL
+          AND last_event_sequence >= 1 AND last_event_id IS NOT NULL
         ) OR (
           dispatch_state IN ('bound', 'release_pending', 'released', 'uncertain', 'host_isolated')
           AND binding_epoch >= 1 AND runner_id IS NOT NULL
@@ -656,6 +705,7 @@ CREATE TABLE delivery.task_run_sem_execution (
           AND supervisor_instance_id IS NOT NULL AND delivery_id IS NOT NULL
           AND binding_event_id IS NOT NULL AND binding_event_sequence >= 1
           AND dispatch_fence_id IS NULL
+          AND last_event_sequence >= 1 AND last_event_id IS NOT NULL
         )
     ),
 
@@ -702,6 +752,19 @@ CREATE TABLE delivery.task_run_sem_execution (
     CONSTRAINT task_run_sem_execution_sequence_check CHECK (
       last_event_sequence >= 0
       AND (binding_event_sequence IS NULL OR last_event_sequence >= binding_event_sequence)
+    ),
+
+    -- R2-03: event identity/sequence pairing is all-or-nothing. Sequence 0
+    -- exists only in the eventless eligible state (NULL id); a real event
+    -- always carries sequence >= 1 with a non-NULL id.
+    CONSTRAINT task_run_sem_execution_last_event_pair_check CHECK (
+      (
+        last_event_sequence = 0 AND last_event_id IS NULL
+      )
+      OR
+      (
+        last_event_sequence >= 1 AND last_event_id IS NOT NULL
+      )
     )
 );
 ~~~
@@ -719,8 +782,8 @@ Mirrors SEM protocol §7.2 (smark-sem `docs/sem-d05-lifecycle-crash-consistency`
 | 5 | Higher-epoch rebind | Accept only when prior projection state is `released` with exact `process_exit_evidence_id`/`stop_fence_id`, or `host_isolated` with exact `host_isolation_disposition_id`; new epoch strictly greater; UPDATE replaces the tuple in-transaction; old history stays in observations |
 | 6 | Rebind after normal release | Same as case 5 release branch; evidence references must resolve to the same execution/epoch/runner-key/boot/supervisor identity recorded in observations |
 | 7 | Uncertain prior binding | Reject any epoch change while prior state is `uncertain`; retain quarantine + reservation; heartbeat loss/WSS disconnect/host unreachable are never rebind permission |
-| 8 | Runner host permanent loss | `host_isolated` settable ONLY from the SEM-authenticated `runner.quarantine.resolve` operator disposition reference; never from an automatic event and never treated as process exit |
-| 9 | Host physically isolated | Same path as case 8 with the exact affected identities + operator attestation reference; rebind afterwards follows case 5's disposition branch; no fabricated exit evidence |
+| 8 | Runner host permanent loss | Carrier (R2-05): the seventh SEM event `execution.host_isolation_resolution_applied` (protocol §7.3) referencing the D-03 `runner.quarantine.resolve` append-only resolution record by `resolution_id`. `host_isolated` is settable ONLY from that event with `disposition=host_physically_isolated` on exact execution+epoch+tuple match; never from an automatic event and never treated as process exit |
+| 9 | Host physically isolated | Same seventh-event path as case 8 (`disposition=host_physically_isolated`); `inspection_inconclusive` is observation-only and never authorizes rebind; rebind afterwards follows case 5's disposition branch; no fabricated exit evidence |
 | 10 | Inspection inconclusive | Prior state stays `uncertain`; reject rebind; resolution only through named-authority reconciliation evidence |
 
 Tombstone protection (P0-07, restated): once `dispatch_state = 'released_unbound'` is committed, every later `execution.binding_established` for the same execution_id is rejected regardless of epoch (INBOX-53); the tombstone is never overwritten and a new AI-PM attempt uses a new execution_id.
@@ -739,26 +802,31 @@ SEM self-asserted host state (heartbeat, WSS session, telemetry) is never AI-PM 
 | Host isolation 与重新绑定并发 | BIND-14 |
 | 事务中途失败后重放 | BIND-09 / UNBOUND-10 / INBOX-09/22 |
 
-## 15. Executable acceptance harness results (2026-11-28)
+## 15. Executable acceptance harness results and CI (R2, 2026-11-29)
 
-The candidate §3/§13/§14 contract now has a standalone real-PostgreSQL
-acceptance harness on this branch: [sem-inbox-acceptance-harness](./sem-inbox-acceptance-harness/README.md).
+The candidate §3/§13/§14 contract has a standalone real-PostgreSQL acceptance
+harness on this branch: [sem-inbox-acceptance-harness](./sem-inbox-acceptance-harness/README.md).
 
-- 30 scenarios executed on a disposable PostgreSQL 16.16 instance in an
-  ephemeral database created and dropped by the harness (no ai-pm migration
-  touched, no shared database touched).
-- Two independent connections with explicit barriers; injected failures after
-  the Inbox insert, after the Run observation and before commit all rolled
-  back every write (no partial state, no ACK).
-- Final result: **30 passed, 0 failed**. Full pass list and scope limits:
-  [RESULTS.md](./sem-inbox-acceptance-harness/RESULTS.md).
-- Coverage: baseline Inbox transaction and idempotency (INBOX-01..09/19/20/21),
-  global event-id and sequence-unique backstops (INBOX-05/25/26), CHECK truth
-  table (INBOX-36..38), duplicate-member rejection (INBOX-24/34), sixth event
-  and tombstone (INBOX-50..54/56/57, UNBOUND-03/04/08/09/10), binding
-  projection rules and races (BIND-03..09/12/13/14).
-- The harness found one real contract defect (§9, binding_epoch tombstone
-  CHECK) which is fixed in §3 and re-verified by the green run.
+- 44 scenarios executed on a disposable PostgreSQL 16 instance in an ephemeral
+  database created and dropped by the harness (no ai-pm migration touched, no
+  shared database touched; `pg_database` zero residue verified after runs).
+- R1 evidence: 30/30 green (2026-11-28) — baseline Inbox/idempotency, global
+  event-id and sequence-unique backstops, CHECK truth table, duplicate-member
+  rejection, sixth-event tombstone, BIND/UNBOUND rules.
+- R2 additions: 14 new scenarios — INBOX-58/59 lock-order concurrency
+  (identical event id; first binding vs its duplicate concurrently), INBOX-60..66
+  eligible/last_event semantics, INBOX-67..71 host-isolation resolution
+  application. Final result: **44 passed, 0 failed** (2026-11-29).
+- The harness now runs in GitHub Actions:
+  `.github/workflows/sem-inbox-contract-tests.yml`
+  (`SEM Inbox PostgreSQL Contract Tests`) — PostgreSQL 16 service container,
+  health-gated, dedicated test account, ephemeral database per run, explicit
+  scenario-count gate (`RESULT: N passed, 0 failed`), leak check for leftover
+  `sem_inbox_acceptance_%` databases, no production secrets or connections.
+- The R1 round's harness-found contract defect (binding_epoch tombstone CHECK)
+  remains fixed and re-verified; the R2 round's DDL changes (nullable
+  `last_event_id` + pair CHECK, per-state tuple constraints) are validated by
+  H-33..H-39.
 
 What this does NOT prove: the production migration, callback route, Rust
 application port, pinned JCS canonicalizer, response signing middleware and
