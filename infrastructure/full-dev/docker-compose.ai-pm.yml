@@ -35,6 +35,7 @@ x-loki-labels: &loki-labels
 
 services:
   pm-api:
+    image: zhcoder-docker-registry.com:8000/cognivance/pm-api:1.0.0
     build:
       context: ../..
       dockerfile: Dockerfile
@@ -97,6 +98,7 @@ services:
       - superpowers
 
   pm-worker:
+    image: zhcoder-docker-registry.com:8000/cognivance/pm-worker:1.0.0
     build:
       context: ../..
       dockerfile: Dockerfile
@@ -117,6 +119,7 @@ services:
       - superpowers
 
   ai-pm-worker:
+    image: zhcoder-docker-registry.com:8000/cognivance/ai-pm-worker:1.0.0
     build:
       context: ../..
       dockerfile: Dockerfile
@@ -153,6 +156,7 @@ services:
   # /api 与 /gw 都反代 api-gateway:3000——见 ai-frontend/docker/nginx.conf；
   # Docker 内嵌 DNS 惰性解析，启动不依赖 upstream 存活，无需 depends_on）
   ai-frontend-web:
+    image: zhcoder-docker-registry.com:8000/cognivance/ai-frontend-web:1.0.0
     build:
       context: ../..
       dockerfile: Dockerfile
