@@ -16,11 +16,13 @@ import type { HumanAttentionQueue } from "@/api/execution-plans";
 
 const getHumanAttentionQueue = vi.fn();
 const getExecutionOverview = vi.fn();
+const submitInteractionResponse = vi.fn();
 
 vi.mock("@/api/execution-plans", () => ({
   getHumanAttentionQueue: (...args: unknown[]) =>
     getHumanAttentionQueue(...args),
-  getExecutionOverview: (...args: unknown[]) => getExecutionOverview(...args)
+  getExecutionOverview: (...args: unknown[]) => getExecutionOverview(...args),
+  submitInteractionResponse: (...args: unknown[]) => submitInteractionResponse(...args)
 }));
 
 const REASONS = [
@@ -45,7 +47,21 @@ function queue(): HumanAttentionQueue {
       since: "2026-11-10T08:00:00Z",
       deadline: null
     })),
-    interactions: [],
+    interactions: [
+      {
+        id: "interaction-1",
+        task_id: "task-1",
+        task_title: "需要人工澄清",
+        run_id: "run-1",
+        reason: "needs_info",
+        title: "请补充信息",
+        question: "请说明预期行为。",
+        options: [],
+        required_response: true,
+        deadline_at: "2026-11-10T12:00:00Z",
+        created_at: "2026-11-10T08:00:00Z"
+      }
+    ],
     approvals: []
   };
 }
@@ -72,7 +88,15 @@ async function mountView() {
 beforeEach(() => {
   getHumanAttentionQueue.mockReset();
   getExecutionOverview.mockReset();
+  submitInteractionResponse.mockReset();
   getHumanAttentionQueue.mockResolvedValue(queue());
+  submitInteractionResponse.mockResolvedValue({
+    response_id: "response-1",
+    interaction_id: "interaction-1",
+    status: "responded",
+    replayed: false,
+    continue_command_id: "command-1"
+  });
   getExecutionOverview.mockResolvedValue({
     active_run_count: 0,
     waiting_count: 5,
@@ -112,5 +136,30 @@ describe("HumanInterventionView", () => {
     expect(wrapper.find('[data-testid="hi-section-needs_info"]').exists()).toBe(
       true
     );
+  });
+
+  it("允许用户提交自由文本答复并刷新待答队列", async () => {
+    const { wrapper } = await mountView();
+    const textarea = wrapper.find('[data-testid="hi-response-content-interaction-1"]');
+    await textarea.setValue("按方案 A 继续。");
+    await wrapper.find('[data-testid="hi-submit-interaction-1"]').trigger("click");
+    await flushPromises();
+
+    expect(submitInteractionResponse).toHaveBeenCalledTimes(1);
+    expect(submitInteractionResponse).toHaveBeenCalledWith(
+      "interaction-1",
+      { content: "按方案 A 继续。" },
+      expect.any(String)
+    );
+    expect(getHumanAttentionQueue).toHaveBeenCalledTimes(2);
+    expect(wrapper.text()).toContain("答复已提交");
+  });
+
+  it("必填答复为空时禁止提交", async () => {
+    const { wrapper } = await mountView();
+    const submit = wrapper.find('[data-testid="hi-submit-interaction-1"]');
+
+    expect((submit.element as HTMLButtonElement).disabled).toBe(true);
+    expect(submitInteractionResponse).not.toHaveBeenCalled();
   });
 });
