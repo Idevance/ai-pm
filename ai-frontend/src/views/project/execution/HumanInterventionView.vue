@@ -16,7 +16,8 @@ import {
   getHumanAttentionQueue,
   submitInteractionResponse,
   type HumanAttentionQueue,
-  type InteractionItem
+  type InteractionItem,
+  type InteractionOption
 } from "@/api/execution-plans";
 import { useDesignProject } from "@/views/project/design/use-design-project";
 import ExecutionFrame from "./ExecutionFrame.vue";
@@ -88,11 +89,16 @@ function openRun(runId: string) {
 
 function responseOptions(item: InteractionItem) {
   if (!Array.isArray(item.options)) return [];
-  return item.options.filter((option: unknown): option is { value: string; label: string } => {
-    if (typeof option !== "object" || option === null) return false;
-    const candidate = option as Record<string, unknown>;
-    return typeof candidate.value === "string" && typeof candidate.label === "string";
-  });
+  return item.options.filter(
+    (option: unknown): option is InteractionOption => {
+      if (typeof option !== "object" || option === null) return false;
+      const candidate = option as Record<string, unknown>;
+      return (
+        typeof candidate.value === "string" &&
+        typeof candidate.label === "string"
+      );
+    }
+  );
 }
 
 function canSubmitResponse(item: InteractionItem) {
@@ -129,9 +135,9 @@ async function submitResponse(item: InteractionItem) {
   const options = responseOptions(item);
   const payload = options.length > 0
     ? { decision: selectedDecisions[item.id] }
-    : (responseContents[item.id]?.trim()
-        ? { content: responseContents[item.id].trim() }
-        : {});
+    : responseContents[item.id]?.trim()
+      ? { content: responseContents[item.id].trim() }
+      : {};
   submittingId.value = item.id;
   responseErrors[item.id] = "";
   responseSuccess.value = "";
@@ -174,7 +180,11 @@ async function submitResponse(item: InteractionItem) {
         :title="t('s05.execution.common.errorTitle')"
       />
 
-      <p v-if="responseSuccess" class="hi-feedback hi-feedback--success" role="status">
+      <p
+        v-if="responseSuccess"
+        class="hi-feedback hi-feedback--success"
+        role="status"
+      >
         {{ responseSuccess }}
       </p>
 
@@ -259,7 +269,12 @@ async function submitResponse(item: InteractionItem) {
                 <Select
                   v-if="responseOptions(item).length > 0"
                   v-model="selectedDecisions[item.id]"
-                  :options="responseOptions(item).map(option => ({ value: option.value, label: option.label }))"
+                  :options="
+                    responseOptions(item).map(option => ({
+                      value: option.value,
+                      label: option.label
+                    }))
+                  "
                   :placeholder="t('s05.execution.intervention.chooseResponse')"
                   :aria-label="t('s05.execution.intervention.responseLabel')"
                   :disabled="submittingId === item.id"
@@ -274,7 +289,11 @@ async function submitResponse(item: InteractionItem) {
                   :disabled="submittingId === item.id"
                   :data-testid="`hi-response-content-${item.id}`"
                 />
-                <p v-if="responseErrors[item.id]" class="hi-feedback hi-feedback--error" role="alert">
+                <p
+                  v-if="responseErrors[item.id]"
+                  class="hi-feedback hi-feedback--error"
+                  role="alert"
+                >
                   {{ responseErrors[item.id] }}
                 </p>
                 <Button
