@@ -163,6 +163,12 @@ execution:
     sectionEmpty: No waiting item under this reason.
     interactionsTitle: Pending questions ({count})
     interactionsEmpty: No pending question.
+    responseLabel: Human response
+    chooseResponse: Choose a response
+    responsePlaceholder: Enter your response
+    submitResponse: Submit response
+    responseSuccess: Response submitted. Execution continuation has been requested.
+    responseError: Response submission failed. Check the interaction status and retry.
     permissionTitle: Permission requests
     permissionEmpty: The permission-request entity is not implemented yet; this section stays empty.
   authorization:
