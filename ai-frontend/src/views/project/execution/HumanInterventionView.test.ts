@@ -140,7 +140,7 @@ describe("HumanInterventionView", () => {
 
   it("允许用户提交自由文本答复并刷新待答队列", async () => {
     const { wrapper } = await mountView();
-    const textarea = wrapper.find('[data-testid="hi-response-content-interaction-1"]');
+    const textarea = wrapper.find('[data-testid="hi-response-content-interaction-1"] textarea');
     await textarea.setValue("按方案 A 继续。");
     await wrapper.find('[data-testid="hi-submit-interaction-1"]').trigger("click");
     await flushPromises();
