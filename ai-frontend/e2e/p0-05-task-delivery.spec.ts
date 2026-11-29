@@ -28,7 +28,7 @@ import {
  *
  * 执行环境（§2.2）：真 ai-pm-worker + `AI_PM_RUN_EXECUTOR=mock`（fake-codex
  * 确定性脚本）——不依赖真实 Codex；交付提交走**服务层**（cargo example 薄封装
- * `submit_delivery`），MCP 传输通道缺口仍登记 045b（NOT_IMPLEMENTED）。
+ * `submit_delivery`）；Agent MCP 交互上报可用，MCP 交付结果回传仍登记 045b（NOT_IMPLEMENTED）。
  *
  * 9 案例：015 物化 / 016 Run 生命周期 / 016B 失败退避链 / 017 事件命令面 /
  * 018 交付三态 / 019 Review / 020 多仓 Commit / 021 取消+迟到+ACP 读面 /
