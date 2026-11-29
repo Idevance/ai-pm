@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { RefreshCw } from "lucide-vue-next";
@@ -9,10 +9,14 @@ import Badge from "@/components/ui/badge/Badge.vue";
 import Button from "@/components/ui/button/Button.vue";
 import Card from "@/components/ui/card/Card.vue";
 import EmptyState from "@/components/ui/empty-state/EmptyState.vue";
+import Select from "@/components/ui/select/Select.vue";
+import Textarea from "@/components/ui/textarea/Textarea.vue";
 import { PageFrame } from "@/components/shell";
 import {
   getHumanAttentionQueue,
-  type HumanAttentionQueue
+  submitInteractionResponse,
+  type HumanAttentionQueue,
+  type InteractionItem
 } from "@/api/execution-plans";
 import { useDesignProject } from "@/views/project/design/use-design-project";
 import ExecutionFrame from "./ExecutionFrame.vue";
@@ -35,6 +39,13 @@ const { projectId, hasProject } = useDesignProject();
 const queue = ref<HumanAttentionQueue | null>(null);
 const loading = ref(true);
 const loadError = ref(false);
+
+const selectedDecisions = reactive<Record<string, string>>({});
+const responseContents = reactive<Record<string, string>>({});
+const responseErrors = reactive<Record<string, string>>({});
+const idempotencyKeys = reactive<Record<string, string>>({});
+const submittingId = ref<string | null>(null);
+const responseSuccess = ref("");
 
 const REASONS = [
   "needs_info",
@@ -74,6 +85,48 @@ function waitingBy(reason: string) {
 function openRun(runId: string) {
   void router.push(`/project/execution/runs/${runId}`);
 }
+
+function responseOptions(item: InteractionItem) {
+  return item.options ?? [];
+}
+
+function canSubmitResponse(item: InteractionItem) {
+  if (responseOptions(item).length > 0) {
+    return Boolean(selectedDecisions[item.id]);
+  }
+  return !item.required_response || Boolean(responseContents[item.id]?.trim());
+}
+
+function idempotencyKey(itemId: string) {
+  if (!idempotencyKeys[itemId]) {
+    idempotencyKeys[itemId] = globalThis.crypto?.randomUUID?.() ??
+      `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  }
+  return idempotencyKeys[itemId];
+}
+
+async function submitResponse(item: InteractionItem) {
+  if (!canSubmitResponse(item) || submittingId.value) return;
+  const options = responseOptions(item);
+  const payload = options.length > 0
+    ? { decision: selectedDecisions[item.id] }
+    : (responseContents[item.id]?.trim()
+        ? { content: responseContents[item.id].trim() }
+        : {});
+  submittingId.value = item.id;
+  responseErrors[item.id] = "";
+  responseSuccess.value = "";
+  try {
+    await submitInteractionResponse(item.id, payload, idempotencyKey(item.id));
+    delete idempotencyKeys[item.id];
+    responseSuccess.value = t("s05.execution.intervention.responseSuccess");
+    await load();
+  } catch {
+    responseErrors[item.id] = t("s05.execution.intervention.responseError");
+  } finally {
+    submittingId.value = null;
+  }
+}
 </script>
 
 <template>
@@ -101,6 +154,10 @@ function openRun(runId: string) {
         size="sm"
         :title="t('s05.execution.common.errorTitle')"
       />
+
+      <p v-if="responseSuccess" class="hi-feedback hi-feedback--success" role="status">
+        {{ responseSuccess }}
+      </p>
 
       <EmptyState
         v-if="!hasProject"
@@ -179,6 +236,38 @@ function openRun(runId: string) {
                 }}
               </Badge>
               <span class="hi-row__question">{{ item.question }}</span>
+              <div class="hi-response" :data-testid="`hi-response-${item.id}`">
+                <Select
+                  v-if="responseOptions(item).length > 0"
+                  v-model="selectedDecisions[item.id]"
+                  :options="responseOptions(item).map(option => ({ value: option.value, label: option.label }))"
+                  :placeholder="t('s05.execution.intervention.chooseResponse')"
+                  :aria-label="t('s05.execution.intervention.responseLabel')"
+                  :disabled="submittingId === item.id"
+                  :data-testid="`hi-response-choice-${item.id}`"
+                />
+                <Textarea
+                  v-else
+                  v-model="responseContents[item.id]"
+                  size="sm"
+                  :rows="3"
+                  :placeholder="t('s05.execution.intervention.responsePlaceholder')"
+                  :disabled="submittingId === item.id"
+                  :data-testid="`hi-response-content-${item.id}`"
+                />
+                <p v-if="responseErrors[item.id]" class="hi-feedback hi-feedback--error" role="alert">
+                  {{ responseErrors[item.id] }}
+                </p>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  :disabled="!canSubmitResponse(item) || submittingId === item.id"
+                  :data-testid="`hi-submit-${item.id}`"
+                  @click="submitResponse(item)"
+                >
+                  {{ t('s05.execution.intervention.submitResponse') }}
+                </Button>
+              </div>
               <span class="hi-row__meta">
                 {{ t("s05.execution.intervention.deadline") }}
                 {{ formatDateTime(item.deadline_at) }}
@@ -253,5 +342,32 @@ function openRun(runId: string) {
 .hi-row__meta {
   color: var(--ws-text-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+.hi-response {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-2);
+  max-width: 560px;
+}
+
+.hi-response :deep(.ui-textarea) {
+  flex-basis: 100%;
+}
+
+.hi-feedback {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--font-size-caption);
+}
+
+.hi-feedback--success {
+  color: var(--ws-status-success-text);
+}
+
+.hi-feedback--error {
+  color: var(--ws-status-danger-text);
 }
 </style>
