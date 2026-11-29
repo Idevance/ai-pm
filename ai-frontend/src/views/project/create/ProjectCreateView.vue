@@ -54,7 +54,7 @@ const ownerName = computed(() => {
   );
 });
 
-/** Key 建议：名称首个词，大写字母数字，≤10 位（设计稿示例 Smark PM → SMARK） */
+/** Key 建议：名称首个词，大写字母数字，≤10 位（示例 Cognivance → COGNIVANCE） */
 function suggestKey(source: string): string {
   const word = source.trim().split(/\s+/)[0] ?? "";
   return word

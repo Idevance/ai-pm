@@ -1,7 +1,7 @@
 design:
   index:
     title: 设计系统目录
-    subtitle: AI R&D Workspace — Figma 设计稿的可浏览实现（组件 / 导航 / 应用壳）
+    subtitle: Cognivance — Figma 设计稿的可浏览实现（组件 / 导航 / 应用壳）
     hint: 深色为默认主题；右上角可切换浅色预览。
     sectionTokens: 令牌
     sectionComponents: 组件族（DS）

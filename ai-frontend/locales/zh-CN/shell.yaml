@@ -177,7 +177,7 @@ shell:
   # ── 应用壳（Figma「03 — Application Shell」+ Shell V1.1）────────────────
   app:
     topbar:
-      product: AI R&D Workspace
+      product: Cognivance
       tenant: 当前组织
       project: 当前项目
       searchPlaceholder: 搜索或跳转到…

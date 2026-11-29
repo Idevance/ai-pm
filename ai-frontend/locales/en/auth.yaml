@@ -1,9 +1,9 @@
 auth:
   chrome:
-    product: AI R&D Workspace
+    product: Cognivance
     section: Authentication
     secure: SECURE WORKSPACE ACCESS
-    version: "AI R&D Workspace · v1.0"
+    version: "Cognivance · v1.0"
     help: Help & support
     privacy: Privacy
     terms: Terms

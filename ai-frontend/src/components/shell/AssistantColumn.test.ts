@@ -101,7 +101,7 @@ describe("AssistantColumn（AI Chat 常驻列）", () => {
   /** 挂载后设置当前项目（列的项目落点 = shell 活态项目）。 */
   function bindProject(projectId: string | null) {
     const shell = useShellStore();
-    shell.setProjects([{ id: "p1", name: "Smark Platform" }]);
+    shell.setProjects([{ id: "p1", name: "Cognivance Platform" }]);
     shell.setCurrentProject(projectId);
   }
 

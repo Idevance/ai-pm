@@ -193,21 +193,13 @@ async function onSignOutConfirm() {
     <!-- 左：产品标识 + 上下文 -->
     <div class="shell-topbar__left">
       <span class="shell-topbar__mark" aria-hidden="true">
-        <svg width="18" height="16" viewBox="0 0 18 16" fill="none">
-          <path
-            d="M2 4.5L9 1l7 3.5L9 8 2 4.5Z"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linejoin="round"
-          />
-          <path
-            d="M2 8l7 3.5L16 8M2 11.5L9 15l7-3.5"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
+        <img
+          src="/brand/cognivance-symbol.svg"
+          alt=""
+          width="24"
+          height="24"
+          draggable="false"
+        />
       </span>
       <span class="shell-topbar__product">{{
         t("shell.app.topbar.product")
@@ -361,9 +353,15 @@ async function onSignOutConfirm() {
   justify-content: center;
   width: var(--size-control-sm);
   height: var(--size-control-sm);
-  color: var(--ws-accent);
-  background: var(--ws-color-accent-surface);
+  background: transparent;
   border-radius: var(--radius-sm);
+}
+
+.shell-topbar__mark img {
+  display: block;
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
 }
 
 .shell-topbar__product {

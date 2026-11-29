@@ -230,7 +230,7 @@ settings:
       orgTitle: Organization information
       orgInfo: Organization description
       orgInfoHelper: A short summary of what the organization does.
-      orgInfoPlaceholder: e.g. Owns engineering and delivery of the AI R&D management platform…
+      orgInfoPlaceholder: e.g. Owns engineering and delivery of the Cognivance platform…
     members:
       membersTitle: Tenant members
       membersDesc: Manage organization members and their tenant roles.
@@ -292,7 +292,7 @@ settings:
       projectNameHelper: Shown in project lists, navigation, and search.
       projectDesc: Description
       projectDescHelper: One sentence on the project goal and scope.
-      projectDescPlaceholder: e.g. Downstream delivery engineering for the AI R&D management platform…
+      projectDescPlaceholder: e.g. Downstream delivery engineering for the Cognivance platform…
       metaTitle: System information
       projectId: Project ID
       projectIdHelper: System generated; read-only.
