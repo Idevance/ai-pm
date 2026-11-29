@@ -20,7 +20,7 @@ interface Props {
   title: string;
   /** 弱化元信息 chip（如「独立于任务状态」）；不传不渲染 */
   meta?: string;
-  /** 右侧入口文案（如「AI R&D」）；不传不渲染 */
+  /** 右侧入口文案（如「Cognivance」）；不传不渲染 */
   actionLabel?: string;
   /** 紧凑指标（设计稿三张） */
   metrics: AgentMetric[];

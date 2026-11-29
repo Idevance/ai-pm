@@ -201,7 +201,7 @@ const navSections = computed(() => [
   <div class="design-layout">
     <aside class="design-layout__rail">
       <RouterLink class="design-layout__home" :to="DESIGN_PATHS.index">
-        <span class="design-layout__brand">AI R&D</span>
+        <span class="design-layout__brand">Cognivance</span>
         <span class="design-layout__brand-sub">DESIGN CATALOG</span>
       </RouterLink>
 

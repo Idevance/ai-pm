@@ -177,7 +177,7 @@ shell:
   # ── Application shell (Figma "03 — Application Shell" + Shell V1.1) ─────────
   app:
     topbar:
-      product: AI R&D Workspace
+      product: Cognivance
       tenant: Organization
       project: Current project
       searchPlaceholder: Search or jump to…

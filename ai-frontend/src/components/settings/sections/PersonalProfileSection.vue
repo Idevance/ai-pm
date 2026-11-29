@@ -174,7 +174,7 @@ onMounted(load);
       :flag="t('settings.common.readOnly')"
       :helper="t('settings.personal.profile.tenantHelper')"
     >
-      <SettingsReadOnlyField value="AI R&D Workspace" />
+      <SettingsReadOnlyField value="Cognivance" />
     </SettingsFormRow>
     <SettingsFormRow :label="t('settings.personal.profile.joinedAt')">
       <SettingsReadOnlyField :value="joinedAt" />

@@ -1,7 +1,7 @@
 design:
   index:
     title: Design System Catalog
-    subtitle: AI R&D Workspace — browsable implementation of the Figma design (components / navigation / shell)
+    subtitle: Cognivance — browsable implementation of the Figma design (components / navigation / shell)
     hint: Dark is the default theme; use the toggle to preview light theme.
     sectionTokens: Tokens
     sectionComponents: Component families (DS)

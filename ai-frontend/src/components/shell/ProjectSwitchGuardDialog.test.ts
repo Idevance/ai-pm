@@ -27,7 +27,7 @@ describe("ProjectSwitchGuardDialog", () => {
     const shell = useShellStore();
     shell.setProjects([
       { id: "p1", name: "Atlas Platform" },
-      { id: "p2", name: "Smark Platform" }
+      { id: "p2", name: "Cognivance Platform" }
     ]);
     shell.setCurrentProject("p1");
     return shell;
@@ -49,7 +49,7 @@ describe("ProjectSwitchGuardDialog", () => {
     const dialog = wrapper.findComponent(ConfirmationDialog);
     expect(dialog.props("open")).toBe(true);
     const text = String(dialog.props("description"));
-    expect(text).toContain("Smark Platform");
+    expect(text).toContain("Cognivance Platform");
     // 明说「不跟随」——不得让用户以为会话会带过去
     expect(text).toContain("不会跟着转移");
     expect(dialog.props("confirmLabel")).toBe("确认切换");

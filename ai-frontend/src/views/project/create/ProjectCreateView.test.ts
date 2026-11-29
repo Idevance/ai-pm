@@ -46,17 +46,17 @@ describe("ProjectCreateView", () => {
     // i18n 真实命中（键 MISS 时 t() 会原样吐键名，字面量断言防恒真）
     expect(wrapper.text()).toContain("项目标识（Key）");
 
-    await nameInput.setValue("Smark PM");
-    expect((keyInput.element as HTMLInputElement).value).toBe("SMARK");
+    await nameInput.setValue("Cognivance");
+    expect((keyInput.element as HTMLInputElement).value).toBe("COGNIVANCE");
 
     // 人工编辑后不再跟随名称
     await keyInput.setValue("CUSTOM");
-    await nameInput.setValue("Smark PM Labs");
+    await nameInput.setValue("Cognivance Labs");
     expect((keyInput.element as HTMLInputElement).value).toBe("CUSTOM");
 
     // 还原建议
     await findButtonByText(wrapper, "使用建议").trigger("click");
-    expect((keyInput.element as HTMLInputElement).value).toBe("SMARK");
+    expect((keyInput.element as HTMLInputElement).value).toBe("COGNIVANCE");
   });
 
   it("空表单提交触发必填校验且不调用 API", async () => {

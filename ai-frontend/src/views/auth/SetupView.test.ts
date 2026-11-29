@@ -36,7 +36,7 @@ import { waitForRoute } from "@/lib/test-utils";
 
 const SESSION = {
   account: "admin",
-  organization: "AI R&D Workspace",
+  organization: "Cognivance",
   user: {
     id: "u-admin",
     username: "admin",

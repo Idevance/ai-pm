@@ -8,10 +8,10 @@ initialization:
     stepBackground: 项目背景
     stepConfirm: 确认创建
     name: 项目名称
-    namePlaceholder: 例如：Smark PM
+    namePlaceholder: 例如：Cognivance
     nameRequired: 请填写项目名称
     code: 项目标识
-    codePlaceholder: 例如：SMARK
+    codePlaceholder: 例如：COGNIVANCE
     codeHint: 系统根据名称生成建议，可自行修改。创建后不随名称变化。
     codeRequired: 请填写项目标识
     codeSuggesting: 正在生成建议…

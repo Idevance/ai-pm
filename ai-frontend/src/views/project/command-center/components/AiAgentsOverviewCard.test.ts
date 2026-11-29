@@ -64,7 +64,7 @@ function mountCard(overrides: Record<string, unknown> = {}) {
     props: {
       title: "AI Agents 概览",
       meta: "独立于任务状态",
-      actionLabel: "AI R&D",
+      actionLabel: "Cognivance",
       metrics,
       columnLabels,
       rows,
@@ -79,7 +79,7 @@ describe("AiAgentsOverviewCard", () => {
 
     expect(wrapper.find("h3").text()).toBe("AI Agents 概览");
     expect(wrapper.text()).toContain("独立于任务状态");
-    expect(wrapper.text()).toContain("AI R&D");
+    expect(wrapper.text()).toContain("Cognivance");
 
     await wrapper.find(".pm-section-head__action").trigger("click");
     expect(wrapper.emitted("action")).toHaveLength(1);

@@ -41,7 +41,7 @@ describe("TopBar", () => {
     await nextTick();
 
     expect(wrapper.find(".shell-topbar__product").text()).toBe(
-      "AI R&D Workspace"
+      "Cognivance"
     );
     const team = wrapper.find(".team-switcher");
     expect(team.exists()).toBe(true);

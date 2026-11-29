@@ -10,7 +10,7 @@
 |---|---|
 | 了解文档规则、状态和维护方法 | [文档治理规范](governance/documentation-governance.md) |
 | 了解项目整体架构原则 | [架构设计原则](architecture/smark-pm-architecture-decisions/00-design-principles.md) |
-| 查找已确认的 smark-pm 架构决策 | [架构决策总索引](architecture/smark-pm-architecture-decisions/README.md) |
+| 查找已确认的 Cognivance 架构决策 | [架构决策总索引](architecture/smark-pm-architecture-decisions/README.md) |
 | 了解 AI 与人类的协作边界 | [PA-06](architecture/smark-pm-architecture-decisions/PA-06-agent-human-collaboration.md) |
 | 了解 Task / Run / Workflow / Product 执行编排 | [PA-07 执行编排基线](architecture/smark-pm-architecture-decisions/PA-07-task-execution-orchestration-cross-product-collaboration-v1.0.md) |
 | 了解 Agent Team、专业 Agent 与 Runner Runtime | [PA-07 Agent Team 与 Runtime](architecture/smark-pm-architecture-decisions/PA-07-agent-team-and-execution-runtime-v1.0.md) |
@@ -18,7 +18,7 @@
 | 查找 PA-07 已完成的代码核对 | [PA07-IMP-001 Schema Mapping](architecture/pa-07-implementation/PA07-IMP-001-schema-mapping.md) |
 | 查找 PA-07 实施审计与当前状态 | [PA-07 实施产物索引](architecture/pa-07-implementation/README.md)（IMP-001~003 + 最终验收报告） |
 | 查找 PA-08 执行可靠性实施计划 | [PA-08 实施索引](architecture/pa-08-implementation/README.md) |
-| 查找 AI-PM 通用 Artifact Service 架构基线 | [ADR-ART-001](architecture/smark-pm-architecture-decisions/ADR-ART-001-artifact-service-v1.0.md) |
+| 查找 Cognivance 通用 Artifact Service 架构基线 | [ADR-ART-001](architecture/smark-pm-architecture-decisions/ADR-ART-001-artifact-service-v1.0.md) |
 | 查找 Artifact Service 现状审计与仓库拆分建议 | [ART-00 审计报告](architecture/smark-pm-architecture-decisions/ART-00-artifact-service-current-state-audit-v1.0.md) |
 | 查找 Artifact Service API、数据模型和授权契约 | [ART-01 设计基线](architecture/smark-pm-architecture-decisions/ART-01-artifact-service-api-and-data-model-v1.0.md) |
 | 查找 ART-01 V1 API 增量契约 | [ART-01 V1 API Errata 001](architecture/smark-pm-architecture-decisions/ART-01-V1-API-ERRATA-001.md) |
@@ -60,7 +60,7 @@
 
 ### 3.1 Architecture
 
-- `architecture/smark-pm-architecture-decisions/`：当前 PA 决策文档集，是 smark-pm 业务与系统架构决策的首选入口。
+- `architecture/smark-pm-architecture-decisions/`：当前 PA 决策文档集，是 Cognivance 业务与系统架构决策的首选入口。
 - `architecture/pa-07-implementation/`：PA-07 工程核对和实施映射产物。
 - `architecture/product-cognition/`：Product Cognition 领域模型与实施架构。
 - `architecture/knowledge-services/`：知识服务、Markdown 知识空间、索引和检索。

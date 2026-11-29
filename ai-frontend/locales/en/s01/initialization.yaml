@@ -8,10 +8,10 @@ initialization:
     stepBackground: Background
     stepConfirm: Confirm
     name: Project Name
-    namePlaceholder: e.g. Smark PM
+    namePlaceholder: e.g. Cognivance
     nameRequired: Project name is required
     code: Project Key
-    codePlaceholder: e.g. SMARK
+    codePlaceholder: e.g. COGNIVANCE
     codeHint: Suggested from the name; you can change it. It does not follow the name after creation.
     codeRequired: Project key is required
     codeSuggesting: Suggesting…

@@ -3,7 +3,7 @@ import { computed, reactive } from "vue";
 /**
  * Settings Framework 领域模型（设计目录演示用）。
  *
- * 规格来源：「AI R&D Workspace — Settings Framework V1.0」§4/§9：
+ * 规格来源：「Cognivance — Settings Framework V1.0」§4/§9：
  *   - 三个配置域（personal / tenant / project）彼此独立；
  *   - 一个设置项恰好属于一个主域（A setting must belong to exactly one
  *     primary scope）；

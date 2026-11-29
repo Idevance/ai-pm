@@ -4,7 +4,7 @@
 > 本工程已移除 `src/shell/` 与 `src/workspace/`，页面按「AI R&D Workspace — Frontend Foundation」规范**全部重建**；
 > 唯一权威规范见 **[AGENTS.md](./AGENTS.md)**，下文命令与结构仅供过渡参考。
 
-AI-PM 平台前端 = **PRISM 壳**（上游 `low-memory-micro-services/frontend`，shadcn 风格设计系统 + 管理壳）+ **pm 业务视图**（`src/shell/views/pm/` + `src/api/`）。
+Cognivance 平台前端 = **PRISM 壳**（上游 `low-memory-micro-services/frontend`，shadcn 风格设计系统 + 管理壳）+ **pm 业务视图**（`src/shell/views/pm/` + `src/api/`）。
 
 壳真源在上游仓库；本目录是按 `.agents/skills/scaffold`（上游 repo-local skill）于 2026-10-29 从上游基线 scaffold 出来的下游实例。后续壳升级走上游的 **update-shell** skill（共同祖先判定法），不要手改壳基线。
 
@@ -44,7 +44,7 @@ build/mock-plugin.ts dev mock 层
 
 ## 对上游基线的已知漂移（update-shell 时会按"下游已改"裁决）
 
-- 品牌化：`index.html` / `src/shell/entry.ts` / `locales/*/shell.yaml` 的产品名 → **AI-PM 平台**；
+- 品牌化：`index.html` / `src/shell/entry.ts` / `locales/*/shell.yaml` 的产品名 → **Cognivance**；
   `LoginPage.test.ts` 品牌断言同步改名。
 - `pnpm lint --fix` 对 8 个壳基线文件做了纯 prettier 格式修复（上游自身 lint 门禁当前同样红）。
 - prettier 钉在 `~3.6.2`（上游声明 ^3.6.2，3.9 格式有漂移）。

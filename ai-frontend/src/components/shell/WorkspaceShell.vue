@@ -17,7 +17,7 @@ import SideNav from "./SideNav.vue";
 import TopBar from "./TopBar.vue";
 
 /**
- * 应用壳根（AI R&D Workspace Application Shell）。
+ * 应用壳根（Cognivance Application Shell）。
  *
  * 四栏主体工作区（AI Collaboration V1.0 / DR-C5 + DR-C8，1440px 基准）：
  *   顶栏 52px（横跨全部列）/
