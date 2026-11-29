@@ -165,6 +165,37 @@ describe("HumanInterventionView", () => {
     expect(wrapper.find('[data-testid="hi-response-content-interaction-1"] textarea').exists()).toBe(true);
   });
 
+  it("答复失败后修改内容会生成新的幂等键", async () => {
+    submitInteractionResponse
+      .mockRejectedValueOnce(new Error("temporary failure"))
+      .mockResolvedValueOnce({
+        response_id: "response-1",
+        interaction_id: "interaction-1",
+        status: "responded",
+        replayed: false,
+        continue_command_id: "command-1"
+      });
+    const { wrapper } = await mountView();
+    const textarea = wrapper.find(
+      '[data-testid="hi-response-content-interaction-1"] textarea'
+    );
+    const submit = wrapper.find('[data-testid="hi-submit-interaction-1"]');
+
+    await textarea.setValue("先提交的答复");
+    await submit.trigger("click");
+    await flushPromises();
+    await textarea.setValue("修改后的答复");
+    await submit.trigger("click");
+    await flushPromises();
+
+    const firstKey = submitInteractionResponse.mock.calls[0][2];
+    const secondKey = submitInteractionResponse.mock.calls[1][2];
+    expect(firstKey).not.toBe(secondKey);
+    expect(submitInteractionResponse.mock.calls[1][1]).toEqual({
+      content: "修改后的答复"
+    });
+  });
+
   it("必填答复为空时禁止提交", async () => {
     const { wrapper } = await mountView();
     const submit = wrapper.find('[data-testid="hi-submit-interaction-1"]');
