@@ -222,11 +222,11 @@ R2 clarifications that keep the order well-defined when rows do not exist yet:
     FOR UPDATE;
 
    Unknown Run or `run_kind <> 'delivery'` returns an authenticated non-enumerating signed 404. The event envelope does not supply tenant/project authority; tenant_id, project_id and task_id are derived from this locked Run row.
-2. Lock or create the execution projection (§14) while holding the Run lock:
+2. Lock or create the execution projection (§15) while holding the Run lock:
 
    SELECT ... FROM delivery.task_run_sem_execution WHERE task_run_id = :execution_id FOR UPDATE;
 
-   Absent row: create it in `eligible` state under the same lock (dispatch path) or proceed to the event-driven creation rules of §14.2 — the Run-row lock guarantees exactly one creator; the PK is the backstop. Then validate the current SEM infrastructure binding tuple and event-specific identity against the projection: runner_id, runner_key_version, boot_id, supervisor_instance_id, binding_epoch, and process/launch/containment/evidence references where applicable. A mismatch is an authenticated signed conflict/validation error; no Inbox write occurs. The projection's `last_event_id`/`last_event_sequence` pairing follows the §14 R2-03 constraints (`eligible` is eventless: sequence 0 + NULL id).
+   Absent row: create it in `eligible` state under the same lock (dispatch path) or proceed to the event-driven creation rules of §15.2 — the Run-row lock guarantees exactly one creator; the PK is the backstop. Then validate the current SEM infrastructure binding tuple and event-specific identity against the projection: runner_id, runner_key_version, boot_id, supervisor_instance_id, binding_epoch, and process/launch/containment/evidence references where applicable. A mismatch is an authenticated signed conflict/validation error; no Inbox write occurs. The projection's `last_event_id`/`last_event_sequence` pairing follows the §15 R2-03 constraints (`eligible` is eventless: sequence 0 + NULL id).
 3. Check the global Inbox event_id before sequence ownership. If a row with this id exists:
    - If its source is not `sem`, or its execution_id differs from the incoming execution_id, return 409 IDEMPOTENCY_CONFLICT. This precedence applies even if the incoming execution/sequence is also owned by another row. Do not disclose the stored row's project/tenant.
    - If execution_id is the same but stored tenant_id/project_id disagree with the locked Run-derived scope, rollback and return a generic integrity error; never disclose the stored scope or ACK.
@@ -338,7 +338,7 @@ Every test asserts exact row counts and values in all three storage locations, n
 
 ### 6.1 Sixth-event and projection extension cases (INBOX-50..INBOX-57)
 
-Added 2026-11-28 for `execution.unbound_release_applied` and the canonical execution projection (§14). Numbering continues the 49-case matrix.
+Added 2026-11-28 for `execution.unbound_release_applied` and the canonical execution projection (§15). Numbering continues the 49-case matrix.
 
 | ID | Scenario | Required result |
 |---|---|---|
@@ -368,7 +368,7 @@ Added 2026-11-28 for `execution.unbound_release_applied` and the canonical execu
 | INBOX-68 | Resolution names an older boot/key/supervisor or an older epoch than the projection binding | `RESOLUTION_IDENTITY_MISMATCH` rejection; projection unchanged; anti-misuse rule (D04-H109) |
 | INBOX-69 | Duplicate resolution event delivery | Duplicate ACK; `host_isolation_disposition_id` and `updated_at` unchanged |
 | INBOX-70 | Resolution with `disposition=inspection_inconclusive` | Observation recorded (Inbox+observation+cursor advance) but projection NOT `host_isolated`; quarantine semantics retained |
-| INBOX-71 | Full event-driven flow: binding → `host_physically_isolated` resolution → higher-epoch rebind | `host_isolated` then authorized rebind to epoch 2 via the §14.2 case-9 branch; disposition reference cleared by the rebind |
+| INBOX-71 | Full event-driven flow: binding → `host_physically_isolated` resolution → higher-epoch rebind | `host_isolated` then authorized rebind to epoch 2 via the §15.2 case-9 branch; disposition reference cleared by the rebind |
 | INBOX-72 | Resolution event without `launch_id` (sem D07-F01; sem schema requires it for every disposition) | `RESOLUTION_INCOMPLETE` rejection before any Inbox/observation/projection/cursor write; whole-transaction rollback; repaired original replayed at the same sequence then applies |
 | INBOX-73 | Resolution event without `containment_id` (sem D07-F02) | `RESOLUTION_INCOMPLETE` rejection + full rollback; replay after repair applies |
 | INBOX-74 | Resolution event without `reason`, or with an empty `reason`/`containment_id` (sem D07-F03 + empties) | `RESOLUTION_INCOMPLETE` rejection each time, no cursor advance; only the complete event commits |
@@ -381,7 +381,7 @@ Added 2026-11-28 for `execution.unbound_release_applied` and the canonical execu
 | INBOX-81 | Same event_id redelivered with a MUTATED payload (envelope hash differs) | `409 IDEMPOTENCY_CONFLICT`; Inbox/observation/projection unchanged — envelope identity is immutable after durable acceptance (protocol §13.8) |
 | INBOX-82 | Same event_id redelivered with a MUTATED `execution_event_sequence`; then a fresh event skipping the next sequence; then the contiguous event | Mutated sequence = `IDEMPOTENCY_CONFLICT` (sequence participates in the envelope hash; rewriting it is stream-history falsification, never a recovery path); skipped sequence = `409 EVENT_SEQUENCE_GAP` with no writes; only the contiguous sequence commits and advances the cursor |
 
-Harness mapping: INBOX-58..71 = H-31..H-44 in `sem-inbox-acceptance-harness/run_acceptance.py`; INBOX-72..76 = H-45..H-49 (R2-P1 seventh-event field completeness); INBOX-77..80 = H-50..H-53 (R2-P1-FIX2 fail-closed identity); INBOX-81..82 = H-54..H-55 (R2-P1-FIX3 envelope identity immutability); all 55 harness scenarios run in CI (see §15 and `.github/workflows/sem-inbox-contract-tests.yml`).
+Harness mapping: INBOX-58..71 = H-31..H-44 in `sem-inbox-acceptance-harness/run_acceptance.py`; INBOX-72..76 = H-45..H-49 (R2-P1 seventh-event field completeness); INBOX-77..80 = H-50..H-53 (R2-P1-FIX2 fail-closed identity); INBOX-81..82 = H-54..H-55 (R2-P1-FIX3 envelope identity immutability); all 55 harness scenarios run in CI (see §16 and `.github/workflows/sem-inbox-contract-tests.yml`).
 
 ## 7. Response contract
 
@@ -399,13 +399,13 @@ AI-PM must match SEM D-04 exactly:
 
 - Live PostgreSQL catalog proof: verify source/idempotency uniqueness, CHECKs, FKs, partial indexes and task_run_event event-type constraint against the target database.
 - Empty-database forward migration replay and exact SQL acceptance for TRUE/FALSE/UNKNOWN CHECK behavior.
-- Two-connection PostgreSQL tests with barriers: core semantics now have executable harness coverage (§15, 30/30 green, 2026-11-28); the remaining INBOX/BIND/UNBOUND cases beyond the harness set still require the production-adapter test suite once the migration and route exist. Crash injection proving Inbox + observation + cursor (+ projection) atomicity is harness-covered for the injected failure points.
+- Two-connection PostgreSQL tests with barriers: core semantics now have executable harness coverage (§16, 30/30 green, 2026-11-28); the remaining INBOX/BIND/UNBOUND cases beyond the harness set still require the production-adapter test suite once the migration and route exist. Crash injection proving Inbox + observation + cursor (+ projection) atomicity is harness-covered for the injected failure points.
 - Pin and implement an RFC 8785 Rust canonicalizer only after independent crate/source review; `serde_json::Value::to_string()` is not JCS. Cross-language shared vectors must match exact bytes and both hashes.
 - AI-PM Rust HTTP signature verifier must consume SEM's signed callback 404 and pre-auth 401/early-413 fixtures; prove middleware order and no-side-effect behavior.
 - Bilateral live HTTP callback interoperability, durable nonce replay storage, key rotation/revocation, response verification and reverse-proxy behavior.
 - Ratify the remaining OI decisions and this candidate DDL before any migration or callback route implementation.
 
-**Disposition: DRAFT / CHANGES REQUIRED** — with the 2026-11-28 amendment: candidate DDL and transaction algorithm now additionally carry real-PostgreSQL harness acceptance evidence (§15); this remains design/test evidence only, not runtime completion. No migration, callback route, Rust canonicalizer, production runtime code, or implementation authorization is included.
+**Disposition: DRAFT / CHANGES REQUIRED** — with the 2026-11-28 amendment: candidate DDL and transaction algorithm now additionally carry real-PostgreSQL harness acceptance evidence (§16); this remains design/test evidence only, not runtime completion. No migration, callback route, Rust canonicalizer, production runtime code, or implementation authorization is included.
 
 ## 9. Review corrections consolidated
 
@@ -429,7 +429,7 @@ AI-PM must match SEM D-04 exactly:
 Existing `integration.inbound_event` constraints include global PK(id), unique `(project_id,id)`, `(tenant_id,id)`, `(project_id,source,idempotency_key)`, project FK and actor principal FK. `delivery.task_run` has `lease_generation`, `run_kind` and a unique `(tenant_id,project_id,id)` candidate added by this proposal. `task_run_event` has no FK to Run and is append-only; this proposal retains transaction-local linkage.
 
 
-## 10. OPEN P0: current SEM binding projection and first-bind/rebind validation
+## 11. OPEN P0: current SEM binding projection and first-bind/rebind validation
 
 The transaction algorithm in §5 step 2 requires validation against the current SEM binding tuple (`runner_id`, `runner_key_version`, `boot_id`, `supervisor_instance_id`, `binding_epoch`, and process/launch/containment/evidence identities). The proposed DDL currently adds only `task_run.execution_event_sequence`; it does not define where the current binding tuple is durably stored or how the receiver derives it. `task_run_event` is append-only, but no query/replay algorithm or allowed binding-transition table is specified.
 
@@ -443,7 +443,7 @@ Whichever representation is chosen must define: initial bind; exact duplicate; s
 Required PostgreSQL acceptance cases: first binding inserts exactly one current-binding projection; exact duplicate does not rewrite it; same-epoch conflicting tuple is rejected; lower epoch is rejected; authorized higher-epoch rebind atomically replaces the projection while retaining append-only history; higher epoch while prior state is uncertain is rejected; transaction crash rolls back Inbox, observation, cursor and projection together. Until these are specified and tested, callback Inbox design is Changes Required and no route/migration implementation is authorized.
 
 
-## 11. Proposed current-binding projection (P0-06 resolution candidate; superseded by §14)
+## 12. Proposed current-binding projection (P0-06 resolution candidate; superseded by §15)
 
 **Recommendation: use a minimal AI-PM-owned projection, not event-history replay.** The projection is a consumer-side validation cache with transactional authority inside AI-PM only. SEM remains the sole authority for allocating binding_epoch, selecting Runner, and asserting infrastructure facts. This table MUST NOT be read by SEM, exposed as dispatch authorization, or used to mutate Task/Run business status.
 
@@ -496,7 +496,7 @@ CREATE TABLE delivery.task_run_sem_binding (
 
 The released-state check allows either positive process-exit evidence or the separately defined positive no-start stop-fence proof; application validation must verify which disposition applies. host_isolated is not process-exit evidence and must never populate either evidence column.
 
-### 11.1 Projection update rules
+### 12.1 Projection update rules
 
 The callback transaction extends §5, retaining lock order **Run row → current-binding row → Inbox event → Run observation**. The final migration must freeze one order and all writers/tests must match it.
 
@@ -510,7 +510,7 @@ The callback transaction extends §5, retaining lock order **Run row → current
 8. **Release:** requested/release_uncertain update state only according to authenticated SEM event and exact release_id. released requires the previously defined stop-fence/no-start proof or exact process-exit evidence. cleanup_failed/infrastructure_uncertain retain uncertain; do not free the binding for rebind.
 9. **Host isolation:** host_isolated can be set only from an explicit SEM-authenticated event/reference proving the dedicated runner.quarantine.resolve operator disposition. An execution.infrastructure_uncertain event alone cannot set it. The current D-04 five-event contract does not yet carry this disposition reference; therefore host-isolation rebind remains a P0 contract dependency until the SEM event contract adds it.
 
-### 11.2 Atomicity and required PostgreSQL cases
+### 12.2 Atomicity and required PostgreSQL cases
 
 The projection update, Inbox insert, append-only Run observation and task_run.execution_event_sequence compare-and-set MUST commit or roll back together. Add two-connection tests:
 
@@ -527,16 +527,16 @@ The projection update, Inbox insert, append-only Run observation and task_run.ex
 - BIND-11 exact duplicate old event after a newer binding exists returns duplicate without regressing the current projection.
 - BIND-12 callback event from stale runner_key_version/boot_id/supervisor_instance_id rejects.
 - BIND-13 two different-epoch `binding_established` events (epoch 1 and epoch 2) concurrently in flight: Run-row lock serializes; exactly one terminal state — epoch 1 first commits, epoch 2 rejects without positive release/isolation proof; two commits are impossible.
-- BIND-14 host-isolation disposition commit races with a higher-epoch rebind attempt: with the frozen lock order the disposition commits first and the rebind then applies through the §14 case-9 branch; if the rebind transaction precedes it, the rebind rejects and must retry after the disposition is durable. No window admits an unauthorized rebind.
+- BIND-14 host-isolation disposition commit races with a higher-epoch rebind attempt: with the frozen lock order the disposition commits first and the rebind then applies through the §15 case-9 branch; if the rebind transaction precedes it, the rebind rejects and must retry after the disposition is durable. No window admits an unauthorized rebind.
 
 The callback transaction must not rely on task_run_event replay as an unspecified current-state query. Append-only observations remain audit history; this projection is the explicit current consumer reference.
 
 
-## 12. Proposed unbound-release transaction and execution projection (P0-07)
+## 13. Proposed unbound-release transaction and execution projection (P0-07)
 
-The AI-PM consumer must persist both (a) the last accepted binding tuple and (b) whether SEM has permanently fenced dispatch for this execution. A binding-only table cannot represent an execution released before first bind. Therefore, before implementation, rename/refine the §11 candidate as one per-attempt execution projection, e.g. delivery.task_run_sem_execution, with nullable binding columns and an explicit dispatch state. Do not create a fake binding row with epoch 0.
+The AI-PM consumer must persist both (a) the last accepted binding tuple and (b) whether SEM has permanently fenced dispatch for this execution. A binding-only table cannot represent an execution released before first bind. Therefore, before implementation, rename/refine the §12 candidate as one per-attempt execution projection, e.g. delivery.task_run_sem_execution, with nullable binding columns and an explicit dispatch state. Do not create a fake binding row with epoch 0.
 
-Required projection shape (illustrative; final DDL must reconcile with §11 and migration conventions):
+Required projection shape (illustrative; final DDL must reconcile with §12 and migration conventions):
 
 ~~~sql
 CREATE TABLE delivery.task_run_sem_execution (
@@ -579,7 +579,7 @@ CREATE TABLE delivery.task_run_sem_execution (
 
 This is a design sketch, not executable migration SQL: the final CHECK must explicitly enumerate all states and all tuple columns, reject partial identity tuples, and define which states require release/exit evidence. released_unbound must never carry Runner, binding_epoch, stop_fence_id or process-exit evidence.
 
-### 12.1 Callback handling of released_unbound
+### 13.1 Callback handling of released_unbound
 
 - Accept only the new SEM-authenticated execution.unbound_release_applied event.
 - Require no prior binding projection for this execution; if a binding already exists, reject as an integrity/ordering contradiction and do not ACK.
@@ -588,7 +588,7 @@ This is a design sketch, not executable migration SQL: the final CHECK must expl
 - Exact duplicate event_id/body returns duplicate ACK and does not rewrite the projection.
 - A gap, changed release_id/fence ID, unexpected existing binding, or non-contiguous event sequence rejects without cursor movement.
 
-### 12.2 Additional acceptance cases
+### 13.2 Additional acceptance cases
 
 - UNBOUND-01 event accepted only when no current binding exists.
 - UNBOUND-02 same event replay is duplicate and leaves projection unchanged.
@@ -604,26 +604,26 @@ This is a design sketch, not executable migration SQL: the final CHECK must expl
 The current five-event schema cannot carry this event. AI-PM must not accept a lookalike execution.release_status payload with missing Runner identity. P0-07 remains open until SEM publishes the sixth-event schema and bilateral fixtures.
 
 
-## 13. Canonical projection shape and lock-order correction
+## 14. Canonical projection shape and lock-order correction
 
-Sections 11 and 12 describe one projection, not two tables. The canonical candidate is **only** delivery.task_run_sem_execution. The earlier delivery.task_run_sem_binding name in §11 is superseded and MUST NOT be created as a second table. The final projection must combine:
+Sections 12 and 13 describe one projection, not two tables. The canonical candidate is **only** delivery.task_run_sem_execution. The earlier delivery.task_run_sem_binding name in §12 is superseded and MUST NOT be created as a second table. The final projection must combine:
 - dispatch_state (including eligible and released_unbound);
 - nullable current binding tuple for the unbound states;
 - exact binding/process/release evidence references for bound states;
 - last accepted SEM event identity/sequence;
 - tenant/project/Run composite identity.
 
-Use §12's execution-projection table name and unbound semantics, and §11's binding validation/rebind rules as the lifecycle rules for its bound tuple. Before implementation, rewrite the illustrative SQL into one complete DDL block with exhaustive state/NULLability CHECK constraints. No duplicate projection or dual-write is permitted.
+Use §13's execution-projection table name and unbound semantics, and §12's binding validation/rebind rules as the lifecycle rules for its bound tuple. Before implementation, rewrite the illustrative SQL into one complete DDL block with exhaustive state/NULLability CHECK constraints. No duplicate projection or dual-write is permitted.
 
 Freeze the callback lock order as: **delivery.task_run FOR UPDATE → delivery.task_run_sem_execution FOR UPDATE (or insert under the Run lock) → integration.inbound_event insert/lookup → delivery.task_run_event insert → task_run cursor CAS → COMMIT**. All callback writers use this order — the first-time path and the exact-duplicate path alike: a duplicate callback MUST lock the Run and the projection before verifying the Inbox row, and must never lock the Inbox row first and the projection second (R2-04; §5 states the full lock/arbitration/read distinction). The per-execution Run lock serializes first-row creation; a unique PK on task_run_id is the backstop. A `FOR UPDATE` matching zero rows locks nothing, so projection creation always happens under the already-held Run lock; the duplicate verification may use lock-free reads for early classification, but the final idempotency determination always follows the uniqueness arbitration or the post-lock duplicate verification.
 
 Add this as a required migration review gate: the projection row, Inbox, Run observation and cursor either all commit or all roll back. The projection is an AI-PM consumer reference only, never SEM dispatch authority.
 
-## 14. Canonical single-table DDL and the ten binding/event handling rules (P0-06/P0-07 resolution)
+## 15. Canonical single-table DDL and the ten binding/event handling rules (P0-06/P0-07 resolution)
 
-**Single table, no dual write.** §11's `delivery.task_run_sem_binding` and §12's sketch are superseded by this section. There is exactly one projection table: `delivery.task_run_sem_execution`, one row per execution attempt (`task_run_id` PK), holding dispatch_state, the current binding tuple, host identity, launch/containment identity, release state and uncertainty/quarantine state. The illustrative SQL in §11/§12 MUST NOT be created.
+**Single table, no dual write.** §12's `delivery.task_run_sem_binding` and §13's sketch are superseded by this section. There is exactly one projection table: `delivery.task_run_sem_execution`, one row per execution attempt (`task_run_id` PK), holding dispatch_state, the current binding tuple, host identity, launch/containment identity, release state and uncertainty/quarantine state. The illustrative SQL in §12/§13 MUST NOT be created.
 
-### 14.1 Canonical DDL (candidate; forward-only; conventions re-checked against the repository before any migration)
+### 15.1 Canonical DDL (candidate; forward-only; conventions re-checked against the repository before any migration)
 
 ~~~sql
 CREATE TABLE delivery.task_run_sem_execution (
@@ -780,9 +780,9 @@ CREATE TABLE delivery.task_run_sem_execution (
 );
 ~~~
 
-### 14.2 The ten binding/event handling rules (normative consumer contract)
+### 15.2 The ten binding/event handling rules (normative consumer contract)
 
-Mirrors SEM protocol §7.2 (smark-sem `docs/sem-d05-lifecycle-crash-consistency`/`docs/d05-linux-proof-contract`, PR #3/#5). SEM guarantees the evidence; AI-PM implements exactly the handling column, inside the §13 transaction with the frozen lock order.
+Mirrors SEM protocol §7.2 (smark-sem `docs/sem-d05-lifecycle-crash-consistency`/`docs/d05-linux-proof-contract`, PR #3/#5). SEM guarantees the evidence; AI-PM implements exactly the handling column, inside the §14 transaction with the frozen lock order.
 
 | # | Case | Required AI-PM handling |
 |---|---|---|
@@ -801,7 +801,7 @@ Tombstone protection (P0-07, restated): once `dispatch_state = 'released_unbound
 
 SEM self-asserted host state (heartbeat, WSS session, telemetry) is never AI-PM dispatch or rebind authorization.
 
-### 14.3 Concurrency coverage map (required two-connection scenarios)
+### 15.3 Concurrency coverage map (required two-connection scenarios)
 
 | Required race | Covered by |
 |---|---|
@@ -813,9 +813,9 @@ SEM self-asserted host state (heartbeat, WSS session, telemetry) is never AI-PM 
 | Host isolation 与重新绑定并发 | BIND-14 |
 | 事务中途失败后重放 | BIND-09 / UNBOUND-10 / INBOX-09/22 |
 
-## 15. Executable acceptance harness results and CI (R2, 2026-11-29)
+## 16. Executable acceptance harness results and CI (R2, 2026-11-29)
 
-The candidate §3/§13/§14 contract has a standalone real-PostgreSQL acceptance
+The candidate §3/§14/§15 contract has a standalone real-PostgreSQL acceptance
 harness on this branch: [sem-inbox-acceptance-harness](./sem-inbox-acceptance-harness/README.md).
 
 - 55 scenarios executed on a disposable PostgreSQL 16 instance in an ephemeral
