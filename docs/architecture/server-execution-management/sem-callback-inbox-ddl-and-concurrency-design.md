@@ -276,7 +276,7 @@ R2 clarifications that keep the order well-defined when rows do not exist yet:
    RETURNING execution_event_sequence;
 
    Exactly one row MUST be returned. Zero rows is an invariant failure and rolls back the Inbox insert and observation.
-8. Commit. Only after commit return the success ACK. All callback writers use one lock order: Run row → Inbox event → Run observation. Same-execution writes serialize on the Run row; the Inbox sequence unique index and Run-observation partial unique index are database backstops.
+8. Commit. Only after commit return the success ACK. All callback writers use one lock order: delivery.task_run FOR UPDATE → delivery.task_run_sem_execution FOR UPDATE (or insert under the Run lock) → integration.inbound_event uniqueness arbitration → delivery.task_run_event insert → delivery.task_run.execution_event_sequence cursor CAS → COMMIT. Same-execution writes serialize on the Run row; the Inbox sequence unique index and Run-observation partial unique index are database backstops.
 
 ## 6. PostgreSQL two-connection acceptance matrix
 
