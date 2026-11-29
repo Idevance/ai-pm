@@ -30,8 +30,9 @@ import {
  * 确定性脚本）——不依赖真实 Codex；交付提交走**服务层**（cargo example 薄封装
  * `submit_delivery`），MCP 传输通道缺口仍登记 045b（NOT_IMPLEMENTED）。
  *
- * 8 案例：015 物化 / 016 Run 生命周期 / 016B 失败退避链 / 017 事件命令面 /
- * 018 交付三态 / 019 Review / 020 多仓 Commit / 021 取消+迟到+ACP 读面。
+ * 9 案例：015 物化 / 016 Run 生命周期 / 016B 失败退避链 / 017 事件命令面 /
+ * 018 交付三态 / 019 Review / 020 多仓 Commit / 021 取消+迟到+ACP 读面 /
+ * 022 MCP 报告交互 + 浏览器人工答复。
  *
  * **释放协议**（租约窗口）：租约只在 Run 处于 claimed/running 时有效，Run 收尾
  * 后租约即失效。因此执行脚本写完产物后**等待释放文件** `<workspace>/<run_id>/fake-release`
