@@ -467,6 +467,38 @@ test("P0-021 running 中取消 → cancelled；终态后迟到交付被拒；wai
   expect(["cancelled", "succeeded"]).toContain(finalStatus);
 
 
+  // 迟到交付：对终态 Run 提交（lease 已清）→ 服务层拒绝（ fencing / 条件 UPDATE 先到先得）
+  if (finalStatus === "cancelled") {
+    const late = await submitRunDelivery({
+      project_id: projectId,
+      run_id: foundRunId,
+      lease_token: "stale-lease-token-from-dead-claim",
+      lease_generation: 1,
+      repositories: [
+        {
+          repository_id: repoA1.repositoryId,
+          base_commit: repoA1.head,
+          commit_sha: repoA1.head,
+          changed_files: 0,
+          tests: []
+        }
+      ],
+      summary: "迟到提交（终态 Run）"
+    });
+    expect(late.outcome).toBe("rejected");
+    const lateCommits = psql(
+      `SELECT count(*) FROM delivery.task_repository_commit WHERE task_run_id = '${foundRunId}'`
+    );
+    expect(Number(lateCommits)).toBe(0);
+  }
+
+  // ACP 读面：waiting / agents 200（当前无等待项也是合法一致态）
+  const waiting = await api("GET", `/v1/pm/projects/${projectId}/waiting`, owner.token);
+  expect(waiting.status).toBe(200);
+  const agents = await api("GET", `/v1/pm/projects/${projectId}/agents`, owner.token);
+  expect(agents.status).toBe(200);
+});
+
 /** P0-022 · 浏览器人工答复：真实 Runner marker → 前端表单 → REST/DB/continue 命令 */
 test("P0-022 Human Intervention 页面提交答复 → response 落库并下发 continue", async ({
   page
@@ -568,34 +600,3 @@ test("P0-022 Human Intervention 页面提交答复 → response 落库并下发 
   }
 });
 
-  // 迟到交付：对终态 Run 提交（lease 已清）→ 服务层拒绝（ fencing / 条件 UPDATE 先到先得）
-  if (finalStatus === "cancelled") {
-    const late = await submitRunDelivery({
-      project_id: projectId,
-      run_id: foundRunId,
-      lease_token: "stale-lease-token-from-dead-claim",
-      lease_generation: 1,
-      repositories: [
-        {
-          repository_id: repoA1.repositoryId,
-          base_commit: repoA1.head,
-          commit_sha: repoA1.head,
-          changed_files: 0,
-          tests: []
-        }
-      ],
-      summary: "迟到提交（终态 Run）"
-    });
-    expect(late.outcome).toBe("rejected");
-    const lateCommits = psql(
-      `SELECT count(*) FROM delivery.task_repository_commit WHERE task_run_id = '${foundRunId}'`
-    );
-    expect(Number(lateCommits)).toBe(0);
-  }
-
-  // ACP 读面：waiting / agents 200（当前无等待项也是合法一致态）
-  const waiting = await api("GET", `/v1/pm/projects/${projectId}/waiting`, owner.token);
-  expect(waiting.status).toBe(200);
-  const agents = await api("GET", `/v1/pm/projects/${projectId}/agents`, owner.token);
-  expect(agents.status).toBe(200);
-});
