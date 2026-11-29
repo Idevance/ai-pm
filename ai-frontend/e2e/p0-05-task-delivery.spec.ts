@@ -62,12 +62,12 @@ async function callMcpTool(
   try {
     body = JSON.parse(raw) as Record<string, unknown>;
   } catch {
-    const dataLine = raw.split(/\\r?\\n/).find(line => line.startsWith("data:"));
+    const dataLine = raw.split(/\r?\n/).find(line => line.startsWith("data:"));
     if (!dataLine) throw new Error(`MCP ${name} returned invalid response: ${raw}`);
     body = JSON.parse(dataLine.slice(5).trim()) as Record<string, unknown>;
   }
   const result = body.result as { isError?: boolean; content?: Array<{ text?: string }> } | undefined;
-  const detail = (result?.content ?? []).map(item => item.text ?? "").join("\\n");
+  const detail = (result?.content ?? []).map(item => item.text ?? "").join("\n");
   if (!response.ok || result?.isError) {
     throw new Error(`MCP ${name} failed: HTTP ${response.status} ${detail || raw}`);
   }
