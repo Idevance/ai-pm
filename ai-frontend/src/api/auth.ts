@@ -76,7 +76,7 @@ export interface AuthGateway {
 }
 
 /** 工作区产品名（顶栏组织芯片展示；iam 登录响应不含租户名称） */
-const WORKSPACE_NAME = "AI R&D Workspace";
+const WORKSPACE_NAME = "Cognivance";
 
 const selfService = new HttpCore({
   baseUrl: import.meta.env.VITE_IAM_BASE_URL ?? "/gw",

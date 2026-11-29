@@ -1,6 +1,6 @@
 # ai-frontend 前端规范
 
-**AI R&D Workspace 前端基础工程**（独立工程，2026-11-04 自 `frontend/` 复制重组：
+**Cognivance 前端基础工程**（独立工程，2026-11-04 自 `frontend/` 复制重组：
 旧 PRISM 壳 `src/shell/` 与 AI Workspace `src/workspace/` 已整体移除，页面按本文规范**全部重建**）。
 
 **本文档是唯一权威规范：后续所有前端设计与实现工作，都必须以 §一「Frontend Foundation Design」为基准。**

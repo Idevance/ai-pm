@@ -65,7 +65,7 @@ export const useAuthStore = defineStore("auth", () => {
   const user = ref<StoredUser | null>(storedUser);
   /** 当前组织 / 工作区 */
   const organization = ref<string | null>(
-    storedUser ? "AI R&D Workspace" : null
+    storedUser ? "Cognivance" : null
   );
   /** 本会话内是否已用 /me 刷新过资料（免重复拉取） */
   const profileFresh = ref(false);

@@ -38,8 +38,8 @@ const {
   save,
   cancel: resetDraft
 } = useDemoForm(() => ({
-  name: "AI R&D Workspace",
-  orgInfo: "Owns engineering and delivery of the AI R&D management platform."
+  name: "Cognivance",
+  orgInfo: "Owns engineering and delivery of the Cognivance platform."
 }));
 
 const breadcrumb = [

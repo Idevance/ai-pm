@@ -1,7 +1,7 @@
 import type { RouteRecordRaw } from "vue-router";
 
 /**
- * 设计系统目录路由 —— Figma「AI R&D Workspace」设计稿的可浏览实现。
+ * 设计系统目录路由 —— Figma「Cognivance」设计稿的可浏览实现。
  *
  * 权威来源：Figma `hNlGqLEMQpOVCZ0o5u3DkT`
  *   - 画布「13 — Component Library」(13:37296) —— DS 组件族

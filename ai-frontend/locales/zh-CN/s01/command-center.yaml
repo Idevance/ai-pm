@@ -62,7 +62,7 @@ command-center:
   taskViewAll: 全部任务
   agentsTitle: AI Agents 概览
   agentsMeta: 独立于任务状态
-  agentsAction: AI R&D
+  agentsAction: Cognivance
   agentsColAgent: Agent / 角色
   agentsColWork: 当前工作
   agentsColStatus: 状态

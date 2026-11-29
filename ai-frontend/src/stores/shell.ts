@@ -3,7 +3,7 @@ import { defineStore } from "pinia";
 import { listRepositories } from "@/api/repositories";
 
 /**
- * 应用壳状态（AI R&D Workspace Application Shell）。
+ * 应用壳状态（Cognivance Application Shell）。
  *
  * 壳自身的开关：
  *   - sidebarCollapsed：左导航折叠（展开 232px / 折叠 60px）

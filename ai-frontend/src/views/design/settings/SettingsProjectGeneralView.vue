@@ -43,9 +43,9 @@ const {
   save,
   cancel: resetDraft
 } = useDemoForm(() => ({
-  name: "AI R&D Workspace Delivery",
+  name: "Cognivance Delivery",
   description:
-    "Downstream delivery engineering for the AI R&D management platform."
+    "Downstream delivery engineering for the Cognivance platform."
 }));
 
 const archiveOpen = ref(false);
@@ -112,7 +112,7 @@ const personaLabel = computed(() =>
         <SettingsReadOnlyField value="2026-09-01" />
       </SettingsFormRow>
       <SettingsFormRow :label="t('settings.project.general.tenant')">
-        <SettingsReadOnlyField value="AI R&D Workspace" />
+        <SettingsReadOnlyField value="Cognivance" />
       </SettingsFormRow>
     </SettingsFormSection>
 
