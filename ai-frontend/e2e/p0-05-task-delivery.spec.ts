@@ -3,11 +3,12 @@ import { join } from "node:path";
 
 import { expect, test } from "@playwright/test";
 
-import { api } from "./team/stack";
+import { api, PM_API } from "./team/stack";
 import {
   buildOwner,
   createProjectFor,
   psql,
+  signInVia,
   type TestOwner
 } from "./p0/fixtures";
 import {
@@ -36,6 +37,41 @@ import {
  * 后租约即失效。因此执行脚本写完产物后**等待释放文件** `<workspace>/<run_id>/fake-release`
  * 出现才退出——测试先在窗口内提交交付，再 `releaseRun(runId)` 放行。
  */
+
+async function callMcpTool(
+  token: string,
+  name: string,
+  args: Record<string, unknown>
+): Promise<void> {
+  const response = await fetch(`${PM_API}/mcp`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: Date.now(),
+      method: "tools/call",
+      params: { name, arguments: args }
+    })
+  });
+  const raw = await response.text();
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    const dataLine = raw.split(/\\r?\\n/).find(line => line.startsWith("data:"));
+    if (!dataLine) throw new Error(`MCP ${name} returned invalid response: ${raw}`);
+    body = JSON.parse(dataLine.slice(5).trim()) as Record<string, unknown>;
+  }
+  const result = body.result as { isError?: boolean; content?: Array<{ text?: string }> } | undefined;
+  const detail = (result?.content ?? []).map(item => item.text ?? "").join("\\n");
+  if (!response.ok || result?.isError) {
+    throw new Error(`MCP ${name} failed: HTTP ${response.status} ${detail || raw}`);
+  }
+}
 
 const readBaselines = (runId: string) =>
   psql(
@@ -496,3 +532,109 @@ test("P0-021 running 中取消 → cancelled；终态后迟到交付被拒；wai
   const agents = await api("GET", `/v1/pm/projects/${projectId}/agents`, owner.token);
   expect(agents.status).toBe(200);
 });
+
+/** P0-022 · MCP 报告人工介入 → 浏览器答复 → REST/DB/continue 命令闭环 */
+test("P0-022 Human Intervention 页面提交答复 → response 落库并下发 continue", async ({
+  page
+}) => {
+  test.setTimeout(240_000);
+  const { taskIdByPlanKey } = await materializePlan(owner, projectId, [
+    {
+      key: "t-human-response",
+      title: "需要人工答复的任务",
+      acceptance_criteria: ["人工答复通过前端提交"]
+    }
+  ]);
+  const taskId = taskIdByPlanKey["t-human-response"];
+  await bindTaskRepositories(owner, taskId, [repoA1.repositoryId]);
+  const ready = await api(
+    "POST",
+    `/v1/pm/projects/${projectId}/tasks/mark-ready`,
+    owner.token,
+    { task_ids: [taskId] }
+  );
+  expect(ready.status).toBe(200);
+
+  const { runId, fake } = await waitForRunningRun(taskId);
+  const eventId = `evt-ui-${runId.slice(0, 8)}-${Date.now()}`;
+  try {
+    // 使用正式 Agent→Platform MCP 工具创建交互，不直接写业务表、不伪造 marker。
+    const agentToken = signTokenWith(owner.sub, owner.tid, {
+      permissions: ["PM_MCP_READ", "PM_MCP_AGENT_REPORT"]
+    });
+    await callMcpTool(agentToken, "pm_report_interaction", {
+      project_id: projectId,
+      task_id: taskId,
+      run_id: runId,
+      lease_token: fake.lease_token,
+      lease_generation: fake.lease_generation,
+      event_id: eventId,
+      reason: "needs_info",
+      title: "浏览器人工介入验证",
+      question: "请确认采用方案 A 吗？",
+      options: [],
+      required_response: true
+    });
+
+    const interactionId = await waitFor(
+      () =>
+        psql(
+          `SELECT id FROM delivery.task_interaction
+            WHERE run_id = '${runId}' AND event_id = '${eventId}'
+              AND status = 'pending'`
+        ) || null,
+      30_000,
+      1000,
+      "MCP interaction persisted"
+    );
+
+    await signInVia(page.context(), owner.sub, owner.tid);
+    await page.goto(
+      `/project/execution/intervention?project_id=${projectId}`
+    );
+    const interaction = page.getByTestId(`hi-interaction-${interactionId}`);
+    await expect(interaction).toBeVisible({ timeout: 30_000 });
+    await interaction
+      .getByTestId(`hi-response-content-${interactionId}`)
+      .locator("textarea")
+      .fill("采用方案 A。");
+    await interaction.getByTestId(`hi-submit-${interactionId}`).click();
+
+    await expect(page.locator(".hi-feedback--success")).toContainText(
+      "答复已提交",
+      { timeout: 30_000 }
+    );
+    const responseId = await waitFor(
+      () =>
+        psql(
+          `SELECT id FROM delivery.interaction_response
+            WHERE interaction_id = '${interactionId}'`
+        ) || null,
+      30_000,
+      1000,
+      "human response persisted"
+    );
+    expect(responseId).toBeTruthy();
+    expect(
+      psql(
+        `SELECT status FROM delivery.task_interaction
+          WHERE id = '${interactionId}'`
+      )
+    ).toBe("responded");
+    expect(
+      psql(
+        `SELECT count(*) FROM delivery.worker_command c
+          JOIN delivery.interaction_response r
+            ON r.continue_command_id = c.id
+          WHERE r.id = '${responseId}'
+            AND c.run_id = '${runId}'
+            AND c.command_type = 'agent.task.continue'`
+      )
+    ).toBe("1");
+  } finally {
+    // 即使浏览器断言失败，也释放 fake executor，避免遗留挂起进程。
+    releaseRun(runId);
+  }
+});
+
+
