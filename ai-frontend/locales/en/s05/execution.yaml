@@ -167,7 +167,7 @@ execution:
     chooseResponse: Choose a response
     responsePlaceholder: Enter your response
     submitResponse: Submit response
-    responseSuccess: Response submitted. Execution continuation has been requested.
+    responseSuccess: Response submitted. The platform has recorded your response.
     responseError: Response submission failed. Check the interaction status and retry.
     permissionTitle: Permission requests
     permissionEmpty: The permission-request entity is not implemented yet; this section stays empty.
