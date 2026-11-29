@@ -155,6 +155,16 @@ describe("HumanInterventionView", () => {
     expect(wrapper.text()).toContain("答复已提交");
   });
 
+  it("旧格式或非法 options 不会渲染损坏的选择器，回退为自由文本", async () => {
+    const legacyQueue = queue();
+    legacyQueue.interactions[0].options = ["A", "B"];
+    getHumanAttentionQueue.mockResolvedValue(legacyQueue);
+    const { wrapper } = await mountView();
+
+    expect(wrapper.find('[data-testid="hi-response-choice-interaction-1"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="hi-response-content-interaction-1"] textarea').exists()).toBe(true);
+  });
+
   it("必填答复为空时禁止提交", async () => {
     const { wrapper } = await mountView();
     const submit = wrapper.find('[data-testid="hi-submit-interaction-1"]');
