@@ -30,7 +30,7 @@ import { formatDateTime, waitingTone } from "./execution-contract";
  * 待答交互带出问题原文（人工答复的对象）。
  *
  * 诚实缺位：权限申请（permission request）无实体表；答复动作走
- * POST /interactions/{id}/responses（本页只读呈现，写入口在详情页）。
+ * POST /interactions/{id}/responses（本页直接提供人工答复入口）。
  */
 const { t } = useI18n();
 const router = useRouter();
