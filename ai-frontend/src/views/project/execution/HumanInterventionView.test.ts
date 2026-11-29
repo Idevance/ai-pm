@@ -140,7 +140,9 @@ describe("HumanInterventionView", () => {
 
   it("允许用户提交自由文本答复并刷新待答队列", async () => {
     const { wrapper } = await mountView();
-    const textarea = wrapper.find('[data-testid="hi-response-content-interaction-1"] textarea');
+    const textarea = wrapper.find(
+      '[data-testid="hi-response-content-interaction-1"] textarea'
+    );
     await textarea.setValue("按方案 A 继续。");
     await wrapper.find('[data-testid="hi-submit-interaction-1"]').trigger("click");
     await flushPromises();
@@ -161,8 +163,12 @@ describe("HumanInterventionView", () => {
     getHumanAttentionQueue.mockResolvedValue(legacyQueue);
     const { wrapper } = await mountView();
 
-    expect(wrapper.find('[data-testid="hi-response-choice-interaction-1"]').exists()).toBe(false);
-    expect(wrapper.find('[data-testid="hi-response-content-interaction-1"] textarea').exists()).toBe(true);
+    expect(
+      wrapper.find('[data-testid="hi-response-choice-interaction-1"]').exists()
+    ).toBe(false);
+    expect(
+      wrapper.find('[data-testid="hi-response-content-interaction-1"] textarea').exists()
+    ).toBe(true);
   });
 
   it("答复失败后修改内容会生成新的幂等键", async () => {
