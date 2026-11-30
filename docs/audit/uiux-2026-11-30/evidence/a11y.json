@@ -1,0 +1,890 @@
+{
+ "dashboard": {
+  "tabOrder": [
+   {
+    "step": 1,
+    "tag": "button",
+    "cls": "team-switcher",
+    "label": "团队 PM-AI · 我的角色 OWNER",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 2,
+    "tag": "button",
+    "cls": "ps-trigger is-selected",
+    "label": "TaskFlow",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 3,
+    "tag": "button",
+    "cls": "shell-topbar__search",
+    "label": "搜索或跳转到…",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 4,
+    "tag": "button",
+    "cls": "locale-toggle",
+    "label": "切换到 English",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 5,
+    "tag": "button",
+    "cls": "notification-bell__button",
+    "label": "通知",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 6,
+    "tag": "button",
+    "cls": "theme-toggle",
+    "label": "切换到浅色模式",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 7,
+    "tag": "button",
+    "cls": "shell-topbar__focus",
+    "label": "进入专注模式——隐藏对话与上下文栏",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 8,
+    "tag": "button",
+    "cls": "shell-topbar__assistant is-active",
+    "label": "助手",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 9,
+    "tag": "button",
+    "cls": "help-menu__trigger",
+    "label": "帮助",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 10,
+    "tag": "button",
+    "cls": "user-menu-button",
+    "label": "账户菜单",
+    "outline": "none/3px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 11,
+    "tag": "button",
+    "cls": "shell-sidenav__control-button",
+    "label": "收起导航",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 12,
+    "tag": "button",
+    "cls": "ui-nav-group__toggle",
+    "label": "全局",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 13,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "个人工作区",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 14,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "收件箱",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 15,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "项目",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   }
+  ],
+  "contrast": [
+   {
+    "totalSampled": 60,
+    "failures": 0
+   }
+  ]
+ },
+ "requirements": {
+  "tabOrder": [
+   {
+    "step": 1,
+    "tag": "button",
+    "cls": "team-switcher",
+    "label": "团队 PM-AI · 我的角色 OWNER",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 2,
+    "tag": "button",
+    "cls": "ps-trigger is-selected",
+    "label": "TaskFlow",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 3,
+    "tag": "button",
+    "cls": "shell-topbar__search",
+    "label": "搜索或跳转到…",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 4,
+    "tag": "button",
+    "cls": "locale-toggle",
+    "label": "切换到 English",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 5,
+    "tag": "button",
+    "cls": "notification-bell__button",
+    "label": "通知",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 6,
+    "tag": "button",
+    "cls": "theme-toggle",
+    "label": "切换到浅色模式",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 7,
+    "tag": "button",
+    "cls": "shell-topbar__focus",
+    "label": "进入专注模式——隐藏对话与上下文栏",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 8,
+    "tag": "button",
+    "cls": "shell-topbar__assistant is-active",
+    "label": "助手",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 9,
+    "tag": "button",
+    "cls": "help-menu__trigger",
+    "label": "帮助",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 10,
+    "tag": "button",
+    "cls": "user-menu-button",
+    "label": "账户菜单",
+    "outline": "none/3px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 11,
+    "tag": "button",
+    "cls": "shell-sidenav__control-button",
+    "label": "收起导航",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 12,
+    "tag": "button",
+    "cls": "ui-nav-group__toggle",
+    "label": "全局",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 13,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "个人工作区",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 14,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "收件箱",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 15,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "项目",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   }
+  ],
+  "contrast": [
+   {
+    "text": "2026-11-24T08:59:47.",
+    "color": "rgb(113, 129, 141)",
+    "bg": "rgb(34,42,52)",
+    "fs": 11,
+    "large": false,
+    "ratio": 3.61,
+    "pass": false
+   },
+   {
+    "text": "2026-11-24T08:59:30.",
+    "color": "rgb(113, 129, 141)",
+    "bg": "rgb(37,55,53)",
+    "fs": 11,
+    "large": false,
+    "ratio": 3.12,
+    "pass": false
+   },
+   {
+    "totalSampled": 60,
+    "failures": 2
+   }
+  ]
+ },
+ "review-center": {
+  "tabOrder": [
+   {
+    "step": 1,
+    "tag": "button",
+    "cls": "team-switcher",
+    "label": "团队 PM-AI · 我的角色 OWNER",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 2,
+    "tag": "button",
+    "cls": "ps-trigger is-selected",
+    "label": "TaskFlow",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 3,
+    "tag": "button",
+    "cls": "shell-topbar__search",
+    "label": "搜索或跳转到…",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 4,
+    "tag": "button",
+    "cls": "locale-toggle",
+    "label": "切换到 English",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 5,
+    "tag": "button",
+    "cls": "notification-bell__button",
+    "label": "通知",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 6,
+    "tag": "button",
+    "cls": "theme-toggle",
+    "label": "切换到浅色模式",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 7,
+    "tag": "button",
+    "cls": "shell-topbar__focus",
+    "label": "进入专注模式——隐藏对话与上下文栏",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 8,
+    "tag": "button",
+    "cls": "shell-topbar__assistant is-active",
+    "label": "助手",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 9,
+    "tag": "button",
+    "cls": "help-menu__trigger",
+    "label": "帮助",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 10,
+    "tag": "button",
+    "cls": "user-menu-button",
+    "label": "账户菜单",
+    "outline": "none/3px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 11,
+    "tag": "button",
+    "cls": "shell-sidenav__control-button",
+    "label": "收起导航",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 12,
+    "tag": "button",
+    "cls": "ui-nav-group__toggle",
+    "label": "全局",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 13,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "个人工作区",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 14,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "收件箱",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 15,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "项目",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   }
+  ],
+  "contrast": [
+   {
+    "totalSampled": 60,
+    "failures": 0
+   }
+  ]
+ },
+ "settings-profile": {
+  "tabOrder": [
+   {
+    "step": 1,
+    "tag": "button",
+    "cls": "team-switcher",
+    "label": "团队 PM-AI · 我的角色 OWNER",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 2,
+    "tag": "button",
+    "cls": "ps-trigger is-selected",
+    "label": "TaskFlow",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 3,
+    "tag": "button",
+    "cls": "shell-topbar__search",
+    "label": "搜索或跳转到…",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 4,
+    "tag": "button",
+    "cls": "locale-toggle",
+    "label": "切换到 English",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 5,
+    "tag": "button",
+    "cls": "notification-bell__button",
+    "label": "通知",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 6,
+    "tag": "button",
+    "cls": "theme-toggle",
+    "label": "切换到浅色模式",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 7,
+    "tag": "button",
+    "cls": "shell-topbar__focus",
+    "label": "进入专注模式——隐藏对话与上下文栏",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 8,
+    "tag": "button",
+    "cls": "shell-topbar__assistant is-active",
+    "label": "助手",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 9,
+    "tag": "button",
+    "cls": "help-menu__trigger",
+    "label": "帮助",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 10,
+    "tag": "button",
+    "cls": "user-menu-button",
+    "label": "账户菜单",
+    "outline": "none/3px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 11,
+    "tag": "button",
+    "cls": "shell-sidenav__control-button",
+    "label": "收起导航",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 12,
+    "tag": "button",
+    "cls": "ui-nav-group__toggle",
+    "label": "全局",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 13,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "个人工作区",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 14,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "收件箱",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 15,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "项目",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   }
+  ],
+  "contrast": [
+   {
+    "totalSampled": 60,
+    "failures": 0
+   }
+  ]
+ },
+ "assistant": {
+  "tabOrder": [
+   {
+    "step": 1,
+    "tag": "button",
+    "cls": "team-switcher",
+    "label": "团队 PM-AI · 我的角色 OWNER",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 2,
+    "tag": "button",
+    "cls": "ps-trigger is-selected",
+    "label": "TaskFlow",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 3,
+    "tag": "button",
+    "cls": "shell-topbar__search",
+    "label": "搜索或跳转到…",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 4,
+    "tag": "button",
+    "cls": "locale-toggle",
+    "label": "切换到 English",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 5,
+    "tag": "button",
+    "cls": "notification-bell__button",
+    "label": "通知",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 6,
+    "tag": "button",
+    "cls": "theme-toggle",
+    "label": "切换到浅色模式",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 7,
+    "tag": "button",
+    "cls": "shell-topbar__focus",
+    "label": "进入专注模式——隐藏对话与上下文栏",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 8,
+    "tag": "button",
+    "cls": "shell-topbar__assistant is-active",
+    "label": "助手",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 9,
+    "tag": "button",
+    "cls": "help-menu__trigger",
+    "label": "帮助",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 10,
+    "tag": "button",
+    "cls": "user-menu-button",
+    "label": "账户菜单",
+    "outline": "none/3px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 11,
+    "tag": "button",
+    "cls": "shell-sidenav__control-button",
+    "label": "收起导航",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 12,
+    "tag": "button",
+    "cls": "ui-nav-group__toggle",
+    "label": "全局",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 13,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "个人工作区",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 14,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "收件箱",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 15,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "项目",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   }
+  ],
+  "contrast": [
+   {
+    "totalSampled": 60,
+    "failures": 0
+   }
+  ]
+ },
+ "login": {
+  "tabOrder": [
+   {
+    "step": 1,
+    "tag": "button",
+    "cls": "team-switcher",
+    "label": "团队 PM-AI · 我的角色 OWNER",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 2,
+    "tag": "button",
+    "cls": "ps-trigger is-selected",
+    "label": "TaskFlow",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 3,
+    "tag": "button",
+    "cls": "shell-topbar__search",
+    "label": "搜索或跳转到…",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 4,
+    "tag": "button",
+    "cls": "locale-toggle",
+    "label": "切换到 English",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 5,
+    "tag": "button",
+    "cls": "notification-bell__button",
+    "label": "通知",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 6,
+    "tag": "button",
+    "cls": "theme-toggle",
+    "label": "切换到浅色模式",
+    "outline": "none/3px",
+    "shadow": "rgb(117, 169, 164) 0px 0px 0px 1px inset",
+    "visibleInViewport": true
+   },
+   {
+    "step": 7,
+    "tag": "button",
+    "cls": "shell-topbar__focus",
+    "label": "进入专注模式——隐藏对话与上下文栏",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 8,
+    "tag": "button",
+    "cls": "shell-topbar__assistant is-active",
+    "label": "助手",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 9,
+    "tag": "button",
+    "cls": "help-menu__trigger",
+    "label": "帮助",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 10,
+    "tag": "button",
+    "cls": "user-menu-button",
+    "label": "账户菜单",
+    "outline": "none/3px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 11,
+    "tag": "button",
+    "cls": "shell-sidenav__control-button",
+    "label": "收起导航",
+    "outline": "none/3px",
+    "shadow": "rgb(23, 28, 36) 0px 0px 0px 2px, rgb(117, 169, 164) 0px 0px ",
+    "visibleInViewport": true
+   },
+   {
+    "step": 12,
+    "tag": "button",
+    "cls": "ui-nav-group__toggle",
+    "label": "全局",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 13,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "个人工作区",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 14,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "收件箱",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   },
+   {
+    "step": 15,
+    "tag": "a",
+    "cls": "ui-sidebar-item ui-sidebar-item--md",
+    "label": "项目",
+    "outline": "solid/2px",
+    "shadow": "none",
+    "visibleInViewport": true
+   }
+  ],
+  "contrast": [
+   {
+    "totalSampled": 60,
+    "failures": 0
+   }
+  ]
+ }
+}

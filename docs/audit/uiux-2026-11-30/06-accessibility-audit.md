@@ -1,5 +1,7 @@
 # UIUX-01 · 06 可访问性审计（WCAG 2.2 AA 目标）
 
+> **R1 合规声明修订**：本章为**抽样验证**（键盘=6 页×15 步、对比度=6 页×~60 文本节点、代码静态=全仓），**不构成全站 WCAG 2.2 AA 通过结论**。未覆盖：320px 视口、屏幕阅读器、全站键盘路径、全部弹层焦点行为、图板键盘替代、全站运行时对比度。方法矩阵见 `11-independent-review-r1.md` §五。
+
 > 审计方法：代码级全量扫描（grep/组件矩阵）+ 真实浏览器探针（Tab 遍历、焦点可见性、对比度采样，页面：dashboard/requirements/review-center/settings-profile/assistant/login，1440×900，深色主题）。逐条标注 WCAG 2.x 准则号。证据 `文件:行号` 或探针 JSON（pw/a11y.json）。
 
 ## 1. 总评
@@ -18,7 +20,7 @@
 | 1.3.2 有意义的序列 | ✓ | DOM 顺序与视觉一致（grid 顺序） |
 | 1.4.1 颜色使用 | 部分 | 状态 Chip 有文字+色（TaskStatusChip 等）；AI 状态「文字明示」为 DR-C7 硬约束已实现 ✓；**Badge 语义色变体需抽验非色觉区分**（Badge.vue FIGMA-SYNC.md:23 本地延伸）【A11Y-08 P3】 |
 | 1.4.3 对比度（最低） | ✓（自动断言在位） | tokens.test.ts:1-40 双主题 AA 断言；探针抽样见 §3.2 |
-| 1.4.4 文本缩放 | **✗** | **index.html viewport `maximum-scale=1.0, user-scalable=0` 禁用捏合缩放**【A11Y-01 P1】；浏览器级 Ctrl+缩放可用（zoom 仿真见 07） |
+| 1.4.4 文本缩放（违规范围=触屏；桌面缩放路径可用） | **✗** | **index.html viewport `maximum-scale=1.0, user-scalable=0` 禁用捏合缩放**【A11Y-01 P1】；浏览器级 Ctrl+缩放可用（zoom 仿真见 07） |
 | 1.4.10 Reflow | 部分 | 320px 视口未测（移动端豁免登记见 07 §5）；页面级 min-width 未发现硬性 320 违规 |
 | 1.4.12 文本间距 | ✓ | 无固定行高覆盖文本的场景 |
 | 1.4.13 悬停内容 | 部分 | Tooltip hover/focus 均可触发、可悬停（Tooltip.vue）✓ |
@@ -32,9 +34,9 @@
 | 2.1.2 无陷阱 | 部分 | reka 系 ✓；**SearchPalette Tab 可移出（aria-modal 却无 trap）**【A11Y-02 P1】；ConfirmationDialog 无 trap【A11Y-03】 |
 | 2.4.1 绕过块 | **✗** | **无 Skip to content**（App.vue/WorkspaceShell grep 0；main 在 WorkspaceShell.vue:243）【A11Y-04 P2】 |
 | 2.4.3 焦点顺序 | ✓ | DOM 顺序合理 |
-| 2.4.7 焦点可见 | ✓（组件级） | `.ws-focusable:focus-visible`（index.css:185）+ 组件 focus 样式；探针实测见 §3.1 |
+| 2.4.7 焦点可见 | ✓（6 页×15 步抽样） | `.ws-focusable:focus-visible`（index.css:185）+ 组件 focus 样式；探针实测见 §3.1 |
 | 2.4.11 焦点不被遮挡（2.2 新增 AA） | 部分 | 固定 TopBar 52px 与滚动内容：未发现系统性遮挡；Toast 出现在底部不抢焦点 ✓ |
-| 2.5.8 目标尺寸（最低，2.2 新增 AA） | ✓ | 控件尺寸 token 化（IconButton 28/36/44 ≥24px；Checkbox 16px —— 16px < 24px AA 最低要求？登记为待复核【A11Y-10 P3：Checkbox/Radio 16px 图形小于 2.5.8 的 24px 最低目标，但若有周边 padding 间距豁免可能合规，需逐组件核验】 |
+| 2.5.8 目标尺寸（最低，2.2 新增 AA） | 待核验（不认定违规） | 控件尺寸 token 化（IconButton 28/36/44 ≥24px；Checkbox 16px —— 16px < 24px AA 最低要求？登记为待复核【A11Y-10 P3：Checkbox/Radio 16px 图形小于 2.5.8 的 24px 最低目标，但若有周边 padding 间距豁免可能合规，需逐组件核验】 |
 | 2.2.2 暂停/停止/隐藏 | ✓ | Skeleton shimmer 与 spinner 均有 reduced-motion 处理 |
 | 2.3.3 交互动效 | ✓ | 59 文件 reduced-motion；无全局兜底（IC-22 P3） |
 

@@ -2,6 +2,8 @@
 
 > 审计依据：成熟企业级 SaaS 信息架构规范（导航可见性、入口完备性、面包屑完整性、上下文清晰度、权限映射）+ 本仓 DR 裁决。代码证据以 `文件:行号` 标注；浏览器实测标注 ⌨️（环境：full-dev 真实后端 127.0.0.1:8092，账号 uixaudit/PM-AI 团队）。
 
+> **R1 修订（2026-11-30）**：问题唯一口径 = `10-issue-register-r1.md`；本文数值/分级为原始登记，冲突以主表为准；裁决见 `11-independent-review-r1.md`。
+
 ## 1. 结论速览
 
 信息架构骨架（六组侧栏 + 项目域分组 + 页签帧 + ⌘K）方向正确，项目上下文切换有守卫（ProjectSwitchGuardDialog，DR-C6 合规）。但存在 **1 个 P0 断裂（/feeds 未注册）**、**一类系统性弱入口（8 个 auxiliary 页面仅命令面板可达）**、**权限层完全缺位（菜单/路由零过滤）**、**面包屑无全局派生且各页口径漂移** 四类结构性问题。
@@ -18,7 +20,7 @@
 - 验收：从任意 feeds 详情页可一键返回列表；FeedsView 可从至少一个常驻入口到达。
 - 裁决：不需要（纯缺陷修复）。
 
-### IA-02 · auxiliaryNavItems 隐藏核心业务页面【P1】【产品决策待确认】
+### IA-02 · auxiliaryNavItems 隐藏核心业务页面【P1】【已裁决：模块层级+父级入口优先 → 11 §R2-2】
 
 - 页面：/dashboard（团队看板）、/project/tasks（任务总览）、/project/design（设计分析）、/project/dashboard（执行看板）、/project/products（项目产品）、/project/analysis（分析）、/project/product-cognition（产品认知）、/project/cognition（项目认知）
 - 当前行为：8 条 auxiliaryNavItems（navigation.ts L381-462）**不进侧栏**，唯一入口是 ⌘K 命令面板（WorkspaceShell.vue L161-199）。⌘K 是隐藏快捷键，新用户无发现路径（顶栏搜索按钮可打开，但用户需先理解「搜索=导航」）。
@@ -49,7 +51,7 @@
 - 建议：在 PageFrame 提供默认面包屑推导（shell 上下文：工作台/项目名/页名），页面仅补差异化层级。
 - 验收：所有 shell 内页面面包屑非末项可点击，且同层标签一致。
 
-### IA-05 · /notifications 侧栏入口指向占位页【P2】【设计基线冲突】
+### IA-05 · /notifications 侧栏入口指向占位页【P2】【已裁决：移除侧栏入口 → 11 §R2-3】
 
 - 当前行为：侧栏 global 组「通知」→ /notifications → PlaceholderView；真正的通知面是 TopBar 铃铛下拉（NotificationDropdown）。两个「通知」并存且语义不同。
 - 代码证据：navigation.ts L128-132；PlaceholderView.vue L20-23。
@@ -57,7 +59,7 @@
 - 建议：a) 给侧栏项加 planned 徽标；或 b) /notifications 直接渲染 NotificationCenter 全页（复用下拉数据源）；或 c) 移除侧栏项。
 - 裁决：需要产品负责人选型。
 
-### IA-06 · KB / PC / Project Cognition / Analysis 四域边界混乱【P1】【产品决策待确认】
+### IA-06 · KB / PC / Project Cognition / Analysis 四域边界混乱【P1→P2】【部分裁决+残留 D1~D3 → 11 §R2-4】
 
 - 当前行为：
   - /project/knowledge 一页三域：`?tab=kb|pc|reports`（KnowledgeView L257-274），侧栏仅一个「知识」入口；

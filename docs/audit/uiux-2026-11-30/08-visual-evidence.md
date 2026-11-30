@@ -1,10 +1,10 @@
 # UIUX-01 · 08 视觉证据与截图索引
 
 > 生成时间：2026-11-30 08:28
-> 环境：full-dev 真实后端栈（前端 127.0.0.1:8092 = master HEAD 发布构建，mock 关闭）。
+> 环境：full-dev 真实后端栈（前端 127.0.0.1:8092，mock 关闭）。**R1-FIX1 更正：该镜像构建于 2026-11-24（≠ master HEAD 构建，早于 rebrand 5 提交）**——原「= master HEAD 发布构建」表述有误，见 11 §证据纠正。
 > 账号：uixaudit（tenant_admin/团队 Owner，审计专用附加账号）与 uixmember（member 视角）。
 > 视口：1920×1080 / 1440×900 / 1280×800 / 1024×768 + 缩放 125%/150% 仿真。
-> 诊断数据：evidence.json（74 页 × 4 视口）、zoom-evidence.json、a11y.json（探针）。
+> 诊断数据：evidence.json（**74 页 131 组合**：13 页×4 + 9 页×3 + 52 页×1 视口）、zoom-evidence.json、a11y.json（探针）。
 
 ## 使用说明
 
@@ -202,3 +202,9 @@
 | ![z](screenshots/zoom150-review-center-1440x900.png) | zoom150-review-center-1440x900 | 缩放证据：评审中心（队列 + 非模态抽屉承载页） |
 | ![z](screenshots/zoom150-tasks-backlog-1440x900.png) | zoom150-tasks-backlog-1440x900 | 缩放证据：任务看板（5 列） |
 | ![z](screenshots/zoom150-team-members-1440x900.png) | zoom150-team-members-1440x900 | 缩放证据：团队成员（助手隐藏清单在列） |
+
+## 三、原始实测证据与复现（R1 补录）
+
+- `evidence/evidence.json`（74 页 131 组合诊断：13 页×4 + 9 页×3 + 52 页×1 视口）、`evidence/zoom-evidence.json`（7 页 × 125%/150%）、`evidence/a11y.json`（Tab 遍历 + 对比度采样）；
+- `evidence/scripts/`（9 个 Playwright 驱动脚本）与 `evidence/README.md`（复现步骤 + 证据基线声明）；
+- **STALE-IMAGE 提示**：以上实测基于 2026-11-24 构建镜像；R1-0 更新部署后须复测刷新。
