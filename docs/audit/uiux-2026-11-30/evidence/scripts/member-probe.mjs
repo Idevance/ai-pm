@@ -1,11 +1,12 @@
 // UIUX-01 member 视角探针：member 账号（团队 member、无项目成员、非管理员）
 // R1-FIX1/FIX2：凭据经 UIUX_MEMBER_USERNAME / UIUX_MEMBER_PASSWORD 环境变量注入，不落仓。
-import { launch, BASE, SHOTS, MEMBER_STORAGE_PATH, STATE_DIR, DEFAULT_PROJECT_ID, attachDiagnostics, pageDiagnostics, preflight, requireEnv } from "./lib.mjs";
+import { launch, BASE, SHOTS, MEMBER_STORAGE_PATH, STATE_DIR, DEFAULT_PROJECT_ID, attachDiagnostics, pageDiagnostics, preflight, requireEnv, ensureShots } from "./lib.mjs";
 import { mkdirSync } from "node:fs";
 const T = DEFAULT_PROJECT_ID;
 const MEMBER_USERNAME = process.env.UIUX_MEMBER_USERNAME ?? "uixmember";
 const MEMBER_PASSWORD = requireEnv("UIUX_MEMBER_PASSWORD");
 await preflight();
+await ensureShots();
 mkdirSync(STATE_DIR, { recursive: true });
 const browser = await launch();
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN" });

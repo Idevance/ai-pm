@@ -14,8 +14,8 @@
 | `UIUX_MEMBER_USERNAME` | 否 | `uixmember` | member 视角账号 |
 | `UIUX_MEMBER_PASSWORD` | **是**（member-probe） | — | member 账号口令（同上） |
 | `UIUX_BASE_URL` | 否 | `http://127.0.0.1:8092` | 前端服务地址 |
-| `UIUX_SHOTS_DIR` | 否 | `<仓库>/docs/audit/uiux-2026-11-30/screenshots` | 截图输出目录；**验证运行请指向临时目录**，避免覆写原始证据 |
-| `UIUX_STATE_DIR` | 否 | `<系统临时目录>/uiux-audit-state` | storage state 与新采证据 JSON 的输出目录 |
+| `UIUX_SHOTS_DIR` | 否 | `<系统临时目录>/uiux-audit-shots/<RUN_ID>`（R1-FIX2-03：**每次运行独立子目录，绝不默认写入仓内原始证据目录**） | 截图输出目录；需固定位置时显式设置；`UIUX_RUN_ID` 可固定运行实例 id 便于复现 |
+| `UIUX_STATE_DIR` | 否 | `<系统临时目录>/uiux-audit-state`（preflight 自动创建） | storage state 与新采证据 JSON 的输出目录 |
 | `UIUX_REPO_ROOT` | 否 | 由脚本位置自动推导（上溯 5 级） | 仓库根（脚本移出仓内时需显式指定） |
 | `UIUX_PROJECT_ID` | 否 | TASKFLOW 项目 id | 数据采样项目 |
 
@@ -53,7 +53,8 @@ cd <repo>/docs/audit/uiux-2026-11-30/evidence/scripts
 set -a; . /path/to/your/.env.audit; set +a
 # 可选覆盖
 export UIUX_BASE_URL=http://127.0.0.1:8092
-export UIUX_SHOTS_DIR="$TMPDIR/uiux-shots"    # 复现验证建议用临时目录
+# UIUX_SHOTS_DIR 默认已在系统临时目录（每次运行独立子目录）；如需固定输出位置：
+# export UIUX_SHOTS_DIR="$TMPDIR/uiux-shots"
 export UIUX_STATE_DIR="$TMPDIR/uiux-state"
 
 node login.mjs            # Owner 登录 + 登录页三态截图 + storage.json
@@ -64,7 +65,7 @@ node zoom.mjs             # 缩放 7 页 × 2 档
 node a11y-probe.mjs       # 键盘遍历 + 对比度探针 6 页
 ```
 
-- 依赖：`ai-frontend/node_modules` 的 playwright-core（channel=msedge），preflight 自动检查；服务不健康或 storage 缺失会直接退出并提示。
+- 依赖：① `ai-frontend/node_modules` 的 playwright-core（preflight 现已显式检查可解析性，缺失时给出安装指引）；② **本机须已安装可用的 Microsoft Edge 浏览器**——`channel=msedge` 使用系统 Edge，playwright-core 不自带浏览器；③ 服务不健康或 storage 缺失会直接退出并提示。
 - 证据 JSON 输出到 `UIUX_STATE_DIR`（不覆写本目录已入库的原始 evidence 副本）。
 - ego-browser 对本应用 captureScreenshot 挂死（见 11 §证据纠正），故使用 playwright-core。
 

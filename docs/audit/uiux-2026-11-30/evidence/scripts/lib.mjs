@@ -1,6 +1,7 @@
 // UIUX-01 审计驱动 · 公共库（R1-FIX1/FIX2 可移植版）
 // - 路径自定位：基于 import.meta.url 推导仓库根，不依赖审计者本机用户目录
 // - 服务/目录/凭据全部环境变量注入；密码不落仓（FIX1）
+// - 截图默认输出系统临时目录的运行实例子目录，不触碰仓内原始证据（FIX2-03）
 // - 凭据变量：UIUX_AUDIT_USERNAME / UIUX_AUDIT_PASSWORD / UIUX_MEMBER_USERNAME / UIUX_MEMBER_PASSWORD
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync } from "node:fs";
@@ -17,9 +18,14 @@ const FE_PKG = join(REPO_ROOT, "ai-frontend", "package.json");
 
 /** 服务地址（默认本机 full-dev 前端） */
 export const BASE = process.env.UIUX_BASE_URL ?? "http://127.0.0.1:8092";
-/** 截图输出目录（默认仓内 screenshots；验证运行请指向临时目录以免覆写原始证据） */
-export const SHOTS =
-  process.env.UIUX_SHOTS_DIR ?? resolve(__dirname, "../../screenshots");
+/** 截图输出目录（R1-FIX2-03：默认 = 系统临时目录下按运行实例隔离的子目录，
+ *  绝不默认写入 docs/audit 下的原始证据目录；显式设置 UIUX_SHOTS_DIR 时用用户目录。
+ *  UIUX_RUN_ID 可固定运行实例 id 以便复现。） */
+export const RUN_ID =
+  process.env.UIUX_RUN_ID ??
+  new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+export const SHOTS = process.env.UIUX_SHOTS_DIR
+  ?? join(tmpdir(), "uiux-audit-shots", RUN_ID);
 /** storage state 目录（默认系统临时目录，不污染仓库） */
 export const STATE_DIR =
   process.env.UIUX_STATE_DIR ?? join(tmpdir(), "uiux-audit-state");
@@ -51,6 +57,21 @@ export async function preflight({ needStorage } = {}) {
     problems.push(
       `ai-frontend/package.json not found under REPO_ROOT=${REPO_ROOT} (set UIUX_REPO_ROOT)`
     );
+  } else {
+    // R1-FIX2-02：显式检查 playwright-core 可解析（原实现延迟到 launch 才失败）
+    try {
+      const pwPath = createRequire(FE_PKG).resolve("playwright-core");
+      console.log(`[preflight] playwright-core: ${pwPath}`);
+    } catch {
+      problems.push(
+        `playwright-core is not resolvable from ${FE_PKG}. ` +
+          "Fix: run inside the repository checkout and install deps " +
+          "(cd ai-frontend && pnpm install), or point UIUX_REPO_ROOT at a checkout " +
+          "that has ai-frontend/node_modules/playwright-core installed. " +
+          "Note: playwright-core does NOT bundle a browser - a local Microsoft Edge " +
+          "(channel=msedge) must be installed separately."
+      );
+    }
   }
   if (problems.length) {
     console.error("[preflight] " + problems.join("; "));
@@ -63,6 +84,7 @@ export async function preflight({ needStorage } = {}) {
     `[preflight] BASE=${BASE} -> ${health}; SHOTS=${SHOTS}; STATE_DIR=${STATE_DIR}`
   );
   if (String(health).includes("UNREACHABLE")) process.exit(1);
+  mkdirSync(STATE_DIR, { recursive: true });
   if (needStorage && !existsSync(needStorage)) {
     console.error(
       `[preflight] storage state missing: ${needStorage}. Run login.mjs (or member-probe.mjs) first.`
