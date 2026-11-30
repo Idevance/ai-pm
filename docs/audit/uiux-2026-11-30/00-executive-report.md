@@ -30,7 +30,7 @@
 3. **可访问性基础**（06）：reka-ui 承载模态焦点管理、图标按钮 aria-label TS 级强制、焦点环实测 14/15 步可见、对比度 token 级自动断言、59 文件 reduced-motion、AI 时间线 aria-live。
 4. **交互安全**（04）：IME 组字防护（主链路）、提交防重复标准模式、两段式危险操作、失败不丢字（AI 重发）。
 5. **信息架构骨架**（02）：六组侧栏 + projectScoped 过滤 + 项目切换守卫（DR-C6 合规）+ ⌘K。
-6. **四栏壳的 DR-C8 已落地部分**（03）：AI Chat 446 常驻、Context 288 四 Tab + History Drawer、52px TopBar、专注模式快照恢复、会话页三列特例——实测与裁决一致。
+6. **四栏壳的 DR-C8 已落地部分**（03）：AI Chat 446 常驻、Context 288 四 Tab + History Drawer、52px TopBar、专注模式快照恢复、会话页三列特例——实测与裁决一致（grid 列宽为 token 契约，代码级；实测于旧镜像）。
 
 ### 3. 哪些方面存在严重问题？
 
@@ -51,7 +51,7 @@
 
 ### 4. 哪些设计决策与实际代码不一致？
 
-1. **DR-C5/DR-C8 四栏宽度**：【R1 已裁决】188/518/446/288 为唯一正式基线；代码/契约测试的 232/474/446/288（layout.test.ts:53-56 固化）登记为**实现偏差**（主表 LAY-00，P1/必须整改/R2 回归）。注意：即便回归 518px 主区，现有溢出页面（785/661/610/570）仍装不下——页面窄容器适配（LAY-11/12）独立于基线回归，两者都要做。
+1. **DR-C5/DR-C8 四栏宽度**：【R1 已裁决】188/518/446/288 为唯一正式基线；代码/契约测试的 232/474/446/288（layout.test.ts:53-56 固化）登记为**实现偏差**（主表 LAY-00，P1/必须整改/R2 回归）。注意：即便回归 518px 主区，现有溢出页面（785/661/610/570，【STALE-IMAGE】旧镜像观测值）仍装不下——页面窄容器适配（LAY-11/12）独立于基线回归，两者都要做。
 2. index.html title 品牌「漏改」——**【已证伪撤销，RUNTIME-01A/B】**：代码早已统一 Cognivance（index.html:11、locales auth/shell、TopBar 品牌图均已是 Cognivance）；「AI R&D Workspace」观测来自 **2026-11-24 陈旧运行镜像**，属部署陈旧（RUNTIME-05，审计环境验收门槛），**不是当前代码缺陷**，不列入任何问题等级。
 3. FIGMA-SYNC.md:83-88 色值段仍是换色前的紫色系 accent 记录——文档漂移。
 4. 路由注释声称 /project/visualizations 入口=右栏 Graph 页签，实现是内嵌不导航——注释与实现不符。
@@ -63,7 +63,7 @@
 
 ### 6. 是否需要重新设计应用壳？
 
-**不需要。** 壳的 grid 契约、data-* 属性同步、可见性单源（use-shell-chrome）、专注模式、会话页特例均正确且有测试锁定。需要的不是重设计而是：壳层断点（1024/1280 行为，DR-C5 本来就有条款）+ LAY-00 宽度基线拍板。四栏结构本身经实测在 1440/1920 成立。
+**不需要。** 壳的 grid 契约、data-* 属性同步、可见性单源（use-shell-chrome）、专注模式、会话页特例均正确且有测试锁定。需要的不是重设计而是：壳层断点（1024/1280 行为，DR-C5 本来就有条款）+ LAY-00 宽度基线回归（R1 已裁决 188/518）。四栏结构在 1440/1920 成立（grid 列宽为 token 契约=代码级结论；旧镜像实测数值一致，STALE-IMAGE 以 R1-0 复测为准）。
 
 ### 7. 是否需要建立七种页面模板？
 
@@ -82,7 +82,7 @@
 ### 9. 哪些页面需要重新设计？
 
 **整页重设计：0 个。** 需要定向整改的页面（非重设计）：
-- 主区溢出 8 页（tasks-backlog/readiness/command-center/visualizations/discovery/relationships/planning-graph/settings 四页）——窄容器适配；
+- 主区溢出 8 页（tasks-backlog/readiness/command-center/visualizations/discovery/relationships/planning-graph/settings 四页）——【STALE-IMAGE】**2026-11-24 旧运行镜像的历史观测结果**，待 R1-0 更新审计环境后复测；**复测完成前不作为当前代码版本已确认的缺陷**——整改方向为窄容器适配；
 - 需求域组件元数据色修正（A11Y-11，5 处 CSS）；
 - AdminAnnouncementsView（确认+toast 补齐）；
 - /notifications 与 /project/visualizations 的去留裁决（IA-05/07）；
