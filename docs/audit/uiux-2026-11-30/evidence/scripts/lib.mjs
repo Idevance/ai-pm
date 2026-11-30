@@ -8,6 +8,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
+import { randomBytes } from "node:crypto";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -21,9 +22,10 @@ export const BASE = process.env.UIUX_BASE_URL ?? "http://127.0.0.1:8092";
 /** 截图输出目录（R1-FIX2-03：默认 = 系统临时目录下按运行实例隔离的子目录，
  *  绝不默认写入 docs/audit 下的原始证据目录；显式设置 UIUX_SHOTS_DIR 时用用户目录。
  *  UIUX_RUN_ID 可固定运行实例 id 以便复现。） */
+// R1-FIX3-02：毫秒精度 + 随机后缀，保证同一秒内多次运行不冲突；显式 UIUX_RUN_ID 优先
 export const RUN_ID =
   process.env.UIUX_RUN_ID ??
-  new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(3).toString("hex")}`;
 export const SHOTS = process.env.UIUX_SHOTS_DIR
   ?? join(tmpdir(), "uiux-audit-shots", RUN_ID);
 /** storage state 目录（默认系统临时目录，不污染仓库） */
