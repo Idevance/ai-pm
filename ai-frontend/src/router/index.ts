@@ -8,6 +8,7 @@ import {
 
 import { auxiliaryNavItems, mainNavGroups, type NavItem } from "./navigation";
 import { AUTH_PATHS, authRoutes } from "./auth";
+import { installDirtyRouteGuard } from "./dirty-guard";
 import { getAccessToken, getRefreshToken } from "@/api/base/token-storage";
 import SettingsLandingView from "@/views/settings/SettingsLandingView.vue";
 import SettingsProfileView from "@/views/settings/SettingsProfileView.vue";
@@ -864,6 +865,12 @@ router.beforeEach(to => {
   }
 
   return true;
+});
+
+// 全局未保存变更守卫（IC-01）：仅在会话失效回跳登录页（无凭据）时豁免，其余路由切换均受保护
+installDirtyRouteGuard(router, {
+  shouldBypass: to =>
+    to.path === AUTH_PATHS.login && !getAccessToken() && !getRefreshToken()
 });
 
 export default router;

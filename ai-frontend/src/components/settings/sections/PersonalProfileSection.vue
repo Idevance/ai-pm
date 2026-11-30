@@ -17,6 +17,7 @@ import {
 import Avatar from "@/components/ui/avatar/Avatar.vue";
 import Button from "@/components/ui/button/Button.vue";
 import Input from "@/components/ui/input/Input.vue";
+import { useDirtyGuard } from "@/composables/useDirtyGuard";
 import { useAuthStore } from "@/stores/auth";
 
 /**
@@ -64,9 +65,11 @@ function cancel() {
   if (profile.value) {
     displayName.value = profile.value.nickname;
   }
+  error.value = false;
 }
 
-async function save() {
+async function save(): Promise<boolean> {
+  if (saving.value || !dirty.value) return false;
   saving.value = true;
   error.value = false;
   try {
@@ -78,12 +81,20 @@ async function save() {
     window.setTimeout(() => {
       saved.value = false;
     }, 2000);
+    return true;
   } catch {
     error.value = true;
+    return false;
   } finally {
     saving.value = false;
   }
 }
+
+useDirtyGuard({
+  isDirty: dirty,
+  onSave: save,
+  onDiscard: cancel
+});
 
 function pickAvatar() {
   avatarInput.value?.click();
