@@ -16,7 +16,7 @@
 | 登记总记录数 | 72 = 66 问题 + 6 AFF（历史口径保留；**R1-0 起新增 §2.8 新观测 2 条**，独立编号 NEW-R1-0-1/2，不计入上述历史口径） |
 | P0 / P1 / P2 / P3 | **1 / 12 / 28 / 23**（另：已证伪撤销 2） |
 | 必须整改 / 建议优化 / 产品裁决 / 无需修改 | **25 / 34 / 5 / 8**（按 72 记录计；无需修改 8 = AFF 6 + 已证伪 2） |
-| NEEDS EVIDENCE | **6**（IC-04、IA-06、DS-01、A11Y-08、A11Y-10、RUNTIME-02） |
+| NEEDS EVIDENCE | **5**（IC-04、IA-06、DS-01、A11Y-08、A11Y-10）——RUNTIME-02 经 R1-0 复测取得部分实测证据（1×401 复现），移出 NEE 清单 → PARTIALLY_REPRODUCED（仍开放，P3/R4，见 §2.6） |
 | Release Gate = 是 | **12**（全部属 R1）：IA-01、IA-03、LAY-01、LAY-11、LAY-12、IC-01、IC-02、IC-04、A11Y-01、A11Y-02、A11Y-11、RUNTIME-04。**RUNTIME-05 为审计环境验收门槛（R1-FIX1 拆分），不计入产品 Release Gate**——产品侧是否陈旧 NOT VERIFIED |
 | Phase 分布（66 问题） | R1=15 · R2=7 · R3=20 · R4=22 · 无 phase（已证伪）=2 |
 
@@ -113,7 +113,7 @@
 |---|---|---|---|---|---|---|
 | RUNTIME-01A | document.title 非 Cognivance —— **已证伪撤销**（代码 index.html:11 已是 Cognivance） | — | 无需修改（已证伪） | — | 否 | — |
 | RUNTIME-01B | 可见品牌 "AI R&D Workspace" —— **已证伪撤销**（locales auth.yaml:3/shell.yaml:180 已是 Cognivance） | — | 无需修改（已证伪） | — | 否 | — |
-| RUNTIME-02 | 落地页控制台 2×401 噪音（旧镜像观测） | P3 | 建议优化 | R4 | 否 | NEE → **R1-0 复测 PARTIALLY**（基线构建 1×401 `/api/v1/pm/projects?size=100`，噪音减半仍存在；见 r1-0 报告 §3.5） |
+| RUNTIME-02 | 落地页控制台 2×401 噪音（旧镜像观测） | P3 | 建议优化 | R4 | 否 | — → **R1-0 复测 PARTIALLY_REPRODUCED**（基线构建 1×401 `/api/v1/pm/projects?size=100`，噪音减半仍存在；现象已取得部分实测证据，移出 NEE 清单；根因「token 就绪前首查时序」为初步定位、未经修复验证确认，与现象证据分开表达；**未解决**，验收=0×401 或时序修复；见 r1-0 报告 §3.5） |
 | RUNTIME-03 | 不可见项目呈现误导（「还没有项目」/「稍后重试」） | P2 | 必须整改 | R1 | 否 | — → **R1-0 复测 CONFIRMED**（两场景文案逐字一致；另 IA-12 侧栏分组照常渲染复现） |
 | RUNTIME-04 | /admin/settings 原始异常文案直达用户 | P2 | 必须整改 | R1 | 是 | — → **R1-0 复测 CONFIRMED**（原文案逐字一致） |
 | RUNTIME-05 | **审计环境镜像陈旧**（full-dev 8092 构建于 11-24，早于 rebrand 等 5 提交）——R1 新立；**审计环境验收门槛，非产品 Release Gate**（产品部署是否陈旧 NOT VERIFIED） | P1 | 必须整改 | R1 | 否（产品 Gate 待核） | — → **R1-0 审计环境部分已达成**（独立审计栈部署 `7fc02cc7` 构建且 SHA 入镜像 label 与证据链；STALE-IMAGE 全集已复测；**产品部署 NOT VERIFIED 维持**，Harbor 1.0.0 内容核验仍开放） |
@@ -229,7 +229,7 @@
 |---|---|---|---|---|---|---|
 | RUNTIME-01A | **已证伪**：当前代码 index.html:11 `<title>Cognivance</title>`（3f997f1d）；原审计观测来自旧镜像 | — | 原审计将 8092 旧构建产物误认为 HEAD 代码（核验方法缺陷，见 11 §证据纠正） | — | 撤销该问题；并入 RUNTIME-05 | — |
 | RUNTIME-01B | **已证伪**：locales zh-CN auth.yaml:3 `product: Cognivance`、shell.yaml:180、version「Cognivance · v1.0」；TopBar.vue:197 渲染 cognivance-symbol.svg | — | 同上 | — | 撤销；并入 RUNTIME-05 | — |
-| RUNTIME-02 | 登录落地 2×401 控制台记录（login.mjs DIAG；旧镜像观测）→ **R1-0 复测：1×401 `/api/v1/pm/projects?size=100`（admin 与 member 均复现，retest-evidence.json）** | /personal | token 就绪前首查时序 | RUNTIME-05 | 重建镜像后复测；仍存在则修时序 | 复测后无 401 噪音或已修（当前 1×401 → 仍开放） |
+| RUNTIME-02 | 登录落地 2×401 控制台记录（login.mjs DIAG；旧镜像观测）→ **R1-0 复测：1×401 `/api/v1/pm/projects?size=100`（admin 与 member 均复现，retest-evidence.json）** | /personal | token 就绪前首查时序（初步定位，未经修复验证确认） | RUNTIME-05 | 重建镜像后复测；仍存在则修时序 | 复测后无 401 噪音或已修（当前 1×401 → 仍开放） |
 | RUNTIME-03 | member 实测：/projects 显示「还没有项目」（member-projects-empty 截图）；深链显示「数据源暂时不可用请稍后重试」（member-project-inaccessible 截图）→ **R1-0 复测：两文案逐字一致复现（uixr10member，隔离审计环境）** | /projects、/project/*（无权视角） | 403/404 未映射「无权访问」语义 | IA-12、IA-03 | 错误语义映射 + 出口 | member 两场景见「无权访问」+ 切换出口 |
 | RUNTIME-04 | member-admin-settings-1440x900.png：渲染「加载失败：HttpError: embedding config requires a system administrator」→ **R1-0 复测：原文案逐字复现** | /admin/settings | 错误归一层缺失，原始 message 直达 UI | IA-03 | 错误映射 i18n 文案；原始仅进控制台 | UI 无英文异常类名/原始 message |
 | RUNTIME-05 | docker inspect：镜像 created=2026-11-24T09:43Z（≈f083f971）；rebrand 686f5a69=11-29；8092 仍在跑旧构建；index.html/locales 对码已含 Cognivance。**证据仅覆盖 full-dev 审计环境** | 审计环境（full-dev 8092） | 审计环境前端容器未随 0764df37/7fc02cc7 镜像引用更新重建 | R1-0 | **Audit Environment Gate**：更新 full-dev 镜像、核对构建对应 SHA ≥7fc02cc7、按 evidence/scripts 重采证据（消 STALE-IMAGE）。**Product Release Gate 另立**：仅在正式产品部署同样陈旧时成立——当前 NOT VERIFIED（间接线索：Harbor 1.0.0 批次对应 0764df37，未核验镜像内容，列入 R1-0 附带核对项） | 审计环境部署 ≥7fc02cc7 构建且构建 SHA 记录在案；STALE-IMAGE 项数值刷新；产品部署核对结论（NOT VERIFIED→VERIFIED）归档 |
@@ -268,6 +268,6 @@
 | A11Y-06 | IC-21 | 并入 |
 | A11Y-07~A11Y-11 | 同名 | A11Y-11 行号/证据不变，裁定 P2+Gate |
 | RUNTIME-01 | RUNTIME-01A + RUNTIME-01B | 拆分后**均证伪撤销** |
-| RUNTIME-02~RUNTIME-04 | 同名 | RUNTIME-02 加 NEE（旧镜像观测） |
+| RUNTIME-02~RUNTIME-04 | 同名 | RUNTIME-02 加 NEE（旧镜像观测；R1-0 复测取得部分实测证据后移出 NEE 清单 → PARTIALLY_REPRODUCED，见 §2.6） |
 | —（新立） | RUNTIME-05 | 部署镜像陈旧（R1 新立，P1/Gate） |
 | —（新立） | AFF-01~AFF-06 | 原"合理无需改动 6"正式立卡 |

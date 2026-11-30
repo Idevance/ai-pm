@@ -79,7 +79,7 @@
 
 ## R4 · 持续体验优化（可发布后）
 
-IA-04 面包屑派生 · IA-08 页签一致性 · IA-09 /inbox · LAY-04 大 CSS 分解 · LAY-06 双口径 · LAY-08 max-width · LAY-09 页头 actions · IC-05 滚底 · IC-06 分页（规模阈值触发） · IC-09 Skeleton · IC-10 校验层 · IC-11 聚焦首错 · IC-17 选中持久化 · IC-19 筛选进 URL · IC-22 reduced-motion 兜底 · DS-02 裸 px · DS-05 台账刷新 · DS-09 死组件 · A11Y-08 Badge 复核 · A11Y-09 图板键盘替代 · A11Y-10 2.5.8 判定（消 NEE） · RUNTIME-02 401 复测（消 NEE）。
+IA-04 面包屑派生 · IA-08 页签一致性 · IA-09 /inbox · LAY-04 大 CSS 分解 · LAY-06 双口径 · LAY-08 max-width · LAY-09 页头 actions · IC-05 滚底 · IC-06 分页（规模阈值触发） · IC-09 Skeleton · IC-10 校验层 · IC-11 聚焦首错 · IC-17 选中持久化 · IC-19 筛选进 URL · IC-22 reduced-motion 兜底 · DS-02 裸 px · DS-05 台账刷新 · DS-09 死组件 · A11Y-08 Badge 复核 · A11Y-09 图板键盘替代 · A11Y-10 2.5.8 判定（消 NEE） · RUNTIME-02 401 修复（NEE 已由 R1-0 复测消除：1×401 仍存在，验收=0×401 或时序修复）。
 
 ---
 
