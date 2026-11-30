@@ -21,7 +21,7 @@
 
 | # | 任务 | 主表 ID | 要点 | 验收（摘要） |
 |---|---|---|---|---|
-| R1-0 | **审计环境镜像更新 + 证据复测**（Audit Environment Gate，非产品发布门禁） | RUNTIME-05 + STALE-IMAGE 全集 | 按 7fc02cc7 固化引用重建/更新 full-dev 8092；核对构建对应 SHA；重跑 evidence/scripts 全套；**附带核对正式产品部署版本**（Harbor 批次对应 0764df37 为间接线索，须核验镜像内容——若产品部署同样陈旧，则另立产品 Gate 项） | 审计环境部署 ≥7fc02cc7 构建且 SHA 在案；evidence.json 刷新；溢出/401/探针数值复核（LAY-11/12、RUNTIME-02、07 章 STALE 解除或确认）；产品部署核对结论归档 |
+| R1-0 | **审计环境镜像更新 + 证据复测**（Audit Environment Gate，非产品发布门禁） | RUNTIME-05 + STALE-IMAGE 全集 | 按 7fc02cc7 固化引用重建/更新 full-dev 8092；核对构建对应 SHA；重跑 evidence/scripts 全套；**附带核对正式产品部署版本**（Harbor 批次对应 0764df37 为间接线索，须核验镜像内容——若产品部署同样陈旧，则另立产品 Gate 项）→ **2026-11-30 执行记录（WP-UIUX-01-R1-0）**：改以**独立隔离审计栈**（compose project `ai-pm-uiux-r1-0`，不动用户现役 full-dev）从 `7fc02cc7` detached worktree 构建镜像（SHA 入镜像 label）；evidence/scripts 的 shots+zoom 全套与聚焦复测 runner（30 组合）均已重跑；溢出/401/探针数值复核完成（LAY-11 CONFIRMED、LAY-12 4/7 CONFIRMED+3 NOT_REPRODUCED、RUNTIME-02 1×401、RUNTIME-03/04 CONFIRMED）；**产品部署（Harbor 1.0.0 内容）核验仍开放=NOT VERIFIED 维持** | 审计环境部署 ≥7fc02cc7 构建且 SHA 在案 ✅（r1-0/ENV-BUILD §5）；evidence.json 刷新 ✅（r1-0/evidence/refreshed-evidence.json + retest-evidence.json）；溢出/401/探针数值复核 ✅（RETEST-REPORT §3）；产品部署核对结论归档 ⏳（NOT VERIFIED 维持） |
 | R1-1 | 未保存变更保护 | IC-01（P0） | useDirtyGuard + beforeEach + 全局三选一对话框；范围=真实 dirty 页（SettingsProjectGeneral/AiModelPolicies/PersonalProfile/PersonalSecurity/需求 EditSheet） | dirty 离开出三选一；刷新出原生提醒；非 dirty 页不受影响 |
 | R1-2 | /feeds 路由注册 | IA-01 | 注册 /feeds→FeedsView；global 组或 /personal 挂入口 | 详情返回不 404；≥1 非面板入口 |
 | R1-3 | 壳层响应式断点 | LAY-01 | ≤1360 收窄 Context；≤1180 Chat 可展开；1024 Context 默认折叠（DR-C5 条款） | 1280 主区≥480；1024 主区≥640；无横向溢出 |

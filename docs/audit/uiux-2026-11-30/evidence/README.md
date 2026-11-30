@@ -73,6 +73,8 @@ node a11y-probe.mjs       # 键盘遍历 + 对比度探针 6 页
 
 `login.mjs` / `member-probe.mjs` / `probe404.mjs` / `a11y-probe.mjs` 四脚本在 Windows（full-dev 真实后端 8092）以轮换后凭据+临时 SHOTS/STATE 目录**端到端实跑通过**（preflight→登录→采集→落盘），原始证据未被覆写。`shots.mjs`/`interactions.mjs`/`zoom.mjs` 通过语法静态检查（`node --check`），未重跑全量（约 30 分钟，留待 R1-0 复测时执行）——**不声称全脚本重跑验证**。
 
+> **R1-0 补记（2026-11-30）**：`shots.mjs` 与 `zoom.mjs` 全套已在 R1-0 独立审计环境（`http://127.0.0.1:8093`，`7fc02cc7` 基线构建，隔离 compose 栈）以本目录脚本原样重跑（`UIUX_REPO_ROOT` 指向基线 worktree、`UIUX_PROJECT_ID` 指向审计种子项目）；产物归档于 `r1-0/evidence/refreshed-evidence.json`、`r1-0/evidence/refreshed-zoom-evidence.json` 与 `r1-0/evidence/shots-full-uixr10-1796018050497-jrtery/`。本目录原始证据仍为旧镜像基线、未覆写。STALE-IMAGE 项的聚焦复测见 `r1-0/WP-UIUX-01-R1-0-RETEST-REPORT.md`。
+
 ## 已知证据缺口（NEEDS EVIDENCE）
 
 - 未做 320px 视口、屏幕阅读器、全站键盘路径、全部弹层焦点行为验证。

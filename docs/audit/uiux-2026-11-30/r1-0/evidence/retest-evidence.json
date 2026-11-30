@@ -1,0 +1,2348 @@
+{
+ "runId": "uixr10-1796018050497-jrtery",
+ "generatedAt": "2026-11-30T06:22:31.602Z",
+ "runtime02": {
+  "admin": {
+   "landing": "http://127.0.0.1:8093/personal",
+   "httpErrors": [
+    {
+     "status": 401,
+     "url": "/api/v1/pm/projects?size=100"
+    }
+   ],
+   "consoleErrors": [
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+    }
+   ],
+   "title": "Cognivance"
+  },
+  "member": {
+   "landing": "http://127.0.0.1:8093/personal",
+   "httpErrors": [
+    {
+     "status": 401,
+     "url": "/api/v1/pm/projects?size=100"
+    }
+   ],
+   "consoleErrors": [
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+    }
+   ],
+   "title": "Cognivance"
+  }
+ },
+ "shellMatrix": {
+  "1920x1080": {
+   "url": "/personal",
+   "docScrollW": 1920,
+   "docClientW": 1920,
+   "docOverflowX": false,
+   "mainScrollW": 954,
+   "mainClientW": 954,
+   "mainOverflowX": false,
+   "shellCols": "232px 954px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": [],
+   "offenders": [
+    {
+     "sel": "DIV.shell-page-frame",
+     "right": 1186,
+     "width": 954,
+     "text": "下午好，uixr10admin今天需要你关注的事项。 新建项目需要关注0待决策、"
+    },
+    {
+     "sel": "HEADER.shell-page-header",
+     "right": 1154,
+     "width": 890,
+     "text": "下午好，uixr10admin今天需要你关注的事项。 新建项目"
+    },
+    {
+     "sel": "DIV.shell-page-header__row",
+     "right": 1154,
+     "width": 890,
+     "text": "下午好，uixr10admin今天需要你关注的事项。 新建项目"
+    },
+    {
+     "sel": "DIV.shell-page-header__actions",
+     "right": 1154,
+     "width": 144,
+     "text": "新建项目"
+    },
+    {
+     "sel": "BUTTON.ui-button",
+     "right": 1154,
+     "width": 100,
+     "text": "新建项目"
+    },
+    {
+     "sel": "DIV.pm-overview",
+     "right": 1154,
+     "width": 890,
+     "text": "需要关注0待决策、待审批、待验收分配给我0分配给我的进行中任务参与的项目1我是成"
+    },
+    {
+     "sel": "SECTION.ui-stat-card",
+     "right": 1154,
+     "width": 286,
+     "text": "参与的项目1我是成员的活跃项目"
+    },
+    {
+     "sel": "DIV.pm-rows",
+     "right": 1154,
+     "width": 890,
+     "text": "我的收件箱 0查看全部全部处理完了当前没有需要你处理的事项；有新的会出现在这里。"
+    }
+   ],
+   "requestHosts": [
+    "127.0.0.1:8093"
+   ],
+   "tag": "shell-personal",
+   "runId": "uixr10-1796018050497-jrtery",
+   "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+   "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+   "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+   "viewport": "1920x1080",
+   "zoom": 1,
+   "role": "admin"
+  },
+  "1440x900": {
+   "url": "/personal",
+   "docScrollW": 1440,
+   "docClientW": 1440,
+   "docOverflowX": false,
+   "mainScrollW": 476,
+   "mainClientW": 474,
+   "mainOverflowX": true,
+   "shellCols": "232px 474px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": [],
+   "offenders": [
+    {
+     "sel": "SPAN.ui-badge",
+     "right": 708,
+     "width": 76,
+     "text": "requirement"
+    },
+    {
+     "sel": "DIV.shell-page-frame",
+     "right": 706,
+     "width": 474,
+     "text": "下午好，uixr10admin今天需要你关注的事项。 新建项目需要关注0待决策、"
+    },
+    {
+     "sel": "HEADER.shell-page-header",
+     "right": 674,
+     "width": 410,
+     "text": "下午好，uixr10admin今天需要你关注的事项。 新建项目"
+    },
+    {
+     "sel": "DIV.shell-page-header__row",
+     "right": 674,
+     "width": 410,
+     "text": "下午好，uixr10admin今天需要你关注的事项。 新建项目"
+    },
+    {
+     "sel": "DIV.shell-page-header__actions",
+     "right": 674,
+     "width": 144,
+     "text": "新建项目"
+    },
+    {
+     "sel": "BUTTON.ui-button",
+     "right": 674,
+     "width": 100,
+     "text": "新建项目"
+    },
+    {
+     "sel": "DIV.pm-overview",
+     "right": 674,
+     "width": 410,
+     "text": "需要关注0待决策、待审批、待验收分配给我0分配给我的进行中任务参与的项目1我是成"
+    },
+    {
+     "sel": "SECTION.ui-stat-card",
+     "right": 674,
+     "width": 126,
+     "text": "参与的项目1我是成员的活跃项目"
+    }
+   ],
+   "requestHosts": [
+    "127.0.0.1:8093"
+   ],
+   "tag": "shell-personal",
+   "runId": "uixr10-1796018050497-jrtery",
+   "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+   "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+   "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+   "viewport": "1440x900",
+   "zoom": 1,
+   "role": "admin"
+  },
+  "1280x800": {
+   "url": "/personal",
+   "docScrollW": 1280,
+   "docClientW": 1280,
+   "docOverflowX": false,
+   "mainScrollW": 356,
+   "mainClientW": 314,
+   "mainOverflowX": true,
+   "shellCols": "232px 314px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": [],
+   "offenders": [
+    {
+     "sel": "SPAN.ui-badge",
+     "right": 588,
+     "width": 76,
+     "text": "requirement"
+    },
+    {
+     "sel": "SPAN.ui-list-item__trailing",
+     "right": 554,
+     "width": 109,
+     "text": "ownerplanning"
+    },
+    {
+     "sel": "DIV.shell-page-frame",
+     "right": 546,
+     "width": 314,
+     "text": "下午好，uixr10admin今天需要你关注的事项。 新建项目需要关注0待决策、"
+    },
+    {
+     "sel": "BUTTON.ui-button",
+     "right": 539,
+     "width": 39,
+     "text": "查看全部"
+    },
+    {
+     "sel": "HEADER.shell-page-header",
+     "right": 514,
+     "width": 250,
+     "text": "下午好，uixr10admin今天需要你关注的事项。 新建项目"
+    },
+    {
+     "sel": "DIV.shell-page-header__row",
+     "right": 514,
+     "width": 250,
+     "text": "下午好，uixr10admin今天需要你关注的事项。 新建项目"
+    },
+    {
+     "sel": "DIV.shell-page-header__actions",
+     "right": 514,
+     "width": 144,
+     "text": "新建项目"
+    },
+    {
+     "sel": "DIV.pm-overview",
+     "right": 514,
+     "width": 250,
+     "text": "需要关注0待决策、待审批、待验收分配给我0分配给我的进行中任务参与的项目1我是成"
+    }
+   ],
+   "requestHosts": [
+    "127.0.0.1:8093"
+   ],
+   "tag": "shell-personal",
+   "runId": "uixr10-1796018050497-jrtery",
+   "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+   "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+   "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+   "viewport": "1280x800",
+   "zoom": 1,
+   "role": "admin"
+  },
+  "1024x768": {
+   "url": "/personal",
+   "docScrollW": 1024,
+   "docClientW": 1024,
+   "docOverflowX": false,
+   "mainScrollW": 476,
+   "mainClientW": 58,
+   "mainOverflowX": true,
+   "shellCols": "232px 58px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": [],
+   "offenders": [
+    {
+     "sel": "SECTION.ui-card",
+     "right": 708,
+     "width": 444,
+     "text": "我的收件箱 0查看全部全部处理完了当前没有需要你处理的事项；有新的会出现在这里。"
+    },
+    {
+     "sel": "HEADER.ui-card__header",
+     "right": 707,
+     "width": 442,
+     "text": "我的收件箱 0查看全部"
+    },
+    {
+     "sel": "DIV.ui-card__body",
+     "right": 707,
+     "width": 442,
+     "text": "全部处理完了当前没有需要你处理的事项；有新的会出现在这里。"
+    },
+    {
+     "sel": "DIV.pm-state",
+     "right": 707,
+     "width": 442,
+     "text": "全部处理完了当前没有需要你处理的事项；有新的会出现在这里。"
+    },
+    {
+     "sel": "BUTTON.ui-list-item",
+     "right": 707,
+     "width": 442,
+     "text": "R10 审计项目UIUX-01-R1-0 复测用项目（独立审计环境）。 · 0 "
+    },
+    {
+     "sel": "SPAN.ui-badge",
+     "right": 695,
+     "width": 57,
+     "text": "planning"
+    },
+    {
+     "sel": "SPAN.ui-list-item__trailing",
+     "right": 695,
+     "width": 109,
+     "text": "ownerplanning"
+    },
+    {
+     "sel": "BUTTON.ui-button",
+     "right": 683,
+     "width": 78,
+     "text": "查看全部"
+    }
+   ],
+   "requestHosts": [
+    "127.0.0.1:8093"
+   ],
+   "tag": "shell-personal",
+   "runId": "uixr10-1796018050497-jrtery",
+   "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+   "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+   "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+   "viewport": "1024x768",
+   "zoom": 1,
+   "role": "admin"
+  }
+ },
+ "lay11": {
+  "profile": {
+   "url": "/settings/personal/profile",
+   "docScrollW": 1440,
+   "docClientW": 1440,
+   "docOverflowX": false,
+   "mainScrollW": 559,
+   "mainClientW": 474,
+   "mainOverflowX": true,
+   "shellCols": "232px 474px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": [],
+   "offenders": [
+    {
+     "sel": "BUTTON.ui-button",
+     "right": 791,
+     "width": 39,
+     "text": "更换头像"
+    },
+    {
+     "sel": "SPAN.ui-avatar",
+     "right": 740,
+     "width": 44,
+     "text": "R审"
+    },
+    {
+     "sel": "SPAN.ui-avatar__fallback",
+     "right": 739,
+     "width": 42,
+     "text": "R审"
+    },
+    {
+     "sel": "SPAN.ui-avatar__initials",
+     "right": 729,
+     "width": 22,
+     "text": "R审"
+    },
+    {
+     "sel": "DIV.ui-input",
+     "right": 722,
+     "width": 26,
+     "text": ""
+    },
+    {
+     "sel": "DIV.settings-readonly",
+     "right": 722,
+     "width": 26,
+     "text": ""
+    },
+    {
+     "sel": "SPAN.settings-readonly__value",
+     "right": 718,
+     "width": 9,
+     "text": "Cognivance"
+    },
+    {
+     "sel": "DIV.settings-shell-pad",
+     "right": 706,
+     "width": 474,
+     "text": "个人账户设置个人资料个人资料个人账户设置个人资料安全偏好设置通知身份信息展示名称"
+    }
+   ],
+   "requestHosts": [
+    "127.0.0.1:8093"
+   ],
+   "tag": "lay11-profile",
+   "runId": "uixr10-1796018050497-jrtery",
+   "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+   "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+   "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+   "viewport": "1440x900",
+   "zoom": 1,
+   "role": "admin"
+  },
+  "security": {
+   "url": "/settings/personal/security",
+   "docScrollW": 1440,
+   "docClientW": 1440,
+   "docOverflowX": false,
+   "mainScrollW": 496,
+   "mainClientW": 474,
+   "mainOverflowX": true,
+   "shellCols": "232px 474px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": [],
+   "offenders": [
+    {
+     "sel": "TABLE.ui-table",
+     "right": 1076,
+     "width": 564,
+     "text": "设备位置最近活跃操作Mozilla/5.0 (Windows NT 10.0; "
+    },
+    {
+     "sel": "THEAD.ui-table__head",
+     "right": 1076,
+     "width": 564,
+     "text": "设备位置最近活跃操作"
+    },
+    {
+     "sel": "TR.ui-table__row",
+     "right": 1076,
+     "width": 564,
+     "text": "Mozilla/5.0 (Windows NT 10.0; Win64; x64"
+    },
+    {
+     "sel": "TH.ui-table__th",
+     "right": 1076,
+     "width": 71,
+     "text": "操作"
+    },
+    {
+     "sel": "TBODY.ui-table__body",
+     "right": 1076,
+     "width": 564,
+     "text": "Mozilla/5.0 (Windows NT 10.0; Win64; x64"
+    },
+    {
+     "sel": "TD.ui-table__td",
+     "right": 1076,
+     "width": 71,
+     "text": "吊销"
+    },
+    {
+     "sel": "BUTTON.ui-button",
+     "right": 1060,
+     "width": 39,
+     "text": "吊销"
+    },
+    {
+     "sel": "BUTTON.ui-switch__root",
+     "right": 728,
+     "width": 32,
+     "text": ""
+    }
+   ],
+   "requestHosts": [
+    "127.0.0.1:8093"
+   ],
+   "tag": "lay11-security",
+   "runId": "uixr10-1796018050497-jrtery",
+   "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+   "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+   "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+   "viewport": "1440x900",
+   "zoom": 1,
+   "role": "admin"
+  },
+  "preferences": {
+   "url": "/settings/personal/preferences",
+   "docScrollW": 1440,
+   "docClientW": 1440,
+   "docOverflowX": false,
+   "mainScrollW": 501,
+   "mainClientW": 474,
+   "mainOverflowX": true,
+   "shellCols": "232px 474px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": [],
+   "offenders": [
+    {
+     "sel": "SPAN.ui-radio__label",
+     "right": 733,
+     "width": 13,
+     "text": "深色"
+    },
+    {
+     "sel": "SPAN.ui-select__icon",
+     "right": 733,
+     "width": 16,
+     "text": ""
+    },
+    {
+     "sel": "svg.[object",
+     "right": 733,
+     "width": 16,
+     "text": ""
+    },
+    {
+     "sel": "path.[object",
+     "right": 729,
+     "width": 8,
+     "text": ""
+    },
+    {
+     "sel": "BUTTON.ui-select__trigger",
+     "right": 722,
+     "width": 26,
+     "text": "简体中文"
+    },
+    {
+     "sel": "SPAN.ui-radio__control",
+     "right": 712,
+     "width": 16,
+     "text": ""
+    },
+    {
+     "sel": "SPAN.ui-radio__dot",
+     "right": 707,
+     "width": 6,
+     "text": ""
+    },
+    {
+     "sel": "DIV.settings-shell-pad",
+     "right": 706,
+     "width": 474,
+     "text": "个人账户设置偏好设置偏好设置个人账户设置个人资料安全偏好设置通知外观主题深色为默"
+    }
+   ],
+   "requestHosts": [
+    "127.0.0.1:8093"
+   ],
+   "tag": "lay11-preferences",
+   "runId": "uixr10-1796018050497-jrtery",
+   "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+   "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+   "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+   "viewport": "1440x900",
+   "zoom": 1,
+   "role": "admin"
+  },
+  "notifications": {
+   "url": "/settings/personal/notifications",
+   "docScrollW": 1440,
+   "docClientW": 1440,
+   "docOverflowX": false,
+   "mainScrollW": 501,
+   "mainClientW": 474,
+   "mainOverflowX": true,
+   "shellCols": "232px 474px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": [],
+   "offenders": [
+    {
+     "sel": "SPAN.ui-select__icon",
+     "right": 733,
+     "width": 16,
+     "text": ""
+    },
+    {
+     "sel": "svg.[object",
+     "right": 733,
+     "width": 16,
+     "text": ""
+    },
+    {
+     "sel": "path.[object",
+     "right": 729,
+     "width": 8,
+     "text": ""
+    },
+    {
+     "sel": "BUTTON.ui-switch__root",
+     "right": 728,
+     "width": 32,
+     "text": ""
+    },
+    {
+     "sel": "SPAN.ui-switch__thumb",
+     "right": 725,
+     "width": 14,
+     "text": ""
+    },
+    {
+     "sel": "BUTTON.ui-select__trigger",
+     "right": 722,
+     "width": 26,
+     "text": "实时"
+    },
+    {
+     "sel": "DIV.settings-shell-pad",
+     "right": 706,
+     "width": 474,
+     "text": "个人账户设置通知通知个人账户设置个人资料安全偏好设置通知通知类别选择你希望接收的"
+    },
+    {
+     "sel": "DIV.settings-page",
+     "right": 674,
+     "width": 410,
+     "text": "个人账户设置通知通知个人账户设置个人资料安全偏好设置通知通知类别选择你希望接收的"
+    }
+   ],
+   "requestHosts": [
+    "127.0.0.1:8093"
+   ],
+   "tag": "lay11-notifications",
+   "runId": "uixr10-1796018050497-jrtery",
+   "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+   "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+   "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+   "viewport": "1440x900",
+   "zoom": 1,
+   "role": "admin"
+  }
+ },
+ "lay12": {
+  "tasks-backlog": {
+   "url": "/project/tasks/backlog?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "docScrollW": 1440,
+   "docClientW": 1440,
+   "docOverflowX": false,
+   "mainScrollW": 736,
+   "mainClientW": 474,
+   "mainOverflowX": true,
+   "shellCols": "232px 474px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": [],
+   "offenders": [
+    {
+     "sel": "TABLE.bl-table",
+     "right": 968,
+     "width": 704,
+     "text": "任务执行类型状态优先级负责人里程碑更新时间PM-008审计种子任务 8：跨列看板"
+    },
+    {
+     "sel": "THEAD.",
+     "right": 967,
+     "width": 703,
+     "text": "任务执行类型状态优先级负责人里程碑更新时间"
+    },
+    {
+     "sel": "TR.",
+     "right": 967,
+     "width": 703,
+     "text": "PM-001审计种子任务 1：跨列看板内容宽度取样（含较长标题文本）未指派草稿普"
+    },
+    {
+     "sel": "TH.bl-table__ops-col",
+     "right": 967,
+     "width": 179,
+     "text": ""
+    },
+    {
+     "sel": "TBODY.",
+     "right": 967,
+     "width": 703,
+     "text": "PM-008审计种子任务 8：跨列看板内容宽度取样（含较长标题文本）未指派草稿普"
+    },
+    {
+     "sel": "TD.bl-table__ops",
+     "right": 967,
+     "width": 178,
+     "text": "编辑 依赖"
+    },
+    {
+     "sel": "BUTTON.ui-button",
+     "right": 955,
+     "width": 73,
+     "text": "依赖"
+    },
+    {
+     "sel": "svg.[object",
+     "right": 908,
+     "width": 13,
+     "text": ""
+    }
+   ],
+   "requestHosts": [
+    "127.0.0.1:8093"
+   ],
+   "tag": "lay12-tasks-backlog",
+   "runId": "uixr10-1796018050497-jrtery",
+   "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+   "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+   "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+   "viewport": "1440x900",
+   "zoom": 1,
+   "role": "admin"
+  },
+  "tasks-readiness": {
+   "url": "/project/tasks/readiness?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "docScrollW": 1440,
+   "docClientW": 1440,
+   "docOverflowX": false,
+   "mainScrollW": 637,
+   "mainClientW": 474,
+   "mainOverflowX": true,
+   "shellCols": "232px 474px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": [],
+   "offenders": [
+    {
+     "sel": "TABLE.rd-table",
+     "right": 869,
+     "width": 584,
+     "text": "任务状态准备度缺失信息s04.tasks.readiness.colChecks"
+    },
+    {
+     "sel": "THEAD.",
+     "right": 869,
+     "width": 584,
+     "text": "任务状态准备度缺失信息s04.tasks.readiness.colChecks"
+    },
+    {
+     "sel": "TR.",
+     "right": 869,
+     "width": 584,
+     "text": "任务状态准备度缺失信息s04.tasks.readiness.colChecks"
+    },
+    {
+     "sel": "TH.",
+     "right": 869,
+     "width": 239,
+     "text": "s04.tasks.readiness.colChecks"
+    },
+    {
+     "sel": "TBODY.",
+     "right": 869,
+     "width": 584,
+     "text": "2509abe7 审计种子任务 1：跨列看板内容宽度取样（含较长标题文本）草稿阻"
+    },
+    {
+     "sel": "TD.",
+     "right": 869,
+     "width": 239,
+     "text": "s04.tasks.readiness.checkSummary"
+    },
+    {
+     "sel": "SPAN.rd-cat__count",
+     "right": 767,
+     "width": 182,
+     "text": "s04.tasks.readiness.checkSummary"
+    },
+    {
+     "sel": "DIV.shell-page-frame",
+     "right": 706,
+     "width": 474,
+     "text": "任务管理执行准备移交 S05 前的任务完整度检查（建设中）。 校验准备度列表总览"
+    }
+   ],
+   "requestHosts": [
+    "127.0.0.1:8093"
+   ],
+   "tag": "lay12-tasks-readiness",
+   "runId": "uixr10-1796018050497-jrtery",
+   "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+   "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+   "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+   "viewport": "1440x900",
+   "zoom": 1,
+   "role": "admin"
+  },
+  "command-center": {
+   "url": "/project/command-center?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "docScrollW": 1440,
+   "docClientW": 1440,
+   "docOverflowX": false,
+   "mainScrollW": 474,
+   "mainClientW": 474,
+   "mainOverflowX": false,
+   "shellCols": "232px 474px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": [],
+   "offenders": [
+    {
+     "sel": "DIV.shell-page-frame",
+     "right": 706,
+     "width": 474,
+     "text": "项目R10 审计项目R10 审计项目规划中项目设置关联仓库0 / 0项目成员1项"
+    },
+    {
+     "sel": "HEADER.pm-cc-header",
+     "right": 674,
+     "width": 410,
+     "text": "项目R10 审计项目R10 审计项目规划中项目设置关联仓库0 / 0项目成员1"
+    },
+    {
+     "sel": "NAV.pm-cc-header__breadcrumb",
+     "right": 674,
+     "width": 410,
+     "text": "项目R10 审计项目"
+    },
+    {
+     "sel": "DIV.pm-cc-header__title-row",
+     "right": 674,
+     "width": 410,
+     "text": "R10 审计项目规划中项目设置"
+    },
+    {
+     "sel": "DIV.pm-cc-header__actions",
+     "right": 674,
+     "width": 114,
+     "text": "项目设置"
+    },
+    {
+     "sel": "BUTTON.ui-icon-button",
+     "right": 674,
+     "width": 28,
+     "text": ""
+    },
+    {
+     "sel": "svg.[object",
+     "right": 674,
+     "width": 12,
+     "text": ""
+    },
+    {
+     "sel": "DIV.pm-cc-header__meta",
+     "right": 674,
+     "width": 410,
+     "text": "关联仓库0 / 0项目成员1"
+    }
+   ],
+   "requestHosts": [
+    "127.0.0.1:8093"
+   ],
+   "tag": "lay12-command-center",
+   "runId": "uixr10-1796018050497-jrtery",
+   "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+   "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+   "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+   "viewport": "1440x900",
+   "zoom": 1,
+   "role": "admin"
+  },
+  "visualizations": {
+   "url": "/project/visualizations?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "docScrollW": 1440,
+   "docClientW": 1440,
+   "docOverflowX": false,
+   "mainScrollW": 474,
+   "mainClientW": 474,
+   "mainOverflowX": false,
+   "shellCols": "232px 474px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": [],
+   "offenders": [
+    {
+     "sel": "DIV.shell-page-frame",
+     "right": 706,
+     "width": 474,
+     "text": "图形暂无图形当前项目还没有可用的图形产物。可在对话中要求生成。追踪图Task D"
+    },
+    {
+     "sel": "HEADER.shell-page-header",
+     "right": 674,
+     "width": 410,
+     "text": "图形"
+    },
+    {
+     "sel": "DIV.shell-page-header__row",
+     "right": 674,
+     "width": 410,
+     "text": "图形"
+    },
+    {
+     "sel": "DIV.viz-view",
+     "right": 674,
+     "width": 410,
+     "text": "暂无图形当前项目还没有可用的图形产物。可在对话中要求生成。追踪图Task DAG"
+    },
+    {
+     "sel": "SECTION.viz-view__main",
+     "right": 674,
+     "width": 263,
+     "text": "追踪图Task DAG架构图追踪图交互图表格透镜全部全部起点终点查路径该视图暂无"
+    },
+    {
+     "sel": "DIV.live-graph",
+     "right": 674,
+     "width": 263,
+     "text": "追踪图交互图表格透镜全部全部起点终点查路径该视图暂无可展示的关系数据。"
+    },
+    {
+     "sel": "HEADER.live-graph__toolbar",
+     "right": 674,
+     "width": 263,
+     "text": "追踪图交互图表格"
+    },
+    {
+     "sel": "DIV.live-graph__mode",
+     "right": 674,
+     "width": 105,
+     "text": "交互图表格"
+    }
+   ],
+   "requestHosts": [
+    "127.0.0.1:8093"
+   ],
+   "tag": "lay12-visualizations",
+   "runId": "uixr10-1796018050497-jrtery",
+   "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+   "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+   "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+   "viewport": "1440x900",
+   "zoom": 1,
+   "role": "admin"
+  },
+  "discovery": {
+   "url": "/project/discovery?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "docScrollW": 1440,
+   "docClientW": 1440,
+   "docOverflowX": false,
+   "mainScrollW": 474,
+   "mainClientW": 474,
+   "mainOverflowX": false,
+   "shellCols": "232px 474px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": [],
+   "offenders": [
+    {
+     "sel": "DIV.shell-page-frame",
+     "right": 706,
+     "width": 474,
+     "text": "代码发现代码发现AI 产出发现并要求澄清，人工负责确认或否决。 刷新暂无发现会话"
+    },
+    {
+     "sel": "HEADER.shell-page-header",
+     "right": 674,
+     "width": 410,
+     "text": "代码发现代码发现AI 产出发现并要求澄清，人工负责确认或否决。 刷新"
+    },
+    {
+     "sel": "NAV.ui-breadcrumb",
+     "right": 674,
+     "width": 410,
+     "text": "代码发现"
+    },
+    {
+     "sel": "OL.ui-breadcrumb__list",
+     "right": 674,
+     "width": 410,
+     "text": "代码发现"
+    },
+    {
+     "sel": "DIV.shell-page-header__row",
+     "right": 674,
+     "width": 410,
+     "text": "代码发现AI 产出发现并要求澄清，人工负责确认或否决。 刷新"
+    },
+    {
+     "sel": "DIV.shell-page-header__actions",
+     "right": 674,
+     "width": 74,
+     "text": "刷新"
+    },
+    {
+     "sel": "BUTTON.ui-button",
+     "right": 674,
+     "width": 74,
+     "text": "刷新"
+    },
+    {
+     "sel": "DIV.ui-empty",
+     "right": 674,
+     "width": 410,
+     "text": "暂无发现会话项目内还没有代码发现会话；发起会话后可在此逐条确认发现。"
+    }
+   ],
+   "requestHosts": [
+    "127.0.0.1:8093"
+   ],
+   "tag": "lay12-discovery",
+   "runId": "uixr10-1796018050497-jrtery",
+   "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+   "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+   "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+   "viewport": "1440x900",
+   "zoom": 1,
+   "role": "admin"
+  },
+  "tasks-relationships": {
+   "url": "/project/tasks/relationships?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "docScrollW": 1440,
+   "docClientW": 1440,
+   "docOverflowX": false,
+   "mainScrollW": 596,
+   "mainClientW": 474,
+   "mainOverflowX": true,
+   "shellCols": "232px 474px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": [],
+   "offenders": [
+    {
+     "sel": "BUTTON.ui-button",
+     "right": 828,
+     "width": 39,
+     "text": "添加依赖"
+    },
+    {
+     "sel": "LABEL.rf-focus",
+     "right": 777,
+     "width": 415,
+     "text": "当前任务审计种子任务 1：跨列看板内容宽度取样（含较长标题文本）审计种子任务 2"
+    },
+    {
+     "sel": "SELECT.rf-focus__select",
+     "right": 777,
+     "width": 366,
+     "text": "审计种子任务 1：跨列看板内容宽度取样（含较长标题文本）审计种子任务 2：跨列看"
+    },
+    {
+     "sel": "DIV.shell-page-frame",
+     "right": 706,
+     "width": 474,
+     "text": "任务依赖关系焦点依赖视图 · 全部条件为 AND列表总览任务拆解任务池执行规划执"
+    },
+    {
+     "sel": "A.tasks-tabs__tab",
+     "right": 675,
+     "width": 76,
+     "text": "执行准备"
+    },
+    {
+     "sel": "HEADER.shell-page-header",
+     "right": 674,
+     "width": 410,
+     "text": "任务依赖关系焦点依赖视图 · 全部条件为 AND"
+    },
+    {
+     "sel": "DIV.shell-page-header__row",
+     "right": 674,
+     "width": 410,
+     "text": "任务依赖关系焦点依赖视图 · 全部条件为 AND"
+    },
+    {
+     "sel": "NAV.tasks-tabs",
+     "right": 674,
+     "width": 410,
+     "text": "列表总览任务拆解任务池执行规划执行准备"
+    }
+   ],
+   "requestHosts": [
+    "127.0.0.1:8093"
+   ],
+   "tag": "lay12-tasks-relationships",
+   "runId": "uixr10-1796018050497-jrtery",
+   "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+   "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+   "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+   "viewport": "1440x900",
+   "zoom": 1,
+   "role": "admin"
+  },
+  "tasks-planning-graph": {
+   "url": "/project/tasks/planning/graph?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "docScrollW": 1440,
+   "docClientW": 1440,
+   "docOverflowX": false,
+   "mainScrollW": 487,
+   "mainClientW": 474,
+   "mainOverflowX": true,
+   "shellCols": "232px 474px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": [],
+   "offenders": [
+    {
+     "sel": "svg.[object",
+     "right": 721,
+     "width": 456,
+     "text": ""
+    },
+    {
+     "sel": "DIV.pg-canvas__layer",
+     "right": 721,
+     "width": 456,
+     "text": "2509abe7 审计种子任务 1：跨列看板内容宽度取样（含较长标题文本）普通4"
+    },
+    {
+     "sel": "P.ui-empty__title",
+     "right": 719,
+     "width": 205,
+     "text": "s04.tasks.planning.aiUnavailable"
+    },
+    {
+     "sel": "P.ui-empty__description",
+     "right": 712,
+     "width": 191,
+     "text": "s04.tasks.planning.aiUnavailableHint"
+    },
+    {
+     "sel": "DIV.shell-page-frame",
+     "right": 706,
+     "width": 474,
+     "text": "任务管理执行规划任务依赖、执行顺序与并行组织（建设中）。 刷新校验依赖列表总览任"
+    },
+    {
+     "sel": "A.tasks-tabs__tab",
+     "right": 675,
+     "width": 76,
+     "text": "执行准备"
+    },
+    {
+     "sel": "HEADER.shell-page-header",
+     "right": 674,
+     "width": 410,
+     "text": "任务管理执行规划任务依赖、执行顺序与并行组织（建设中）。 刷新校验依赖"
+    },
+    {
+     "sel": "NAV.ui-breadcrumb",
+     "right": 674,
+     "width": 410,
+     "text": "任务管理"
+    }
+   ],
+   "requestHosts": [
+    "127.0.0.1:8093"
+   ],
+   "tag": "lay12-tasks-planning-graph",
+   "runId": "uixr10-1796018050497-jrtery",
+   "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+   "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+   "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+   "viewport": "1440x900",
+   "zoom": 1,
+   "role": "admin"
+  }
+ },
+ "zoom": {
+  "dashboard": {
+   "1.25": {
+    "url": "/dashboard",
+    "docScrollW": 1152,
+    "docClientW": 1152,
+    "docOverflowX": false,
+    "mainScrollW": 186,
+    "mainClientW": 186,
+    "mainOverflowX": false,
+    "shellCols": "232px 186px 446px 288px",
+    "title": "Cognivance",
+    "lang": "zh-CN",
+    "h1s": 1,
+    "skipLink": false,
+    "errors": [],
+    "offenders": [
+     {
+      "sel": "DIV.shell-page-frame",
+      "right": 418,
+      "width": 186,
+      "text": "TeamsR10 审计团队R10 审计团队长期组织单元 · Cognivance"
+     },
+     {
+      "sel": "HEADER.shell-page-header",
+      "right": 386,
+      "width": 122,
+      "text": "TeamsR10 审计团队R10 审计团队长期组织单元 · Cognivance"
+     },
+     {
+      "sel": "NAV.ui-breadcrumb",
+      "right": 386,
+      "width": 122,
+      "text": "TeamsR10 审计团队"
+     },
+     {
+      "sel": "OL.ui-breadcrumb__list",
+      "right": 386,
+      "width": 122,
+      "text": "TeamsR10 审计团队"
+     },
+     {
+      "sel": "DIV.shell-page-header__row",
+      "right": 386,
+      "width": 122,
+      "text": "R10 审计团队长期组织单元 · Cognivance"
+     },
+     {
+      "sel": "DIV.shell-page-header__identity",
+      "right": 386,
+      "width": 122,
+      "text": "R10 审计团队长期组织单元 · Cognivance"
+     },
+     {
+      "sel": "H1.shell-page-header__title",
+      "right": 386,
+      "width": 122,
+      "text": "R10 审计团队"
+     },
+     {
+      "sel": "P.shell-page-header__description",
+      "right": 386,
+      "width": 122,
+      "text": "长期组织单元 · Cognivance"
+     }
+    ],
+    "requestHosts": [
+     "127.0.0.1:8093"
+    ],
+    "tag": "zoom-dashboard-1.25",
+    "runId": "uixr10-1796018050497-jrtery",
+    "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+    "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+    "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+    "viewport": "1440x900@1.25",
+    "zoom": 1.25,
+    "role": "admin"
+   },
+   "1.5": {
+    "url": "/dashboard",
+    "docScrollW": 966,
+    "docClientW": 960,
+    "docOverflowX": true,
+    "mainScrollW": 160,
+    "mainClientW": 0,
+    "mainOverflowX": true,
+    "shellCols": "232px 0px 446px 288px",
+    "title": "Cognivance",
+    "lang": "zh-CN",
+    "h1s": 1,
+    "skipLink": false,
+    "errors": [],
+    "offenders": [
+     {
+      "sel": "SPAN.ui-badge",
+      "right": 378,
+      "width": 50,
+      "text": "TEAM"
+     },
+     {
+      "sel": "SPAN.",
+      "right": 360,
+      "width": 75,
+      "text": "Team Owner：uixr10admin"
+     },
+     {
+      "sel": "LI.ui-breadcrumb__item",
+      "right": 359,
+      "width": 22,
+      "text": "R10 审计团队"
+     },
+     {
+      "sel": "SPAN.ui-breadcrumb__current",
+      "right": 359,
+      "width": 22,
+      "text": "R10 审计团队"
+     },
+     {
+      "sel": "A.team-tabs__item",
+      "right": 338,
+      "width": 37,
+      "text": "成员"
+     },
+     {
+      "sel": "svg.[object",
+      "right": 329,
+      "width": 12,
+      "text": ""
+     },
+     {
+      "sel": "path.[object",
+      "right": 324,
+      "width": 3,
+      "text": ""
+     },
+     {
+      "sel": "H2.td-summary__title",
+      "right": 316,
+      "width": 31,
+      "text": "r10-audit · R10 审计团队"
+     }
+    ],
+    "requestHosts": [
+     "127.0.0.1:8093"
+    ],
+    "tag": "zoom-dashboard-1.5",
+    "runId": "uixr10-1796018050497-jrtery",
+    "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+    "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+    "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+    "viewport": "1440x900@1.5",
+    "zoom": 1.5,
+    "role": "admin"
+   }
+  },
+  "command-center": {
+   "1.25": {
+    "url": "/project/command-center?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+    "docScrollW": 1152,
+    "docClientW": 1152,
+    "docOverflowX": false,
+    "mainScrollW": 312,
+    "mainClientW": 186,
+    "mainOverflowX": true,
+    "shellCols": "232px 186px 446px 288px",
+    "title": "Cognivance",
+    "lang": "zh-CN",
+    "h1s": 1,
+    "skipLink": false,
+    "errors": [],
+    "offenders": [
+     {
+      "sel": "SECTION.ui-card",
+      "right": 544,
+      "width": 264,
+      "text": "知识快照只读摘要打开 Knowledge"
+     },
+     {
+      "sel": "DIV.cc-rail",
+      "right": 544,
+      "width": 264,
+      "text": "知识快照只读摘要打开 Knowledge项目成员1 人 · 0 Agent"
+     },
+     {
+      "sel": "HEADER.ui-card__header",
+      "right": 543,
+      "width": 262,
+      "text": "知识快照只读摘要打开 Knowledge"
+     },
+     {
+      "sel": "DIV.ui-card__body",
+      "right": 543,
+      "width": 262,
+      "text": ""
+     },
+     {
+      "sel": "SPAN.pm-runs__col-head",
+      "right": 540,
+      "width": 48,
+      "text": "耗时"
+     },
+     {
+      "sel": "svg.[object",
+      "right": 531,
+      "width": 12,
+      "text": ""
+     },
+     {
+      "sel": "DIV.pm-section-head",
+      "right": 531,
+      "width": 238,
+      "text": "知识快照只读摘要打开 Knowledge"
+     },
+     {
+      "sel": "BUTTON.pm-section-head__action",
+      "right": 531,
+      "width": 100,
+      "text": "打开 Knowledge"
+     }
+    ],
+    "requestHosts": [
+     "127.0.0.1:8093"
+    ],
+    "tag": "zoom-command-center-1.25",
+    "runId": "uixr10-1796018050497-jrtery",
+    "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+    "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+    "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+    "viewport": "1440x900@1.25",
+    "zoom": 1.25,
+    "role": "admin"
+   },
+   "1.5": {
+    "url": "/project/command-center?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+    "docScrollW": 966,
+    "docClientW": 960,
+    "docOverflowX": true,
+    "mainScrollW": 308,
+    "mainClientW": 0,
+    "mainOverflowX": true,
+    "shellCols": "232px 0px 446px 288px",
+    "title": "Cognivance",
+    "lang": "zh-CN",
+    "h1s": 1,
+    "skipLink": false,
+    "errors": [],
+    "offenders": [
+     {
+      "sel": "SPAN.pm-runs__col-head",
+      "right": 540,
+      "width": 48,
+      "text": "耗时"
+     },
+     {
+      "sel": "SPAN.pm-attention__col-head",
+      "right": 482,
+      "width": 32,
+      "text": "直达"
+     },
+     {
+      "sel": "DIV.pm-attention__aside",
+      "right": 480,
+      "width": 191,
+      "text": "紧急0告知0前往 Inbox 处理全部"
+     },
+     {
+      "sel": "BUTTON.pm-attention__inbox",
+      "right": 480,
+      "width": 101,
+      "text": "前往 Inbox 处理全部"
+     },
+     {
+      "sel": "SPAN.ui-badge",
+      "right": 440,
+      "width": 66,
+      "text": "0 项待处理"
+     },
+     {
+      "sel": "SPAN.pm-agents__col-head",
+      "right": 440,
+      "width": 48,
+      "text": "时长"
+     },
+     {
+      "sel": "A.init-row__title",
+      "right": 429,
+      "width": 140,
+      "text": "项目基本信息"
+     },
+     {
+      "sel": "SPAN.pm-deliv__col-head",
+      "right": 419,
+      "width": 72,
+      "text": "交付物"
+     }
+    ],
+    "requestHosts": [
+     "127.0.0.1:8093"
+    ],
+    "tag": "zoom-command-center-1.5",
+    "runId": "uixr10-1796018050497-jrtery",
+    "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+    "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+    "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+    "viewport": "1440x900@1.5",
+    "zoom": 1.5,
+    "role": "admin"
+   }
+  },
+  "requirements": {
+   "1.25": {
+    "url": "/project/requirements?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+    "docScrollW": 1152,
+    "docClientW": 1152,
+    "docOverflowX": false,
+    "mainScrollW": 394,
+    "mainClientW": 186,
+    "mainOverflowX": true,
+    "shellCols": "232px 186px 446px 288px",
+    "title": "Cognivance",
+    "lang": "zh-CN",
+    "h1s": 1,
+    "skipLink": false,
+    "errors": [],
+    "offenders": [
+     {
+      "sel": "DIV.shell-page-header__actions",
+      "right": 626,
+      "width": 346,
+      "text": "需求评审 需求基线 新增需求"
+     },
+     {
+      "sel": "BUTTON.ui-button",
+      "right": 626,
+      "width": 110,
+      "text": "新增需求"
+     },
+     {
+      "sel": "SPAN.req-row__meta",
+      "right": 577,
+      "width": 180,
+      "text": "2026-11-30T06:18:59.218257Z"
+     },
+     {
+      "sel": "SPAN.req-row__updated",
+      "right": 577,
+      "width": 180,
+      "text": "2026-11-30T06:18:59.218257Z"
+     },
+     {
+      "sel": "svg.[object",
+      "right": 553,
+      "width": 24,
+      "text": ""
+     },
+     {
+      "sel": "path.[object",
+      "right": 548,
+      "width": 14,
+      "text": ""
+     },
+     {
+      "sel": "DIV.search-form__search",
+      "right": 484,
+      "width": 220,
+      "text": "Ctrl F"
+     },
+     {
+      "sel": "DIV.ui-search",
+      "right": 484,
+      "width": 220,
+      "text": "Ctrl F"
+     }
+    ],
+    "requestHosts": [
+     "127.0.0.1:8093"
+    ],
+    "tag": "zoom-requirements-1.25",
+    "runId": "uixr10-1796018050497-jrtery",
+    "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+    "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+    "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+    "viewport": "1440x900@1.25",
+    "zoom": 1.25,
+    "role": "admin"
+   },
+   "1.5": {
+    "url": "/project/requirements?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+    "docScrollW": 966,
+    "docClientW": 960,
+    "docOverflowX": true,
+    "mainScrollW": 394,
+    "mainClientW": 0,
+    "mainOverflowX": true,
+    "shellCols": "232px 0px 446px 288px",
+    "title": "Cognivance",
+    "lang": "zh-CN",
+    "h1s": 1,
+    "skipLink": false,
+    "errors": [],
+    "offenders": [
+     {
+      "sel": "DIV.shell-page-header__actions",
+      "right": 626,
+      "width": 346,
+      "text": "需求评审 需求基线 新增需求"
+     },
+     {
+      "sel": "BUTTON.ui-button",
+      "right": 626,
+      "width": 110,
+      "text": "新增需求"
+     },
+     {
+      "sel": "SPAN.req-row__meta",
+      "right": 577,
+      "width": 180,
+      "text": "2026-11-30T06:18:59.218257Z"
+     },
+     {
+      "sel": "SPAN.req-row__updated",
+      "right": 577,
+      "width": 180,
+      "text": "2026-11-30T06:18:59.218257Z"
+     },
+     {
+      "sel": "svg.[object",
+      "right": 553,
+      "width": 24,
+      "text": ""
+     },
+     {
+      "sel": "path.[object",
+      "right": 548,
+      "width": 14,
+      "text": ""
+     },
+     {
+      "sel": "DIV.search-form__search",
+      "right": 484,
+      "width": 220,
+      "text": "Ctrl F"
+     },
+     {
+      "sel": "DIV.ui-search",
+      "right": 484,
+      "width": 220,
+      "text": "Ctrl F"
+     }
+    ],
+    "requestHosts": [
+     "127.0.0.1:8093"
+    ],
+    "tag": "zoom-requirements-1.5",
+    "runId": "uixr10-1796018050497-jrtery",
+    "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+    "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+    "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+    "viewport": "1440x900@1.5",
+    "zoom": 1.5,
+    "role": "admin"
+   }
+  },
+  "tasks-backlog": {
+   "1.25": {
+    "url": "/project/tasks/backlog?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+    "docScrollW": 1152,
+    "docClientW": 1152,
+    "docOverflowX": false,
+    "mainScrollW": 736,
+    "mainClientW": 186,
+    "mainOverflowX": true,
+    "shellCols": "232px 186px 446px 288px",
+    "title": "Cognivance",
+    "lang": "zh-CN",
+    "h1s": 1,
+    "skipLink": false,
+    "errors": [],
+    "offenders": [
+     {
+      "sel": "TABLE.bl-table",
+      "right": 968,
+      "width": 704,
+      "text": "任务执行类型状态优先级负责人里程碑更新时间PM-008审计种子任务 8：跨列看板"
+     },
+     {
+      "sel": "THEAD.",
+      "right": 967,
+      "width": 703,
+      "text": "任务执行类型状态优先级负责人里程碑更新时间"
+     },
+     {
+      "sel": "TR.",
+      "right": 967,
+      "width": 703,
+      "text": "PM-001审计种子任务 1：跨列看板内容宽度取样（含较长标题文本）未指派草稿普"
+     },
+     {
+      "sel": "TH.bl-table__ops-col",
+      "right": 967,
+      "width": 179,
+      "text": ""
+     },
+     {
+      "sel": "TBODY.",
+      "right": 967,
+      "width": 703,
+      "text": "PM-008审计种子任务 8：跨列看板内容宽度取样（含较长标题文本）未指派草稿普"
+     },
+     {
+      "sel": "TD.bl-table__ops",
+      "right": 967,
+      "width": 178,
+      "text": "编辑 依赖"
+     },
+     {
+      "sel": "BUTTON.ui-button",
+      "right": 955,
+      "width": 73,
+      "text": "依赖"
+     },
+     {
+      "sel": "svg.[object",
+      "right": 908,
+      "width": 13,
+      "text": ""
+     }
+    ],
+    "requestHosts": [
+     "127.0.0.1:8093"
+    ],
+    "tag": "zoom-tasks-backlog-1.25",
+    "runId": "uixr10-1796018050497-jrtery",
+    "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+    "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+    "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+    "viewport": "1440x900@1.25",
+    "zoom": 1.25,
+    "role": "admin"
+   },
+   "1.5": {
+    "url": "/project/tasks/backlog?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+    "docScrollW": 966,
+    "docClientW": 960,
+    "docOverflowX": true,
+    "mainScrollW": 736,
+    "mainClientW": 0,
+    "mainOverflowX": true,
+    "shellCols": "232px 0px 446px 288px",
+    "title": "Cognivance",
+    "lang": "zh-CN",
+    "h1s": 1,
+    "skipLink": false,
+    "errors": [],
+    "offenders": [
+     {
+      "sel": "TABLE.bl-table",
+      "right": 968,
+      "width": 704,
+      "text": "任务执行类型状态优先级负责人里程碑更新时间PM-008审计种子任务 8：跨列看板"
+     },
+     {
+      "sel": "THEAD.",
+      "right": 967,
+      "width": 703,
+      "text": "任务执行类型状态优先级负责人里程碑更新时间"
+     },
+     {
+      "sel": "TR.",
+      "right": 967,
+      "width": 703,
+      "text": "PM-001审计种子任务 1：跨列看板内容宽度取样（含较长标题文本）未指派草稿普"
+     },
+     {
+      "sel": "TH.bl-table__ops-col",
+      "right": 967,
+      "width": 179,
+      "text": ""
+     },
+     {
+      "sel": "TBODY.",
+      "right": 967,
+      "width": 703,
+      "text": "PM-008审计种子任务 8：跨列看板内容宽度取样（含较长标题文本）未指派草稿普"
+     },
+     {
+      "sel": "TD.bl-table__ops",
+      "right": 967,
+      "width": 178,
+      "text": "编辑 依赖"
+     },
+     {
+      "sel": "BUTTON.ui-button",
+      "right": 955,
+      "width": 73,
+      "text": "依赖"
+     },
+     {
+      "sel": "svg.[object",
+      "right": 908,
+      "width": 13,
+      "text": ""
+     }
+    ],
+    "requestHosts": [
+     "127.0.0.1:8093"
+    ],
+    "tag": "zoom-tasks-backlog-1.5",
+    "runId": "uixr10-1796018050497-jrtery",
+    "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+    "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+    "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+    "viewport": "1440x900@1.5",
+    "zoom": 1.5,
+    "role": "admin"
+   }
+  },
+  "review-center": {
+   "1.25": {
+    "url": "/project/review-center?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+    "docScrollW": 1152,
+    "docClientW": 1152,
+    "docOverflowX": false,
+    "mainScrollW": 252,
+    "mainClientW": 186,
+    "mainOverflowX": true,
+    "shellCols": "232px 186px 446px 288px",
+    "title": "Cognivance",
+    "lang": "zh-CN",
+    "h1s": 1,
+    "skipLink": false,
+    "errors": [],
+    "offenders": [
+     {
+      "sel": "DIV.search-form__search",
+      "right": 484,
+      "width": 220,
+      "text": ""
+     },
+     {
+      "sel": "DIV.ui-search",
+      "right": 484,
+      "width": 220,
+      "text": ""
+     },
+     {
+      "sel": "DIV.ui-search__field",
+      "right": 484,
+      "width": 220,
+      "text": ""
+     },
+     {
+      "sel": "INPUT.ui-search__input",
+      "right": 471,
+      "width": 170,
+      "text": ""
+     },
+     {
+      "sel": "DIV.shell-page-frame",
+      "right": 418,
+      "width": 186,
+      "text": "人工审核中心人工审核中心处理系统中等待人工确认、决策和验收的事项0 项待处理 ·"
+     },
+     {
+      "sel": "HEADER.shell-page-header",
+      "right": 386,
+      "width": 122,
+      "text": "人工审核中心人工审核中心处理系统中等待人工确认、决策和验收的事项"
+     },
+     {
+      "sel": "NAV.ui-breadcrumb",
+      "right": 386,
+      "width": 122,
+      "text": "人工审核中心"
+     },
+     {
+      "sel": "OL.ui-breadcrumb__list",
+      "right": 386,
+      "width": 122,
+      "text": "人工审核中心"
+     }
+    ],
+    "requestHosts": [
+     "127.0.0.1:8093"
+    ],
+    "tag": "zoom-review-center-1.25",
+    "runId": "uixr10-1796018050497-jrtery",
+    "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+    "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+    "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+    "viewport": "1440x900@1.25",
+    "zoom": 1.25,
+    "role": "admin"
+   },
+   "1.5": {
+    "url": "/project/review-center?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+    "docScrollW": 966,
+    "docClientW": 960,
+    "docOverflowX": true,
+    "mainScrollW": 252,
+    "mainClientW": 0,
+    "mainOverflowX": true,
+    "shellCols": "232px 0px 446px 288px",
+    "title": "Cognivance",
+    "lang": "zh-CN",
+    "h1s": 1,
+    "skipLink": false,
+    "errors": [],
+    "offenders": [
+     {
+      "sel": "DIV.search-form__search",
+      "right": 484,
+      "width": 220,
+      "text": ""
+     },
+     {
+      "sel": "DIV.ui-search",
+      "right": 484,
+      "width": 220,
+      "text": ""
+     },
+     {
+      "sel": "DIV.ui-search__field",
+      "right": 484,
+      "width": 220,
+      "text": ""
+     },
+     {
+      "sel": "INPUT.ui-search__input",
+      "right": 471,
+      "width": 170,
+      "text": ""
+     },
+     {
+      "sel": "BUTTON.ui-tabs__trigger",
+      "right": 355,
+      "width": 91,
+      "text": "交付验收 0"
+     },
+     {
+      "sel": "SPAN.review-tabs__count",
+      "right": 343,
+      "width": 7,
+      "text": "0"
+     },
+     {
+      "sel": "DIV.ui-empty",
+      "right": 328,
+      "width": 48,
+      "text": "全部处理完成目前没有等待人工处理的事项"
+     },
+     {
+      "sel": "SPAN.ui-empty__icon-ring",
+      "right": 322,
+      "width": 36,
+      "text": ""
+     }
+    ],
+    "requestHosts": [
+     "127.0.0.1:8093"
+    ],
+    "tag": "zoom-review-center-1.5",
+    "runId": "uixr10-1796018050497-jrtery",
+    "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+    "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+    "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+    "viewport": "1440x900@1.5",
+    "zoom": 1.5,
+    "role": "admin"
+   }
+  },
+  "projects": {
+   "1.25": {
+    "url": "/projects",
+    "docScrollW": 1152,
+    "docClientW": 1152,
+    "docOverflowX": false,
+    "mainScrollW": 252,
+    "mainClientW": 186,
+    "mainOverflowX": true,
+    "shellCols": "232px 186px 446px 288px",
+    "title": "Cognivance",
+    "lang": "zh-CN",
+    "h1s": 1,
+    "skipLink": false,
+    "errors": [],
+    "offenders": [
+     {
+      "sel": "DIV.search-form__search",
+      "right": 484,
+      "width": 220,
+      "text": "Ctrl F"
+     },
+     {
+      "sel": "DIV.ui-search",
+      "right": 484,
+      "width": 220,
+      "text": "Ctrl F"
+     },
+     {
+      "sel": "DIV.ui-search__field",
+      "right": 484,
+      "width": 220,
+      "text": "Ctrl F"
+     },
+     {
+      "sel": "KBD.ui-search__shortcut",
+      "right": 471,
+      "width": 50,
+      "text": "Ctrl F"
+     },
+     {
+      "sel": "SPAN.proj-meta__updated",
+      "right": 470,
+      "width": 129,
+      "text": "更新于 2026-11-30 14:17"
+     },
+     {
+      "sel": "DIV.proj-row__actions",
+      "right": 459,
+      "width": 71,
+      "text": ""
+     },
+     {
+      "sel": "BUTTON.ui-dropdown-menu__trigger",
+      "right": 459,
+      "width": 71,
+      "text": ""
+     },
+     {
+      "sel": "svg.[object",
+      "right": 446,
+      "width": 13,
+      "text": ""
+     }
+    ],
+    "requestHosts": [
+     "127.0.0.1:8093"
+    ],
+    "tag": "zoom-projects-1.25",
+    "runId": "uixr10-1796018050497-jrtery",
+    "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+    "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+    "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+    "viewport": "1440x900@1.25",
+    "zoom": 1.25,
+    "role": "admin"
+   },
+   "1.5": {
+    "url": "/projects",
+    "docScrollW": 966,
+    "docClientW": 960,
+    "docOverflowX": true,
+    "mainScrollW": 252,
+    "mainClientW": 0,
+    "mainOverflowX": true,
+    "shellCols": "232px 0px 446px 288px",
+    "title": "Cognivance",
+    "lang": "zh-CN",
+    "h1s": 1,
+    "skipLink": false,
+    "errors": [],
+    "offenders": [
+     {
+      "sel": "DIV.proj-meta",
+      "right": 558,
+      "width": 277,
+      "text": "进行中暂无仓库更新于 2026-11-30 14:17"
+     },
+     {
+      "sel": "SPAN.proj-meta__updated",
+      "right": 558,
+      "width": 129,
+      "text": "更新于 2026-11-30 14:17"
+     },
+     {
+      "sel": "DIV.search-form__search",
+      "right": 484,
+      "width": 220,
+      "text": "Ctrl F"
+     },
+     {
+      "sel": "DIV.ui-search",
+      "right": 484,
+      "width": 220,
+      "text": "Ctrl F"
+     },
+     {
+      "sel": "DIV.ui-search__field",
+      "right": 484,
+      "width": 220,
+      "text": "Ctrl F"
+     },
+     {
+      "sel": "KBD.ui-search__shortcut",
+      "right": 471,
+      "width": 50,
+      "text": "Ctrl F"
+     },
+     {
+      "sel": "SPAN.",
+      "right": 417,
+      "width": 48,
+      "text": "暂无仓库"
+     },
+     {
+      "sel": "SPAN.proj-meta__repos",
+      "right": 417,
+      "width": 68,
+      "text": "暂无仓库"
+     }
+    ],
+    "requestHosts": [
+     "127.0.0.1:8093"
+    ],
+    "tag": "zoom-projects-1.5",
+    "runId": "uixr10-1796018050497-jrtery",
+    "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+    "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+    "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+    "viewport": "1440x900@1.5",
+    "zoom": 1.5,
+    "role": "admin"
+   }
+  },
+  "team-members": {
+   "1.25": {
+    "url": "/settings/team/members",
+    "docScrollW": 1152,
+    "docClientW": 1152,
+    "docOverflowX": false,
+    "mainScrollW": 920,
+    "mainClientW": 920,
+    "mainOverflowX": false,
+    "shellCols": "232px 920px",
+    "title": "Cognivance",
+    "lang": "zh-CN",
+    "h1s": 1,
+    "skipLink": false,
+    "errors": [],
+    "offenders": [
+     {
+      "sel": "DIV.shell-page-frame",
+      "right": 1152,
+      "width": 920,
+      "text": "TeamsR10 审计团队团队成员团队成员长期组织单元 · Cognivance"
+     },
+     {
+      "sel": "HEADER.shell-page-header",
+      "right": 1120,
+      "width": 856,
+      "text": "TeamsR10 审计团队团队成员团队成员长期组织单元 · Cognivance"
+     },
+     {
+      "sel": "NAV.ui-breadcrumb",
+      "right": 1120,
+      "width": 856,
+      "text": "TeamsR10 审计团队团队成员"
+     },
+     {
+      "sel": "OL.ui-breadcrumb__list",
+      "right": 1120,
+      "width": 856,
+      "text": "TeamsR10 审计团队团队成员"
+     },
+     {
+      "sel": "DIV.shell-page-header__row",
+      "right": 1120,
+      "width": 856,
+      "text": "团队成员长期组织单元 · Cognivance"
+     },
+     {
+      "sel": "NAV.team-tabs",
+      "right": 1120,
+      "width": 856,
+      "text": "概览成员"
+     },
+     {
+      "sel": "DIV.ui-alert",
+      "right": 1120,
+      "width": 856,
+      "text": "多 Team Owner 并存受支持至少须保留一名 Owner；完成 Owner"
+     },
+     {
+      "sel": "SECTION.tm-card",
+      "right": 1120,
+      "width": 856,
+      "text": "团队成员 · 2 人人类主体团队身份加入时间状态uixr10adminTeam "
+     }
+    ],
+    "requestHosts": [
+     "127.0.0.1:8093"
+    ],
+    "tag": "zoom-team-members-1.25",
+    "runId": "uixr10-1796018050497-jrtery",
+    "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+    "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+    "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+    "viewport": "1440x900@1.25",
+    "zoom": 1.25,
+    "role": "admin"
+   },
+   "1.5": {
+    "url": "/settings/team/members",
+    "docScrollW": 960,
+    "docClientW": 960,
+    "docOverflowX": false,
+    "mainScrollW": 728,
+    "mainClientW": 728,
+    "mainOverflowX": false,
+    "shellCols": "232px 728px",
+    "title": "Cognivance",
+    "lang": "zh-CN",
+    "h1s": 1,
+    "skipLink": false,
+    "errors": [],
+    "offenders": [
+     {
+      "sel": "DIV.shell-page-frame",
+      "right": 960,
+      "width": 728,
+      "text": "TeamsR10 审计团队团队成员团队成员长期组织单元 · Cognivance"
+     },
+     {
+      "sel": "HEADER.shell-page-header",
+      "right": 928,
+      "width": 664,
+      "text": "TeamsR10 审计团队团队成员团队成员长期组织单元 · Cognivance"
+     },
+     {
+      "sel": "NAV.ui-breadcrumb",
+      "right": 928,
+      "width": 664,
+      "text": "TeamsR10 审计团队团队成员"
+     },
+     {
+      "sel": "OL.ui-breadcrumb__list",
+      "right": 928,
+      "width": 664,
+      "text": "TeamsR10 审计团队团队成员"
+     },
+     {
+      "sel": "DIV.shell-page-header__row",
+      "right": 928,
+      "width": 664,
+      "text": "团队成员长期组织单元 · Cognivance"
+     },
+     {
+      "sel": "NAV.team-tabs",
+      "right": 928,
+      "width": 664,
+      "text": "概览成员"
+     },
+     {
+      "sel": "DIV.ui-alert",
+      "right": 928,
+      "width": 664,
+      "text": "多 Team Owner 并存受支持至少须保留一名 Owner；完成 Owner"
+     },
+     {
+      "sel": "SECTION.tm-card",
+      "right": 928,
+      "width": 664,
+      "text": "团队成员 · 2 人人类主体团队身份加入时间状态uixr10adminTeam "
+     }
+    ],
+    "requestHosts": [
+     "127.0.0.1:8093"
+    ],
+    "tag": "zoom-team-members-1.5",
+    "runId": "uixr10-1796018050497-jrtery",
+    "gitSha": "7fc02cc795ba1be1f4ba6cee9e7f1f956e709a44",
+    "pmApiImage": "sha256:fed5dc5e927174e29623545a5f4b09d3fc003bf5752cade909aef7d3ee748d04",
+    "webImage": "sha256:6fb05f25e09020e8d8f4944185710b85ebcf1e44fdd00e2abd2a7833aeaee9a3",
+    "viewport": "1440x900@1.5",
+    "zoom": 1.5,
+    "role": "admin"
+   }
+  }
+ },
+ "member": {
+  "projects-empty": {
+   "url": "/projects",
+   "text": "Cognivance|R10 审计团队|/|选择项目|搜索或跳转到…|K|EN|专注|助手|RM|WORKSPACE|全局|个人工作区|收件箱|项目|全局搜索|管理|键盘快捷键|?|项目|项目|在一个地方管理与访问你的全部项目|新建项目|0|全部项目|0|最近活跃|0|需要关注|0|已归档|Ctrl F|全部项目|最近更新|还没有项目|创建你的第一个项目，开始在 AI-PM 中组织研发工作。|创建第一个项目|AI 对话|还没有会话|在上方提问或描述任务开始。|Ctrl J|上下文|上下文|来源|结果|操作|图形|当前项目|正在切换项目…|Cognivance|—|仓库详情|已附加对象|未锚定|",
+   "errors": [
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 403 (Forbidden)"
+    }
+   ],
+   "shot": "uixr10-1796018050497-jrtery-member-projects-empty-1440x900.png"
+  },
+  "project-inaccessible": {
+   "url": "/project/command-center?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "text": "Cognivance|R10 审计团队|/|选择项目|搜索或跳转到…|K|EN|专注|助手|RM|WORKSPACE|全局|个人工作区|收件箱|项目|全局搜索|项目总览|项目总览|开发|仓库|代码发现|需求|AI 执行|AI 协作|知识|知识库|知识评审|环境|开发环境|管理|键盘快捷键|?|总控台加载失败|该数据源暂时不可用，请稍后重试|AI 对话|还没有会话|在上方提问或描述任务开始。|Ctrl J|上下文|上下文|来源|结果|操作|图形|当前项目|正在切换项目…|Cognivance|—|仓库详情|已附加对象|未锚定|可用对象|当前页面没有可用的业务对象",
+   "errors": [
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 403 (Forbidden)"
+    }
+   ],
+   "shot": "uixr10-1796018050497-jrtery-member-project-inaccessible-1440x900.png"
+  },
+  "admin-settings": {
+   "url": "/admin/settings",
+   "text": "Cognivance|R10 审计团队|/|选择项目|搜索或跳转到…|K|EN|RM|WORKSPACE|全局|个人工作区|收件箱|项目|全局搜索|管理|键盘快捷键|?|系统设置|平台级配置——当前页：文本向量化服务（Ollama 地址与模型）。|加载失败：HttpError: embedding config requires a system administrator|Embedding 供给|文档向量化（语义检索/去重）的模型服务地址与模型名。|服务地址（OpenAI 兼容 /v1）|模型名|启用向量化能力|保存|测试连接|保存后立即生效；修改模型会要求对已嵌入内容做全量重嵌。测试连接",
+   "errors": [
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+     "kind": "console",
+     "text": "Failed to load resource: the server responded with a status of 403 (Forbidden)"
+    }
+   ],
+   "shot": "uixr10-1796018050497-jrtery-member-admin-settings-1440x900.png"
+  },
+  "sidebar": "WORKSPACE|全局|个人工作区|收件箱|项目|全局搜索|管理|键盘快捷键|?"
+ }
+}

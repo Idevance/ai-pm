@@ -115,7 +115,7 @@
 | 4 | "8092 镜像与 HEAD 一致"核验 | 核验方法缺陷：diff 提交区间≠镜像内容校验 | 方法修正写入 evidence/README.md |
 | 5 | index.html 行号引用（:2/:10-13/:14） | 对码修正：lang=:2、viewport=:8-9、title=:11（Cognivance） | 主表 A11Y-01 证据已更新 |
 | 6 | "34 项问题"头条 | 无口径错误数字（26+21+3+4+6=60 且含跨章重复） | 主表 §4 对账；唯一口径=主表 |
-| 7 | 布局/溢出/探针实测数值 | 有效但基线为旧镜像（差 5 提交：字体/本地化+品牌） | LAY-11/12、RUNTIME-02、07 章标 STALE-IMAGE，R1-0 复测 |
+| 7 | 布局/溢出/探针实测数值 | 有效但基线为旧镜像（差 5 提交：字体/本地化+品牌） | LAY-11/12、RUNTIME-02、07 章标 STALE-IMAGE，R1-0 复测 → **R1-0 复测已完成（2026-11-30，`7fc02cc7` 独立审计环境）**：LAY-11 CONFIRMED（四页逐位一致）、LAY-12 4/7 CONFIRMED + 3 页受测 NOT_REPRODUCED（历史保留）、LAY-01/缩放观测 CONFIRMED、RUNTIME-02 PARTIALLY（1×401）、RUNTIME-03/04 CONFIRMED、RUNTIME-05 审计环境部分解除；详见 `r1-0/WP-UIUX-01-R1-0-RETEST-REPORT.md` |
 
 ## §四、优先级复核（任务 §六 18 项逐条）
 

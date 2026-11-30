@@ -4,6 +4,7 @@
 > 代码基线：`7fc02cc7`（审计对象）；文档基线：`3e5e56d3`；本表为独立复审 R1 修订产物（2026-11-30）。
 > Severity（P0~P3）与 Classification（必须整改/建议优化/产品裁决/无需修改）是**两个独立维度**；Release Gate 与 Phase 亦独立。
 > `NEE` = NEEDS EVIDENCE（证据不足项，禁止当已验证结论引用）。`STALE-IMAGE` = 实测数值来自 2026-11-24 构建的旧镜像（见 evidence/README.md），需复测。
+> **R1-0 复测（2026-11-30，RUN_ID `uixr10-1796018050497-jrtery`）已完成**：STALE-IMAGE 项已在 `7fc02cc7` 独立审计环境复测（隔离 compose 栈 + 基线源码构建镜像，证据链见 `r1-0/WP-UIUX-01-R1-0-ENV-BUILD.md`）。复测为**追加式登记**，不改历史数值/等级：LAY-11 **CONFIRMED**（四页数值逐位一致）；LAY-12 **4 页 CONFIRMED（backlog 736/readiness 637/relationships 596/planning-graph 487）+ 3 页受测条件 NOT_REPRODUCED（command-center/visualizations/discovery，原数据体量不可复得，历史记录保留）**；RUNTIME-02 **PARTIALLY**（2×401→1×401，仍存在）；RUNTIME-03/04 **CONFIRMED**（文案逐字一致）；RUNTIME-05 **审计环境部分解除**（部署 ≥7fc02cc7 且 SHA 在案；产品部署维持 NOT VERIFIED）。详见 `r1-0/WP-UIUX-01-R1-0-RETEST-REPORT.md`（含新观测 NEW-R1-0-1/2）。
 
 ## §1 统计总览（可复算）
 
@@ -12,7 +13,7 @@
 | 原始"34 项"头条数字 | **错误数字**（无口径支撑，见 §4 对账） |
 | 去重后真实问题数 | **66**（含 2 项已证伪撤销；有效问题 64） |
 | 确认合理无需改动（AFF） | **6**（单独记录，不计入问题） |
-| 登记总记录数 | 72 = 66 问题 + 6 AFF |
+| 登记总记录数 | 72 = 66 问题 + 6 AFF（历史口径保留；**R1-0 起新增 §2.8 新观测 2 条**，独立编号 NEW-R1-0-1/2，不计入上述历史口径） |
 | P0 / P1 / P2 / P3 | **1 / 12 / 28 / 23**（另：已证伪撤销 2） |
 | 必须整改 / 建议优化 / 产品裁决 / 无需修改 | **25 / 34 / 5 / 8**（按 72 记录计；无需修改 8 = AFF 6 + 已证伪 2） |
 | NEEDS EVIDENCE | **6**（IC-04、IA-06、DS-01、A11Y-08、A11Y-10、RUNTIME-02） |
@@ -53,8 +54,8 @@
 | LAY-08 | 壳页无内容最大宽度；narrow 变体死配置 | P3 | 建议优化 | R4 | 否 | — |
 | LAY-09 | CollaborationFrame 九页签无页头 actions | P3 | 建议优化 | R4 | 否 | — |
 | LAY-10 | 页面断点值散布（1700/1280/1100/900/880/640）不成体系 | P2 | 建议优化 | R3 | 否 | — |
-| LAY-11 | 个人设置四页 1440 主区横向溢出（559/496/501/501 > 474） | P1 | 必须整改 | R1 | 是 | STALE-IMAGE |
-| LAY-12 | 1440 下 7 个核心业务页主区横向溢出（看板 785/474 等） | P1 | 必须整改 | R1 | 是 | STALE-IMAGE |
+| LAY-11 | 个人设置四页 1440 主区横向溢出（559/496/501/501 > 474） | P1 | 必须整改 | R1 | 是 | STALE-IMAGE → **R1-0 复测 CONFIRMED**（四页数值逐位一致，见 r1-0 报告 §3.1） |
+| LAY-12 | 1440 下 7 个核心业务页主区横向溢出（看板 785/474 等） | P1 | 必须整改 | R1 | 是 | STALE-IMAGE → **R1-0 复测：4 页 CONFIRMED（736/637/596/487）+ 3 页受测条件 NOT_REPRODUCED**（command-center/visualizations/discovery，原数据体量不可复得，历史数值保留；见 r1-0 报告 §3.2） |
 
 ### 2.3 交互 INT（19）
 
@@ -112,10 +113,10 @@
 |---|---|---|---|---|---|---|
 | RUNTIME-01A | document.title 非 Cognivance —— **已证伪撤销**（代码 index.html:11 已是 Cognivance） | — | 无需修改（已证伪） | — | 否 | — |
 | RUNTIME-01B | 可见品牌 "AI R&D Workspace" —— **已证伪撤销**（locales auth.yaml:3/shell.yaml:180 已是 Cognivance） | — | 无需修改（已证伪） | — | 否 | — |
-| RUNTIME-02 | 落地页控制台 2×401 噪音（旧镜像观测） | P3 | 建议优化 | R4 | 否 | NEE |
-| RUNTIME-03 | 不可见项目呈现误导（「还没有项目」/「稍后重试」） | P2 | 必须整改 | R1 | 否 | — |
-| RUNTIME-04 | /admin/settings 原始异常文案直达用户 | P2 | 必须整改 | R1 | 是 | — |
-| RUNTIME-05 | **审计环境镜像陈旧**（full-dev 8092 构建于 11-24，早于 rebrand 等 5 提交）——R1 新立；**审计环境验收门槛，非产品 Release Gate**（产品部署是否陈旧 NOT VERIFIED） | P1 | 必须整改 | R1 | 否（产品 Gate 待核） | — |
+| RUNTIME-02 | 落地页控制台 2×401 噪音（旧镜像观测） | P3 | 建议优化 | R4 | 否 | NEE → **R1-0 复测 PARTIALLY**（基线构建 1×401 `/api/v1/pm/projects?size=100`，噪音减半仍存在；见 r1-0 报告 §3.5） |
+| RUNTIME-03 | 不可见项目呈现误导（「还没有项目」/「稍后重试」） | P2 | 必须整改 | R1 | 否 | — → **R1-0 复测 CONFIRMED**（两场景文案逐字一致；另 IA-12 侧栏分组照常渲染复现） |
+| RUNTIME-04 | /admin/settings 原始异常文案直达用户 | P2 | 必须整改 | R1 | 是 | — → **R1-0 复测 CONFIRMED**（原文案逐字一致） |
+| RUNTIME-05 | **审计环境镜像陈旧**（full-dev 8092 构建于 11-24，早于 rebrand 等 5 提交）——R1 新立；**审计环境验收门槛，非产品 Release Gate**（产品部署是否陈旧 NOT VERIFIED） | P1 | 必须整改 | R1 | 否（产品 Gate 待核） | — → **R1-0 审计环境部分已达成**（独立审计栈部署 `7fc02cc7` 构建且 SHA 入镜像 label 与证据链；STALE-IMAGE 全集已复测；**产品部署 NOT VERIFIED 维持**，Harbor 1.0.0 内容核验仍开放） |
 
 ### 2.7 确认合理无需改动 AFF（6）
 
@@ -127,6 +128,13 @@
 | AFF-04 | Toast role 分级（alert/status） | 语义正确 |
 | AFF-05 | 行点击+键盘等价按钮双通道（ProjectRows 等） | 标杆实践 |
 | AFF-06 | 主题防闪烁首帧脚本（index.html:13-22） | 实现正确 |
+
+### 2.8 R1-0 复测新观测（NEW-R1-0，2026-11-30 新立；不占用历史 ID，不改变既有编号）
+
+| ID | Title | Sev | Class | Phase | Gate | 证据 |
+|---|---|---|---|---|---|---|
+| NEW-R1-0-1 | /personal @1440 主区 +2px 微溢出（旧镜像无此观测；`SPAN.ui-badge` 右缘 708 > 706，badge 文本为未翻译枚举 "requirement"） | P3 | 建议优化 | R1（随 R1-4 验收顺带） | 否 | r1-0 retest-evidence.json shellMatrix.1440x900（main 476/474）+ RETEST-REPORT §5 |
+| NEW-R1-0-2 | 缺失 i18n key 以原文渲染并参与撑宽（`s04.tasks.readiness.colChecks` / `s04.tasks.planning.aiUnavailable(+Hint)`；locales 无此 key，readiness 表头 TH 实测 239px） | P3 | 建议优化 | R3（连 i18n 门禁核查：check:i18n 未拦截原因） | 否 | r1-0 retest-evidence.json lay12.tasks-readiness offenders + locales 对码 + RETEST-REPORT §5 |
 
 ## §3 问题详情（按类；补充主表未含字段）
 
@@ -162,8 +170,8 @@
 | LAY-08 | PageFrame.vue:71-75 narrow 回退 60rem 且业务零使用；⌨️ 1920 卡墙超宽行 | 全部壳页 | 内容最大宽度策略缺失 | — | 定义 max-width 策略（Dashboard 类限宽）或移除死配置 | 1920 无超宽行或 narrow 移除 |
 | LAY-09 | CollaborationFrame.vue:125-182 无 #actions | 协作九页签 | 页签帧无页头约定 | — | 补页头 actions 或登记特例 | 主操作位置一致 |
 | LAY-10 | 断点值 1700/1280/1100/900/880/640 散布 15+ 文件；容器查询仅 5 处 | 业务页全集 | 无断点 token 体系 | LAY-01 | 4 档 token 断点（1600/1280/1100/900） | 断点清单唯一 |
-| LAY-11 | ⌨️ settings 四页 mainScrollW=559/496/501/501 > 474（settings-profile 等截图；evidence.json）【STALE-IMAGE】 | /settings/personal/*（4 页） | SettingsAppFrame 双栏+aside 最小宽 > 四栏主区 | LAY-01 | 窄主区（容器查询 <640px）收侧栏为单栏；或裁决该域退出四栏（收 AI 列） | 1440 四栏下四页 mainOverflowX=false |
-| LAY-12 | ⌨️ backlog 785/474、readiness 661/474、command-center 610/474、visualizations 570/474、discovery 502/474、relationships 518/474、planning-graph 491/474【STALE-IMAGE】 | 七页 | 页面内容最小宽按宽主区设计 | LAY-01；R1-0 复测 | 逐页容器查询窄档适配（单列化/横向滚动带） | 1440 四栏下七页 mainOverflowX=false |
+| LAY-11 | ⌨️ settings 四页 mainScrollW=559/496/501/501 > 474（settings-profile 等截图；evidence.json）【STALE-IMAGE】→ **R1-0 复测（7fc02cc7 独立审计环境）：四页 559/496/501/501 逐位复现，offender=更换头像按钮行（右缘 791 > 706）** | /settings/personal/*（4 页） | SettingsAppFrame 双栏+aside 最小宽 > 四栏主区 | LAY-01 | 窄主区（容器查询 <640px）收侧栏为单栏；或裁决该域退出四栏（收 AI 列） | 1440 四栏下四页 mainOverflowX=false |
+| LAY-12 | ⌨️ backlog 785/474、readiness 661/474、command-center 610/474、visualizations 570/474、discovery 502/474、relationships 518/474、planning-graph 491/474【STALE-IMAGE】→ **R1-0 复测：backlog 736/readiness 637/relationships 596/planning-graph 487 仍溢出（CONFIRMED）；command-center/visualizations/discovery 受测（稀疏种子）474/474 无溢出（NOT_REPRODUCED，原数据体量不可复得）** | 七页 | 页面内容最小宽按宽主区设计 | LAY-01；R1-0 复测 | 逐页容器查询窄档适配（单列化/横向滚动带） | 1440 四栏下七页 mainOverflowX=false |
 
 ### 3.3 INT 详情
 
@@ -221,9 +229,9 @@
 |---|---|---|---|---|---|---|
 | RUNTIME-01A | **已证伪**：当前代码 index.html:11 `<title>Cognivance</title>`（3f997f1d）；原审计观测来自旧镜像 | — | 原审计将 8092 旧构建产物误认为 HEAD 代码（核验方法缺陷，见 11 §证据纠正） | — | 撤销该问题；并入 RUNTIME-05 | — |
 | RUNTIME-01B | **已证伪**：locales zh-CN auth.yaml:3 `product: Cognivance`、shell.yaml:180、version「Cognivance · v1.0」；TopBar.vue:197 渲染 cognivance-symbol.svg | — | 同上 | — | 撤销；并入 RUNTIME-05 | — |
-| RUNTIME-02 | 登录落地 2×401 控制台记录（login.mjs DIAG；旧镜像观测） | /personal | token 就绪前首查时序 | RUNTIME-05 | 重建镜像后复测；仍存在则修时序 | 复测后无 401 噪音或已修 |
-| RUNTIME-03 | member 实测：/projects 显示「还没有项目」（member-projects-empty 截图）；深链显示「数据源暂时不可用请稍后重试」（member-project-inaccessible 截图） | /projects、/project/*（无权视角） | 403/404 未映射「无权访问」语义 | IA-12、IA-03 | 错误语义映射 + 出口 | member 两场景见「无权访问」+ 切换出口 |
-| RUNTIME-04 | member-admin-settings-1440x900.png：渲染「加载失败：HttpError: embedding config requires a system administrator」 | /admin/settings | 错误归一层缺失，原始 message 直达 UI | IA-03 | 错误映射 i18n 文案；原始仅进控制台 | UI 无英文异常类名/原始 message |
+| RUNTIME-02 | 登录落地 2×401 控制台记录（login.mjs DIAG；旧镜像观测）→ **R1-0 复测：1×401 `/api/v1/pm/projects?size=100`（admin 与 member 均复现，retest-evidence.json）** | /personal | token 就绪前首查时序 | RUNTIME-05 | 重建镜像后复测；仍存在则修时序 | 复测后无 401 噪音或已修（当前 1×401 → 仍开放） |
+| RUNTIME-03 | member 实测：/projects 显示「还没有项目」（member-projects-empty 截图）；深链显示「数据源暂时不可用请稍后重试」（member-project-inaccessible 截图）→ **R1-0 复测：两文案逐字一致复现（uixr10member，隔离审计环境）** | /projects、/project/*（无权视角） | 403/404 未映射「无权访问」语义 | IA-12、IA-03 | 错误语义映射 + 出口 | member 两场景见「无权访问」+ 切换出口 |
+| RUNTIME-04 | member-admin-settings-1440x900.png：渲染「加载失败：HttpError: embedding config requires a system administrator」→ **R1-0 复测：原文案逐字复现** | /admin/settings | 错误归一层缺失，原始 message 直达 UI | IA-03 | 错误映射 i18n 文案；原始仅进控制台 | UI 无英文异常类名/原始 message |
 | RUNTIME-05 | docker inspect：镜像 created=2026-11-24T09:43Z（≈f083f971）；rebrand 686f5a69=11-29；8092 仍在跑旧构建；index.html/locales 对码已含 Cognivance。**证据仅覆盖 full-dev 审计环境** | 审计环境（full-dev 8092） | 审计环境前端容器未随 0764df37/7fc02cc7 镜像引用更新重建 | R1-0 | **Audit Environment Gate**：更新 full-dev 镜像、核对构建对应 SHA ≥7fc02cc7、按 evidence/scripts 重采证据（消 STALE-IMAGE）。**Product Release Gate 另立**：仅在正式产品部署同样陈旧时成立——当前 NOT VERIFIED（间接线索：Harbor 1.0.0 批次对应 0764df37，未核验镜像内容，列入 R1-0 附带核对项） | 审计环境部署 ≥7fc02cc7 构建且构建 SHA 记录在案；STALE-IMAGE 项数值刷新；产品部署核对结论（NOT VERIFIED→VERIFIED）归档 |
 
 ## §4 原始"34 项"对账

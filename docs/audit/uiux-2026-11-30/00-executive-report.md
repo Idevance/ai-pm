@@ -1,6 +1,7 @@
 # UIUX-01 · Cognivance 前端 UI/UX 独立全面审计 · 总体报告
 
 > **R1 修订（2026-11-30，独立复审收敛）**：五项产品裁决已落定（详见 `11-independent-review-r1.md`）；问题唯一口径移至 `10-issue-register-r1.md`（原"34 项"头条数字有误）；品牌"缺陷"经对码证伪、改立 RUNTIME-05（部署镜像陈旧）；整改计划以 `12-remediation-plan-r1.md` 为准。本文保留原始结论框架，冲突处以 R1 三文档为准。
+> **R1-0 复测（2026-11-30）**：STALE-IMAGE 全集已在独立审计环境（`7fc02cc7` 源码构建镜像，隔离 compose 栈，RUN_ID `uixr10-1796018050497-jrtery`）复测完成——LAY-11 四页 CONFIRMED（数值逐位一致）、LAY-12 四页 CONFIRMED + 三页受测条件 NOT_REPRODUCED（原数据体量不可复得，历史记录保留）、LAY-01 壳层观测与缩放观测 CONFIRMED、RUNTIME-02 PARTIALLY（2×401→1×401）、RUNTIME-03/04 CONFIRMED、RUNTIME-05 审计环境部分解除（产品部署 NOT VERIFIED 维持）；另录得新观测 2 项（NEW-R1-0-1/2）。详见 `r1-0/WP-UIUX-01-R1-0-RETEST-REPORT.md`。
 
 | 项 | 内容 |
 |---|---|
@@ -40,14 +41,14 @@
 |---|---|---|---|
 | 1 | **/feeds 路由未注册**：信息流域整体断裂，详情页返回键落 404，完整实现的 FeedsView 成孤儿 | P1（主表 IA-01；若 V1 验收将信息流列核心流程则升 P0） | 02/IA-01 |
 | 2 | **未保存保护全缺位**：全仓 0 处路由离开守卫；三选一对话框组件已建但只在设计原型页接线 | P0 | 04/IC-01 |
-| 3 | **1440 设计基准下 8 个核心页主区横向溢出**（看板 785/474、就绪 661/474、总控台 610/474 等）——**【STALE-IMAGE】2026-11-24 旧镜像观测，待 R1-0 复测**；1280 主区 314px、1024 主区 **58px**（同上）；壳层零断点（代码级结论，不受镜像影响），DR-C5 的 1280/1024 条款未实现 | P1 | 03/LAY-12、07 |
+| 3 | **1440 设计基准下 8 个核心页主区横向溢出**（看板 785/474、就绪 661/474、总控台 610/474 等）——**【STALE-IMAGE】2026-11-24 旧镜像观测，待 R1-0 复测**（→ R1-0 已复测：LAY-11 CONFIRMED；LAY-12 4/7 CONFIRMED、3 页受测条件 NOT_REPRODUCED）；1280 主区 314px、1024 主区 **58px**（同上，→ R1-0 复测 CONFIRMED，列宽逐位一致）；壳层零断点（代码级结论，不受镜像影响），DR-C5 的 1280/1024 条款未实现 | P1 | 03/LAY-12、07 |
 | 4 | **权限过滤完全缺位**：菜单/路由零过滤，member 可见管理组；auth store permissions 死数据；403 页无守卫送达；不可见项目呈现误导（「还没有项目」/「稍后重试」）；原始异常文案直达用户 | P1 | 02/IA-03、RUNTIME-03/04 |
 | 5 | **浮层焦点管理三套并存且自研套件无焦点管理**：ConfirmationDialog（勾选框摆设+无 trap）、SearchPalette（aria-modal 无 trap）、ReviewDetailDrawer（手动 Escape） | P1 | 04/IC-02、06/A11Y-02/03 |
 | 6 | **AI 面板无停止能力**（前端停止轮询可先行；服务端取消/Runner 终止未核证=NEE，UI 语义须与实际行为一致）；时间线无自动滚底 | P1（IC-04）/ P2（IC-05） | 04/IC-04/05 |
 | 7 | **viewport 禁用缩放**（maximum-scale=1.0, user-scalable=0）+ 需求页时间戳用禁用色（3.12~3.61:1 < 4.5） | P1/P2 | 06/A11Y-01/11 |
 | 8 | **审计环境镜像陈旧**：full-dev 8092 运行 11-24 构建（早于 rebrand 等 5 提交），品牌/标题"缺陷"经对码证伪（代码已 Cognivance）；**属审计环境验收门槛（R1-0），不计产品 Release Gate**——产品部署是否陈旧 NOT VERIFIED；实测证据基线因此落后代码 | P1（审计环境门槛） | RUNTIME-05（R1 新立；RUNTIME-01A/B 撤销） |
 | 9 | Table/Select 无 loading/empty/error 状态位（P2，DS-07）；Pagination 组件零使用（P3 待规模验证，IC-06） | P2 / P3（=主表） | 04/IC-06/07、05/DS-07 |
-| 10 | 个人设置四页 1440 下主区溢出（P1，LAY-11，STALE-IMAGE 待复测）；设置域两套页框混用（P2，LAY-05） | P1 / P2（=主表） | 03 |
+| 10 | 个人设置四页 1440 下主区溢出（P1，LAY-11，STALE-IMAGE 待复测 → R1-0 复测 CONFIRMED）；设置域两套页框混用（P2，LAY-05） | P1 / P2（=主表） | 03 |
 
 ### 4. 哪些设计决策与实际代码不一致？
 
@@ -63,7 +64,7 @@
 
 ### 6. 是否需要重新设计应用壳？
 
-**不需要。** 壳的 grid 契约、data-* 属性同步、可见性单源（use-shell-chrome）、专注模式、会话页特例均正确且有测试锁定。需要的不是重设计而是：壳层断点（1024/1280 行为，DR-C5 本来就有条款）+ LAY-00 宽度基线回归（R1 已裁决 188/518）。四栏结构在 1440/1920 成立（grid 列宽为 token 契约=代码级结论；旧镜像实测数值一致，STALE-IMAGE 以 R1-0 复测为准）。
+**不需要。** 壳的 grid 契约、data-* 属性同步、可见性单源（use-shell-chrome）、专注模式、会话页特例均正确且有测试锁定。需要的不是重设计而是：壳层断点（1024/1280 行为，DR-C5 本来就有条款）+ LAY-00 宽度基线回归（R1 已裁决 188/518）。四栏结构在 1440/1920 成立（grid 列宽为 token 契约=代码级结论；旧镜像实测数值一致，STALE-IMAGE 以 R1-0 复测为准 → R1-0 已复测：1920=232/954/446/288、1440=232/474/446/288 逐位一致 CONFIRMED；另 1440 /personal 主区录得 +2px 新增微溢出，见 r1-0 报告 §5 NEW-R1-0-1）。
 
 ### 7. 是否需要建立七种页面模板？
 
@@ -82,7 +83,7 @@
 ### 9. 哪些页面需要重新设计？
 
 **整页重设计：0 个。** 需要定向整改的页面（非重设计）：
-- 主区溢出 8 页（tasks-backlog/readiness/command-center/visualizations/discovery/relationships/planning-graph/settings 四页）——【STALE-IMAGE】**2026-11-24 旧运行镜像的历史观测结果**，待 R1-0 更新审计环境后复测；**复测完成前不作为当前代码版本已确认的缺陷**——整改方向为窄容器适配；
+- 主区溢出 8 页（tasks-backlog/readiness/command-center/visualizations/discovery/relationships/planning-graph/settings 四页）——【STALE-IMAGE】**2026-11-24 旧运行镜像的历史观测结果**，待 R1-0 更新审计环境后复测（→ R1-0 已复测：settings 四页+backlog/readiness/relationships/planning-graph 八页 CONFIRMED 维持；command-center/visualizations/discovery 受测条件 NOT_REPRODUCED，历史记录保留）——整改方向为窄容器适配；
 - 需求域组件元数据色修正（A11Y-11，5 处 CSS）；
 - AdminAnnouncementsView（确认+toast 补齐）；
 - /notifications 与 /project/visualizations 的去留裁决（IA-05/07）；
