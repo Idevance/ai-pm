@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import { useRoute } from "vue-router";
 
+import DirtyGuardHost from "@/components/global/DirtyGuardHost.vue";
 import { ToastHost } from "@/components/ui/toast";
 import { WorkspaceShell } from "@/components/shell";
 
@@ -30,4 +31,6 @@ const isBareLayout = computed(() => Boolean(route.meta.layout));
   <!-- 全局 Toast 出口（G-UI-1）：viewport 为 fixed 定位，
        挂在根上同时覆盖 bare 页与壳页；状态是应用级单例，见 useToast.ts -->
   <ToastHost />
+  <!-- 全局未保存变更三选一对话框（IC-01）：挂在根上同时覆盖 bare 页与壳页 -->
+  <DirtyGuardHost />
 </template>

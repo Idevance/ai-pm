@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { reactive, watch } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import Button from "@/components/ui/button/Button.vue";
 import Input from "@/components/ui/input/Input.vue";
 import Sheet from "@/components/ui/sheet/Sheet.vue";
 import Textarea from "@/components/ui/textarea/Textarea.vue";
+import { useDirtyGuard } from "@/composables/useDirtyGuard";
 import type { RequirementEntry } from "../../requirements/requirement-entry";
 
 /**
@@ -18,6 +19,11 @@ import type { RequirementEntry } from "../../requirements/requirement-entry";
 interface Props {
   open: boolean;
   entry: RequirementEntry | null;
+  /** 可选异步保存处理器，返回 true 表示真实保存成功（供全局未保存守卫等待结果） */
+  saveHandler?: (payload: {
+    markdown: string;
+    summary: string;
+  }) => Promise<boolean>;
 }
 
 const props = defineProps<Props>();
@@ -28,28 +34,72 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
+const initialMarkdown = ref("");
+const saving = ref(false);
 const form = reactive({
   summary: "",
   markdown: ""
 });
 
+function syncFromEntry() {
+  if (!props.entry) {
+    initialMarkdown.value = "";
+    form.summary = "";
+    form.markdown = "";
+    return;
+  }
+  const baseline = props.entry.body_markdown ?? props.entry.description;
+  initialMarkdown.value = baseline;
+  form.summary = "";
+  form.markdown = baseline;
+}
+
 watch(
   () => [props.open, props.entry?.id] as const,
   ([open]) => {
     if (!open || !props.entry) return;
-    form.summary = "";
-    form.markdown = props.entry.body_markdown ?? props.entry.description;
+    syncFromEntry();
   },
   { immediate: true }
 );
 
-function onSave() {
-  if (!props.entry) return;
-  emit("save", {
+const dirty = computed(() => {
+  if (!props.open || !props.entry) return false;
+  return (
+    form.markdown !== initialMarkdown.value || form.summary.trim().length > 0
+  );
+});
+
+async function onSave(): Promise<boolean> {
+  if (!props.entry || saving.value || form.markdown.trim().length === 0) {
+    return false;
+  }
+  const payload = {
     markdown: form.markdown.trim(),
     summary: form.summary.trim()
-  });
+  };
+  if (props.saveHandler) {
+    saving.value = true;
+    try {
+      return await props.saveHandler(payload);
+    } finally {
+      saving.value = false;
+    }
+  }
+  emit("save", payload);
+  return !dirty.value;
 }
+
+function discard() {
+  syncFromEntry();
+  emit("update:open", false);
+}
+
+useDirtyGuard({
+  isDirty: dirty,
+  onSave,
+  onDiscard: discard
+});
 </script>
 
 <template>
@@ -107,7 +157,8 @@ function onSave() {
           variant="primary"
           size="sm"
           type="button"
-          :disabled="form.markdown.trim().length === 0"
+          :loading="saving"
+          :disabled="saving || form.markdown.trim().length === 0"
           @click="onSave"
         >
           {{ t("pm.requirements.editSave") }}

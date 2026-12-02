@@ -9,6 +9,7 @@ import ConfirmationDialog from "@/components/ui/confirmation-dialog/Confirmation
 import EmptyState from "@/components/ui/empty-state/EmptyState.vue";
 import SettingsAppFrame from "@/views/settings/SettingsAppFrame.vue";
 import { useToast } from "@/components/ui/toast";
+import { useDirtyGuard } from "@/composables/useDirtyGuard";
 import { translateError } from "@/api/base";
 import {
   closeProject,
@@ -73,22 +74,45 @@ async function load(): Promise<void> {
   }
 }
 
-async function save(): Promise<void> {
+function discard(): void {
+  if (!info.value) return;
+  editName.value = info.value.name;
+  editDescription.value = info.value.description ?? "";
+}
+
+async function save(): Promise<boolean> {
   const current = info.value;
-  if (!current || saving.value || !dirty.value) return;
+  if (
+    !current ||
+    saving.value ||
+    !dirty.value ||
+    editName.value.trim().length === 0
+  ) {
+    return false;
+  }
   saving.value = true;
   try {
     info.value = await updateProjectInfo(current.id, {
       name: editName.value.trim(),
       description: editDescription.value.trim() || null
     });
+    editName.value = info.value.name;
+    editDescription.value = info.value.description ?? "";
     toast.toast({ title: t("settings.project.general.savedToast") });
+    return true;
   } catch (err) {
     toast.toast({ title: translateError(String(err)), variant: "danger" });
+    return false;
   } finally {
     saving.value = false;
   }
 }
+
+useDirtyGuard({
+  isDirty: dirty,
+  onSave: save,
+  onDiscard: discard
+});
 
 async function confirmClose(): Promise<void> {
   const current = info.value;

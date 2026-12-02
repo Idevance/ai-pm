@@ -3,6 +3,7 @@ import { formatDateTime } from "@/api/format";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useToast } from "@/components/ui/toast";
+import { useDirtyGuard } from "@/composables/useDirtyGuard";
 import { HttpError } from "@digua/http";
 
 import Alert from "@/components/ui/alert/Alert.vue";
@@ -116,8 +117,17 @@ function applyPolicy(row: ProjectAiPolicy) {
   selected.value = row.provider_id ?? INHERIT;
 }
 
-async function save() {
-  if (!projectId.value || !policy.value || saving.value || !dirty.value) return;
+function discard(): void {
+  if (!policy.value) return;
+  selected.value = policy.value.provider_id ?? INHERIT;
+  conflict.value = false;
+  errorMessage.value = "";
+}
+
+async function save(): Promise<boolean> {
+  if (!projectId.value || !policy.value || saving.value || !dirty.value) {
+    return false;
+  }
   saving.value = true;
   conflict.value = false;
   errorMessage.value = "";
@@ -131,6 +141,7 @@ async function save() {
       variant: "success",
       title: t("aiTeam.policies.saved")
     });
+    return true;
   } catch (error) {
     if (
       error instanceof HttpError &&
@@ -148,15 +159,20 @@ async function save() {
         error instanceof Error ? error.message : String(error ?? "")
       }`;
     }
+    return false;
   } finally {
     saving.value = false;
   }
 }
 
+useDirtyGuard({
+  isDirty: dirty,
+  onSave: save,
+  onDiscard: discard
+});
+
 function formatTime(value: string | null): string {
-  return value
-    ? formatDateTime(value)
-    : t("aiTeam.policies.meta.never");
+  return value ? formatDateTime(value) : t("aiTeam.policies.meta.never");
 }
 
 /** 绑定 Provider 状态文案（复用租户级 Provider 页的状态词表） */

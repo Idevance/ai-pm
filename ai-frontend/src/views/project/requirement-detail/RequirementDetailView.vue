@@ -118,16 +118,18 @@ watch(
 );
 
 /** 命令统一编排：在途闸 + 错误呈现 + 成功回刷。 */
-async function runCommand(command: () => Promise<void>) {
-  if (acting.value) return;
+async function runCommand(command: () => Promise<void>): Promise<boolean> {
+  if (acting.value) return false;
   acting.value = true;
   actionError.value = "";
   try {
     await command();
     await load();
+    return true;
   } catch (error) {
     actionError.value =
       error instanceof Error ? error.message : String(error ?? "");
+    return false;
   } finally {
     acting.value = false;
   }
@@ -174,10 +176,13 @@ function onCriterionVerdict(payload: {
   });
 }
 
-function onEditSave(payload: { markdown: string; summary: string }) {
+function onEditSave(payload: {
+  markdown: string;
+  summary: string;
+}): Promise<boolean> {
   const detail = detailRaw.value;
   const current = entry.value;
-  if (!detail || !current) return;
+  if (!detail || !current) return Promise.resolve(false);
   return runCommand(async () => {
     await upsertDraft(current.id, detail, {
       markdown: payload.markdown,
@@ -296,7 +301,7 @@ function goBackToList() {
       <EditSheet
         v-model:open="editSheetOpen"
         :entry="entry"
-        @save="onEditSave"
+        :save-handler="onEditSave"
       />
 
       <ConfirmationDialog

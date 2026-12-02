@@ -25,6 +25,7 @@ import TableCell from "@/components/ui/table/TableCell.vue";
 import TableHead from "@/components/ui/table/TableHead.vue";
 import TableHeader from "@/components/ui/table/TableHeader.vue";
 import TableRow from "@/components/ui/table/TableRow.vue";
+import { useDirtyGuard } from "@/composables/useDirtyGuard";
 
 /**
  * 个人安全节内容（共享）：密码修改（校验错误 §6.5）+
@@ -60,8 +61,13 @@ const validation = computed(() => {
   return "";
 });
 
-async function save() {
-  if (validation.value) return;
+function discard() {
+  resetDraft();
+  error.value = "";
+}
+
+async function save(): Promise<boolean> {
+  if (saving.value || !dirty.value || validation.value) return false;
   saving.value = true;
   error.value = "";
   try {
@@ -74,12 +80,20 @@ async function save() {
     window.setTimeout(() => {
       saved.value = false;
     }, 2000);
+    return true;
   } catch {
     error.value = "failed";
+    return false;
   } finally {
     saving.value = false;
   }
 }
+
+useDirtyGuard({
+  isDirty: dirty,
+  onSave: save,
+  onDiscard: discard
+});
 
 /** 会话吊销：候选 + 确认弹窗 + 已吊销结果集 */
 const sessions = ref<DemoSession[]>([]);
