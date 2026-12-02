@@ -89,16 +89,13 @@ function openRun(runId: string) {
 
 function responseOptions(item: InteractionItem) {
   if (!Array.isArray(item.options)) return [];
-  return item.options.filter(
-    (option: unknown): option is InteractionOption => {
-      if (typeof option !== "object" || option === null) return false;
-      const candidate = option as Record<string, unknown>;
-      return (
-        typeof candidate.value === "string" &&
-        typeof candidate.label === "string"
-      );
-    }
-  );
+  return item.options.filter((option: unknown): option is InteractionOption => {
+    if (typeof option !== "object" || option === null) return false;
+    const candidate = option as Record<string, unknown>;
+    return (
+      typeof candidate.value === "string" && typeof candidate.label === "string"
+    );
+  });
 }
 
 function canSubmitResponse(item: InteractionItem) {
@@ -123,9 +120,7 @@ function idempotencyKey(itemId: string) {
       globalThis.crypto.getRandomValues(bytes);
       bytes[6] = (bytes[6] & 0x0f) | 0x40;
       bytes[8] = (bytes[8] & 0x3f) | 0x80;
-      const hex = [...bytes].map(value =>
-        value.toString(16).padStart(2, "0")
-      );
+      const hex = [...bytes].map(value => value.toString(16).padStart(2, "0"));
       idempotencyKeys[itemId] = [
         hex.slice(0, 4).join(""),
         hex.slice(4, 6).join(""),
@@ -151,11 +146,7 @@ async function submitResponse(item: InteractionItem) {
   responseErrors[item.id] = "";
   responseSuccess.value = "";
   try {
-    await submitInteractionResponse(
-      item.id,
-      payload,
-      idempotencyKey(item.id)
-    );
+    await submitInteractionResponse(item.id, payload, idempotencyKey(item.id));
     delete idempotencyKeys[item.id];
     responseSuccess.value = t("s05.execution.intervention.responseSuccess");
     await load();
@@ -282,7 +273,6 @@ async function submitResponse(item: InteractionItem) {
                 <Select
                   v-if="responseOptions(item).length > 0"
                   v-model="selectedDecisions[item.id]"
-                  @update:model-value="invalidateResponse(item.id)"
                   :options="
                     responseOptions(item).map(option => ({
                       value: option.value,
@@ -293,16 +283,19 @@ async function submitResponse(item: InteractionItem) {
                   :aria-label="t('s05.execution.intervention.responseLabel')"
                   :disabled="submittingId === item.id"
                   :data-testid="`hi-response-choice-${item.id}`"
+                  @update:model-value="invalidateResponse(item.id)"
                 />
                 <Textarea
                   v-else
                   v-model="responseContents[item.id]"
-                  @update:model-value="invalidateResponse(item.id)"
                   size="sm"
                   :rows="3"
-                  :placeholder="t('s05.execution.intervention.responsePlaceholder')"
+                  :placeholder="
+                    t('s05.execution.intervention.responsePlaceholder')
+                  "
                   :disabled="submittingId === item.id"
                   :data-testid="`hi-response-content-${item.id}`"
+                  @update:model-value="invalidateResponse(item.id)"
                 />
                 <p
                   v-if="responseErrors[item.id]"
@@ -314,11 +307,13 @@ async function submitResponse(item: InteractionItem) {
                 <Button
                   variant="primary"
                   size="sm"
-                  :disabled="!canSubmitResponse(item) || submittingId === item.id"
+                  :disabled="
+                    !canSubmitResponse(item) || submittingId === item.id
+                  "
                   :data-testid="`hi-submit-${item.id}`"
                   @click="submitResponse(item)"
                 >
-                  {{ t('s05.execution.intervention.submitResponse') }}
+                  {{ t("s05.execution.intervention.submitResponse") }}
                 </Button>
               </div>
               <span class="hi-row__meta">

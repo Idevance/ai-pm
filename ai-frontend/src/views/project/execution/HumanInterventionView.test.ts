@@ -22,7 +22,8 @@ vi.mock("@/api/execution-plans", () => ({
   getHumanAttentionQueue: (...args: unknown[]) =>
     getHumanAttentionQueue(...args),
   getExecutionOverview: (...args: unknown[]) => getExecutionOverview(...args),
-  submitInteractionResponse: (...args: unknown[]) => submitInteractionResponse(...args)
+  submitInteractionResponse: (...args: unknown[]) =>
+    submitInteractionResponse(...args)
 }));
 
 const REASONS = [
@@ -144,7 +145,9 @@ describe("HumanInterventionView", () => {
       '[data-testid="hi-response-content-interaction-1"] textarea'
     );
     await textarea.setValue("按方案 A 继续。");
-    await wrapper.find('[data-testid="hi-submit-interaction-1"]').trigger("click");
+    await wrapper
+      .find('[data-testid="hi-submit-interaction-1"]')
+      .trigger("click");
     await flushPromises();
 
     expect(submitInteractionResponse).toHaveBeenCalledTimes(1);
@@ -167,7 +170,9 @@ describe("HumanInterventionView", () => {
       wrapper.find('[data-testid="hi-response-choice-interaction-1"]').exists()
     ).toBe(false);
     expect(
-      wrapper.find('[data-testid="hi-response-content-interaction-1"] textarea').exists()
+      wrapper
+        .find('[data-testid="hi-response-content-interaction-1"] textarea')
+        .exists()
     ).toBe(true);
   });
 
