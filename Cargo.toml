@@ -89,4 +89,4 @@ digua_file_sdk = { version = "1.8.1", registry = "kellnr", default-features = fa
 cognivance-sem-sdk = { version = "0.1", registry = "kellnr" }
 cognivance-sem-protocol = { version = "0.1", registry = "kellnr" }
 # Artifact Service 消费 SDK（AI-PM 签发委托、AS 验签；ai-pm-sdk-integration.md）。
-artifact-client = { version = "0.1", registry = "kellnr", default-features = false, features = ["tls-native"] }
+cognivance-artifact-client = { version = "0.1", registry = "kellnr", default-features = false, features = ["tls-native"] }

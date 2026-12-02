@@ -18,8 +18,6 @@ pub struct WorkerMetrics {
     repo_import_jobs_claimed: AtomicU64,
     run_dispatch_claim_attempts: AtomicU64,
     run_dispatch_errors: AtomicU64,
-    run_poll_errors: AtomicU64,
-    cleanup_errors: AtomicU64,
     scrapes: AtomicU64,
 }
 
@@ -28,14 +26,12 @@ impl WorkerMetrics {
         Self {
             started_at_seconds: unix_seconds(),
             workspace_root: std::path::PathBuf::from(
-                pm_application::run_dispatch::workspace_root_from_env(),
+                std::env::var("AI_PM_WORKSPACE_ROOT").unwrap_or_else(|_| "./run-workspaces".into()),
             ),
             ai_analysis_jobs_claimed: AtomicU64::new(0),
             repo_import_jobs_claimed: AtomicU64::new(0),
             run_dispatch_claim_attempts: AtomicU64::new(0),
             run_dispatch_errors: AtomicU64::new(0),
-            run_poll_errors: AtomicU64::new(0),
-            cleanup_errors: AtomicU64::new(0),
             scrapes: AtomicU64::new(0),
         }
     }
@@ -57,14 +53,6 @@ impl WorkerMetrics {
 
     pub fn run_dispatch_error(&self) {
         self.run_dispatch_errors.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn run_poll_error(&self) {
-        self.run_poll_errors.fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn cleanup_error(&self) {
-        self.cleanup_errors.fetch_add(1, Ordering::Relaxed);
     }
 
     fn render(&self) -> String {
@@ -102,22 +90,8 @@ impl WorkerMetrics {
             &mut out,
             "ai_pm_worker_run_dispatch_errors_total",
             "counter",
-            "Run dispatch claim errors observed by this Worker process.",
+            "Run dispatch errors observed by this Worker process.",
             self.run_dispatch_errors.load(Ordering::Relaxed),
-        );
-        metric(
-            &mut out,
-            "ai_pm_worker_run_poll_errors_total",
-            "counter",
-            "Active Run polling errors observed by this Worker process.",
-            self.run_poll_errors.load(Ordering::Relaxed),
-        );
-        metric(
-            &mut out,
-            "ai_pm_worker_cleanup_errors_total",
-            "counter",
-            "Process cleanup errors observed by this Worker process.",
-            self.cleanup_errors.load(Ordering::Relaxed),
         );
         metric(
             &mut out,
@@ -301,16 +275,12 @@ mod tests {
         metrics.repo_import_jobs_claimed();
         metrics.run_dispatch_claim_attempt();
         metrics.run_dispatch_error();
-        metrics.run_poll_error();
-        metrics.cleanup_error();
 
         let output = metrics.render();
         assert!(output.contains("ai_pm_worker_ai_analysis_jobs_claimed_total 1"));
         assert!(output.contains("ai_pm_worker_repo_import_jobs_claimed_total 1"));
         assert!(output.contains("ai_pm_worker_run_dispatch_claim_attempts_total 1"));
         assert!(output.contains("ai_pm_worker_run_dispatch_errors_total 1"));
-        assert!(output.contains("ai_pm_worker_run_poll_errors_total 1"));
-        assert!(output.contains("ai_pm_worker_cleanup_errors_total 1"));
         assert!(!output.contains("project_id"));
         assert!(!output.contains("run_id"));
         assert!(!output.contains("repository_url"));

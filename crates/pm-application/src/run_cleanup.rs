@@ -3,9 +3,10 @@
 //! 原则（§9.1）：**Run 终态与进程清理是两个独立生命周期**——Run 取消成功不等于
 //! 进程已退出；进程退出失败不允许恢复 Run 的执行凭据。
 //!
-//! 旧路径 `cleanup_finished_processes` 的「1 小时窗口 + LIMIT 64 + 尽力而为」
-//! 不能作为完整清理保障（§9.4）：超过窗口的残留进程会永远丢失。本模块把清理
-//! 状态落库 `delivery.task_run_cleanup`：
+//! 旧的「1 小时窗口 + LIMIT 64 + 尽力而为」进程清理不能作为完整清理保障
+//! （§9.4）：超过窗口的残留进程会永远丢失。本模块把清理状态落库
+//! `delivery.task_run_cleanup`（本机执行半边下线后仅保留台账记账与查询面，
+//! 不再产生新的进程终止动作）：
 //!
 //! ```text
 //! pending → cleaning → completed
@@ -166,53 +167,6 @@ fn truncate_error(error: &str) -> String {
     let mut out: String = trimmed.chars().take(480).collect();
     out.push('…');
     out
-}
-
-/// 清理 Worker 单轮（§9.3）：领一批 → 逐条 terminate → 成功置 completed /
-/// 失败退避。返回 (成功数, 失败数)。
-pub async fn run_cleanup_round(
-    pool: &PgPool,
-    executor: &dyn crate::run_dispatch::RunExecutor,
-) -> Result<(usize, usize), sqlx::Error> {
-    let batch = claim_batch(pool).await?;
-    let mut ok = 0usize;
-    let mut failed = 0usize;
-    for entry in batch {
-        let session = crate::run_dispatch::ExecutorSession {
-            session: entry.session.clone(),
-            run_id: entry.run_id,
-            workspace_root: crate::run_dispatch::workspace_root_from_env(),
-        };
-        let claim_token = entry.claim_token.ok_or_else(|| {
-            sqlx::Error::Protocol("claimed cleanup row is missing its fencing token".into())
-        })?;
-        match executor
-            .terminate(&session, crate::run_dispatch::TerminateReason::Cancelled)
-            .await
-        {
-            Ok(()) => {
-                if mark_completed(pool, entry.run_id, claim_token).await? {
-                    ok += 1;
-                } else {
-                    tracing::warn!(run = %entry.run_id, "stale cleanup claim could not mark completion");
-                    failed += 1;
-                }
-            }
-            Err(error) => {
-                tracing::warn!(
-                    run = %entry.run_id,
-                    attempt = entry.attempts,
-                    error = %error,
-                    "cleanup attempt failed; backoff retry scheduled"
-                );
-                if !mark_failed(pool, entry.run_id, claim_token, &error.to_string(), 60).await? {
-                    tracing::warn!(run = %entry.run_id, "stale cleanup claim could not record failure");
-                }
-                failed += 1;
-            }
-        }
-    }
-    Ok((ok, failed))
 }
 
 /// Operator-facing process-cleanup rows that require human intervention.

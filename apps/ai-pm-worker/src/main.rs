@@ -140,113 +140,114 @@ async fn main() {
         worker.run().await
     });
 
-    // 第四条循环：Run 调度与执行（Slice D1/D3）。R4：开关只控制**领取**新 Run；
-    // 租约过期回收在本循环内持续运行，不因调度关闭而停摆。执行器由
-    // `AI_PM_RUN_EXECUTOR` 选择（codex/mock → CodexExecutor 适配器；缺省 noop →
-    // 领取即 start 失败退避，不伪造执行成功）。
+    // 第四条循环：Run 执行派发（SEM 自研执行通道）+ Platform 子步。本机执行
+    // 路径（本机执行器 spawn/监控/终止）已下线：Run 的执行提交改走
+    // `pm_application::sem_execution::SemExecutionPort`。派发 fail-closed：
+    // `SEM_BASE_URL` / `SEM_PLATFORM_SIGNING_KEY_B64` / `SEM_PEER_KEY_B64` /
+    // `SEM_PEER_KEY_ID` 任一缺失 → port 为 None → 派发步直接跳过（业务侧
+    // 取消/收尾子步不受影响）。
     let dispatch_pool = pool.clone();
-    let dispatch_worker_id = worker_id.clone();
     let dispatch_metrics = metrics.clone();
     tokio::spawn(async move {
         let mut stats_ticks = 0u32;
         let cfg = pm_application::run_dispatch::RunDispatchConfig::from_env();
-        let mode = pm_application::run_dispatch::DispatchMode::from_env();
-        let executor_mode = std::env::var("AI_PM_RUN_EXECUTOR");
-        let codex_executor_enabled = matches!(executor_mode.as_deref(), Ok("codex") | Ok("mock"));
-        let run_executor: Arc<dyn pm_application::run_dispatch::RunExecutor> =
-            if codex_executor_enabled {
-                Arc::new(pm_infrastructure::codex_executor::CodexExecutor::from_env(
-                    dispatch_pool.clone(),
-                ))
-            } else {
-                Arc::new(pm_application::run_dispatch::NoopExecutor)
-            };
-        // PA08-04: discovery is metadata-only and always safe to run. Actual
-        // filesystem deletion requires the explicit opt-in below and a Codex
-        // executor; the default is non-destructive discovery (stage ledger candidates, delete no files).
-        let reclamation_requested = std::env::var("AI_PM_WORKSPACE_RECLAMATION_ENABLED")
-            .map(|value| value.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-        // Local worktrees are host-owned. Deletion is enabled only when the
-        // operator explicitly confirms a shared workspace root (or a single
-        // worker owns the entire workspace volume).
-        let reclamation_shared_root = std::env::var("AI_PM_WORKSPACE_RECLAMATION_SHARED_ROOT")
-            .map(|value| value.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-        let reclamation_root_is_absolute =
-            std::path::Path::new(&pm_application::run_dispatch::workspace_root_from_env())
-                .is_absolute();
-        let reclamation_enabled =
-            reclamation_requested && reclamation_shared_root && reclamation_root_is_absolute;
-        if reclamation_requested && !reclamation_enabled {
-            tracing::warn!(
-                "workspace reclamation requested without shared-root acknowledgement and absolute workspace root; deletion remains disabled"
-            );
-        }
+        let sem_port: Option<Arc<dyn pm_application::sem_execution::SemExecutionPort>> = {
+            let base_url = std::env::var("SEM_BASE_URL").ok();
+            let signing_key = std::env::var("SEM_PLATFORM_SIGNING_KEY_B64").ok();
+            let platform_key_id = std::env::var("SEM_PLATFORM_KEY_ID")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| "ai-pm-key-v1".to_string());
+            let peer_key = std::env::var("SEM_PEER_KEY_B64").ok();
+            let peer_key_id = std::env::var("SEM_PEER_KEY_ID").ok();
+            match (base_url, signing_key, peer_key, peer_key_id) {
+                (Some(base_url), Some(signing_key), Some(peer_key), Some(peer_key_id)) => {
+                    // 内网明文 HTTP 显式声明（TransportSecurity::InternalHttpAllowed）：
+                    // worker 与 SEM 同内网平面部署；生产跨网段应换 with_https_keys。
+                    match pm_infrastructure::sem_sdk_adapter::SemSdkAdapter::with_internal_http_keys(
+                        &base_url,
+                        &platform_key_id,
+                        &signing_key,
+                        &peer_key_id,
+                        &peer_key,
+                    ) {
+                        Ok(adapter) => {
+                            tracing::info!(%base_url, "SEM dispatch channel configured");
+                            Some(Arc::new(adapter))
+                        }
+                        Err(error) => {
+                            tracing::error!(
+                                %error,
+                                "SEM adapter construction failed; run dispatch disabled"
+                            );
+                            None
+                        }
+                    }
+                }
+                _ => {
+                    tracing::warn!(
+                        "SEM dispatch not configured (SEM_BASE_URL / SEM_PLATFORM_SIGNING_KEY_B64 / SEM_PEER_KEY_B64 / SEM_PEER_KEY_ID); run dispatch disabled (fail-closed)"
+                    );
+                    None
+                }
+            }
+        };
+        // PA08-04: reclamation staging is metadata-only and always safe to run.
+        // The physical-deletion execution was removed with the local executor
+        // path; only candidate staging and the ledger remain.
         let reclamation_retention_days =
             std::env::var("AI_PM_WORKSPACE_RECLAMATION_RETENTION_DAYS")
                 .ok()
                 .and_then(|value| value.parse::<i32>().ok())
                 .filter(|days| *days >= 0)
                 .unwrap_or(pm_application::workspace_reclamation::DEFAULT_RETENTION_DAYS);
-        let workspace_reclaimer: Option<
-            Arc<dyn pm_application::workspace_reclamation::WorkspaceReclaimer>,
-        > = if codex_executor_enabled {
-            Some(Arc::new(
-                pm_infrastructure::codex_executor::CodexExecutor::from_env(dispatch_pool.clone()),
-            ))
-        } else {
-            None
-        };
         tracing::info!(
-            enabled = reclamation_enabled,
             retention_days = reclamation_retention_days,
-            "workspace reclamation policy loaded (deletion defaults off)"
+            sem_dispatch = sem_port.is_some(),
+            "run dispatch loop started (SEM channel; staging only)"
         );
-        // 启动时一次孤儿 reconcile（T-030 §3 异常路径②）；失败只告警。
-        match pm_application::run_executor::reconcile_orphans(
-            &dispatch_pool,
-            run_executor.as_ref(),
-            &cfg,
-        )
-        .await
-        {
-            Ok(n) if n > 0 => tracing::info!(reconciled = n, "orphan runs reconciled at startup"),
-            Ok(_) => {}
-            Err(e) => {
-                tracing::warn!(error = %e, "orphan reconcile failed; relying on lease recovery")
-            }
-        }
-        tracing::info!(mode = ?mode, lease_secs = cfg.lease_secs, executor = run_executor.kind(), "run dispatch loop started");
         loop {
-            dispatch_metrics.run_dispatch_claim_attempt();
-            match pm_application::run_executor::claim_and_start(
-                &dispatch_pool,
-                run_executor.as_ref(),
-                &dispatch_worker_id,
-                &cfg,
-                mode,
-            )
-            .await
-            {
-                Ok(_) => {}
-                Err(e) => {
-                    dispatch_metrics.run_dispatch_error();
-                    tracing::warn!(error = %e, "claim_and_start failed; backing off");
+            if let Some(port) = sem_port.as_ref() {
+                dispatch_metrics.run_dispatch_claim_attempt();
+                match pm_application::run_dispatch::dispatch_round(
+                    &dispatch_pool,
+                    port.as_ref(),
+                    &cfg,
+                )
+                .await
+                {
+                    Ok(0) => {}
+                    Ok(submitted) => {
+                        tracing::info!(submitted, "SEM dispatch round")
+                    }
+                    Err(e) => {
+                        dispatch_metrics.run_dispatch_error();
+                        tracing::warn!(error = %e, "SEM dispatch round failed; backing off");
+                    }
                 }
-            }
-            match pm_application::run_executor::poll_active_runs(
-                &dispatch_pool,
-                run_executor.as_ref(),
-                &dispatch_worker_id,
-                &cfg,
-            )
-            .await
-            {
-                Ok(_) => {}
-                Err(e) => {
-                    dispatch_metrics.run_poll_error();
-                    tracing::warn!(error = %e, "poll_active_runs failed; backing off");
+                match pm_application::run_dispatch::sync_round(&dispatch_pool, port.as_ref()).await
+                {
+                    Ok(0) => {}
+                    Ok(progressed) => {
+                        tracing::info!(progressed, "SEM execution sync round")
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "SEM sync round failed");
+                    }
+                }
+                match pm_application::run_dispatch::release_terminal_round(
+                    &dispatch_pool,
+                    port.as_ref(),
+                )
+                .await
+                {
+                    Ok(0) => {}
+                    Ok(released) => {
+                        tracing::info!(released, "SEM terminal release sweep")
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "SEM terminal release sweep failed");
+                    }
                 }
             }
             // ACP 通信面（0046 / 设计稿 V1.1 §5.3）：人工等待超时判定（§8.2，
@@ -255,35 +256,6 @@ async fn main() {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(timed_out = n, "interaction timeout sweep"),
                 Err(e) => tracing::warn!(error = %e, "interaction timeout sweep failed"),
-            }
-            // I1-E 持久化清理账本（迁移 0035）：主路径——无时间窗、可重试、
-            // 阈值后转人工（needs_human 持续可查询）。
-            match pm_application::run_cleanup::run_cleanup_round(
-                &dispatch_pool,
-                run_executor.as_ref(),
-            )
-            .await
-            {
-                Ok((ok, failed)) => {
-                    if ok + failed > 0 {
-                        tracing::info!(cleared = ok, failed, "run cleanup round");
-                    }
-                }
-                Err(e) => {
-                    dispatch_metrics.cleanup_error();
-                    tracing::warn!(error = %e, "run cleanup round failed");
-                }
-            }
-            // T-032 D3 旧路径保留为兜底：撤凭据前已遗留的终态行（无账本行的
-            // 历史窗口——终止顺序反转引入的窗口，reconcile_orphans 不覆盖终态行）。
-            if let Err(e) = pm_application::run_executor::cleanup_finished_processes(
-                &dispatch_pool,
-                run_executor.as_ref(),
-            )
-            .await
-            {
-                dispatch_metrics.cleanup_error();
-                tracing::warn!(error = %e, "finished-run cleanup failed");
             }
             // F-5（审计 2026-11-07）：通信面可观测——每 ~30s 一次聚合日志
             //（字段名即未来 Prometheus 指标名；仓内零 metrics 基建，house
@@ -326,58 +298,6 @@ async fn main() {
                         error = %error,
                         "workspace reclamation candidate discovery failed"
                     ),
-                }
-
-                if reclamation_enabled {
-                    if let Some(reclaimer) = workspace_reclaimer.as_deref() {
-                        match pm_application::workspace_reclamation::run_worktree_reclamation_round(
-                            &dispatch_pool,
-                            reclaimer,
-                            reclamation_retention_days,
-                        )
-                        .await
-                        {
-                            Ok(report) if report.claimed > 0 => tracing::info!(
-                                claimed = report.claimed,
-                                completed = report.completed,
-                                failed = report.failed,
-                                skipped = report.skipped,
-                                reclaimed_bytes = report.reclaimed_bytes,
-                                "Run worktree reclamation round"
-                            ),
-                            Ok(_) => {}
-                            Err(error) => tracing::warn!(
-                                error = %error,
-                                "Run worktree reclamation round failed"
-                            ),
-                        }
-
-                        match pm_application::workspace_reclamation::run_repository_mirror_reclamation_round(
-                            &dispatch_pool,
-                            reclaimer,
-                            reclamation_retention_days,
-                        )
-                        .await
-                        {
-                            Ok(report) if report.claimed > 0 => tracing::info!(
-                                claimed = report.claimed,
-                                completed = report.completed,
-                                failed = report.failed,
-                                skipped = report.skipped,
-                                reclaimed_bytes = report.reclaimed_bytes,
-                                "Repository mirror reclamation round"
-                            ),
-                            Ok(_) => {}
-                            Err(error) => tracing::warn!(
-                                error = %error,
-                                "Repository mirror reclamation round failed"
-                            ),
-                        }
-                    } else {
-                        tracing::warn!(
-                            "workspace reclamation enabled but Codex executor is not configured"
-                        );
-                    }
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(POLL_INTERVAL_MS)).await;

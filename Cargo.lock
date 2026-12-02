@@ -118,27 +118,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "artifact-client"
-version = "0.1.0"
-source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
-checksum = "e9fa537e5fccb08cf4f632b5026649558a0c8c21ef5cb812cd193522ae7d0314"
-dependencies = [
- "artifact-contract",
- "async-trait",
- "base64 0.22.1",
- "chrono",
- "jsonwebtoken",
- "reqwest",
- "rsa",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "tokio",
- "uuid",
-]
-
-[[package]]
 name = "artifact-contract"
 version = "0.1.0"
 source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
@@ -360,6 +339,27 @@ checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
 dependencies = [
  "crypto-common",
  "inout",
+]
+
+[[package]]
+name = "cognivance-artifact-client"
+version = "0.1.0"
+source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
+checksum = "664651aed3eb5e66cf6b40699596357cc6dc34843747a310ea9aadbd69892109"
+dependencies = [
+ "artifact-contract",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "jsonwebtoken",
+ "reqwest",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -773,7 +773,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1616,7 +1616,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1942,15 +1942,14 @@ dependencies = [
 name = "pm-infrastructure"
 version = "1.0.0"
 dependencies = [
- "artifact-client",
  "async-trait",
  "chrono",
+ "cognivance-artifact-client",
  "cognivance-sem-protocol",
  "cognivance-sem-sdk",
  "digua_common_jwt",
  "digua_file_sdk",
  "kb-pc-contracts",
- "libc",
  "pm-ai",
  "pm-application",
  "pm-domain",
@@ -1963,7 +1962,6 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
- "windows-sys 0.59.0",
  "wiremock",
 ]
 
@@ -2349,7 +2347,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2952,10 +2950,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

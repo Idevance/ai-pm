@@ -70,6 +70,14 @@ export async function listArtifacts(
   };
 }
 
+export interface CreateVizDraftOptions {
+  slot_key?: string;
+  nature?: VizArtifact["nature"];
+  spec_hash?: string;
+  source_hash?: string;
+  provenance?: Record<string, unknown>;
+}
+
 /**
  * 提交 Spec → 创建 draft Artifact。
  *
@@ -78,11 +86,25 @@ export async function listArtifacts(
  */
 export async function createDraft(
   projectId: string,
-  spec: VizSpec
+  spec: VizSpec,
+  options: CreateVizDraftOptions = {}
 ): Promise<VizArtifact> {
+  const slotKey =
+    options.slot_key ??
+    (spec as unknown as { slot_key?: string }).slot_key ??
+    spec.view?.kind ??
+    "architecture";
+  const body = {
+    slot_key: slotKey,
+    nature: options.nature ?? "business",
+    spec,
+    ...(options.spec_hash ? { spec_hash: options.spec_hash } : {}),
+    ...(options.source_hash ? { source_hash: options.source_hash } : {}),
+    provenance: options.provenance ?? {}
+  };
   const dto = await http.post<unknown>(
     `/v1/pm/visualizations/projects/${projectId}/artifacts`,
-    spec
+    body
   );
   return toVizArtifact(dto);
 }

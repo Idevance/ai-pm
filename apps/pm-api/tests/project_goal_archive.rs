@@ -16,7 +16,6 @@ use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::caller::{CallerContext, DeviceClaim, HumanActor};
 use pm_application::knowledge::KnowledgeRoot;
 use pm_application::project_goal::{ensure_goal_document, load_official_goal, GOAL_DOC_KEY};
-use pm_application::run_dispatch::NoopExecutor;
 use pm_domain::SYSTEM_TENANT;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -45,7 +44,7 @@ fn test_caller(boot: &pm_application::bootstrap::BootstrapOutcome) -> CallerCont
 async fn archive(boot: &pm_application::bootstrap::BootstrapOutcome, pool: &PgPool) {
     close_project(
         pool,
-        &NoopExecutor,
+        None,
         &AuditActor::principal(boot.human_id),
         SYSTEM_TENANT,
         boot.project_id,

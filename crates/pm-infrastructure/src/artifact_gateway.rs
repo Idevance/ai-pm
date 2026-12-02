@@ -1,4 +1,4 @@
-//! Artifact Service 接入网关——`artifact-client::DelegatingClient` 的薄装配。
+//! Artifact Service 接入网关——`cognivance-artifact-client::DelegatingClient` 的薄装配。
 //!
 //! 职责边界（`ai-pm-sdk-integration.md`）：
 //! - **授权判断不在这里**：能否对某项目/产物执行某动作是业务代码的事，
@@ -11,8 +11,8 @@
 
 use std::sync::Arc;
 
-use artifact_client::{
-    ArtifactClientConfig, DelegatingClient, Jwk, Rs256Signer, SharedDelegationSigner, SdkError,
+use cognivance_artifact_client::{
+    ArtifactClientConfig, DelegatingClient, Jwk, Rs256Signer, SdkError, SharedDelegationSigner,
 };
 
 /// Artifact Service 网关。

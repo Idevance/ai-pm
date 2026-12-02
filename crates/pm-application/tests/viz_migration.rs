@@ -54,7 +54,7 @@ async fn tables_exist_with_expected_columns(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .expect("query");
-    // artifact 22 + approval 14 + render_output 12 + slot_config 13 = 61 列
+    // artifact 24（含 0061 的两列服务引用）+ approval 14 + render_output 12 + slot_config 13 = 63 列
     assert!(
         count >= 55,
         "viz 四表列数异常：{count}（预期 ≥55，实际按迁移定义）"

@@ -2,19 +2,78 @@
 //!
 //! 覆盖：创建/读取 roundtrip + 权限矩阵（非成员 404 同形）+ 审批流转 +
 //! 解释图发布 400（DV-13）。脚手架沿用 visibility.rs 范式（JWT 签发 +
-//! router_with_auth_config）。
+//! `router_with_auth_config_and_viz_publisher` 注入 stub 产物通道）。
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use digua_common_jwt::{sign_token, JWKSCache};
 use pm_api::auth::AuthConfig;
-use pm_api::routes::router_with_auth_config;
+use pm_api::routes::router_with_auth_config_and_viz_publisher;
+use pm_application::visualization::artifact_service::{
+    ArtifactPublisher, ArtifactServiceError, ServiceArtifactRef, ServiceDraftRequest,
+    ServiceOutputPayload, ServiceOutputRequest, ServicePublishRequest, ServiceSpecRequest,
+};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
+
+/// viz 产物通道 stub：AI-PM 侧生命周期照常走通，服务正身引用由 stub 签发
+/// （路由形状与审批断言不变；服务线序契约在
+/// `pm-infrastructure/tests/artifact_publisher.rs` 用 wiremock 验证）。
+struct StubPublisher;
+
+#[async_trait::async_trait]
+impl ArtifactPublisher for StubPublisher {
+    async fn create_artifact_with_version(
+        &self,
+        _request: ServiceDraftRequest,
+    ) -> Result<ServiceArtifactRef, ArtifactServiceError> {
+        Ok(ServiceArtifactRef {
+            service_artifact_id: Uuid::new_v4(),
+            service_version_id: Uuid::new_v4(),
+        })
+    }
+
+    async fn publish_version(
+        &self,
+        _request: ServicePublishRequest,
+    ) -> Result<(), ArtifactServiceError> {
+        Ok(())
+    }
+
+    async fn fetch_spec(
+        &self,
+        _request: ServiceSpecRequest,
+    ) -> Result<Option<serde_json::Value>, ArtifactServiceError> {
+        Ok(None)
+    }
+
+    async fn fetch_output(
+        &self,
+        request: ServiceOutputRequest,
+    ) -> Result<Option<ServiceOutputPayload>, ArtifactServiceError> {
+        if request.format == "svg" {
+            Ok(Some(ServiceOutputPayload {
+                bytes: b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_vec(),
+                content_type: "image/svg+xml; charset=utf-8".to_string(),
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+fn viz_app(pool: PgPool) -> axum::Router {
+    router_with_auth_config_and_viz_publisher(
+        pool,
+        test_jwks(),
+        AuthConfig::default(),
+        Some(Arc::new(StubPublisher)),
+    )
+}
 
 const PRIVATE_PEM: &str = include_str!("keys/private.pem");
 const PUBLIC_PEM: &str = include_str!("keys/public.pem");
@@ -175,7 +234,7 @@ fn create_body(slot: &str, nature: &str) -> Value {
 async fn create_and_fetch_artifact_roundtrip(pool: PgPool) {
     let (_tenant, project) = seed_scene(&pool, 8101).await;
     let token = token_for("owner-8101", 8101);
-    let app = router_with_auth_config(pool.clone(), test_jwks(), AuthConfig::default());
+    let app = viz_app(pool.clone());
 
     // 创建 draft
     let response = app
@@ -194,7 +253,7 @@ async fn create_and_fetch_artifact_roundtrip(pool: PgPool) {
     assert_eq!(body["version_no"], 1);
 
     // 详情读取
-    let app = router_with_auth_config(pool, test_jwks(), AuthConfig::default());
+    let app = viz_app(pool);
     let response = app
         .oneshot(request(
             "GET",
@@ -215,7 +274,7 @@ async fn non_member_artifact_read_is_404_same_shape(pool: PgPool) {
     let owner_token = token_for("owner-8102", 8102);
 
     // owner 创建
-    let app = router_with_auth_config(pool.clone(), test_jwks(), AuthConfig::default());
+    let app = viz_app(pool.clone());
     let response = app
         .oneshot(request(
             "POST",
@@ -235,7 +294,7 @@ async fn non_member_artifact_read_is_404_same_shape(pool: PgPool) {
     let _ = seed_member(&pool, outsider_tenant, "outsider").await;
     let outsider_token = token_for("outsider", 99998102);
 
-    let app = router_with_auth_config(pool, test_jwks(), AuthConfig::default());
+    let app = viz_app(pool);
     let response = app
         .oneshot(request(
             "GET",
@@ -262,7 +321,7 @@ async fn approval_flow_via_api(pool: PgPool) {
     let owner_token = token_for("owner-8103", 8103);
 
     // 创建
-    let app = router_with_auth_config(pool.clone(), test_jwks(), AuthConfig::default());
+    let app = viz_app(pool.clone());
     let response = app
         .oneshot(request(
             "POST",
@@ -276,7 +335,7 @@ async fn approval_flow_via_api(pool: PgPool) {
     let artifact_id = body["id"].as_str().expect("id").to_string();
 
     // 请求审批
-    let app = router_with_auth_config(pool.clone(), test_jwks(), AuthConfig::default());
+    let app = viz_app(pool.clone());
     let response = app
         .oneshot(request(
             "POST",
@@ -291,7 +350,7 @@ async fn approval_flow_via_api(pool: PgPool) {
     let approval_id = body["approvalId"].as_str().expect("approvalId").to_string();
 
     // 批准
-    let app = router_with_auth_config(pool.clone(), test_jwks(), AuthConfig::default());
+    let app = viz_app(pool.clone());
     let response = app
         .oneshot(request(
             "POST",
@@ -304,7 +363,7 @@ async fn approval_flow_via_api(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
 
     // 产物应已发布
-    let app = router_with_auth_config(pool, test_jwks(), AuthConfig::default());
+    let app = viz_app(pool);
     let response = app
         .oneshot(request(
             "GET",
@@ -323,7 +382,7 @@ async fn explanatory_artifact_rejects_publish_request_with_400(pool: PgPool) {
     let (_tenant, project) = seed_scene(&pool, 8104).await;
     let owner_token = token_for("owner-8104", 8104);
 
-    let app = router_with_auth_config(pool.clone(), test_jwks(), AuthConfig::default());
+    let app = viz_app(pool.clone());
     let response = app
         .oneshot(request(
             "POST",
@@ -337,7 +396,7 @@ async fn explanatory_artifact_rejects_publish_request_with_400(pool: PgPool) {
     let artifact_id = body["id"].as_str().expect("id").to_string();
 
     // 请求审批 → 400（解释图禁发布，DV-13）
-    let app = router_with_auth_config(pool, test_jwks(), AuthConfig::default());
+    let app = viz_app(pool);
     let response = app
         .oneshot(request(
             "POST",
@@ -353,4 +412,71 @@ async fn explanatory_artifact_rejects_publish_request_with_400(pool: PgPool) {
         StatusCode::BAD_REQUEST,
         "解释图发布请求应 400: {body}"
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn well_known_jwks_is_public_and_outputs_svg_proxies_bytes(pool: PgPool) {
+    let (_tenant, project) = seed_scene(&pool, 8105).await;
+    let owner_token = token_for("owner-8105", 8105);
+
+    // 1. /.well-known/jwks.json 免鉴权公开访问
+    let app = viz_app(pool.clone());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/.well-known/jwks.json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (status, jwks) = body_json(resp).await;
+    assert_eq!(status, StatusCode::OK, "jwks 应免鉴权返回 200: {jwks}");
+    assert!(jwks["keys"].is_array());
+
+    // 2. 不传 spec_hash/source_hash/nature 也可创建草稿（前端 createDraft 契约）
+    let app = viz_app(pool.clone());
+    let resp = app
+        .oneshot(request(
+            "POST",
+            &format!("/v1/pm/visualizations/projects/{project}/artifacts"),
+            &owner_token,
+            Some(json!({
+                "slot_key": "arch-auto-hash",
+                "spec": { "spec_version": "1.0", "nodes": [], "edges": [] }
+            })),
+        ))
+        .await
+        .unwrap();
+    let (status, created) = body_json(resp).await;
+    assert_eq!(status, StatusCode::OK, "自动补算 hash 创建应成功: {created}");
+    let artifact_id = created["id"].as_str().expect("id");
+
+    // 3. GET /v1/pm/visualizations/artifacts/{id}/outputs/svg 返回 SVG 字节与 nosniff
+    let app = viz_app(pool);
+    let resp = app
+        .oneshot(request(
+            "GET",
+            &format!("/v1/pm/visualizations/artifacts/{artifact_id}/outputs/svg"),
+            &owner_token,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    let ct = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(ct.starts_with("image/svg+xml"), "unexpected content-type: {ct}");
+    let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    assert!(std::str::from_utf8(&bytes).unwrap().contains("<svg"));
 }

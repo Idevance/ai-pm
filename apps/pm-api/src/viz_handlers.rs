@@ -18,10 +18,12 @@
 
 use axum::{
     extract::{Extension, Path, Query, State},
-    http::StatusCode,
+    http::{header, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -34,7 +36,7 @@ use pm_application::actor::AuditActor;
 use pm_application::repo::viz_read::VizReadRepo;
 use pm_application::visualization::artifact_service::{
     create_draft, decide_approval, get_artifact as svc_get_artifact, mark_stale, request_approval,
-    CreateDraftInput, VizError,
+    resolve_lmms_tid, CreateDraftInput, ServiceOutputRequest, ServiceSpecRequest, VizError,
 };
 use pm_application::visualization::live_graph::{
     build_architecture_spec, build_task_dag_spec, build_trace_spec, LIVE_EDGE_LIMIT,
@@ -57,6 +59,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/v1/pm/visualizations/artifacts/{artifact_id}",
             get(artifact_detail),
+        )
+        .route(
+            "/v1/pm/visualizations/artifacts/{artifact_id}/outputs/{format}",
+            get(artifact_output),
         )
         .route(
             "/v1/pm/visualizations/artifacts/{artifact_id}/approval-requests",
@@ -86,6 +92,14 @@ fn map_error(err: VizError) -> ApiError {
         VizError::NotFound => ApiError::NotFound("visualization artifact not found"),
         VizError::Conflict(message) => ApiError::Text(StatusCode::CONFLICT, message),
         VizError::Validation(message) => ApiError::Text(StatusCode::BAD_REQUEST, message),
+        // Artifact 服务未配置/不可达：fail-closed，不降级为本地-only（503/502）
+        VizError::ServiceNotConfigured => {
+            ApiError::Text(StatusCode::SERVICE_UNAVAILABLE, "artifact service not configured".to_string())
+        }
+        VizError::Service(e) => {
+            tracing::warn!(error = %e, "artifact service call failed");
+            ApiError::Text(StatusCode::BAD_GATEWAY, e.to_string())
+        }
         VizError::Db(e) => ApiError::Internal(e),
     }
 }
@@ -139,7 +153,113 @@ async fn artifact_detail(
     )
     .await?;
 
-    Ok(Json(serde_json::to_value(&artifact).expect("serialize")))
+    // spec 正身优先经服务读取；取不到时回退本地非空投影快照并标 spec_stale=true
+    // （避免前端详情页与编辑器丢失 spec）。
+    let mut payload = serde_json::to_value(&artifact).expect("serialize");
+    let lmms_tid = resolve_lmms_tid(&state.pool, artifact.tenant_id).await;
+    let spec = match (
+        state.viz_publisher.as_ref(),
+        artifact.service_artifact_id,
+        artifact.service_version_id,
+    ) {
+        (Some(publisher), Some(service_artifact_id), Some(service_version_id)) => {
+            let request = ServiceSpecRequest {
+                tenant_id: artifact.tenant_id,
+                project_id: artifact.project_id,
+                subject: caller.principal_id.to_string(),
+                lmms_tid,
+                service_artifact_id,
+                service_version_id,
+            };
+            match publisher.fetch_spec(request).await {
+                Ok(Some(manifest)) => Some(manifest),
+                Ok(None) => None,
+                Err(e) => {
+                    tracing::warn!(error = %e, artifact_id = %artifact_id, "spec 正身读取失败，降级本地快照");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    let local_non_empty = artifact
+        .spec
+        .as_object()
+        .map(|m| !m.is_empty())
+        .unwrap_or(false);
+    payload["spec"] = match spec.as_ref() {
+        Some(s) => s.clone(),
+        None if local_non_empty => artifact.spec.clone(),
+        None => serde_json::Value::Object(Default::default()),
+    };
+    payload["spec_stale"] = serde_json::Value::Bool(spec.is_none());
+
+    Ok(Json(payload))
+}
+
+// ───────────────────────────────────────────── 渲染产物代理（SVG 等）
+
+async fn artifact_output(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((artifact_id, format)): Path<(Uuid, String)>,
+) -> ApiResult<Response> {
+    let format = format.trim().to_ascii_lowercase();
+    if !matches!(format.as_str(), "svg" | "png" | "html") {
+        return Err(ApiError::Text(
+            StatusCode::BAD_REQUEST,
+            format!("unsupported output format: {format}"),
+        ));
+    }
+    let artifact = svc_get_artifact(&state.pool, artifact_id)
+        .await
+        .map_err(map_error)?;
+    require_project_visible(
+        &state.pool,
+        artifact.project_id,
+        caller.tenant_id,
+        caller.principal_id,
+    )
+    .await?;
+
+    let publisher = state
+        .viz_publisher
+        .as_ref()
+        .ok_or_else(|| map_error(VizError::ServiceNotConfigured))?;
+    let (Some(service_artifact_id), Some(service_version_id)) =
+        (artifact.service_artifact_id, artifact.service_version_id)
+    else {
+        return Err(ApiError::NotFound("artifact output not found"));
+    };
+    let lmms_tid = resolve_lmms_tid(&state.pool, artifact.tenant_id).await;
+    let payload = publisher
+        .fetch_output(ServiceOutputRequest {
+            tenant_id: artifact.tenant_id,
+            project_id: artifact.project_id,
+            subject: caller.principal_id.to_string(),
+            lmms_tid,
+            service_artifact_id,
+            service_version_id,
+            format,
+        })
+        .await
+        .map_err(|e| map_error(VizError::Service(e)))?
+        .ok_or(ApiError::NotFound("artifact output not ready"))?;
+
+    let content_type = HeaderValue::from_str(&payload.content_type)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+        ],
+        payload.bytes,
+    )
+        .into_response())
 }
 
 // ───────────────────────────────────────────── 列表（分页）
@@ -181,13 +301,31 @@ async fn list_artifacts(
 
 // ───────────────────────────────────────────── 创建 draft
 
+fn default_nature() -> String {
+    "business".to_string()
+}
+
+fn sha256_json_hex(value: &serde_json::Value) -> String {
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    let digest = Sha256::digest(&bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
 #[derive(Debug, serde::Deserialize)]
 struct CreateArtifactBody {
     slot_key: String,
+    #[serde(default = "default_nature")]
     nature: String,
     spec: serde_json::Value,
-    spec_hash: String,
-    source_hash: String,
+    #[serde(default)]
+    spec_hash: Option<String>,
+    #[serde(default)]
+    source_hash: Option<String>,
     #[serde(default)]
     provenance: serde_json::Value,
 }
@@ -207,16 +345,31 @@ async fn create_artifact(
     .await?;
     ensure_trusted_context(&caller)?;
 
+    let computed_hash = sha256_json_hex(&body.spec);
+    let spec_hash = body
+        .spec_hash
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&computed_hash);
+    let source_hash = body
+        .source_hash
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(spec_hash);
+
     let record = create_draft(
         &state.pool,
+        state.viz_publisher.as_deref(),
         project_id,
         &audit_actor(&caller),
         CreateDraftInput {
             slot_key: &body.slot_key,
             nature: &body.nature,
             spec: &body.spec,
-            spec_hash: &body.spec_hash,
-            source_hash: &body.source_hash,
+            spec_hash,
+            source_hash,
             provenance: &if body.provenance.is_null() {
                 serde_json::json!({})
             } else {
@@ -287,6 +440,7 @@ async fn approval_decision(
 
     decide_approval(
         &state.pool,
+        state.viz_publisher.as_deref(),
         approval_id,
         &audit_actor(&caller),
         &body.action,

@@ -69,11 +69,10 @@ async fn close_handler(
         .and_then(|Json(body)| body.reason)
         .unwrap_or_else(|| "project_closed".to_string());
     let actor = caller.audit_actor();
-    // 进程终止归 Worker 侧兜底路径（pm-api 与 Codex 不同机）；此处落终态 + 撤凭据。
-    let executor = pm_application::run_dispatch::NoopExecutor;
+    // 执行侧释放归 Worker 的 SEM 通道（pm-api 与执行面不同机）；此处落终态 + 撤凭据。
     match close_project(
         &state.pool,
-        &executor,
+        None,
         &actor,
         caller.tenant_id,
         project_id,
@@ -174,9 +173,9 @@ async fn cancel_run_handler(
     let reason = body
         .and_then(|Json(body)| body.reason)
         .unwrap_or_else(|| "user_cancel".to_string());
-    // 同上：Noop——终态与凭据在事务侧立即生效，进程由 Worker 兜底回收。
-    let executor = pm_application::run_dispatch::NoopExecutor;
-    match run_executor::cancel_run(&state.pool, &executor, run_id, &reason).await {
+    // 同上：pm-api 不持 SEM port——终态与凭据在事务侧立即生效；SEM Run 的
+    // release 由 Worker 侧后续清理（业务取消不受影响）。
+    match run_executor::cancel_run(&state.pool, None, run_id, &reason).await {
         Ok(true) => Json(json!({ "run_id": run_id, "status": "cancelled", "reason": reason }))
             .into_response(),
         // 不存在 / 不在可取消态（queued 归关闭路径、终态不可覆盖）。

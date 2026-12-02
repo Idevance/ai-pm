@@ -7,26 +7,26 @@
 //! - [`registry_loader`]：Relation Registry 加载与结构校验（fail-fast）。
 //! - [`source_hash`]：图形输入指纹（stale 判定依据）。
 
-pub mod adapter_contract;
-pub mod artifact_safety;
 pub mod artifact_service;
 pub mod data_conformance;
 pub mod live_graph;
 pub mod projection;
-pub mod render_job;
 pub mod seecode_compiler;
 pub mod queries;
 pub mod registry_loader;
 pub mod resolver;
 pub mod source_hash;
 
-pub use adapter_contract::{
-    contract, verify, ContractCheck, OutputFormat, RenderAdapter, RenderError, RenderOutput,
-};
-pub use artifact_safety::{inspect_svg, SafetyViolation, SvgSafetyReport};
+// 自研渲染链（adapter_contract / render_job / artifact_safety 与其测试
+// viz_render_job / viz_artifact_safety）已于 artifact-service 接线时下线：
+// 渲染与产物安全检查归独立部署的 smark-artifact-service（SeeCode adapter /
+// render sandbox / svg safety 同源移植在其 worker 内）。原测试的「确定性断言
+// 思维」由服务消费者的契约测试承接（artifact-client SDK 契约 + artifact-api
+// 消费者测试），AI-PM 侧只断言 port 调用序列（tests/viz_artifact_service.rs）。
+
 pub use artifact_service::{
     create_draft, decide_approval, get_artifact, mark_stale, request_approval, ArtifactRecord,
-    VizError,
+    CreateDraftInput, VizError,
 };
 pub use data_conformance::{
     check_relation_data, is_conformant, summary as conformance_summary, ConformanceViolation,
@@ -40,7 +40,6 @@ pub use queries::{
     ArtifactListRow, SlotSummaryRow,
 };
 pub use registry_loader::{load_registry, load_registry_from_path, parse_registry, REGISTRY_FILE};
-pub use render_job::{render_artifact, RenderOutcome};
 pub use resolver::{probe_visible_objects, CallerScope, InMemoryObjectResolver, SourceKey};
 pub use seecode_compiler::{compile as compile_for_seecode, CompileError, CompiledSpec};
 pub use source_hash::source_hash;

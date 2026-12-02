@@ -15,7 +15,6 @@ use pm_application::outbox::{
     event_is_enabled, event_spec, handled_event_types, OutboxAppend, OutboxEvent, PgOutboxAppend,
     CATALOG,
 };
-use pm_application::run_dispatch::NoopExecutor;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -70,7 +69,7 @@ async fn run_completed_is_produced_in_the_terminal_transaction(pool: PgPool) {
     let task_id = seed_task(&pool, project_id, "t").await;
     let run_id = seed_claimed_run(&pool, project_id, task_id).await;
 
-    pm_application::run_executor::cancel_run(&pool, &NoopExecutor, run_id, "user_cancel")
+    pm_application::run_executor::cancel_run(&pool, None, run_id, "user_cancel")
         .await
         .expect("cancel run");
 
@@ -100,12 +99,11 @@ async fn a_run_produces_only_one_run_completed_event(pool: PgPool) {
     let task_id = seed_task(&pool, project_id, "t").await;
     let run_id = seed_claimed_run(&pool, project_id, task_id).await;
 
-    let executor = NoopExecutor;
     // 第二个收尾者到达时 Run 已终态 → 条件 UPDATE 不命中 → 不写事件。
-    let first = pm_application::run_executor::cancel_run(&pool, &executor, run_id, "user_cancel")
+    let first = pm_application::run_executor::cancel_run(&pool, None, run_id, "user_cancel")
         .await
         .expect("first terminal transition");
-    let second = pm_application::run_executor::cancel_run(&pool, &executor, run_id, "user_cancel")
+    let second = pm_application::run_executor::cancel_run(&pool, None, run_id, "user_cancel")
         .await
         .expect("second terminal transition");
     assert!(first, "the first terminal transition must win");

@@ -161,8 +161,8 @@ pub(crate) async fn requeue_for_redispatch(
 }
 
 /// B3-2 共享收尾：隔离已启动的失联 Run 并新建重试 Run（`supersedes_run_id` 指向
-/// 旧 Run）+ 审计。`claim_core` 的回收分支与 `run_executor::reconcile_orphans`
-/// 必须复用本函数，不得各写一套。前置（B2）：调用者已持有 task 行锁。
+/// 旧 Run）+ 审计。`claim_core` 的回收分支必须复用本函数，不得另写一套。
+/// 前置（B2）：调用者已持有 task 行锁。
 pub(crate) async fn recover_lost_run(
     tx: &mut Transaction<'_, Postgres>,
     run_id: Uuid,

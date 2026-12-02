@@ -10,7 +10,6 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use pm_api::routes::router;
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
-use pm_application::run_dispatch::NoopExecutor;
 use pm_application::run_executor;
 use pm_domain::SYSTEM_TENANT;
 use serde_json::{json, Value};
@@ -357,7 +356,6 @@ async fn external_run_cancel_entry(pool: PgPool) {
     assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
     assert_eq!(body["code"], json!("NOT_CANCELLABLE"));
     let _ = run_executor::cancel_run; // 导入保持（同模块其他测试用）
-    let _ = NoopExecutor;
 }
 
 // ───────────────────────────────────── P4-ORG Phase 5：close/reopen 守卫矩阵

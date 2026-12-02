@@ -2,7 +2,7 @@
 
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::run_context::{get_run_context, hash_lease_token, LeaseError};
-use pm_application::run_dispatch::{claim_task_run, NoopExecutor, RunDispatchConfig};
+use pm_application::run_dispatch::{claim_task_run, RunDispatchConfig};
 use pm_application::run_transition_guard::{
     lock_and_validate_transition, RunKind, RunStatus, RunTransitionError, RunTransitionGuardError,
 };
@@ -304,7 +304,7 @@ async fn project_archive_cancels_active_reviewer_run(pool: PgPool) {
 
     pm_application::archive::close_project(
         &pool,
-        &pm_application::run_dispatch::NoopExecutor,
+        None,
         &pm_application::actor::AuditActor::principal(fx.human_id),
         SYSTEM_TENANT,
         fx.project_id,
@@ -374,7 +374,7 @@ async fn claim_and_project_archive_race_leaves_no_active_run(pool: PgPool) {
     let actor = pm_application::actor::AuditActor::principal(fx.human_id);
     let archive = pm_application::archive::close_project(
         &pool,
-        &NoopExecutor,
+        None,
         &actor,
         SYSTEM_TENANT,
         fx.project_id,

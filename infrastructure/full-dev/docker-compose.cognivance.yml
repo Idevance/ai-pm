@@ -1,0 +1,201 @@
+# ── cognivance 内测片：sem-server + smark-artifact-service（api + worker） ────
+# ─────────────────────────────────────────────────────────────────────────────
+# 用法（宿主先跑一次密钥初始化，生成 infrastructure/full-dev/.env.preview）：
+#   bash scripts/init-preview-keys.sh
+# 然后正常启动全栈（docker-compose.yml 已 include 本文件，start.sh 自动加载 .env.preview）。
+#
+# 网络拓扑（全部挂 superpowers 网络，容器名互访）：
+#   ai-pm-worker ──HTTP──▶ sem-server:8080        （Ed25519 双向签名，SEM_* env）
+#   pm-api ────────HTTP──▶ artifact-api:8110      （RS256 委托 JWT，ARTIFACT_SERVICE_* env）
+#   artifact-api/worker ──▶ pm-api /.well-known/jwks.json（验签）
+#   artifact-api/worker ──▶ token-service / file-service（LMMS service-jwt 对象面）
+#
+# 镜像：dev 模式就地 build（默认同级兄弟仓 ../../../smark-sem 与 ../../../smark-artifact-service）；
+# 发布版可改为整名 image: 指向 Harbor（如 zhcoder-docker-registry.com:8000/cognivance/...）。
+# ⚠ 本文件只作 docker-compose.yml 的 include 片，不单独成栈。
+# ─────────────────────────────────────────────────────────────────────────────
+x-preview-logging: &preview-logging
+  logging: "loki"
+  env: "staging"
+
+services:
+  # ── smark-sem 执行通道（独立 PG 库 sem） ────────────────────────────────
+  sem-postgres:
+    image: "${IMAGE_POSTGRES:?IMAGE_POSTGRES 未定义——请加载 .image.env}"
+    hostname: sem-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sem
+      POSTGRES_PASSWORD: "${SEM_PG_PASSWORD:?SEM_PG_PASSWORD 未定义——请加载 .env.preview}"
+      POSTGRES_DB: sem
+    volumes:
+      - sem_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sem -d sem"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - superpowers
+
+  sem-server:
+    build:
+      context: ../../../smark-sem
+      dockerfile: docker/sem-server.Dockerfile
+    image: cognivance/sem-server:preview
+    hostname: sem-server
+    restart: unless-stopped
+    depends_on:
+      sem-postgres:
+        condition: service_healthy
+    environment:
+      SEM_BIND_ADDR: 0.0.0.0:8080
+      SEM_DATABASE_URL: postgres://sem:${SEM_PG_PASSWORD}@sem-postgres:5432/sem
+      # D-04 双向签名材料（32 字节裸 Ed25519 密钥 Base64，由 init-preview-keys.sh 生成）：
+      # SEM_PLATFORM_PEER_KEY_B64 = 验证 ai-pm-worker（keyid=ai-pm-key-v1）请求的平台公钥
+      # SEM_SIGNING_KEY_B64       = SEM 签发响应的私钥（平台侧 SEM_PEER_KEY_B64 同源）
+      SEM_PLATFORM_PEER_KEY_B64: "${SEM_PLATFORM_PEER_KEY_B64:?SEM_PLATFORM_PEER_KEY_B64 未定义——请加载 .env.preview}"
+      SEM_SIGNING_KEY_B64: "${SEM_SIGNING_KEY_B64:?SEM_SIGNING_KEY_B64 未定义——请加载 .env.preview}"
+      SEM_SIGNING_KEY_ID: "${SEM_SIGNING_KEY_ID:-sem-key-v1}"
+      RUST_LOG: info
+    ports:
+      - "127.0.0.1:8088:8080"
+    labels:
+      <<: *preview-logging
+      service: sem-server
+    networks:
+      - superpowers
+
+  # ── smark-artifact-service（独立 PG 实例，migrator/app/worker 三角色） ──
+  artifact-postgres:
+    image: "${IMAGE_POSTGRES:?IMAGE_POSTGRES 未定义——请加载 .image.env}"
+    hostname: artifact-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: artifact_migrator
+      POSTGRES_PASSWORD: "${ARTIFACT_MIGRATOR_PG_PASSWORD:?ARTIFACT_MIGRATOR_PG_PASSWORD 未定义——请加载 .env.preview}"
+      POSTGRES_DB: artifact_service
+    volumes:
+      - artifact_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U artifact_migrator -d artifact_service"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - superpowers
+
+  artifact-migrate:
+    build:
+      context: ../../../smark-artifact-service
+      dockerfile: Dockerfile
+    image: cognivance/artifact-api:preview
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      artifact-postgres:
+        condition: service_healthy
+    environment:
+      ARTIFACT_API_DATABASE_URL: postgres://artifact_migrator:${ARTIFACT_MIGRATOR_PG_PASSWORD}@artifact-postgres:5432/artifact_service
+    networks:
+      - superpowers
+
+  # 一次性任务：迁移之后创建运行角色并应用授权（幂等；迁移重建函数后须重跑）
+  artifact-db-grants:
+    image: "${IMAGE_POSTGRES:?IMAGE_POSTGRES 未定义——请加载 .image.env}"
+    entrypoint: ["bash", "/deploy/dev-grants.sh"]
+    restart: "no"
+    depends_on:
+      artifact-migrate:
+        condition: service_completed_successfully
+    environment:
+      PGHOST: artifact-postgres
+      PGDATABASE: artifact_service
+      PGUSER: artifact_migrator
+      PGPASSWORD: "${ARTIFACT_MIGRATOR_PG_PASSWORD}"
+      ARTIFACT_MIGRATOR_DB_USER: artifact_migrator
+      ARTIFACT_APP_DB_USER: artifact_app
+      ARTIFACT_APP_DB_PASSWORD: "${ARTIFACT_APP_PG_PASSWORD:?ARTIFACT_APP_PG_PASSWORD 未定义——请加载 .env.preview}"
+      ARTIFACT_WORKER_DB_USER: artifact_worker
+      ARTIFACT_WORKER_DB_PASSWORD: "${ARTIFACT_WORKER_PG_PASSWORD:?ARTIFACT_WORKER_PG_PASSWORD 未定义——请加载 .env.preview}"
+      ARTIFACT_MAINTENANCE_DB_USER: artifact_maintenance
+    volumes:
+      - ../../../smark-artifact-service/deploy/db-roles.sql:/deploy/db-roles.sql:ro
+      - ../../../smark-artifact-service/deploy/dev-grants.sh:/deploy/dev-grants.sh:ro
+    networks:
+      - superpowers
+
+  artifact-api:
+    build:
+      context: ../../../smark-artifact-service
+      dockerfile: Dockerfile
+    image: cognivance/artifact-api:preview
+    command: ["serve"]
+    hostname: artifact-api
+    restart: unless-stopped
+    depends_on:
+      artifact-db-grants:
+        condition: service_completed_successfully
+      pm-api:
+        condition: service_started
+    environment:
+      ARTIFACT_API_BIND: 0.0.0.0:8110
+      ARTIFACT_API_DATABASE_URL: postgres://artifact_app:${ARTIFACT_APP_PG_PASSWORD}@artifact-postgres:5432/artifact_service
+      ARTIFACT_API_LOG: info
+      # 内网明文 HTTP 显式放行（smark-artifact-service feat/internal-http-opt-in）
+      ARTIFACT_ALLOW_INTERNAL_HTTP: "true"
+      # 候选 B：AI-PM 签发委托，AS 经 JWKS 验签（pm-api 公开端点）
+      ARTIFACT_API_DELEGATION_ISSUERS: '[{"issuer":"ai-pm","jwks_url":"http://pm-api:8090/.well-known/jwks.json"}]'
+      # LMMS file-service 对象面（bootstrap 凭据须在 token-service grant 表登记 artifact-service → file-service）
+      ARTIFACT_FILE_SERVICE_URL: http://file-service:8082
+      ARTIFACT_FILE_TOKEN_SERVICE_URL: http://token-service:8082
+      ARTIFACT_FILE_BOOTSTRAP_TOKEN: "${ARTIFACT_FILE_BT:?ARTIFACT_FILE_BT 未定义——请加载 .env.preview}"
+      ARTIFACT_FILE_UPLOAD_MAX_BYTES: "67108864"
+    ports:
+      - "127.0.0.1:8110:8110"
+    labels:
+      <<: *preview-logging
+      service: artifact-api
+    networks:
+      - superpowers
+
+  artifact-worker:
+    build:
+      context: ../../../smark-artifact-service
+      dockerfile: Dockerfile.worker
+    image: cognivance/artifact-worker:preview
+    command: ["run"]
+    hostname: artifact-worker
+    restart: unless-stopped
+    depends_on:
+      artifact-db-grants:
+        condition: service_completed_successfully
+    environment:
+      ARTIFACT_WORKER_DATABASE_URL: postgres://artifact_worker:${ARTIFACT_WORKER_PG_PASSWORD}@artifact-postgres:5432/artifact_service
+      ARTIFACT_WORKER_ID: artifact-worker-1
+      ARTIFACT_WORKER_LOG: info
+      ARTIFACT_WORKER_MAINTENANCE_INTERVAL_MS: "10000"
+      # 内网明文 HTTP 显式放行（同网段访问 file-service / token-service）
+      ARTIFACT_ALLOW_INTERNAL_HTTP: "true"
+      # SeeCode 执行面（五项 all-or-nothing；镜像自带 vendored CLI 与 Node）
+      ARTIFACT_WORKER_SEECODE_CLI_PATH: tools/seecode/scripts/seecode.mjs
+      ARTIFACT_WORKER_FILE_SERVICE_URL: http://file-service:8082
+      ARTIFACT_WORKER_FILE_TOKEN_SERVICE_URL: http://token-service:8082
+      ARTIFACT_WORKER_FILE_BOOTSTRAP_TOKEN: "${ARTIFACT_FILE_BT}"
+      ARTIFACT_WORKER_FILE_LMMS_TID: "${TENANT_ID:-1}"
+      ARTIFACT_WORKER_LEASE_SECONDS: "300"
+    labels:
+      <<: *preview-logging
+      service: artifact-worker
+    networks:
+      - superpowers
+
+volumes:
+  sem_pg_data:
+    name: superpowers_sem_pg_data
+  artifact_pg_data:
+    name: superpowers_artifact_pg_data
+
+networks:
+  superpowers:
+    external: true
