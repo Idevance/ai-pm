@@ -184,9 +184,10 @@ pub fn router_with_feed_and_knowledge(
         None,
         VizPublisherWiring::FromEnv,
     )
-    .layer(
-        axum::middleware::from_fn_with_state(auth, crate::auth::inject_dev_principal),
-    )
+    .layer(axum::middleware::from_fn_with_state(
+        auth,
+        crate::auth::inject_dev_principal,
+    ))
 }
 
 /// viz 产物通道装配来源：生产 = [`VizPublisherWiring::FromEnv`]（读
@@ -481,18 +482,28 @@ pub fn router_with_auth(pool: PgPool, jwks: Arc<digua_common_jwt::JWKSCache>) ->
 /// [`router_with_auth`] over an explicit audit feed (see [`router_with_feed`]).
 ///
 /// The `/mcp` Host allow-list comes from the environment (T-081), like the
-/// auth config.
+/// auth config. **Production entry** (`main.rs`, jwks mode): the viz/artifact
+/// publisher channel is wired from the environment (`ARTIFACT_SERVICE_*` +
+/// `SERVICE_BOOTSTRAP_FILE`). Regression background: this used to delegate to
+/// [`router_with_auth_config_and_feed_and_hosts`], which hard-pins
+/// [`VizPublisherWiring::Explicit(None)`], leaving `/.well-known/jwks.json`
+/// permanently `{"keys":[]}` and publish endpoints 503 in jwks mode (caught in
+/// the 192.168.2.145 deployment). Test entries
+/// (`router_with_auth_config*` / `*_viz_publisher`) keep explicit injection for
+/// environment isolation.
 pub fn router_with_auth_and_feed(
     pool: PgPool,
     jwks: Arc<digua_common_jwt::JWKSCache>,
     audit_feed: crate::audit_stream::AuditFeed,
 ) -> Router {
-    router_with_auth_config_and_feed_and_hosts(
+    authed_router(
         pool,
         jwks,
         crate::auth::AuthConfig::from_env(),
         audit_feed,
         crate::mcp_hosts::McpHosts::from_env(),
+        None,
+        VizPublisherWiring::FromEnv,
     )
 }
 
