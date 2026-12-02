@@ -177,8 +177,10 @@ services:
       ARTIFACT_WORKER_MAINTENANCE_INTERVAL_MS: "10000"
       # 内网明文 HTTP 显式放行（同网段访问 file-service / token-service）
       ARTIFACT_ALLOW_INTERNAL_HTTP: "true"
-      # SeeCode 执行面（五项 all-or-nothing；镜像自带 vendored CLI 与 Node）
-      ARTIFACT_WORKER_SEECODE_CLI_PATH: tools/seecode/scripts/seecode.mjs
+      # SeeCode 执行面（五项 all-or-nothing；镜像自带 vendored CLI 与 Node）。
+      # CLI 路径必须是绝对路径：渲染沙箱以临时 workdir 为子进程 CWD，相对路径
+      # 会在 workdir 下解析而找不到脚本（RENDER_FAILED，145 部署实测）。
+      ARTIFACT_WORKER_SEECODE_CLI_PATH: /workspace/tools/seecode/scripts/seecode.mjs
       ARTIFACT_WORKER_FILE_SERVICE_URL: http://file-service:8082
       ARTIFACT_WORKER_FILE_TOKEN_SERVICE_URL: http://token-service:8082
       ARTIFACT_WORKER_FILE_BOOTSTRAP_TOKEN: "${ARTIFACT_FILE_BT}"
