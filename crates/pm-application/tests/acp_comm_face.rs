@@ -10,8 +10,7 @@ use pm_application::interaction::{
     cancel_open_interaction, interaction_timeout_sweep, mark_consumed, record_response_persisted,
     report_interaction, retry_interaction, ReportInteractionInput,
 };
-use pm_application::run_dispatch::{claim_once, DispatchMode, NoopExecutor, RunDispatchConfig};
-use pm_application::run_executor::poll_active_runs;
+use pm_application::run_dispatch::{claim_once, DispatchMode, RunDispatchConfig};
 use pm_application::worker_command as cmd;
 use pm_domain::SYSTEM_TENANT;
 use serde_json::json;
@@ -134,7 +133,7 @@ async fn seed(pool: &PgPool, code: &str) -> (Uuid, Uuid, Uuid) {
 }
 
 /// 铸造一个 started/running 的 Model B spawn Run（含一次性明文 token；
-/// `claim_once` 的 token 只进 ExecutableRun 不回传，故直接落库对齐 post-claim 态）。
+/// `claim_once` 的 token 明文不回传，故直接落库对齐 post-claim 态）。
 async fn claimed_run(pool: &PgPool, code: &str) -> Fx {
     let (project_id, task_id, human_id) = seed(pool, code).await;
     let token = pm_application::run_context::generate_lease_token().unwrap();
@@ -584,13 +583,14 @@ async fn acp437_claim_lease_expiry_redelivers_same_command(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn acp427_428_shield_blocks_poll_signals_and_reclaim(pool: PgPool) {
+async fn acp428_shield_blocks_reclaim(pool: PgPool) {
     let fx = claimed_run(&pool, "ACP-427").await;
     report_interaction(&pool, &input(&fx, "evt-1"), &AuditActor::dispatch())
         .await
         .unwrap();
 
-    // S1：deadline 已过 + 心跳/进展陈旧 → poll 跳过（Run 不被回收/不 TimedOut）。
+    // 屏蔽态落库：deadline 已过 + 心跳/进展陈旧（本机 poll 信号半边已随执行
+    // 通道切换删除；屏蔽语义由 claim 回收拒领面承接——ACP-428）。
     sqlx::query(
         "UPDATE delivery.task_run \
             SET deadline_at = now() - interval '1 second', \
@@ -602,20 +602,12 @@ async fn acp427_428_shield_blocks_poll_signals_and_reclaim(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let handled = poll_active_runs(&pool, &NoopExecutor, "w1", &cfg())
-        .await
-        .unwrap();
-    assert_eq!(
-        handled, 0,
-        "shielded runs must be invisible to all four signals"
-    );
-    assert_eq!(run_field(&pool, fx.run_id, "status").await, "running");
     assert_eq!(
         run_field(&pool, fx.run_id, "scheduling_shield").await,
         "human_wait"
     );
 
-    // S2：租约过期 → 回收被拒（Model B skip、Run 原样保留）。
+    // 回收拒领（ACP-428）：租约过期 → Model B skip、Run 原样保留。
     sqlx::query(
         "UPDATE delivery.task_run SET status = 'claimed', lease_expires_at = now() - interval '1 second' \
           WHERE id = $1",

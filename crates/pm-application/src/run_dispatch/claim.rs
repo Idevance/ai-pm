@@ -345,6 +345,7 @@ pub(crate) async fn claim_core(
         sqlx::query_scalar(
             "SELECT r.project_id FROM delivery.task_run r \
               WHERE r.run_kind = 'delivery' \
+                AND (r.executor_kind IS NULL OR r.executor_kind <> 'sem') \
                 AND ((r.status = 'queued'  AND r.next_dispatch_at <= now()) \
                   OR (r.status = 'claimed' AND r.lease_expires_at < now())) \
                 AND NOT EXISTS ( \
@@ -361,6 +362,7 @@ pub(crate) async fn claim_core(
         sqlx::query_scalar(
             "SELECT r.project_id FROM delivery.task_run r \
               WHERE r.run_kind = 'delivery' \
+                AND (r.executor_kind IS NULL OR r.executor_kind <> 'sem') \
                 AND ((r.status = 'queued'  AND r.next_dispatch_at <= now()) \
                   OR (r.status = 'claimed' AND r.lease_expires_at < now())) \
                 AND NOT EXISTS ( \
@@ -439,6 +441,7 @@ async fn claim_core_in_project(
                     r.scheduling_shield \
                FROM delivery.task_run r \
               WHERE r.task_id = $1 AND r.project_id = $2 AND r.run_kind = 'delivery' \
+                AND (r.executor_kind IS NULL OR r.executor_kind <> 'sem') \
                 AND ((r.status = 'queued'  AND r.next_dispatch_at <= now()) \
                   OR (r.status = 'claimed' AND r.lease_expires_at < now())) \
               ORDER BY r.attempt_no DESC, r.created_at \
@@ -456,6 +459,7 @@ async fn claim_core_in_project(
                     r.scheduling_shield \
                FROM delivery.task_run r \
               WHERE r.project_id = $1 AND r.run_kind = 'delivery' \
+                AND (r.executor_kind IS NULL OR r.executor_kind <> 'sem') \
                 AND ((r.status = 'queued'  AND r.next_dispatch_at <= now()) \
                   OR (r.status = 'claimed' AND r.lease_expires_at < now())) \
               ORDER BY r.next_dispatch_at, r.created_at \
@@ -606,10 +610,9 @@ async fn claim_core_in_project(
             }));
         }
         // T-032 T1：starting 判定 = **启动意图未确认**。`executor_session` 是启动
-        // 意图（spawn 前写入）；`stage='dispatch'` 表示进程身份尚未确认（spawn
-        // 失败残留 / spawn 后未落库的崩溃窗口）。二者任一成立 → B3-1 同 Run 重领
-        // （session 由下一轮 claim_and_start 生成新值覆盖，覆盖前留事件）；
-        // 仅 stage='started'（进程身份已确认）才走 B3-2 隔离。
+        // 意图；`stage='dispatch'` 表示执行身份尚未确认（历史 spawn 残留窗口）。
+        // 二者任一成立 → B3-1 同 Run 重领（历史 session 由重领方覆盖）；
+        // 仅 stage='started'（执行身份已确认）才走 B3-2 隔离。
         let unstarted =
             executor_session.is_none() || candidate_stage.as_deref() == Some(run_stage::DISPATCH);
         if unstarted {

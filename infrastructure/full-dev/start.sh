@@ -75,6 +75,7 @@ load_env "$DIR/.env"
 load_env "$DIR/../../.env.prod"
 load_env "$DIR/../.env.prod"
 load_env "$DIR/.env.prod"
+load_env "$DIR/.env.preview"
 load_env "$DIR/../../.image.env"
 load_env "$DIR/../.image.env"
 load_env "$DIR/.image.env"
@@ -102,7 +103,7 @@ fi
 
 # ── compose env 文件（手工执行 compose 时也能复现同一份展开） ────────────────
 COMPOSE_ENV_ARGS=()
-for f in "$DIR/.env" "$DIR/.env.prod" "$DIR/.image.env"; do
+for f in "$DIR/.env" "$DIR/.env.prod" "$DIR/.env.preview" "$DIR/.image.env"; do
   [[ -f "$f" ]] && COMPOSE_ENV_ARGS+=(--env-file "$f")
 done
 

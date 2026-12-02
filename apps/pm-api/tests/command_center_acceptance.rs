@@ -18,7 +18,6 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use pm_api::routes::router;
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
-use pm_application::run_dispatch::NoopExecutor;
 use pm_domain::SYSTEM_TENANT;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -459,7 +458,7 @@ async fn archived_project_keeps_history_but_accepts_no_new_activity(pool: PgPool
 
     pm_application::archive::close_project(
         &pool,
-        &NoopExecutor,
+        None,
         &pm_application::actor::AuditActor::principal(owner),
         SYSTEM_TENANT,
         project_id,

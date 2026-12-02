@@ -13,7 +13,8 @@
 //! 事务外（P2）：
 //!
 //! 6. claimed/running 的活跃 Run 逐条走 `cancel_run(reason="project_closed")`
-//!    ——落终态 + 撤凭据 + 终止进程（复用既有取消协议，历史不覆盖）。
+//!    ——落终态 + 撤凭据 + （SEM Run）unbound release（复用既有取消协议，
+//!    历史不覆盖）。
 //!
 //! **P4** 事实：`initializing` 卡死已由 `fail_import` 释放名额修复（差异 G-12）；
 //! 归档路径同样释放名额，双保险。
@@ -48,10 +49,13 @@ pub struct ArchiveOutcome {
     pub already_closed: bool,
 }
 
-/// 关闭项目（I1-D 主事务 + P2 进程取消）。
+/// 关闭项目（I1-D 主事务 + P2 活跃 Run 取消）。
+///
+/// `sem`：SEM 执行通道 port（可选）。`Some` 时对 claimed/running 的 SEM Run
+/// 追加 unbound release；`None` 时仅业务取消（终态 + 撤凭据 + 清理台账登记）。
 pub async fn close_project(
     pool: &sqlx::PgPool,
-    executor: &dyn crate::run_dispatch::RunExecutor,
+    sem: Option<&dyn crate::sem_execution::SemExecutionPort>,
     actor: &AuditActor,
     tenant_id: Uuid,
     project_id: Uuid,
@@ -185,7 +189,7 @@ pub async fn close_project(
 
     tx.commit().await.map_err(db_err)?;
 
-    // 6) P2：活跃 Run 走取消协议（落终态 + 撤凭据 + 终止进程；历史不覆盖）。
+    // 6) P2：活跃 Run 走取消协议（落终态 + 撤凭据 + SEM release；历史不覆盖）。
     let active: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM delivery.task_run \
          WHERE project_id = $1 AND status IN ('claimed','running')",
@@ -198,7 +202,7 @@ pub async fn close_project(
     for run_id in active {
         // P2 协议 reason 固定为 project_closed（record_termination 映射
         // cancelled）；人工 reason 已在 project.archived 审计 after_data。
-        if run_executor::cancel_run(pool, executor, run_id, "project_closed")
+        if run_executor::cancel_run(pool, sem, run_id, "project_closed")
             .await
             .unwrap_or(false)
         {

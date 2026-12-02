@@ -3,9 +3,6 @@
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_domain::SYSTEM_TENANT;
 use sqlx::PgPool;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
 struct Fx {
@@ -273,15 +270,20 @@ async fn archived_mirror_candidate_waits_for_all_run_cleanup(pool: PgPool) {
         1,
         "worktree should be staged before mirror"
     );
-    let worktree_adapter = FakeReclaimer::default();
-    let worktree_report = pm_application::workspace_reclamation::run_worktree_reclamation_round(
+    // 物理删除执行已随本机执行通道下线；worktree 完成态经由保留的台账
+    // 记账 API（claim_batch + mark_completed）落定。
+    let worktree_batch = pm_application::workspace_reclamation::claim_batch(&pool)
+        .await
+        .unwrap();
+    assert_eq!(worktree_batch.len(), 1);
+    assert!(pm_application::workspace_reclamation::mark_completed(
         &pool,
-        &worktree_adapter,
-        30,
+        worktree_batch[0].id,
+        worktree_batch[0].claim_token.unwrap(),
+        0
     )
     .await
-    .unwrap();
-    assert_eq!(worktree_report.completed, 1);
+    .unwrap());
     assert_eq!(
         pm_application::workspace_reclamation::stage_candidates(&pool, 30)
             .await
@@ -383,247 +385,6 @@ async fn reclamation_claims_are_fenced_and_revalidated_before_delete(pool: PgPoo
     .unwrap());
 }
 
-#[derive(Default)]
-struct FakeReclaimer {
-    calls: AtomicUsize,
-    mirror_calls: AtomicUsize,
-}
-
-#[async_trait::async_trait]
-impl pm_application::workspace_reclamation::WorkspaceReclaimer for FakeReclaimer {
-    async fn reclaim_run_worktree(
-        &self,
-        _run_id: Uuid,
-        _repository_id: Uuid,
-        _workspace_path: &str,
-    ) -> Result<u64, pm_application::run_dispatch::ExecutorError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(0)
-    }
-
-    async fn reclaim_repository_mirror(
-        &self,
-        _repository_id: Uuid,
-    ) -> Result<u64, pm_application::run_dispatch::ExecutorError> {
-        self.mirror_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(0)
-    }
-}
-
-async fn stage_mirror_candidate(pool: &PgPool, fx: &Fx) {
-    sqlx::query(
-        "UPDATE delivery.task_run SET finished_at = now() - interval '31 days' WHERE id = $1",
-    )
-    .bind(fx.run_id)
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "UPDATE integration.project_repository \
-            SET status = 'archived', updated_at = now() - interval '31 days' \
-          WHERE id = $1",
-    )
-    .bind(fx.repository_id)
-    .execute(pool)
-    .await
-    .unwrap();
-
-    assert_eq!(
-        pm_application::workspace_reclamation::stage_candidates(pool, 30)
-            .await
-            .unwrap(),
-        1,
-        "the old Run worktree must be staged before the mirror"
-    );
-    let adapter = FakeReclaimer::default();
-    let worktree_report =
-        pm_application::workspace_reclamation::run_worktree_reclamation_round(pool, &adapter, 30)
-            .await
-            .unwrap();
-    assert_eq!(worktree_report.completed, 1);
-    assert_eq!(
-        pm_application::workspace_reclamation::stage_candidates(pool, 30)
-            .await
-            .unwrap(),
-        1,
-        "the mirror becomes eligible only after the Run worktree is completed"
-    );
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn worktree_reclamation_round_marks_success_only_after_adapter_returns(pool: PgPool) {
-    let fx = seed(&pool, "PA08-WR-ROUND-SUCCESS").await;
-    sqlx::query(
-        "UPDATE delivery.task_run SET finished_at = now() - interval '31 days' WHERE id = $1",
-    )
-    .bind(fx.run_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        pm_application::workspace_reclamation::stage_candidates(&pool, 30)
-            .await
-            .unwrap(),
-        1
-    );
-
-    let adapter = FakeReclaimer::default();
-    let report =
-        pm_application::workspace_reclamation::run_worktree_reclamation_round(&pool, &adapter, 30)
-            .await
-            .unwrap();
-    assert_eq!(report.claimed, 1);
-    assert_eq!(report.completed, 1);
-    assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
-
-    let status: String =
-        sqlx::query_scalar("SELECT status FROM delivery.workspace_reclamation WHERE run_id = $1")
-            .bind(fx.run_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(status, "completed");
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn worktree_reclamation_round_skips_candidate_that_fails_second_check(pool: PgPool) {
-    let fx = seed(&pool, "PA08-WR-ROUND-RECHECK").await;
-    sqlx::query(
-        "UPDATE delivery.task_run SET finished_at = now() - interval '31 days' WHERE id = $1",
-    )
-    .bind(fx.run_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        pm_application::workspace_reclamation::stage_candidates(&pool, 30)
-            .await
-            .unwrap(),
-        1
-    );
-    sqlx::query("UPDATE delivery.task_run SET finished_at = now() WHERE id = $1")
-        .bind(fx.run_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let adapter = FakeReclaimer::default();
-    let report =
-        pm_application::workspace_reclamation::run_worktree_reclamation_round(&pool, &adapter, 30)
-            .await
-            .unwrap();
-    assert_eq!(report.claimed, 1);
-    assert_eq!(report.skipped, 1);
-    assert_eq!(adapter.calls.load(Ordering::SeqCst), 0);
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn mirror_reclamation_round_rechecks_archive_state_under_repository_lock(pool: PgPool) {
-    let fx = seed(
-        &pool,
-        "mirror_reclamation_round_rechecks_archive_state_under_repository_lock",
-    )
-    .await;
-    stage_mirror_candidate(&pool, &fx).await;
-
-    let adapter = FakeReclaimer::default();
-    let report = pm_application::workspace_reclamation::run_repository_mirror_reclamation_round(
-        &pool, &adapter, 30,
-    )
-    .await
-    .unwrap();
-    assert_eq!(report.claimed, 1);
-    assert_eq!(report.completed, 1);
-    assert_eq!(adapter.mirror_calls.load(Ordering::SeqCst), 1);
-
-    let status: String = sqlx::query_scalar(
-        "SELECT status FROM delivery.workspace_reclamation WHERE repository_id = $1",
-    )
-    .bind(fx.repository_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(status, "completed");
-}
-
-struct RepositoryLockProbe {
-    pool: PgPool,
-    repository_id: Uuid,
-    blocked: AtomicBool,
-    updated: Arc<AtomicBool>,
-}
-
-#[async_trait::async_trait]
-impl pm_application::workspace_reclamation::WorkspaceReclaimer for RepositoryLockProbe {
-    async fn reclaim_run_worktree(
-        &self,
-        _run_id: Uuid,
-        _repository_id: Uuid,
-        _workspace_path: &str,
-    ) -> Result<u64, pm_application::run_dispatch::ExecutorError> {
-        unreachable!("mirror round must not call worktree reclamation")
-    }
-
-    async fn reclaim_repository_mirror(
-        &self,
-        _repository_id: Uuid,
-    ) -> Result<u64, pm_application::run_dispatch::ExecutorError> {
-        let pool = self.pool.clone();
-        let repository_id = self.repository_id;
-        let updated = Arc::clone(&self.updated);
-        let update = tokio::spawn(async move {
-            let result = sqlx::query(
-                "UPDATE integration.project_repository SET status = 'verified' WHERE id = $1",
-            )
-            .bind(repository_id)
-            .execute(&pool)
-            .await;
-            updated.store(result.is_ok(), Ordering::SeqCst);
-            result
-        });
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        self.blocked.store(!update.is_finished(), Ordering::SeqCst);
-        Ok(0)
-    }
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn mirror_reclamation_holds_repository_row_lock_through_filesystem_adapter(pool: PgPool) {
-    let fx = seed(
-        &pool,
-        "mirror_reclamation_holds_repository_row_lock_through_filesystem_adapter",
-    )
-    .await;
-    stage_mirror_candidate(&pool, &fx).await;
-
-    let adapter = RepositoryLockProbe {
-        pool: pool.clone(),
-        repository_id: fx.repository_id,
-        blocked: AtomicBool::new(false),
-        updated: Arc::new(AtomicBool::new(false)),
-    };
-    let report = pm_application::workspace_reclamation::run_repository_mirror_reclamation_round(
-        &pool, &adapter, 30,
-    )
-    .await
-    .unwrap();
-    assert_eq!(report.completed, 1);
-    assert!(
-        adapter.blocked.load(Ordering::SeqCst),
-        "Repository reactivation must block until mirror deletion transaction commits"
-    );
-    for _ in 0..20 {
-        if adapter.updated.load(Ordering::SeqCst) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(
-        adapter.updated.load(Ordering::SeqCst),
-        "blocked reactivation should proceed after commit"
-    );
-}
-
 #[sqlx::test(migrations = "../../migrations")]
 async fn reclamation_needs_human_can_be_listed_and_explicitly_requeued(pool: PgPool) {
     let fx = seed(&pool, "PA08-WR-NEEDS-HUMAN").await;
@@ -682,84 +443,6 @@ async fn reclamation_needs_human_can_be_listed_and_explicitly_requeued(pool: PgP
     assert_eq!(status.0, "pending");
     assert_eq!(status.1, 0);
     assert!(status.2.is_none());
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn mirror_reclamation_skips_repository_reactivated_after_candidate_staging(pool: PgPool) {
-    let fx = seed(
-        &pool,
-        "mirror_reclamation_skips_repository_reactivated_after_candidate_staging",
-    )
-    .await;
-    stage_mirror_candidate(&pool, &fx).await;
-    sqlx::query(
-        "UPDATE integration.project_repository SET status = 'verified', updated_at = now() WHERE id = $1",
-    )
-    .bind(fx.repository_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let adapter = FakeReclaimer::default();
-    let report = pm_application::workspace_reclamation::run_repository_mirror_reclamation_round(
-        &pool, &adapter, 30,
-    )
-    .await
-    .unwrap();
-    assert_eq!(report.claimed, 1);
-    assert_eq!(report.skipped, 1);
-    assert_eq!(adapter.mirror_calls.load(Ordering::SeqCst), 0);
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn completed_mirror_candidate_is_restaged_after_repository_reactivation(pool: PgPool) {
-    let fx = seed(&pool, "PA08-WR-MIRROR-RESTAGE").await;
-    stage_mirror_candidate(&pool, &fx).await;
-
-    let first_adapter = FakeReclaimer::default();
-    let first = pm_application::workspace_reclamation::run_repository_mirror_reclamation_round(
-        &pool,
-        &first_adapter,
-        30,
-    )
-    .await
-    .unwrap();
-    assert_eq!(first.completed, 1);
-
-    sqlx::query(
-        "UPDATE integration.project_repository SET status = 'verified', updated_at = now() WHERE id = $1",
-    )
-    .bind(fx.repository_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "UPDATE integration.project_repository \
-            SET status = 'archived', updated_at = now() - interval '31 days' \
-          WHERE id = $1",
-    )
-    .bind(fx.repository_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    assert_eq!(
-        pm_application::workspace_reclamation::stage_candidates(&pool, 30)
-            .await
-            .unwrap(),
-        1,
-        "a newly archived repository must restage its previously completed mirror record"
-    );
-    let second_adapter = FakeReclaimer::default();
-    let second = pm_application::workspace_reclamation::run_repository_mirror_reclamation_round(
-        &pool,
-        &second_adapter,
-        30,
-    )
-    .await
-    .unwrap();
-    assert_eq!(second.completed, 1);
-    assert_eq!(second_adapter.mirror_calls.load(Ordering::SeqCst), 1);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

@@ -8,7 +8,7 @@
 
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::run_context::{report_progress, ProgressReport};
-use pm_application::run_dispatch::{claim_task_run, NoopExecutor, RunDispatchConfig};
+use pm_application::run_dispatch::{claim_task_run, RunDispatchConfig};
 use pm_application::run_events::{event_type, record_run_event, RunEvent};
 use pm_domain::SYSTEM_TENANT;
 use sqlx::PgPool;
@@ -359,10 +359,9 @@ async fn cancel_run_emits_finished_event(pool: PgPool) {
     .unwrap();
     let run_id = seed_claimed_run(&pool, outcome.project_id, task_id).await;
 
-    let cancelled =
-        pm_application::run_executor::cancel_run(&pool, &NoopExecutor, run_id, "user_cancel")
-            .await
-            .unwrap();
+    let cancelled = pm_application::run_executor::cancel_run(&pool, None, run_id, "user_cancel")
+        .await
+        .unwrap();
     assert!(cancelled);
 
     let (event_type, detail): (String, serde_json::Value) = sqlx::query_as(

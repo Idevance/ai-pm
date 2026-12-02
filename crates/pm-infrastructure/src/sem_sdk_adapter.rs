@@ -24,8 +24,9 @@ use cognivance_sem_sdk::{
 use uuid::Uuid;
 
 use pm_application::sem_execution::{
-    SemExecutionAcceptance, SemExecutionRead as PortExecutionRead, SemExecutionRequest,
-    SemExecutionSnapshot, SemExecutionPort, SemPortError, SemReleaseAcceptance, SemReleaseRequest,
+    SemExecutionAcceptance, SemExecutionPort, SemExecutionRead as PortExecutionRead,
+    SemExecutionRequest, SemExecutionSnapshot, SemPortError, SemReleaseAcceptance,
+    SemReleaseRequest,
 };
 
 /// bound release 的默认优雅停止窗口（秒）。
@@ -55,8 +56,8 @@ impl SemSdkAdapter {
         sem_peer_key_id: &str,
         sem_peer_key_b64: &str,
     ) -> Result<Self, SemPortError> {
-        let base_url =
-            url::Url::parse(base_url).map_err(|e| SemPortError::Config(format!("bad base_url: {e}")))?;
+        let base_url = url::Url::parse(base_url)
+            .map_err(|e| SemPortError::Config(format!("bad base_url: {e}")))?;
         let request_signer = Ed25519RequestSigner::new(ai_pm_signing_key_b64, ai_pm_key_id)
             .map_err(|e| SemPortError::Config(format!("bad request signer: {e}")))?;
         let mut peer_keys = StaticPeerKeys::new();
@@ -69,6 +70,37 @@ impl SemSdkAdapter {
             request_signer: Arc::new(request_signer),
             response_verifier: Arc::new(Ed25519ResponseVerifier::new(Arc::new(peer_keys))),
             // SDK 建议默认：单请求总超时 10s、响应体上限 2 MiB。
+            request_timeout: std::time::Duration::from_secs(10),
+            max_response_bytes: 2 * 1024 * 1024,
+        };
+        Self::new(config)
+    }
+
+    /// 便捷装配：显式密钥（base64）+ **内网明文 HTTP** 直连。
+    ///
+    /// 仅供内网可信网段（worker 与 SEM 同平面部署）显式声明使用——
+    /// `TransportSecurity::InternalHttpAllowed` 明确放弃 TLS，是装配方
+    /// 的显式选择，SDK 不做静默降级。密钥语义与 [`Self::with_https_keys`] 相同。
+    pub fn with_internal_http_keys(
+        base_url: &str,
+        ai_pm_key_id: &str,
+        ai_pm_signing_key_b64: &str,
+        sem_peer_key_id: &str,
+        sem_peer_key_b64: &str,
+    ) -> Result<Self, SemPortError> {
+        let base_url = url::Url::parse(base_url)
+            .map_err(|e| SemPortError::Config(format!("bad base_url: {e}")))?;
+        let request_signer = Ed25519RequestSigner::new(ai_pm_signing_key_b64, ai_pm_key_id)
+            .map_err(|e| SemPortError::Config(format!("bad request signer: {e}")))?;
+        let mut peer_keys = StaticPeerKeys::new();
+        peer_keys
+            .insert_base64(sem_peer_key_id, sem_peer_key_b64)
+            .map_err(|e| SemPortError::Config(format!("bad peer key: {e}")))?;
+        let config = SemClientConfig {
+            base_url,
+            transport_security: TransportSecurity::InternalHttpAllowed,
+            request_signer: Arc::new(request_signer),
+            response_verifier: Arc::new(Ed25519ResponseVerifier::new(Arc::new(peer_keys))),
             request_timeout: std::time::Duration::from_secs(10),
             max_response_bytes: 2 * 1024 * 1024,
         };
@@ -188,7 +220,9 @@ impl SemExecutionPort for SemSdkAdapter {
             Some(epoch) => ExecutionReleaseRequest::Bound(BoundReleaseRequest {
                 execution_id: request.execution_id,
                 release_id,
-                expected_binding: ExpectedBindingBound::Bound { binding_epoch: epoch },
+                expected_binding: ExpectedBindingBound::Bound {
+                    binding_epoch: epoch,
+                },
                 stop_policy: StopPolicy {
                     mode: StopPolicyMode::GracefulThenForce,
                     grace_period_seconds: request

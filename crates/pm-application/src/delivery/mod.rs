@@ -132,10 +132,15 @@ pub struct DeliveryOptions {
 impl Default for DeliveryOptions {
     fn default() -> Self {
         Self {
-            workspace_base: PathBuf::from(crate::run_dispatch::workspace_root_from_env()),
+            workspace_base: PathBuf::from(default_workspace_root()),
             git_timeout: GIT_VERIFY_TIMEOUT,
         }
     }
+}
+
+/// 运行期工作区根（`AI_PM_WORKSPACE_ROOT`，缺省 `./run-workspaces`）。
+fn default_workspace_root() -> String {
+    std::env::var("AI_PM_WORKSPACE_ROOT").unwrap_or_else(|_| "./run-workspaces".to_string())
 }
 
 impl DeliveryOptions {

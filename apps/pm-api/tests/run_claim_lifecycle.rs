@@ -169,10 +169,9 @@ async fn run_created_before_archive_gets_conditionally_cancelled(pool: PgPool) {
     seed_ready_task_and_run(&pool, project_id, "竞态任务").await;
 
     // 归档（P1 条件取消 queued）。
-    let executor = pm_application::run_dispatch::NoopExecutor;
     let outcome = pm_application::archive::close_project(
         &pool,
-        &executor,
+        None,
         &pm_application::actor::AuditActor::principal(owner),
         SYSTEM_TENANT,
         project_id,

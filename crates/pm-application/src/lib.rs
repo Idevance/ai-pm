@@ -214,9 +214,7 @@ pub use run_context::{
     get_run_context, get_run_context_with, hash_lease_token, renew_lease_by_token, report_progress,
     LeaseError, LeaseState, ProgressReport, RenewedLease, RunContract, CONTRACT_VERSION,
 };
-pub use run_executor::{
-    cancel_run, claim_and_start, poll_active_runs, reconcile_orphans, StartOutcome,
-};
+pub use run_executor::cancel_run;
 pub use supervision::{
     decide_approval, freeze, notifications_feed, unfreeze, veto, DecideRequest, Decision,
     DecisionOutcome, NotificationRow, SupervisionError, VetoOutcome, VetoRequest,

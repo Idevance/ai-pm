@@ -83,6 +83,14 @@ pub(crate) struct AppState {
     /// 生产 = `LlmCommitAnalysisModel::from_env`（无 provider 自动派生回退）。
     pub(crate) commit_model:
         std::sync::Arc<dyn pm_application::external_commit::CommitAnalysisModel>,
+    /// viz 产物正身通道（smark-artifact-service）。`None` = 未配置
+    /// `ARTIFACT_SERVICE_*`：viz 写端点返回 503（fail-closed，不 mock），
+    /// 读端点 spec 降级为空 + stale 标记。
+    pub(crate) viz_publisher: Option<
+        std::sync::Arc<dyn pm_application::visualization::artifact_service::ArtifactPublisher>,
+    >,
+    /// AI-PM 委托签发公钥集（`GET /.well-known/jwks.json` 数据源，供 `artifact-api` 验签）。
+    pub(crate) artifact_jwks: Option<serde_json::Value>,
 }
 
 /// DK-A 对话载体判定装配：开关 + 意图分类器。生产 = [`ConversationRouting::from_env`]
@@ -167,9 +175,30 @@ pub fn router_with_feed_and_knowledge(
         pool: pool.clone(),
         config: crate::auth::AuthConfig::default(),
     };
-    build_router(pool, audit_feed, false, mcp_hosts, knowledge, None).layer(
+    build_router(
+        pool,
+        audit_feed,
+        false,
+        mcp_hosts,
+        knowledge,
+        None,
+        VizPublisherWiring::FromEnv,
+    )
+    .layer(
         axum::middleware::from_fn_with_state(auth, crate::auth::inject_dev_principal),
     )
+}
+
+/// viz 产物通道装配来源：生产 = [`VizPublisherWiring::FromEnv`]（读
+/// `ARTIFACT_SERVICE_*`，未配置 → None → 写端点 503 fail-closed）；测试 =
+/// [`VizPublisherWiring::Explicit`]（显式注入，环境变量不影响用例）。
+pub(crate) enum VizPublisherWiring {
+    FromEnv,
+    Explicit(
+        Option<
+            std::sync::Arc<dyn pm_application::visualization::artifact_service::ArtifactPublisher>,
+        >,
+    ),
 }
 
 fn build_router(
@@ -179,6 +208,7 @@ fn build_router(
     mcp_hosts: crate::mcp_hosts::McpHosts,
     knowledge: pm_application::knowledge::KnowledgeRoot,
     conversation_routing: Option<ConversationRouting>,
+    viz_publisher: VizPublisherWiring,
 ) -> Router {
     let policy = Arc::new(
         PolicyEngine::from_yaml(include_str!("../../../policies/ai-pm-ai-lead-v2.yaml"))
@@ -198,6 +228,21 @@ fn build_router(
     let commit_model = std::sync::Arc::new(pm_ai::commit_model::LlmCommitAnalysisModel::from_env(
         pool.clone(),
     ));
+    let (wired_viz_publisher, artifact_jwks) = match viz_publisher {
+        VizPublisherWiring::FromEnv => {
+            match pm_infrastructure::artifact_publisher::DelegatingArtifactPublisher::from_env() {
+                Some(p) => {
+                    let jwks = p.jwks_json();
+                    let arc: std::sync::Arc<
+                        dyn pm_application::visualization::artifact_service::ArtifactPublisher,
+                    > = std::sync::Arc::new(p);
+                    (Some(arc), Some(jwks))
+                }
+                None => (None, None),
+            }
+        }
+        VizPublisherWiring::Explicit(wired) => (wired, None),
+    };
     let state = AppState {
         pool,
         executor,
@@ -209,6 +254,8 @@ fn build_router(
         conversation_routing,
         viz_registry,
         commit_model,
+        viz_publisher: wired_viz_publisher,
+        artifact_jwks,
     };
     // The MCP service clones the pool inside its own state factory; it cannot
     // share `state` (different service type), hence a separate handle.
@@ -240,6 +287,8 @@ fn build_router(
     };
     Router::new()
         .route("/health", get(health_handler))
+        // Artifact Service 委托验签公钥集（公开路径，见 `auth::is_public_path`）。
+        .route("/.well-known/jwks.json", get(artifact_jwks_handler))
         // PA08-06: bounded, database-backed Prometheus exposition (bearer-auth protected).
         .route("/metrics", get(metrics_handler))
         // 首管理员初始化探测（空库强制注册）：公开，状态来自启动检查 + 记号文件。
@@ -487,7 +536,15 @@ pub fn router_with_auth_config_and_feed_and_hosts(
     audit_feed: crate::audit_stream::AuditFeed,
     mcp_hosts: crate::mcp_hosts::McpHosts,
 ) -> Router {
-    authed_router(pool, jwks, config, audit_feed, mcp_hosts, None)
+    authed_router(
+        pool,
+        jwks,
+        config,
+        audit_feed,
+        mcp_hosts,
+        None,
+        VizPublisherWiring::Explicit(None),
+    )
 }
 
 /// [`router_with_auth_config`] with an explicit DK-A conversation routing
@@ -506,6 +563,30 @@ pub fn router_with_auth_config_and_routing(
         crate::audit_stream::AuditFeed::new(),
         crate::mcp_hosts::McpHosts::default(),
         Some(routing),
+        VizPublisherWiring::Explicit(None),
+    )
+}
+
+/// [`router_with_auth_config`] with an explicit viz 产物通道（artifact-service
+/// 发布端口；tests inject a stub instead of wiring the real service or
+/// mutating process-wide env vars）。`None` = 未装配（viz 写端点 fail-closed
+/// 503，spec 读取降级空对象 + stale 标记）。
+pub fn router_with_auth_config_and_viz_publisher(
+    pool: PgPool,
+    jwks: Arc<digua_common_jwt::JWKSCache>,
+    config: crate::auth::AuthConfig,
+    viz_publisher: Option<
+        std::sync::Arc<dyn pm_application::visualization::artifact_service::ArtifactPublisher>,
+    >,
+) -> Router {
+    authed_router(
+        pool,
+        jwks,
+        config,
+        crate::audit_stream::AuditFeed::new(),
+        crate::mcp_hosts::McpHosts::default(),
+        None,
+        VizPublisherWiring::Explicit(viz_publisher),
     )
 }
 
@@ -516,6 +597,7 @@ fn authed_router(
     audit_feed: crate::audit_stream::AuditFeed,
     mcp_hosts: crate::mcp_hosts::McpHosts,
     routing: Option<ConversationRouting>,
+    viz_publisher: VizPublisherWiring,
 ) -> Router {
     let auth = crate::auth::AuthState {
         jwks: Some(jwks),
@@ -529,6 +611,7 @@ fn authed_router(
         mcp_hosts,
         pm_application::knowledge::KnowledgeRoot::from_env(),
         routing,
+        viz_publisher,
     )
     .layer(axum::middleware::from_fn_with_state(
         auth.clone(),
@@ -577,6 +660,17 @@ use pm_application::ingestion::{submit_event, IngestionError, SubmitEventRequest
 /// `auth.rs` 的放行名单里，实际请求会 404。
 async fn health_handler() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok", "service": "pm-api" }))
+}
+
+/// `GET /.well-known/jwks.json`：导出 AI-PM 委托签名公钥（供 `smark-artifact-service`
+/// 验签候选 B 委托 JWT；公开免鉴权，未配置 `ARTIFACT_SERVICE_*` 时返回空 key 集）。
+async fn artifact_jwks_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(
+        state
+            .artifact_jwks
+            .clone()
+            .unwrap_or_else(|| json!({ "keys": [] })),
+    )
 }
 
 async fn submit_event_handler(

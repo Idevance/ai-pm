@@ -84,6 +84,13 @@ services:
       # F-7 过渡开关（ACP 审计）：lmms 权限字典落地前 ACP 四新工具降级仅
       # PM_MCP_READ；默认空 = fail-closed；V-05-1 后移除。
       AI_PM_MCP_LEGACY_PERMISSION_GRANT: "${AI_PM_MCP_LEGACY_PERMISSION_GRANT:-}"
+      # ── viz 产物正身通道（smark-artifact-service）──────────────────────────
+      # RS256 委托签发密钥与 issuer/kid（.env.preview，scripts/init-preview-keys.sh 生成）。
+      # 任一缺失 → viz 写端点 503 fail-closed（不 mock、不降级）。
+      ARTIFACT_SERVICE_BASE_URL: http://artifact-api:8110
+      ARTIFACT_SERVICE_ISSUER: ai-pm
+      ARTIFACT_SERVICE_SIGNING_KID: "${ARTIFACT_SERVICE_SIGNING_KID:-}"
+      ARTIFACT_SERVICE_PRIVATE_KEY_PEM: "${ARTIFACT_SERVICE_PRIVATE_KEY_PEM:-}"
     ports:
       - "8090:8090"
     depends_on:
@@ -143,6 +150,14 @@ services:
       # DK-F：知识 Git 根（需求修订 Markdown 的绑定点）。缺省 <cwd>/../ai-pm-knowledge，
       # 容器内落在容器文件系统——重建即丢，故显式给可持久路径。
       AI_PM_KNOWLEDGE_ROOT: ${AI_PM_KNOWLEDGE_ROOT:-/data/knowledge}
+      # ── SEM 执行通道（smark-sem）───────────────────────────────────────────
+      # Ed25519 双向签名材料（.env.preview，init-preview-keys.sh 生成）。
+      # 任一缺失 → SEM 派发/同步/释放步 fail-closed 跳过（业务子步不受影响）。
+      SEM_BASE_URL: http://sem-server:8080
+      SEM_PLATFORM_KEY_ID: "${SEM_PLATFORM_KEY_ID:-ai-pm-key-v1}"
+      SEM_PLATFORM_SIGNING_KEY_B64: "${SEM_PLATFORM_SIGNING_KEY_B64:-}"
+      SEM_PEER_KEY_B64: "${SEM_PEER_KEY_B64:-}"
+      SEM_PEER_KEY_ID: "${SEM_PEER_KEY_ID:-sem-key-v1}"
     volumes:
       - aipm_knowledge:/data/knowledge
     depends_on:

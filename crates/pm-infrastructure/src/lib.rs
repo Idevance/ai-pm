@@ -1,7 +1,6 @@
 //! pm-infrastructure: database repositories, external integrations, adapters.
 
 pub mod artifact_gateway;
-pub mod codex_executor;
 pub mod docproc_store;
 pub mod docproc_worker;
 pub mod job_queue;
@@ -25,5 +24,4 @@ pub mod repo_runs;
 pub mod repo_team_members;
 pub mod repo_lists;
 pub mod repo_viz_read;
-pub mod viz_render_sandbox;
-pub mod viz_seecode_adapter;
+pub mod artifact_publisher;

@@ -386,6 +386,7 @@ pub async fn require_active(request: Request, next: Next) -> Response {
 /// 公开路径不返回任何凭据：指引里只有配置片段与 `<API_KEY>` 占位符。
 pub fn is_public_path(path: &str) -> bool {
     path == "/health"
+        || path == "/.well-known/jwks.json"
         || path == "/install"
         || path.starts_with("/install/")
         || path == "/v1/pm/setup/status"

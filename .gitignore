@@ -4,6 +4,7 @@
 # 本地验收/测试临时目录（TEMP/TMP 指向、日志、独立 CARGO_TARGET_DIR）
 /.target/
 .env
+.env.preview
 /node_modules
 /.superpowers/
 run-workspaces/

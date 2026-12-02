@@ -4,7 +4,9 @@
 //! **spec 是编译目标，不是数据模型**——SeeCode 的字段（row/col/budget/kind）
 //! 只存在于本模块内部，业务领域与 VizSpec 不得感知（`viz-spec-lint` 守卫）。
 //!
-//! ## SeeCode 的硬约束（来自 `tools/seecode/schemas/graph.schema.json`）
+//! ## SeeCode 的硬约束（原 `tools/seecode/schemas/graph.schema.json`；
+//! 该 vendor 目录已随自研渲染链下线移除，schema 权威现随
+//! smark-artifact-service 的 SeeCode adapter 维护）
 //!
 //! | 约束 | 本模块处理 |
 //! |---|---|

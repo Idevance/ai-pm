@@ -72,12 +72,14 @@ mod claim;
 mod lease;
 mod policy;
 mod port;
+mod sem_dispatch;
 mod transition;
 
 pub use claim::*;
 pub use lease::*;
 pub use policy::*;
 pub use port::*;
+pub use sem_dispatch::*;
 pub use transition::*;
 
 #[derive(Debug, thiserror::Error)]
@@ -106,14 +108,16 @@ pub enum RunDispatchError {
     Random,
 }
 
-/// 调度模式（R4 / Q8）：**只控制新 Run 的领取**，不控制租约健康检查与过期回收。
+/// 调度模式（R4 / Q8）：**只控制 Model B（worker）领取**，不控制租约健康检查与
+/// 过期回收。本机执行路径下线后，worker 生产循环不再领取 Run（执行提交走 SEM
+/// 派发步）；本枚举保留为 claim 业务半边（`claim_once`）的门控参数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchMode {
     /// 默认：不领取新 Run；回收/健康检查仍持续。
     Off,
-    /// 领取全流程后立即按 B3-1 释放回 `queued`（`release_reason='probe_release'`）。
+    /// 领取后立即按 B3-1 释放回 `queued`（`release_reason='probe_release'`）。
     Probe,
-    /// 领取后把 Run 交给已注册的 `RunExecutor`（D3 接入 Codex 后启用）。
+    /// 领取后交给调用方处理（测试 / Model B 语义）。
     On,
 }
 
