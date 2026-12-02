@@ -29,9 +29,6 @@ services:
   rustfs:
     ports: !override ["9000:9000"]
     restart: unless-stopped
-  prue_backend:
-    ports: !override []
-    restart: unless-stopped
 
   # outbox publishers（iam-outbox-publisher / notification-outbox-publisher）：
   # 已在 base 文件中有 restart: unless-stopped 且无 ports，本片不动。

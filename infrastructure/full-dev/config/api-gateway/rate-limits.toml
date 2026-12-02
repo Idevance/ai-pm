@@ -54,12 +54,6 @@ burst = 20
 requests_per_second = 5
 burst = 10
 
-# Menu config writes — concurrency control is in prue_backend,
-# but rate-limit to prevent dashboard thrashing
-[routes."/v1/pure/menu-configs"]
-requests_per_second = 20
-burst = 40
-
 # Config reads — moderate
 [routes."/v1/config/item"]
 requests_per_second = 20

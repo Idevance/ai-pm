@@ -24,8 +24,14 @@ use crate::actor::AuditActor;
 /// 凭据前缀（鉴权层按此前缀路由到 Client 通道；与 JWT 形态天然可区分）。
 pub const CREDENTIAL_PREFIX: &str = "cpk_";
 
-/// V1 已知权限码全集（granted_permissions 裁剪值域；lmms 字典落地后对齐）。
-pub const KNOWN_PERMISSIONS: [&str; 3] = ["PM_MCP_READ", "PM_MCP_AGENT_REPORT", "PM_MCP_COMMAND"];
+/// V1 已知权限码全集（granted_permissions 裁剪值域；`PM_MCP_*` 全字典由
+/// AI-PM 自管——方案 A 权限解耦后 lmms 不承载任何业务权限码）。
+pub const KNOWN_PERMISSIONS: [&str; 4] = [
+    "PM_MCP_READ",
+    "PM_MCP_DOCUMENT_WRITE",
+    "PM_MCP_AGENT_REPORT",
+    "PM_MCP_COMMAND",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum DeviceCredentialError {

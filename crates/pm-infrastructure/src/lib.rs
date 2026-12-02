@@ -1,6 +1,7 @@
 //! pm-infrastructure: database repositories, external integrations, adapters.
 
 pub mod artifact_gateway;
+pub mod bootstrap_token;
 pub mod docproc_store;
 pub mod docproc_worker;
 pub mod job_queue;

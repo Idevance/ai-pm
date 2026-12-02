@@ -19,7 +19,6 @@ issuer = "superpowers-token-service"
 "token-service"         = { host = "token-service",        port = 8082 }
 "notification-service"  = { host = "notification-service", port = 8083 }
 "audit-service"         = { host = "audit-service",        port = 8084 }
-"prue_backend"          = { host = "prue_backend",         port = 8087 }
 "file-service"          = { host = "file-service",         port = 8082 }
 # pm-api（ai-pm 自有业务服务）：/v1/pm/* 与 /v1/file/* 用户面入口
 "pm-api"                = { host = "pm-api",               port = 8090 }

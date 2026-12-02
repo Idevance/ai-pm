@@ -85,7 +85,7 @@ load_env "$ENV_PROD"
 for v in POSTGRES_HOST POSTGRES_PORT POSTGRES_USER POSTGRES_PASSWORD \
          DATABASE_URL RABBITMQ_DEFAULT_PASS \
          IAM_DEV_BT TOKEN_DEV_BT NOTIFICATION_DEV_BT AUDIT_DEV_BT \
-         PRUE_DEV_BT GATEWAY_DEV_BT FILE_DEV_BT; do
+         GATEWAY_DEV_BT FILE_DEV_BT; do
   if [[ -z "${!v:-}" ]]; then
     die "env var $v empty after .env.prod load" 10
   fi

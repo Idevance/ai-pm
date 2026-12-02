@@ -35,7 +35,7 @@ x-loki-labels: &loki-labels
 
 services:
   pm-api:
-    image: zhcoder-docker-registry.com:8000/cognivance/pm-api:1.0.0
+    image: "${IMAGE_PM_API:?IMAGE_PM_API 未定义——请加载 .image.env}"
     build:
       context: ../..
       dockerfile: Dockerfile
@@ -60,11 +60,11 @@ services:
       # 鉴权（slice B）：默认 jwks fail-closed，JWKS 取自同网络（superpowers）的 lmms token-service
       AI_PM_AUTH_MODE: "jwks"
       AI_PM_JWKS_URL: http://token-service:8082/.well-known/jwks.json
-      # 文件代理（2026-11-07 file-service 收口配套）：pm-api 进 lmms
-      # bootstrap 白名单（SERVICE_BOOTSTRAP_TOKENS 里的 PM_DEV_BT），
-      # 出站按请求租户铸 service-jwt 调 file-service。缺省（空）= 代理
-      # 禁用，/v1/file/* 返回 503。
-      SERVICE_BOOTSTRAP_TOKEN: "${PM_DEV_BT:-}"
+      # 文件代理（lmms 1.9.0 bootstrap 契约）：pm-api 只读挂载与 token-service
+      # 同一份 service-bootstrap.json，按 owner=pm-api 取 token 出站铸
+      # service-jwt 调 file-service。缺文件 = 代理禁用，/v1/file/* 返回 503。
+      SERVICE_BOOTSTRAP_FILE: /app/bootstrap/service-bootstrap.json
+      SERVICE_BOOTSTRAP_OWNER: pm-api
       AI_PM_TOKEN_SERVICE_URL: http://token-service:8082
       FILE_SERVICE_URL: http://file-service:8082
       # SSH 部署密钥的封私钥主密钥（secret::seal_text，AAD=project_id）。
@@ -81,9 +81,6 @@ services:
       # T-081：/mcp 跨机暴露的 Host 白名单（rmcp DNS-rebinding 防护默认只放回环）。
       # 部署方声明部署地址；只增不减，回环默认值恒在。留空 = 仅回环可访问。
       AI_PM_MCP_ALLOWED_HOSTS: "${AI_PM_MCP_ALLOWED_HOSTS:-}"
-      # F-7 过渡开关（ACP 审计）：lmms 权限字典落地前 ACP 四新工具降级仅
-      # PM_MCP_READ；默认空 = fail-closed；V-05-1 后移除。
-      AI_PM_MCP_LEGACY_PERMISSION_GRANT: "${AI_PM_MCP_LEGACY_PERMISSION_GRANT:-}"
       # ── viz 产物正身通道（smark-artifact-service）──────────────────────────
       # RS256 委托签发密钥与 issuer/kid（.env.preview，scripts/init-preview-keys.sh 生成）。
       # 任一缺失 → viz 写端点 503 fail-closed（不 mock、不降级）。
@@ -93,6 +90,9 @@ services:
       ARTIFACT_SERVICE_PRIVATE_KEY_PEM: "${ARTIFACT_SERVICE_PRIVATE_KEY_PEM:-}"
     ports:
       - "8090:8090"
+    volumes:
+      # lmms 1.9.0 服务身份 seed 文件（与 token-service 同一份，:ro）。
+      - ./config/token-service/service-bootstrap.json:/app/bootstrap/service-bootstrap.json:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -105,7 +105,7 @@ services:
       - superpowers
 
   pm-worker:
-    image: zhcoder-docker-registry.com:8000/cognivance/pm-worker:1.0.0
+    image: "${IMAGE_PM_WORKER:?IMAGE_PM_WORKER 未定义——请加载 .image.env}"
     build:
       context: ../..
       dockerfile: Dockerfile
@@ -126,7 +126,7 @@ services:
       - superpowers
 
   ai-pm-worker:
-    image: zhcoder-docker-registry.com:8000/cognivance/ai-pm-worker:1.0.0
+    image: "${IMAGE_AI_PM_WORKER:?IMAGE_AI_PM_WORKER 未定义——请加载 .image.env}"
     build:
       context: ../..
       dockerfile: Dockerfile
@@ -140,6 +140,9 @@ services:
       # D-1=b：无人值守派发开关（缺省 off）与项目级排除列表（逗号分隔 project code，
       # 缺省空）。透传后可由 .env.prod 开关而无需重建镜像；仅 ai-pm-worker 消费
       # （pm-worker 是纯 outbox 分发，不参与 Run 调度）。
+      # ⚠ smark-sem 0.2.0 尚无 Runner WSS 执行引擎：off = 走 ai-pm-runner/MCP
+      # 完成真实任务（生产默认）；on = 验证 ai-pm ↔ sem-server 的
+      # submit/poll/release 全协议链（执行引擎为空，仅通道验证）。
       AI_PM_RUN_DISPATCH: ${AI_PM_RUN_DISPATCH:-off}
       AI_PM_RUN_DISPATCH_EXCLUDE_PROJECTS: ${AI_PM_RUN_DISPATCH_EXCLUDE_PROJECTS:-}
       # DK-F：第八循环（访谈编排器）开关（D-DK-9，缺省 off）。on 时本 worker
@@ -171,7 +174,7 @@ services:
   # /api 与 /gw 都反代 api-gateway:3000——见 ai-frontend/docker/nginx.conf；
   # Docker 内嵌 DNS 惰性解析，启动不依赖 upstream 存活，无需 depends_on）
   ai-frontend-web:
-    image: zhcoder-docker-registry.com:8000/cognivance/ai-frontend-web:1.0.0
+    image: "${IMAGE_AI_FRONTEND_WEB:?IMAGE_AI_FRONTEND_WEB 未定义——请加载 .image.env}"
     build:
       context: ../..
       dockerfile: Dockerfile

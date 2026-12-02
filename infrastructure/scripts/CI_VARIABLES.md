@@ -66,7 +66,6 @@ api-gateway (3000:3000)  ←── 唯一 host 公开端口
 | `NOTIFICATION_DEV_BT` | Variable | ✅ | ✅ | — | notification-service bootstrap |
 | `AUDIT_DEV_BT` | Variable | ✅ | ✅ | — | audit-service bootstrap |
 | `FILE_DEV_BT` | Variable | ✅ | ✅ | — | file-service bootstrap |
-| `PRUE_DEV_BT` | Variable | ✅ | ✅ | — | prue_backend bootstrap |
 | `E2E_DB_PASSWORD` | Variable | ✅ | ✅ | — | MySQL root 密码（e2e 用，需与 `.env.prod` 一致） |
 
 **Tag 发布流水线专用（`v1.3.0` 等 tag 触发时跑）**：

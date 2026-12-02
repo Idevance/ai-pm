@@ -52,3 +52,19 @@
 ### 3.5 LMMS 侧联动前置（由 LMMS fix 分支完成后衔接）
 - [ ] LMMS `digua_file_sdk` 修复 `FileInfo.tenant_id: i64` 并发布至 Kellnr 后，升级 `ai-pm/Cargo.toml` 中的 `digua_*` 版本。
 - [ ] LMMS `token-service` 的 `SERVICE_BOOTSTRAP_FILE` 同时登记 `ai-pm` 与 `artifact-service` 身份，并授予两者 `→ file-service` audience grant。
+
+## 4. WP-FULL-STACK-DEPLOY-1.9.0（2026-12-03，lmms 1.9.0 正式集成与测试服部署）
+
+### 4.1 `ai-pm` 对接 lmms 1.9.0
+- [x] `/mcp` 方案 A 权限解耦：`require_mcp_permission` 按 provider 分流——`client-registry`（cpk_）严格按 `granted_permissions` 校验；`lmms` 人类 JWT（已无 `PM_*` claim）放行至 L2 授权；删除 F-7 过渡开关 `AI_PM_MCP_LEGACY_PERMISSION_GRANT` 及 compose 透传。
+- [x] `device_credential::KNOWN_PERMISSIONS` 3→4 码（补 `PM_MCP_DOCUMENT_WRITE`）。
+- [x] `docproc_store` presign `operation` "download"→"get"（对齐 file-service `PresignOperation`）。
+- [x] bootstrap 契约切换：`SERVICE_BOOTSTRAP_FILE`（JSON seed，owner=pm-api）取代 `SERVICE_BOOTSTRAP_TOKEN`/`PM_DEV_BT`；新增 `pm_infrastructure::bootstrap_token` 共享读取器（files.rs / docproc_store / artifact_publisher 三点统一）。
+- [x] 清理 `prue_backend` 全部残留（compose 三片、gateway egress/rate-limits/路由文件、grafana dashboard、nginx 模板、start.sh/ps1、infrastructure/scripts、前端 `api/base/prue.ts`）。
+- [x] api-gateway 路由同步 lmms 1.9.0：token.router.toml（resource 签发收口 + bootstrap-tokens/service-jwt-grants 管理面）、iam.router.toml（/iam/tenants 收口）。
+- [ ] `digua_*` SDK 1.8.1→1.9.0（等 Kellnr 发布后执行；`FileInfo.tenant_id: i64` 适配点 = files.rs 测试夹具）。
+- [x] start.sh/ps1：seed 文件 fail-closed 预检（CHANGE_ME/占位/重复 token/旧 CSV env）、`LMMS_INIT_PASSWORD` 与四类 `TOKEN_SERVICE_*_ADMINS` 接线、`.image.env` 新增 ai-pm/SEM/Artifact 7 个 `IMAGE_*` 钉版。
+
+### 4.2 镜像与部署
+- [ ] Harbor：`cognivance/{pm-api,pm-worker,ai-pm-worker,ai-frontend-web}:1.0.1`、`cognivance/artifact-{api,worker}:0.1.1`（0.1.0 已存在不可覆盖）；`cognivance/sem-server:0.2.0` 复用已发布镜像（sem 仓无代码变更）。
+- [ ] 部署 `192.168.2.145` 并完成五链路端到端验收。

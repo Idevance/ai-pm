@@ -1,7 +1,14 @@
-//! MCP endpoint permission gate (integration spec Phase 1 §3): every `/mcp`
-//! call requires `PM_MCP_READ`, and write tools additionally require their
-//! per-tool permission (`PM_MCP_DOCUMENT_WRITE`). The rest of the API is
-//! unaffected by the permission claim.
+//! MCP endpoint permission gate，方案 A 权限解耦口径（2026-12-03）：
+//!
+//! - `lmms` 人类 JWT：lmms 1.9.0 起不再签发任何 `PM_*` 业务权限码，`/mcp`
+//!   门对人类通道不做权限码校验——L2 授权由 `resolve_principal` +
+//!   `require_active` 与工具层 `ensure_member` 承担（无 PM_* claim 的已激活
+//!   人类 JWT 必须放行）；
+//! - `client-registry`（`cpk_` 设备凭据）：权限真源 = AI-PM DB
+//!   `granted_permissions`——每个 `/mcp` 调用需 `PM_MCP_READ`，写工具额外需要
+//!   其 per-tool 权限（精确门禁，缺码 403 IAM_PERM_3001）。
+//!
+//! 其余 API 不受权限 claim 影响（仅 /mcp 有 permission gate）。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +18,9 @@ use axum::http::{Request, StatusCode};
 use digua_common_jwt::{sign_token, JWKSCache};
 use pm_api::auth::AuthConfig;
 use pm_api::routes::router_with_auth_config;
+use pm_application::actor::AuditActor;
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
+use pm_application::device_credential;
 use pm_domain::SYSTEM_TENANT;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -92,20 +101,66 @@ async fn body_json(response: axum::response::Response) -> Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+/// ── cpk 夹具：owner 真人 + 设备 + 凭据（granted_permissions 可裁剪）───────
+async fn seed_cpk(
+    pool: &PgPool,
+    permissions: &[&str],
+) -> device_credential::IssuedCredential {
+    let principal_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.principal (kind, display_name, is_active) \
+         VALUES ('human', 'cpk-gate-owner', true) RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.tenant_member (tenant_id, principal_id, role) \
+         VALUES ($1, $2, 'owner') ON CONFLICT (tenant_id, principal_id) DO NOTHING",
+    )
+    .bind(SYSTEM_TENANT)
+    .bind(principal_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let device_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO devenv.device (id, tenant_id, owner_principal_id, name, platform, status) \
+         VALUES ($1, $2, $3, 'gate-runner', 'linux', 'active') RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(SYSTEM_TENANT)
+    .bind(principal_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let actor = AuditActor::principal(principal_id);
+    let owned: Vec<String> = permissions.iter().map(|p| p.to_string()).collect();
+    device_credential::set_granted_permissions(pool, SYSTEM_TENANT, device_id, &owned, &actor)
+        .await
+        .expect("granted permissions must be valid codes");
+    device_credential::issue_device_credential(pool, SYSTEM_TENANT, device_id, &actor)
+        .await
+        .expect("cpk issue must succeed")
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn mcp_without_token_is_unauthorized(pool: PgPool) {
     let response = app(pool).oneshot(mcp_request(None)).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
+// ── lmms 人类通道：无 PM_* claim 也必须放行（方案 A）────────────────────────
+
 #[sqlx::test(migrations = "../../migrations")]
-async fn mcp_without_mcp_read_is_forbidden(pool: PgPool) {
-    let token = sign(&["IAM_SYSTEM_READ"]);
+async fn human_jwt_without_pm_claims_passes_the_gate(pool: PgPool) {
+    // lmms 1.9.0 签发的人类 JWT 已无任何 PM_* 权限码（方案 A 解耦）；
+    // 门禁不再读 JWT permissions，授权下沉到成员关系/激活态。
+    let token = sign(&[]);
     let response = app(pool).oneshot(mcp_request(Some(&token))).await.unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = body_json(response).await;
-    assert_eq!(body["code"], json!("IAM_PERM_3001"), "forbidden code");
-    assert!(body["message"].as_str().unwrap().contains("PM_MCP_READ"));
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "activated human JWT must reach /mcp without PM_* claims"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -117,6 +172,28 @@ async fn mcp_with_mcp_read_passes_the_gate(pool: PgPool) {
         StatusCode::OK,
         "rmcp initialize must reach the service unchanged behind the gate"
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn human_jwt_write_tool_passes_gate_without_document_write(pool: PgPool) {
+    // 人类通道不做工具级权限码校验（授权在工具层 ensure_member）。
+    let token = sign(&[]);
+    let response = app(pool)
+        .oneshot(mcp_tool_call(
+            Some(&token),
+            "pm_submit_technical_design",
+            json!({
+                "project_id": Uuid::new_v4(),
+                "task_ref": Uuid::new_v4().to_string(),
+                "idempotency_key": "human-gate-1",
+                "fixture": "design-v1",
+                "summary": "gate test"
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::FORBIDDEN);
+    assert_ne!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -151,6 +228,9 @@ async fn non_mcp_routes_ignore_the_permission_claim(pool: PgPool) {
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
+
+// ── cpk 设备凭据通道：granted_permissions 精确门禁 ──────────────────────────
+
 fn submit_arguments() -> Value {
     json!({
         "project_id": Uuid::new_v4(),
@@ -162,12 +242,41 @@ fn submit_arguments() -> Value {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn write_tool_without_document_write_is_forbidden(pool: PgPool) {
+async fn cpk_without_mcp_read_is_forbidden(pool: PgPool) {
+    // granted_permissions 非空约束（值域校验）：用「有写码但无 READ」裁剪
+    // 表达缺 PM_MCP_READ——端点门仍必须 403。
+    let issued = seed_cpk(&pool, &["PM_MCP_DOCUMENT_WRITE"]).await;
+    let response = app(pool)
+        .oneshot(mcp_request(Some(&issued.plaintext)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = body_json(response).await;
+    assert_eq!(body["code"], json!("IAM_PERM_3001"), "forbidden code");
+    assert!(body["message"].as_str().unwrap().contains("PM_MCP_READ"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn cpk_with_mcp_read_passes_the_gate(pool: PgPool) {
+    let issued = seed_cpk(&pool, &["PM_MCP_READ"]).await;
+    let response = app(pool)
+        .oneshot(mcp_request(Some(&issued.plaintext)))
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "cpk with PM_MCP_READ must reach /mcp"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn cpk_write_tool_without_document_write_is_forbidden(pool: PgPool) {
     // PM_MCP_READ alone must not open the document-write tool.
-    let token = sign(&["PM_MCP_READ"]);
+    let issued = seed_cpk(&pool, &["PM_MCP_READ"]).await;
     let response = app(pool)
         .oneshot(mcp_tool_call(
-            Some(&token),
+            Some(&issued.plaintext),
             "pm_submit_technical_design",
             submit_arguments(),
         ))
@@ -186,11 +295,11 @@ async fn write_tool_without_document_write_is_forbidden(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn write_tool_with_document_write_passes_the_gate(pool: PgPool) {
-    let token = sign(&["PM_MCP_READ", "PM_MCP_DOCUMENT_WRITE"]);
+async fn cpk_write_tool_with_document_write_passes_the_gate(pool: PgPool) {
+    let issued = seed_cpk(&pool, &["PM_MCP_READ", "PM_MCP_DOCUMENT_WRITE"]).await;
     let response = app(pool)
         .oneshot(mcp_tool_call(
-            Some(&token),
+            Some(&issued.plaintext),
             "pm_submit_technical_design",
             submit_arguments(),
         ))
@@ -202,11 +311,11 @@ async fn write_tool_with_document_write_passes_the_gate(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn read_tool_needs_only_mcp_read(pool: PgPool) {
-    let token = sign(&["PM_MCP_READ"]);
+async fn cpk_read_tool_needs_only_mcp_read(pool: PgPool) {
+    let issued = seed_cpk(&pool, &["PM_MCP_READ"]).await;
     let response = app(pool)
         .oneshot(mcp_tool_call(
-            Some(&token),
+            Some(&issued.plaintext),
             "pm_get_task_context",
             json!({ "project_id": Uuid::new_v4(), "task_ref": Uuid::new_v4().to_string() }),
         ))
@@ -217,20 +326,11 @@ async fn read_tool_needs_only_mcp_read(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn write_permission_does_not_replace_mcp_read(pool: PgPool) {
-    // Endpoint gate still applies first: no PM_MCP_READ → 403 even for initialize.
-    let token = sign(&["PM_MCP_DOCUMENT_WRITE"]);
-    let response = app(pool).oneshot(mcp_request(Some(&token))).await.unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    let body = body_json(response).await;
-    assert!(body["message"].as_str().unwrap().contains("PM_MCP_READ"));
-}
-#[sqlx::test(migrations = "../../migrations")]
-async fn document_write_tool_requires_document_write(pool: PgPool) {
-    let token = sign(&["PM_MCP_READ"]);
+async fn cpk_document_write_tool_requires_document_write(pool: PgPool) {
+    let issued = seed_cpk(&pool, &["PM_MCP_READ"]).await;
     let response = app(pool)
         .oneshot(mcp_tool_call(
-            Some(&token),
+            Some(&issued.plaintext),
             "pm_submit_document",
             json!({
                 "project_id": Uuid::new_v4(),

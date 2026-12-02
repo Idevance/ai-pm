@@ -5,7 +5,7 @@ import { clearSession, getRefreshToken, saveTokens } from "./token-storage";
  *
  * 本应用有两条请求通道，401 必须走同一套处理：
  *   1. `@digua/http`（pm 业务面）—— 通过 refreshToken / onUnauthorized 回调接入；
- *   2. iam / prue / config / notification / audit / file SDK —— 它们的 fetch 在
+ *   2. iam / notification / audit / file SDK —— 它们的 fetch 在
  *      `sessionFetch` 里统一包装（SDK 本身不做刷新，见 ./iam.ts 注释）。
  *
  * 语义边界：只有「已经带上 Authorization 的 401」才视为会话失效；

@@ -39,7 +39,7 @@ echo "[setup] infra dir: $INFRA_DIR"
 fill POSTGRES_PASSWORD
 fill RABBITMQ_DEFAULT_PASS
 for v in IAM_DEV_BT TOKEN_DEV_BT NOTIFICATION_DEV_BT AUDIT_DEV_BT \
-         PRUE_DEV_BT GATEWAY_DEV_BT FILE_DEV_BT; do
+         GATEWAY_DEV_BT FILE_DEV_BT; do
   fill "$v"
 done
 

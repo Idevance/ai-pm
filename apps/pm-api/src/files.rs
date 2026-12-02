@@ -51,19 +51,16 @@ pub(crate) struct FileProxy {
 }
 
 impl FileProxy {
-    /// From env: `SERVICE_BOOTSTRAP_TOKEN`（必需）、`AI_PM_TOKEN_SERVICE_URL`
-    /// （默认 http://token-service:8082）、`FILE_SERVICE_URL`
-    /// （默认 http://file-service:8082）。缺 bootstrap ⇒ 代理禁用。
+    /// From env: `SERVICE_BOOTSTRAP_FILE`（lmms 1.9.0 seed 契约，必需）、
+    /// `AI_PM_TOKEN_SERVICE_URL`（默认 http://token-service:8082）、
+    /// `FILE_SERVICE_URL`（默认 http://file-service:8082）。缺 bootstrap ⇒
+    /// 代理禁用。
     pub fn from_env() -> Option<Arc<FileProxy>> {
-        let bootstrap_token = match std::env::var("SERVICE_BOOTSTRAP_TOKEN") {
-            Ok(t) if !t.trim().is_empty() => t,
-            _ => {
-                tracing::info!(
-                    "SERVICE_BOOTSTRAP_TOKEN unset — file proxy disabled (/v1/file/* → 503)"
-                );
-                return None;
-            }
-        };
+        let bootstrap_token =
+            match pm_infrastructure::bootstrap_token::bootstrap_token_from_env() {
+                Some(t) => t,
+                None => return None, // warn 已在 helper 内打出
+            };
         let token_service_url = std::env::var("AI_PM_TOKEN_SERVICE_URL")
             .unwrap_or_else(|_| "http://token-service:8082".into());
         let file_service_url =
@@ -171,7 +168,7 @@ pub(crate) fn proxy(state: Option<&Arc<FileProxy>>) -> Result<Arc<FileProxy>, Re
     state.cloned().ok_or_else(|| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
-            "file proxy not configured (SERVICE_BOOTSTRAP_TOKEN unset)".to_string(),
+            "file proxy not configured (SERVICE_BOOTSTRAP_FILE unset)".to_string(),
         )
             .into_response()
     })

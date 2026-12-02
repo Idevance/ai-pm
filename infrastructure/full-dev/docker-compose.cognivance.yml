@@ -42,7 +42,7 @@ services:
     build:
       context: ../../../smark-sem
       dockerfile: docker/sem-server.Dockerfile
-    image: cognivance/sem-server:preview
+    image: "${IMAGE_SEM_SERVER:?IMAGE_SEM_SERVER 未定义——请加载 .image.env}"
     hostname: sem-server
     restart: unless-stopped
     depends_on:
@@ -89,7 +89,7 @@ services:
     build:
       context: ../../../smark-artifact-service
       dockerfile: Dockerfile
-    image: cognivance/artifact-api:preview
+    image: "${IMAGE_ARTIFACT_API:?IMAGE_ARTIFACT_API 未定义——请加载 .image.env}"
     command: ["migrate"]
     restart: "no"
     depends_on:
@@ -129,7 +129,7 @@ services:
     build:
       context: ../../../smark-artifact-service
       dockerfile: Dockerfile
-    image: cognivance/artifact-api:preview
+    image: "${IMAGE_ARTIFACT_API:?IMAGE_ARTIFACT_API 未定义——请加载 .image.env}"
     command: ["serve"]
     hostname: artifact-api
     restart: unless-stopped
@@ -163,7 +163,7 @@ services:
     build:
       context: ../../../smark-artifact-service
       dockerfile: Dockerfile.worker
-    image: cognivance/artifact-worker:preview
+    image: "${IMAGE_ARTIFACT_WORKER:?IMAGE_ARTIFACT_WORKER 未定义——请加载 .image.env}"
     command: ["run"]
     hostname: artifact-worker
     restart: unless-stopped
