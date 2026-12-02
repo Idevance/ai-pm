@@ -143,6 +143,14 @@ fn sdk_err(e: SdkError) -> Response {
             tracing::warn!(error = %e, "file proxy: upstream rejected service call");
             (StatusCode::BAD_GATEWAY, message.clone())
         }
+        // digua_file_sdk 1.9.0（WP-RELEASE-FIX-3 错误分类对齐）：NotFound/Conflict/
+        // HttpStatus 为新增变体，业务状态照常透传。
+        SdkError::NotFound { message, .. } => (StatusCode::NOT_FOUND, message.clone()),
+        SdkError::Conflict { message, .. } => (StatusCode::CONFLICT, message.clone()),
+        SdkError::HttpStatus { status, message, .. } => (
+            StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_GATEWAY),
+            message.clone(),
+        ),
         SdkError::Network(m) => (StatusCode::BAD_GATEWAY, m.clone()),
     };
     (status, message).into_response()
@@ -440,7 +448,7 @@ mod tests {
             .and(header("authorization", "Bearer svc-jwt-t7"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "id": "f-1", "filename": "a.pdf", "size": 3,
-                "storage_path": "f-1", "tenant_id": "7", "is_temporary": false,
+                "storage_path": "f-1", "tenant_id": 7, "is_temporary": false,
                 "created_at": "2026-11-07T00:00:00Z", "updated_at": "2026-11-07T00:00:00Z"
             })))
             .mount(&file_svc)
