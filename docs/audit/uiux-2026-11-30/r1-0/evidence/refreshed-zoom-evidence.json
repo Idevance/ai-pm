@@ -1,0 +1,226 @@
+{
+ "dashboard": {
+  "125": {
+   "url": "/dashboard",
+   "docScrollW": 1152,
+   "docClientW": 1152,
+   "docOverflowX": false,
+   "mainScrollW": 186,
+   "mainClientW": 186,
+   "mainOverflowX": false,
+   "shellCols": "232px 186px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": []
+  },
+  "150": {
+   "url": "/dashboard",
+   "docScrollW": 966,
+   "docClientW": 960,
+   "docOverflowX": true,
+   "mainScrollW": 160,
+   "mainClientW": 0,
+   "mainOverflowX": true,
+   "shellCols": "232px 0px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": []
+  }
+ },
+ "command-center": {
+  "125": {
+   "url": "/project/command-center?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "docScrollW": 1152,
+   "docClientW": 1152,
+   "docOverflowX": false,
+   "mainScrollW": 312,
+   "mainClientW": 186,
+   "mainOverflowX": true,
+   "shellCols": "232px 186px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": []
+  },
+  "150": {
+   "url": "/project/command-center?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "docScrollW": 966,
+   "docClientW": 960,
+   "docOverflowX": true,
+   "mainScrollW": 308,
+   "mainClientW": 0,
+   "mainOverflowX": true,
+   "shellCols": "232px 0px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": []
+  }
+ },
+ "requirements": {
+  "125": {
+   "url": "/project/requirements?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "docScrollW": 1152,
+   "docClientW": 1152,
+   "docOverflowX": false,
+   "mainScrollW": 394,
+   "mainClientW": 186,
+   "mainOverflowX": true,
+   "shellCols": "232px 186px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": []
+  },
+  "150": {
+   "url": "/project/requirements?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "docScrollW": 966,
+   "docClientW": 960,
+   "docOverflowX": true,
+   "mainScrollW": 394,
+   "mainClientW": 0,
+   "mainOverflowX": true,
+   "shellCols": "232px 0px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": []
+  }
+ },
+ "tasks-backlog": {
+  "125": {
+   "url": "/project/tasks/backlog?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "docScrollW": 1152,
+   "docClientW": 1152,
+   "docOverflowX": false,
+   "mainScrollW": 736,
+   "mainClientW": 186,
+   "mainOverflowX": true,
+   "shellCols": "232px 186px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": []
+  },
+  "150": {
+   "url": "/project/tasks/backlog?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "docScrollW": 966,
+   "docClientW": 960,
+   "docOverflowX": true,
+   "mainScrollW": 736,
+   "mainClientW": 0,
+   "mainOverflowX": true,
+   "shellCols": "232px 0px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": []
+  }
+ },
+ "review-center": {
+  "125": {
+   "url": "/project/review-center?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "docScrollW": 1152,
+   "docClientW": 1152,
+   "docOverflowX": false,
+   "mainScrollW": 252,
+   "mainClientW": 186,
+   "mainOverflowX": true,
+   "shellCols": "232px 186px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": []
+  },
+  "150": {
+   "url": "/project/review-center?project_id=e66bea60-ca25-4a15-b16d-1b6e1b4b2d2c",
+   "docScrollW": 966,
+   "docClientW": 960,
+   "docOverflowX": true,
+   "mainScrollW": 252,
+   "mainClientW": 0,
+   "mainOverflowX": true,
+   "shellCols": "232px 0px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": []
+  }
+ },
+ "projects": {
+  "125": {
+   "url": "/projects",
+   "docScrollW": 1152,
+   "docClientW": 1152,
+   "docOverflowX": false,
+   "mainScrollW": 252,
+   "mainClientW": 186,
+   "mainOverflowX": true,
+   "shellCols": "232px 186px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": []
+  },
+  "150": {
+   "url": "/projects",
+   "docScrollW": 966,
+   "docClientW": 960,
+   "docOverflowX": true,
+   "mainScrollW": 252,
+   "mainClientW": 0,
+   "mainOverflowX": true,
+   "shellCols": "232px 0px 446px 288px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": []
+  }
+ },
+ "team-members": {
+  "125": {
+   "url": "/settings/team/members",
+   "docScrollW": 1152,
+   "docClientW": 1152,
+   "docOverflowX": false,
+   "mainScrollW": 920,
+   "mainClientW": 920,
+   "mainOverflowX": false,
+   "shellCols": "232px 920px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": []
+  },
+  "150": {
+   "url": "/settings/team/members",
+   "docScrollW": 960,
+   "docClientW": 960,
+   "docOverflowX": false,
+   "mainScrollW": 728,
+   "mainClientW": 728,
+   "mainOverflowX": false,
+   "shellCols": "232px 728px",
+   "title": "Cognivance",
+   "lang": "zh-CN",
+   "h1s": 1,
+   "skipLink": false,
+   "errors": []
+  }
+ }
+}

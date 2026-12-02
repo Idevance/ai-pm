@@ -1,8 +1,10 @@
 # UIUX-01 · 07 分辨率与响应式验收报告
 
+> **R1 修订（STALE-IMAGE）**：本章全部实测基于 2026-11-24 构建的 8092 旧镜像（落后代码 5 提交：79cdfc2b 字体/本地化 + 品牌 4 提交）。布局结构性结论（grid 列宽/断点缺失）不受影响；**溢出数值须按 R1-0（RUNTIME-05）重建部署后以 `evidence/scripts/` 复测刷新**。问题口径 = `10-issue-register-r1.md`。
+
 > 方法：真实后端（127.0.0.1:8092，master HEAD 发布构建，mock 关闭）+ Playwright(msedge) 实测。
 > 视口：1920×1080 / 1440×900 / 1280×800 / 1024×768；缩放仿真 125%/150%（布局视口=1440/zoom，DPR=zoom，等效 Chrome Ctrl+ 缩放）。
-> 判定指标：`docOverflowX`（文档级横向溢出）、`mainOverflowX`（主区内容横向溢出）、`shellCols`（壳 grid 实际列宽）。数据源：pw/evidence.json（74 页 × 4 视口）+ pw/zoom-evidence.json（7 页 × 2 档）。
+> 判定指标：`docOverflowX`（文档级横向溢出）、`mainOverflowX`（主区内容横向溢出）、`shellCols`（壳 grid 实际列宽）。数据源：`evidence/evidence.json`（**74 页 131 组合**：13 页×4 视口 + 9 页×3 视口 + 52 页×1 视口）+ `evidence/zoom-evidence.json`（7 页 × 125%/150%）。单视口页仅 1440×900 采样，跨视口结论仅适用于四视口页。
 > 账号：uixaudit（Owner，TASKFLOW 项目真实数据）。
 
 ## 1. 壳四栏实测列宽

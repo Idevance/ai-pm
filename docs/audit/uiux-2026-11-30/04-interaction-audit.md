@@ -1,5 +1,7 @@
 # UIUX-01 · 04 交互规范审计
 
+> **R1 修订**：问题唯一口径 = `10-issue-register-r1.md`（IC-03/07/14 已并入主 ID；IC-06→P3 待规模验证、IC-07→DS-07 P2、DS-06→P2）；IC-01 范围限定真实 dirty 页。
+
 > 审计对象：`ai-frontend/src/` 全部业务 views 与交互组件（247 业务 view 文件）。证据 `文件:行号`。⌨️ = 真实后端浏览器实测（127.0.0.1:8092，uixaudit）。
 
 ## 1. 结论速览
@@ -119,7 +121,7 @@
 | member 权限场景 | 管理组可见（IA-03）；/admin/settings 原始异常文案直达（RUNTIME-04） | member-*-1440x900.png |
 | 壳四栏 | "232px 474px 446px 288px"（1440） | 全页面集 |
 | Skip link | skipLink=false 实证（IC-16） | — |
-| 页面标题 | 全程 "AI R&D Workspace"（非 Cognivance，RUNTIME-01） | — |
+| 页面标题 | 【R1 证伪】代码已 Cognivance（index.html:11，locales/TopBar 均已更名）；实测值来自 11-24 旧镜像 → RUNTIME-05 部署更新 | — |
 
 ## 14. 缺陷汇总（编号供 09 引用）
 
