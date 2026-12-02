@@ -163,6 +163,12 @@ execution:
     sectionEmpty: 该原因下没有等待项。
     interactionsTitle: 待答问题（{count}）
     interactionsEmpty: 暂无待答问题。
+    responseLabel: 人工回复
+    chooseResponse: 请选择一个答复
+    responsePlaceholder: 输入答复内容
+    submitResponse: 提交答复
+    responseSuccess: 答复已提交，平台已记录本次人工处理。
+    responseError: 答复提交失败，请检查状态后重试。
     permissionTitle: 权限申请
     permissionEmpty: 权限申请实体尚未落地，本区为空。
   authorization:

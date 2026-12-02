@@ -1,6 +1,6 @@
 # AI-PM · P0-05 Task 执行与交付 · Playwright E2E 规格 V1.0
 
-> **性质**：P0-05 套件的**可执行**自动化规格（扩编后 7 条案例：P0-015 ~ P0-021）。
+> **性质**：P0-05 套件的**可执行**自动化规格（当前 9 条案例：P0-015 ~ P0-022，含 016B）。
 > **上位文件**：`docs/e2e-spec/10-p0-test-specification-v1.md`（P0 总规格；本套件扩编使总数 24→28，见 D22）。
 > **设计权威**：`docs/slice-d/ai-pm-slice-d-execution-pipeline-v1.md`（D1 调度）、`docs/tasks/ai-pm-task-state-machine-v1.md`（13 态）、`docs/tasks/ai-pm-taskready-idempotency-v1.md`（幂等，已实施验证）。
 > **边界**：ACP Continuation 遵守 **S03 冻结基线（D-01~D-07）**，本套件只验实现符合规范，不重定义规则。
@@ -20,7 +20,7 @@
 | **R36** | ✅ | 「创建 Delivery」 | **无独立创建 Delivery API**。交付是读面：`GET /v1/pm/tasks/{task_id}/delivery`（`pm_delivery.rs:27`）+ 项目级卷起 `delivery_state ∈ delivered/partial/missing/no_contract`（FLOW-07）——**部分交付（partial）是真实状态值** | P0-018 断言 = 读面 + DB，不虚构创建端点 |
 | **R37** | 🟡 | Review 有独立审核接口与审核人字段 | 读面 = `GET /v1/pm/review-approvals`（`pm_reviews.rs:35`）；裁决路径三重防护（行锁 + 状态重读 + 0026 触发器）→ 输家 `AlreadyDecided`（`review/decide.rs:178,536`）。**R8 缺口在此兑现**：`auto_completable()` + 「无层表态 = 放行」（`policy_composition.rs:82-86`）默认允许 `reviewing→completed` 无人工 | P0-019 拆 C1（身份越权 → 拒，可断言）+ C2（auto_accept 默认放行 → **登记缺陷 DEF-P0-01**，不作 PASS 用例，D24） |
 | **R38** | ✅ | 多仓库 Commit 关联 | 真实表 = `delivery.task_repository_commit` + `delivery.task_repository`；读面 = `GET /v1/pm/task-runs/{run_id}/commits`（`pm_execution.rs:45`）；多仓基线快照在 dispatch 单事务内（run_dispatch B2/B3） | P0-020 全部可落地 |
-| **R39** | ✅ | 人工介入（ACP） | `awaiting_decision`（Task 13 态之一）+ `POST /v1/pm/interactions/{interaction_id}/responses`（**强制 `idempotency_key`**，幂等内建，`pm_interactions.rs:19-27`）+ 读面 `GET .../waiting`、`GET .../agents`（`pm_execution.rs:22,31`）；supervision 面 = `veto / freeze / unfreeze` 三端点（`routes.rs:213-221`） | P0-021 按 S03 冻结基线断言 |
+| **R39** | ✅ | 人工介入（ACP） | `awaiting_decision`（Task 13 态之一）+ `POST /v1/pm/interactions/{interaction_id}/responses`（**强制 `idempotency_key`**，幂等内建，`pm_interactions.rs:19-27`）+ 读面 `GET .../waiting`、`GET .../agents`（`pm_execution.rs:22,31`）；supervision 面 = `veto / freeze / unfreeze` 三端点（`routes.rs:213-221`） | P0-021 / P0-022 按 S03 冻结基线断言；022 增加真实 MCP 创建 + 浏览器 UI 答复 + DB/continue 命令双证据 |
 | **R40** | ⚠️ | 「可控失败的 Agent 环境」 | 执行器 = `AI_PM_RUN_EXECUTOR` env 选择，**缺省 `NoopExecutor`**（`apps/ai-pm-worker/src/main.rs:136-143`）；真实执行器 = Codex adapter（`codex_executor.rs`，run_root 下 `instruction.md`） | 可控结果用 executor env 注入，**不依赖真实 Codex 成功率**（与规格 §三 特别注意一致）；Noop 终态语义实现时确认（D23） |
 
 **对象关系图（规格图1 → 本仓实体）**
@@ -44,17 +44,19 @@ Project ─→ Task(delivery.task, 13态) ─→ Run(delivery.task_run, 7态+sta
 
 ## 1. 测试目标与范围
 
-7 条案例覆盖 Task 全生命周期（扩编自原 3 条，D22）：
+9 条测试覆盖 Task 全生命周期（扩编自原 3 条，D22；016B 是失败退避独立案例）：
 
 | 编号 | 测试案例 | 核心验证 | 真实锚点 |
 |---|---|---|---|
 | P0-015 | Task 创建与项目关联 | 计划物化产物归属、隔离、审计 | `materialize_plan`（`pm_plans.rs:235`）→ `delivery.task` |
 | P0-016 | Task 执行与 Run 生命周期 | mark-ready→Run、独立 Run、防重复、终态 | `mark-ready` + `uq_task_run_active` + 0012 |
+| P0-016B | 执行失败与退避 | 启动失败记录、attempt/退避重排队 | `task_run_failure` + dispatch retry |
 | P0-017 | Agent 执行结果记录 | commands/events 面、结果归属 Run | `GET .../runs/{id}/commands`、`GET .../events` |
 | P0-018 | Delivery 交付记录 | 交付读面、partial 表达、无虚假交付 | `GET /v1/pm/tasks/{id}/delivery` |
 | P0-019 | Review 审核流程 | 人工裁决、AlreadyDecided、AI 不得代审 | `review/decide.rs` + 0026 触发器 |
 | P0-020 | 多 Repository Commit 交付关联 | Commit 归属、双向追溯、部分完成 | `delivery.task_repository_commit` |
 | P0-021 | Run 异常终止与人工介入 | 取消/超时/中断、迟到事件、ACP | `/cancel` + interactions + supervision |
+| P0-022 | Human Intervention 浏览器答复 | MCP 创建 pending interaction；UI 提交自由文本；interaction/response/continue command 落库 | `pm_report_interaction` + `POST /interactions/{id}/responses` + Playwright + DB |
 
 **不应顺带测试（规格边界 → 本仓归属）**：需求分析（P0-03）、知识权威（P0-04）、Git OAuth / Runner 安装 / MCP 协议 / 第三方 Agent 执行质量（专项）。
 
@@ -105,6 +107,14 @@ Project ─→ Task(delivery.task, 13态) ─→ Run(delivery.task_run, 7态+sta
 **异常测试**：缺必填字段（计划校验门禁 400，FLOW-06）；Project 不存在 / 无权限（404）；重复物化（幂等/冲突语义以实现为准，实现时确认）。
 
 **隔离要求（规格原文）**：跨项目读写由后端阻止 —— 已实证（`support.rs:178-208`），断言写死 404。
+
+### P0-022 · 浏览器人工答复（FE-BE-01 新增）
+
+- 由真实 MCP 工具 `pm_report_interaction` 创建 pending interaction；不直接插入业务表，也不伪造 Runner marker。
+- Playwright 登录真实测试用户，打开 `/project/execution/intervention?project_id=...`，输入自由文本并提交。
+- 双证据：页面成功反馈 + `delivery.task_interaction.status=responded` + `delivery.interaction_response` 落行 + 对应 `agent.task.continue` worker command 落账。
+- 本例验证 **MCP 报告 → 浏览器 UI → REST 回复 → PostgreSQL/续跑命令**；不冒充 Runner 消费/Session 重启验收，后者仍由 ACP Runner 专项测试负责。
+
 
 ---
 

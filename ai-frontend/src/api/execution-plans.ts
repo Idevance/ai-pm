@@ -127,6 +127,12 @@ export interface WaitingItem {
   deadline: string | null;
 }
 
+/** 人工介入响应选项（与 delivery.task_interaction.options 契约一致）。 */
+export interface InteractionOption {
+  value: string;
+  label: string;
+}
+
 /** 待答交互行。 */
 export interface InteractionItem {
   id: string;
@@ -137,6 +143,7 @@ export interface InteractionItem {
   title: string;
   /** 问题原文（人工答复的对象）。 */
   question: string;
+  /** 后端 JSONB 原样读出；页面按 ACP `{value,label}` 契约做运行时校验。 */
   options: unknown;
   required_response: boolean;
   deadline_at: string;
@@ -325,6 +332,29 @@ export async function listRunEvents(runId: string) {
 /** `GET /v1/pm/projects/{project_id}/waiting`：需要人工处理队列。 */
 export function getHumanAttentionQueue(projectId: string) {
   return http.get<HumanAttentionQueue>(`/v1/pm/projects/${projectId}/waiting`);
+}
+
+/** 提交人工回复并触发续跑命令。 */
+export interface SubmitInteractionResponseResult {
+  response_id: string;
+  interaction_id: string;
+  status: string;
+  replayed: boolean;
+  continue_command_id: string | null;
+}
+
+export function submitInteractionResponse(
+  interactionId: string,
+  responsePayload: Record<string, unknown>,
+  idempotencyKey: string
+) {
+  return http.post<SubmitInteractionResponseResult>(
+    `/v1/pm/interactions/${interactionId}/responses`,
+    {
+      response_payload: responsePayload,
+      idempotency_key: idempotencyKey
+    }
+  );
 }
 
 /** `GET /v1/pm/projects/{project_id}/execution-overview`：执行态势概览。 */
