@@ -7,8 +7,9 @@
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use digua_common_jwt::{sign_token, JWKSCache};
+use pm_api::audit_stream::AuditFeed;
 use pm_api::auth::AuthConfig;
-use pm_api::routes::router_with_auth_config_and_viz_publisher;
+use pm_api::routes::{router_with_auth_and_feed, router_with_auth_config_and_viz_publisher};
 use pm_application::visualization::artifact_service::{
     ArtifactPublisher, ArtifactServiceError, ServiceArtifactRef, ServiceDraftRequest,
     ServiceOutputPayload, ServiceOutputRequest, ServicePublishRequest, ServiceSpecRequest,
@@ -450,7 +451,11 @@ async fn well_known_jwks_is_public_and_outputs_svg_proxies_bytes(pool: PgPool) {
         .await
         .unwrap();
     let (status, created) = body_json(resp).await;
-    assert_eq!(status, StatusCode::OK, "自动补算 hash 创建应成功: {created}");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "自动补算 hash 创建应成功: {created}"
+    );
     let artifact_id = created["id"].as_str().expect("id");
 
     // 3. GET /v1/pm/visualizations/artifacts/{id}/outputs/svg 返回 SVG 字节与 nosniff
@@ -476,7 +481,51 @@ async fn well_known_jwks_is_public_and_outputs_svg_proxies_bytes(pool: PgPool) {
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    assert!(ct.starts_with("image/svg+xml"), "unexpected content-type: {ct}");
+    assert!(
+        ct.starts_with("image/svg+xml"),
+        "unexpected content-type: {ct}"
+    );
     let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
     assert!(std::str::from_utf8(&bytes).unwrap().contains("<svg"));
+}
+
+/// 回归（192.168.2.145 部署实测暴露）：生产入口（jwks 模式，main.rs 专用）
+/// 必须从环境装配 viz/artifact 通道。曾硬编码 `Explicit(None)` 导致
+/// `/.well-known/jwks.json` 在生产态恒为 `{"keys":[]}`（off 模式与显式
+/// 注入测试双双掩盖）。这里用与 compose 注入一致的「字面 \n」PEM 形态
+/// 驱动 `from_env` 的 replace 路径。
+#[sqlx::test(migrations = "../../migrations")]
+async fn production_entry_wires_artifact_publisher_from_env(pool: PgPool) {
+    let pem = PRIVATE_PEM.replace('\n', "\n");
+    std::env::set_var("ARTIFACT_SERVICE_BASE_URL", "http://artifact-api:8110");
+    std::env::set_var("ARTIFACT_SERVICE_ISSUER", "ai-pm");
+    std::env::set_var("ARTIFACT_SERVICE_SIGNING_KID", "test-from-env-kid");
+    std::env::set_var("ARTIFACT_SERVICE_PRIVATE_KEY_PEM", &pem);
+
+    let app = router_with_auth_and_feed(pool, test_jwks(), AuditFeed::new());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/.well-known/jwks.json")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (status, jwks) = body_json(resp).await;
+    assert_eq!(status, StatusCode::OK, "jwks 应公开返回 200: {jwks}");
+    assert_eq!(
+        jwks["keys"][0]["kid"], "test-from-env-kid",
+        "生产入口必须装配 env 通道: {jwks}"
+    );
+
+    for key in [
+        "ARTIFACT_SERVICE_BASE_URL",
+        "ARTIFACT_SERVICE_ISSUER",
+        "ARTIFACT_SERVICE_SIGNING_KID",
+        "ARTIFACT_SERVICE_PRIVATE_KEY_PEM",
+    ] {
+        std::env::remove_var(key);
+    }
 }

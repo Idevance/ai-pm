@@ -10,7 +10,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use digua_common_jwt::{sign_token, JWKSCache};
 use pm_api::audit_stream::{parse_notification, run_listener, AuditFeed, AuditLog};
-use pm_api::routes::router_with_auth_and_feed;
+use pm_api::auth::AuthConfig;
+use pm_api::routes::router_with_auth_config_and_feed;
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_domain::SYSTEM_TENANT;
 use serde_json::json;
@@ -62,7 +63,10 @@ async fn wait_for(stream: &mut TcpStream, needle: &str, timeout: Duration) -> St
 async fn spawn_server(pool: PgPool) -> (String, AuditFeed) {
     let feed = AuditFeed::new();
     tokio::spawn(run_listener(pool.clone(), feed.clone()));
-    let app = router_with_auth_and_feed(pool, test_jwks(), feed.clone());
+    // 显式注入入口：生产入口 `router_with_auth_and_feed` 现从环境装配
+    // viz/artifact 通道，测试保持环境隔离（见 routes.rs 生产入口注释）。
+    let app =
+        router_with_auth_config_and_feed(pool, test_jwks(), AuthConfig::default(), feed.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -85,7 +89,12 @@ async fn open_stream(addr: &str, query: &str) -> TcpStream {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn stream_without_token_is_unauthorized(pool: PgPool) {
-    let app = router_with_auth_and_feed(pool, test_jwks(), AuditFeed::new());
+    let app = router_with_auth_config_and_feed(
+        pool,
+        test_jwks(),
+        AuthConfig::default(),
+        AuditFeed::new(),
+    );
     let response = app
         .oneshot(
             Request::builder()
@@ -100,7 +109,12 @@ async fn stream_without_token_is_unauthorized(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn forged_query_token_is_unauthorized(pool: PgPool) {
-    let app = router_with_auth_and_feed(pool, test_jwks(), AuditFeed::new());
+    let app = router_with_auth_config_and_feed(
+        pool,
+        test_jwks(),
+        AuthConfig::default(),
+        AuditFeed::new(),
+    );
     let response = app
         .oneshot(
             Request::builder()
