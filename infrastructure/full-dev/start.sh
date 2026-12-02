@@ -83,16 +83,50 @@ load_env "$DIR/.image.env"
 # ── REQUIRED 校验 ────────────────────────────────────────────────────────────
 for v in DATABASE_URL RABBITMQ_DEFAULT_PASS POSTGRES_PASSWORD \
          IAM_DEV_BT TOKEN_DEV_BT NOTIFICATION_DEV_BT AUDIT_DEV_BT \
-         PRUE_DEV_BT GATEWAY_DEV_BT FILE_DEV_BT; do
+         GATEWAY_DEV_BT FILE_DEV_BT; do
   [[ -z "${!v:-}" ]] && die "env var $v empty (set in .env)"
   [[ "${!v}" == "__SET_BY_OPS__" ]] && die "env var $v still __SET_BY_OPS__ placeholder"
 done
 
+# ── 服务身份 seed 预检（WP-LMMS-CONSUMER-BOOTSTRAP-FIX1/2，fail-closed）──────
+# token-service / pm-api 以 :ro 挂载 seed 文件（SERVICE_BOOTSTRAP_FILE），
+# 缺失即拒绝启动；这里提前拦截并给出明确的首次部署指引。
+SEED_FILE="$DIR/config/token-service/service-bootstrap.json"
+if [[ ! -f "$SEED_FILE" ]]; then
+  die "service bootstrap seed file missing: $SEED_FILE
+  -> cp config/token-service/service-bootstrap.json.example config/token-service/service-bootstrap.json
+     then replace each token with a strong random value (iam/notification values
+     must equal IAM_DEV_BT / NOTIFICATION_DEV_BT in .env)"
+fi
+if grep -qiE '"token"[[:space:]]*:[[:space:]]*"[^"]*change_me' "$SEED_FILE"; then
+  die "service bootstrap seed file still contains a CHANGE_ME placeholder token
+  -> replace every token with an independently generated strong random value"
+fi
+if grep -qi '"token"[[:space:]]*:[[:space:]]*"__SET_BY_OPS__"' "$SEED_FILE"; then
+  die "service bootstrap seed file still contains a __SET_BY_OPS__ placeholder token
+  -> replace every token with an independently generated strong random value"
+fi
+DUP_TOKENS="$(grep -oE '"token"[[:space:]]*:[[:space:]]*"[^"]*"' "$SEED_FILE"   | sed -E 's/^.*"([^"]*)"$/\1/' | sort | uniq -d)"
+if [[ -n "$DUP_TOKENS" ]]; then
+  die "service bootstrap seed file has multiple owners sharing one token
+  -> every owner must use its own independently generated secret"
+fi
+
+for v in SERVICE_BOOTSTRAP_TOKENS SERVICE_BOOTSTRAP_OWNERS; do
+  # 旧 CSV env 已下线：未设置/空串放行；非空拒绝（与 token-service 语义一致）。
+  if [[ -n "${!v:-}" ]]; then
+    die "legacy env $v is set but no longer read (superseded by SERVICE_BOOTSTRAP_FILE)
+  -> migrate the CSV pairs 1:1 into $SEED_FILE and remove both CSV envs from .env"
+  fi
+done
+
 for v in IMAGE_API_GATEWAY IMAGE_TOKEN_SERVICE IMAGE_IAM_SERVICE \
          IMAGE_NOTIFICATION_SERVICE IMAGE_FILE_SERVICE IMAGE_AUDIT_SERVICE \
-         IMAGE_PRUE_BACKEND IMAGE_CONSUL IMAGE_REDIS IMAGE_RABBITMQ IMAGE_POSTGRES \
+         IMAGE_CONSUL IMAGE_REDIS IMAGE_RABBITMQ IMAGE_POSTGRES \
          IMAGE_PROMETHEUS IMAGE_ALERTMANAGER IMAGE_GRAFANA IMAGE_CONSUL_TEMPLATE \
-         IMAGE_OTEL_COLLECTOR IMAGE_JAEGER; do
+         IMAGE_OTEL_COLLECTOR IMAGE_JAEGER \
+         IMAGE_PM_API IMAGE_PM_WORKER IMAGE_AI_PM_WORKER IMAGE_AI_FRONTEND_WEB \
+         IMAGE_SEM_SERVER IMAGE_ARTIFACT_API IMAGE_ARTIFACT_WORKER; do
   [[ -z "${!v:-}" ]] && die "env var $v empty (set in .image.env)"
 done
 if [[ "$WITH_LOGS" == "1" ]]; then

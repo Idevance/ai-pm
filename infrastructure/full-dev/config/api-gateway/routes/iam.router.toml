@@ -2,7 +2,6 @@
 upstream   = "/v1/iam/tenants"
 downstream = "/iam/tenants"
 service    = "iam-service"
-public     = true
 
 [[route]]
 upstream   = "/v1/iam/org-units/{rest}"

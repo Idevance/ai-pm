@@ -1,0 +1,12 @@
+{
+  "services": [
+    { "owner": "iam-service", "token": "CHANGE_ME_strong_random_40chars" },
+    { "owner": "token-service", "token": "CHANGE_ME_strong_random_40chars" },
+    { "owner": "notification-service", "token": "CHANGE_ME_strong_random_40chars" },
+    { "owner": "audit-service", "token": "CHANGE_ME_strong_random_40chars" },
+    { "owner": "api-gateway", "token": "CHANGE_ME_strong_random_40chars" },
+    { "owner": "file-service", "token": "CHANGE_ME_strong_random_40chars" },
+    { "owner": "pm-api", "token": "CHANGE_ME_strong_random_40chars" },
+    { "owner": "artifact-service", "token": "CHANGE_ME_strong_random_40chars" }
+  ]
+}

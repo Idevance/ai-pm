@@ -139,6 +139,7 @@ Import-DotEnv (Join-Path $Dir '.env')
 Import-DotEnv (Join-Path $Dir '..\..\.env.prod')
 Import-DotEnv (Join-Path $Dir '..\.env.prod')
 Import-DotEnv (Join-Path $Dir '.env.prod')
+Import-DotEnv (Join-Path $Dir '.env.preview')
 Import-DotEnv (Join-Path $Dir '..\..\.image.env')
 Import-DotEnv (Join-Path $Dir '..\.image.env')
 Import-DotEnv (Join-Path $Dir '.image.env')
@@ -147,18 +148,44 @@ Import-DotEnv (Join-Path $Dir '.image.env')
 foreach ($v in @(
     'DATABASE_URL','RABBITMQ_DEFAULT_PASS','POSTGRES_PASSWORD',
     'IAM_DEV_BT','TOKEN_DEV_BT','NOTIFICATION_DEV_BT','AUDIT_DEV_BT',
-    'PRUE_DEV_BT','GATEWAY_DEV_BT','FILE_DEV_BT')) {
+    'GATEWAY_DEV_BT','FILE_DEV_BT')) {
     $val = [Environment]::GetEnvironmentVariable($v, 'Process')
     if ([string]::IsNullOrEmpty($val))        { Die "env var $v empty (set in .env)" }
     if ($val -eq '__SET_BY_OPS__')            { Die "env var $v still __SET_BY_OPS__ placeholder" }
 }
 
+# ── 服务身份 seed 预检（WP-LMMS-CONSUMER-BOOTSTRAP-FIX1/2，fail-closed）──────
+$seedFile = Join-Path $Dir "config/token-service/service-bootstrap.json"
+if (-not (Test-Path $seedFile)) {
+    Die "service bootstrap seed file missing: $seedFile (copy from .example and fill strong random tokens; iam/notification values must equal IAM_DEV_BT / NOTIFICATION_DEV_BT in .env)"
+}
+$seedJson = Get-Content $seedFile -Raw
+$tokenValues = @([regex]::Matches($seedJson, '"token"\s*:\s*"([^"]*)"') |
+    ForEach-Object { $_.Groups[1].Value })
+$placeholderFound = $tokenValues | Where-Object {
+    $_ -match '(?i)^change_me' -or $_ -ieq '__SET_BY_OPS__'
+}
+if ($placeholderFound) {
+    Die "service bootstrap seed file still contains a placeholder token (replace every token with an independently generated strong random value)"
+}
+$sharedToken = $tokenValues | Group-Object | Where-Object { $_.Count -gt 1 }
+if ($sharedToken) {
+    Die "service bootstrap seed file has multiple owners sharing one token (every owner must use its own independently generated secret)"
+}
+foreach ($v in @("SERVICE_BOOTSTRAP_TOKENS", "SERVICE_BOOTSTRAP_OWNERS")) {
+    if (-not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($v, 'Process'))) {
+        Die "legacy env $v is set but no longer read (superseded by SERVICE_BOOTSTRAP_FILE; migrate the CSV pairs 1:1 into $seedFile)"
+    }
+}
+
 foreach ($v in @(
     'IMAGE_API_GATEWAY','IMAGE_TOKEN_SERVICE','IMAGE_IAM_SERVICE',
     'IMAGE_NOTIFICATION_SERVICE','IMAGE_FILE_SERVICE','IMAGE_AUDIT_SERVICE',
-    'IMAGE_PRUE_BACKEND','IMAGE_CONSUL','IMAGE_REDIS','IMAGE_RABBITMQ','IMAGE_POSTGRES',
+    'IMAGE_CONSUL','IMAGE_REDIS','IMAGE_RABBITMQ','IMAGE_POSTGRES',
     'IMAGE_PROMETHEUS','IMAGE_ALERTMANAGER','IMAGE_GRAFANA','IMAGE_CONSUL_TEMPLATE',
-    'IMAGE_OTEL_COLLECTOR','IMAGE_JAEGER')) {
+    'IMAGE_OTEL_COLLECTOR','IMAGE_JAEGER',
+    'IMAGE_PM_API','IMAGE_PM_WORKER','IMAGE_AI_PM_WORKER','IMAGE_AI_FRONTEND_WEB',
+    'IMAGE_SEM_SERVER','IMAGE_ARTIFACT_API','IMAGE_ARTIFACT_WORKER')) {
     if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($v, 'Process'))) {
         Die "env var $v empty (set in .image.env)"
     }

@@ -628,9 +628,9 @@ dependencies = [
 
 [[package]]
 name = "digua_common_consul"
-version = "1.8.1"
+version = "1.9.0"
 source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
-checksum = "cc54865636b57d872b17705d6e14bd7702e146a0fc2b783e041812af9a3c1a92"
+checksum = "34ae12891772e9ea158ceeda452b40e9b169b82569b8709613b230cc881b45fd"
 dependencies = [
  "once_cell",
  "prometheus",
@@ -644,9 +644,9 @@ dependencies = [
 
 [[package]]
 name = "digua_common_jwt"
-version = "1.8.1"
+version = "1.9.0"
 source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
-checksum = "858278d43634edd778f3eb1ec3ea795b3a81825d87335b1c3a6863068471bf72"
+checksum = "3f129b48392c48310b136fe39731ebd8fcc0d6b86a8298a08fe3745c2f8db7ee"
 dependencies = [
  "chrono",
  "jsonwebtoken",
@@ -660,9 +660,9 @@ dependencies = [
 
 [[package]]
 name = "digua_file_sdk"
-version = "1.8.1"
+version = "1.9.0"
 source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
-checksum = "6f1a2f6271356e1a0c3e248b759309ec1677d04f1731bb0efbfcff3360ce5971"
+checksum = "71138a483094d5a1918de0d9f9556b164645b5956cf87e2499b01134d021b690"
 dependencies = [
  "chrono",
  "digua_http_client",
@@ -675,9 +675,9 @@ dependencies = [
 
 [[package]]
 name = "digua_http_client"
-version = "1.8.1"
+version = "1.9.0"
 source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
-checksum = "9edd723a49a17fd858848f265aee631bb9136ee9f16bceebc10be532e2b6845a"
+checksum = "69858a59e10ccedc23ddf0942a0a26e0dba107090ebcce42722f06feefa9e00e"
 dependencies = [
  "async-trait",
  "hex",
@@ -773,7 +773,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1616,7 +1616,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2347,7 +2347,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2950,10 +2950,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

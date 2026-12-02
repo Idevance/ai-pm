@@ -36,9 +36,6 @@ services:
     # 清空 dev-only bind mount，让镜像内置 config.yaml 生效
     volumes: []
 
-  prue_backend:
-    restart: unless-stopped
-
   notification-service:
     restart: unless-stopped
     # 清空 dev-only bind mount，让镜像内置 config.yaml 生效

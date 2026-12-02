@@ -6,7 +6,7 @@
 //!   映射租户 1）；
 //! - 归属：上传 user_id 由本层覆写为服务身份（worker 场景无终端主体）。
 //!
-//! `from_env` 缺配置（裸机 dev 无 SERVICE_BOOTSTRAP_TOKEN）→ None：路由
+//! `from_env` 缺配置（裸机 dev 无 SERVICE_BOOTSTRAP_FILE）→ None：路由
 //! 503、worker 跳过 docproc 循环——诚实降级，不假成功。
 
 use std::sync::Arc;
@@ -27,16 +27,17 @@ pub struct FileServiceStore {
 impl FileServiceStore {
     /// pm-api（用户面）与 pm-worker（产物写面）共用同一构造。
     pub fn from_env(caller_service: &'static str) -> Option<Arc<Self>> {
-        let bootstrap_token = match std::env::var("SERVICE_BOOTSTRAP_TOKEN") {
-            Ok(t) if !t.trim().is_empty() => t,
-            _ => {
-                tracing::warn!(
-                    service = caller_service,
-                    "docproc store disabled: no SERVICE_BOOTSTRAP_TOKEN"
-                );
-                return None;
-            }
-        };
+        let bootstrap_token =
+            match crate::bootstrap_token::bootstrap_token_from_env() {
+                Some(t) => t,
+                None => {
+                    tracing::warn!(
+                        service = caller_service,
+                        "docproc store disabled: no bootstrap token (SERVICE_BOOTSTRAP_FILE)"
+                    );
+                    return None;
+                }
+            };
         let file_service_url =
             std::env::var("FILE_SERVICE_URL").unwrap_or_else(|_| "http://file-service:8082".into());
         let token_service_url = std::env::var("AI_PM_TOKEN_SERVICE_URL")
@@ -133,7 +134,8 @@ impl ArtifactStore for FileServiceStore {
         let client = self.client_for(token);
         let req = digua_file_sdk::CreatePresignUrl {
             file_id: storage_key.to_string(),
-            operation: "download".to_string(),
+            // 对齐 lmms file-service PresignOperation 枚举（`get`，非 `download`）。
+            operation: "get".to_string(),
             expires_in_seconds: Some(PRESIGN_TTL_SECS),
         };
         let resp = client.create_presign(&req).await.map_err(sdk_err)?;

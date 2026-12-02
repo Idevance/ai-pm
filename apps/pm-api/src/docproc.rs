@@ -96,7 +96,7 @@ fn store_of(state: &AppState) -> Result<Arc<dyn svc::ArtifactStore>, Response> {
         (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "error": { "code": "storage_unconfigured",
-                "message": "file-service not configured (missing SERVICE_BOOTSTRAP_TOKEN)" } })),
+                "message": "file-service not configured (missing SERVICE_BOOTSTRAP_FILE)" } })),
         )
             .into_response()
     })

@@ -168,13 +168,32 @@ services:
     environment:
       <<: *consul-env
       SERVICE_PORT: "8082"
-      SERVICE_BOOTSTRAP_TOKENS: "${SERVICE_BOOTSTRAP_TOKENS}"
-      SERVICE_BOOTSTRAP_OWNERS: "${SERVICE_BOOTSTRAP_OWNERS:-}"
+      # WP-LMMS-CONSUMER-BOOTSTRAP-FIX1：服务身份 seed 走 JSON 文件
+      #（SERVICE_BOOTSTRAP_FILE；旧 CSV env SERVICE_BOOTSTRAP_TOKENS/OWNERS
+      # 已下线，再设置会被 token-service 拒绝启动并给出迁移指引）。
+      SERVICE_BOOTSTRAP_FILE: /app/bootstrap/service-bootstrap.json
+      # fail-closed 默认：文件缺失时拒绝启动（start.sh 会预检宿主机文件）。
+      SERVICE_BOOTSTRAP_ALLOW_DEV_DEFAULT: "false"
       TENANT_ID: "${TENANT_ID}"
       SWAGGER_ENABLED: "true"
       SERVICE_NAME: "token-service"
       OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4317}"
       TOKEN_DATABASE_URL: "${DATABASE_URL}"
+      # WP-LMMS-SERVICE-AUTH-FIX1：四类管理面管理员清单（逗号分隔 canonical
+      # owner；空 = fail-closed 全拒）。
+      TOKEN_SERVICE_JWT_GRANT_ADMINS: "${TOKEN_SERVICE_JWT_GRANT_ADMINS:-}"
+      TOKEN_SERVICE_BOOTSTRAP_TOKEN_ADMINS: "${TOKEN_SERVICE_BOOTSTRAP_TOKEN_ADMINS:-}"
+      TOKEN_SERVICE_KEY_ADMINS: "${TOKEN_SERVICE_KEY_ADMINS:-}"
+      TOKEN_SERVICE_OAUTH_CLIENT_ADMINS: "${TOKEN_SERVICE_OAUTH_CLIENT_ADMINS:-}"
+    volumes:
+      # JWT signing keys must survive container recreation (2026-11-23 key
+      # persistence). First boot generates keystore.json here; later boots
+      # load it — existing JWTs keep verifying across restarts/upgrades.
+      - token-keys:/app/keys
+      # 服务身份 seed 文件：宿主机维护（:ro），首次部署按
+      # config/token-service/service-bootstrap.json.example 生成真值。
+      # start.sh 预检文件存在，缺失直接拒绝启动（fail-closed）。
+      - ./config/token-service/service-bootstrap.json:/app/bootstrap/service-bootstrap.json:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -199,6 +218,9 @@ services:
       <<: *consul-env
       SERVICE_PORT: "8081"
       SERVICE_BOOTSTRAP_TOKEN: "${IAM_DEV_BT}"
+      # 首管理员 Bootstrap 密码（iam-service /v1/iam/auth/bootstrap）：空 =
+      # Bootstrap 404 fail-closed；首建后应清除该值。
+      LMMS_INIT_PASSWORD: "${LMMS_INIT_PASSWORD:-}"
       TENANT_ID: "${TENANT_ID}"
       TOKEN_SERVICE_URL: "${TOKEN_SERVICE_URL:-http://token-service:8082}"
       JWKS_URL: "${JWKS_URL}"
@@ -254,30 +276,6 @@ services:
       rabbitmq:
         condition: service_healthy
       consul:
-        condition: service_healthy
-    networks:
-      - superpowers
-
-  prue_backend:
-    image: "${IMAGE_PRUE_BACKEND:?IMAGE_PRUE_BACKEND 未定义——请加载 .image.env（node scripts/update-image-env.js -v <ver>）}"
-    build:
-      context: ../..
-      dockerfile: services/prue_backend/Dockerfile
-    ports:
-      - "8087:8087"
-    labels:
-      <<: *loki-labels
-      service: prue_backend
-    environment:
-      <<: *consul-env
-      SERVICE_PORT: "8087"
-      JWKS_URL: "${JWKS_URL}"
-      DATABASE_URL: "${DATABASE_URL}"
-      RUST_LOG: "info"
-      SERVICE_NAME: "prue_backend"
-      SERVER_PORT: "8087"
-    depends_on:
-      postgres:
         condition: service_healthy
     networks:
       - superpowers
@@ -397,6 +395,8 @@ services:
 volumes:
   rustfs-data:
     name: superpowers_rustfs-data
+  token-keys:
+    name: superpowers_token-keys
 
 networks:
   superpowers:

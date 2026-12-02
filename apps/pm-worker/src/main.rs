@@ -47,7 +47,7 @@ async fn main() {
     worker.assert_catalog_consistent();
 
     // Document Processing job 循环（0016/TD-04）：表即队列，独立于 outbox
-    // 消费。未配置 file-service（无 SERVICE_BOOTSTRAP_TOKEN）⇒ 跳过——诚实
+    // 消费。未配置 file-service（无 SERVICE_BOOTSTRAP_FILE）⇒ 跳过——诚实
     // 降级，不假消费。
     if let Some(docproc) = pm_infrastructure::docproc_worker::DocprocWorker::from_env(
         pool.clone(),

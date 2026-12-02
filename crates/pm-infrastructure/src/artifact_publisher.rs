@@ -79,7 +79,7 @@ impl DelegatingArtifactPublisher {
     /// `_PRIVATE_KEY_PEM` 任一缺失或为空 → `None`（服务未配置，调用方
     /// fail-closed）；配置了但密钥无效同样返回 `None`（warn 日志可观测）。
     ///
-    /// 若同时配置了 LMMS `SERVICE_BOOTSTRAP_TOKEN`，自动装配 `FileServiceStore`
+    /// 若同时配置了 LMMS `SERVICE_BOOTSTRAP_FILE`，自动装配 `FileServiceStore`
     /// 作为源 spec 与渲染输出的对象面。
     pub fn from_env() -> Option<Self> {
         let env = |name: &str| {

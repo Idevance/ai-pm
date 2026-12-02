@@ -51,19 +51,16 @@ pub(crate) struct FileProxy {
 }
 
 impl FileProxy {
-    /// From env: `SERVICE_BOOTSTRAP_TOKEN`（必需）、`AI_PM_TOKEN_SERVICE_URL`
-    /// （默认 http://token-service:8082）、`FILE_SERVICE_URL`
-    /// （默认 http://file-service:8082）。缺 bootstrap ⇒ 代理禁用。
+    /// From env: `SERVICE_BOOTSTRAP_FILE`（lmms 1.9.0 seed 契约，必需）、
+    /// `AI_PM_TOKEN_SERVICE_URL`（默认 http://token-service:8082）、
+    /// `FILE_SERVICE_URL`（默认 http://file-service:8082）。缺 bootstrap ⇒
+    /// 代理禁用。
     pub fn from_env() -> Option<Arc<FileProxy>> {
-        let bootstrap_token = match std::env::var("SERVICE_BOOTSTRAP_TOKEN") {
-            Ok(t) if !t.trim().is_empty() => t,
-            _ => {
-                tracing::info!(
-                    "SERVICE_BOOTSTRAP_TOKEN unset — file proxy disabled (/v1/file/* → 503)"
-                );
-                return None;
-            }
-        };
+        let bootstrap_token =
+            match pm_infrastructure::bootstrap_token::bootstrap_token_from_env() {
+                Some(t) => t,
+                None => return None, // warn 已在 helper 内打出
+            };
         let token_service_url = std::env::var("AI_PM_TOKEN_SERVICE_URL")
             .unwrap_or_else(|_| "http://token-service:8082".into());
         let file_service_url =
@@ -146,6 +143,14 @@ fn sdk_err(e: SdkError) -> Response {
             tracing::warn!(error = %e, "file proxy: upstream rejected service call");
             (StatusCode::BAD_GATEWAY, message.clone())
         }
+        // digua_file_sdk 1.9.0（WP-RELEASE-FIX-3 错误分类对齐）：NotFound/Conflict/
+        // HttpStatus 为新增变体，业务状态照常透传。
+        SdkError::NotFound { message, .. } => (StatusCode::NOT_FOUND, message.clone()),
+        SdkError::Conflict { message, .. } => (StatusCode::CONFLICT, message.clone()),
+        SdkError::HttpStatus { status, message, .. } => (
+            StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_GATEWAY),
+            message.clone(),
+        ),
         SdkError::Network(m) => (StatusCode::BAD_GATEWAY, m.clone()),
     };
     (status, message).into_response()
@@ -171,7 +176,7 @@ pub(crate) fn proxy(state: Option<&Arc<FileProxy>>) -> Result<Arc<FileProxy>, Re
     state.cloned().ok_or_else(|| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
-            "file proxy not configured (SERVICE_BOOTSTRAP_TOKEN unset)".to_string(),
+            "file proxy not configured (SERVICE_BOOTSTRAP_FILE unset)".to_string(),
         )
             .into_response()
     })
@@ -443,7 +448,7 @@ mod tests {
             .and(header("authorization", "Bearer svc-jwt-t7"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "id": "f-1", "filename": "a.pdf", "size": 3,
-                "storage_path": "f-1", "tenant_id": "7", "is_temporary": false,
+                "storage_path": "f-1", "tenant_id": 7, "is_temporary": false,
                 "created_at": "2026-11-07T00:00:00Z", "updated_at": "2026-11-07T00:00:00Z"
             })))
             .mount(&file_svc)

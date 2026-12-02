@@ -549,9 +549,15 @@ async fn ensure_tenant(
 /// SSE 路径：`EventSource` 不能带自定义头，只能把 token 放 query。
 const SSE_PATH: &str = "/v1/pm/events/stream";
 
-/// MCP endpoint gate (integration spec Phase 1 §3): every `/mcp` call needs
-/// `PM_MCP_READ`; a `tools/call` for a write tool additionally needs its
-/// per-tool permission. Only POSTs are parsed — GET is the SSE transport.
+/// MCP endpoint gate (integration spec Phase 1 §3). 方案 A 权限解耦
+/// （lmms 1.9.0 起 LMMS 不再签发任何 `PM_*` 业务权限码）后按 provider 分流：
+/// - `client-registry`（`cpk_` 设备凭据）：权限真源 = AI-PM DB
+///   `granted_permissions`，每个 `/mcp` 调用需 `PM_MCP_READ`，写工具额外需要
+///   其 per-tool 权限——严格门禁不变；
+/// - `lmms`（人类已激活 JWT）：JWT 不再携带 `PM_MCP_*`，本门对 lmms 通道
+///   不做权限码校验，L2 授权由外层 `resolve_principal` + `require_active` 与
+///   工具层 `ensure_member` 承担。
+/// Only POSTs are parsed — GET is the SSE transport.
 const MCP_READ_PERMISSION: &str = "PM_MCP_READ";
 const MCP_BODY_LIMIT: usize = 256 * 1024;
 
@@ -563,8 +569,8 @@ const MCP_BODY_LIMIT: usize = 256 * 1024;
 /// acp01-02-08-v1.md V1.1 §1.6，R-ACP-8 已裁）：新增工具不再挂
 /// `PM_MCP_READ` 语义——`PM_MCP_AGENT_REPORT` = 执行端运行事件上报（Agent
 /// 侧事实，永无人类确认语义）；`PM_MCP_COMMAND` = 命令通道收发。人类正式
-/// 确认永不入任何 MCP 权限码（A*：仅可信 REST/UI）。字典落地随 V-05-1
-/// 迁移批（Code Registry 面目前沿用 JWT permissions claim 直比）。
+/// 确认永不入任何 MCP 权限码（A*：仅可信 REST/UI）。`PM_MCP_*` 全字典由
+/// AI-PM 自管（`device_credential::KNOWN_PERMISSIONS` 值域），lmms 不承载。
 const MCP_TOOL_PERMISSIONS: [(&str, &str); 12] = [
     ("pm_submit_technical_design", "PM_MCP_DOCUMENT_WRITE"),
     ("pm_submit_document", "PM_MCP_DOCUMENT_WRITE"),
@@ -582,6 +588,10 @@ const MCP_TOOL_PERMISSIONS: [(&str, &str); 12] = [
 
 /// Permission gate layered *inside* [`require_bearer`], so claims are already
 /// verified and present in the request extensions.
+///
+/// 方案 A（2026-12-03 裁决）：权限码校验仅作用于 `client-registry`（`cpk_`）
+/// 通道；`lmms` 人类通道的 JWT 已无 `PM_*` claim，直接放行到后续 L2 授权
+/// （`resolve_principal`/`require_active`/工具层 `ensure_member`）。
 pub async fn require_mcp_permission(
     identity: Option<Extension<AuthenticatedIdentity>>,
     request: Request,
@@ -591,6 +601,10 @@ pub async fn require_mcp_permission(
         // Unreachable when the bearer layer is present; fail closed anyway.
         return unauthorized("IAM_AUTH_1005", "missing bearer token");
     };
+    if identity.provider != "client-registry" {
+        // lmms 人类通道：无 PM_* 权限码可比，门禁交由成员关系与激活态。
+        return next.run(request).await;
+    }
     if !identity.has_permission(MCP_READ_PERMISSION) {
         return forbidden("IAM_PERM_3001", "permission denied: PM_MCP_READ required");
     }
@@ -626,47 +640,16 @@ pub async fn require_mcp_permission(
 
 /// Maps a `tools/call` body to the write permission it needs; read tools and
 /// non-tool JSON-RPC frames need nothing beyond `PM_MCP_READ`.
-///
-/// F-7 过渡开关（实现对照审计 2026-11-07）：`PM_MCP_AGENT_REPORT` /
-/// `PM_MCP_COMMAND` 的签发面在 lmms 侧尚未落地（V-05-1 权限字典迁移批），
-/// 默认 fail-closed（四新工具对现有令牌 403）。真实栈联调期间可显式设
-/// `AI_PM_MCP_LEGACY_PERMISSION_GRANT=1`：四个 ACP 新工具降级为仅
-/// `PM_MCP_READ`（与既有执行器工具同门）。开关须在 V-05-1 签发面落地后
-/// 撤除；开启属运维显式决定，默认关闭不改变安全语义。
-fn legacy_permission_grant() -> bool {
-    // 每次读 env（不缓存）：测试可双态驱动；生产路径每次 tools/call 一次
-    // env 查找开销可忽略。
-    let on = std::env::var("AI_PM_MCP_LEGACY_PERMISSION_GRANT")
-        .ok()
-        .as_deref()
-        == Some("1");
-    if on {
-        tracing::warn!(
-            "AI_PM_MCP_LEGACY_PERMISSION_GRANT=1: ACP tool permission codes \
-             (PM_MCP_AGENT_REPORT/PM_MCP_COMMAND) downgraded to PM_MCP_READ. \
-             Remove this flag once the V-05-1 permission dictionary lands."
-        );
-    }
-    on
-}
-
 fn required_tool_permission(body: &[u8]) -> Option<&'static str> {
     let value: Value = serde_json::from_slice(body).ok()?;
     if value.get("method")?.as_str()? != "tools/call" {
         return None;
     }
     let tool = value.get("params")?.get("name")?.as_str()?;
-    let required = MCP_TOOL_PERMISSIONS
+    MCP_TOOL_PERMISSIONS
         .iter()
         .find(|(name, _)| *name == tool)
-        .map(|(_, permission)| *permission);
-    match required {
-        // F-7 过渡降级（显式 env 开关）：ACP 新工具 → 仅 PM_MCP_READ。
-        Some("PM_MCP_AGENT_REPORT") | Some("PM_MCP_COMMAND") if legacy_permission_grant() => {
-            Some(MCP_READ_PERMISSION)
-        }
-        other => other,
-    }
+        .map(|(_, permission)| *permission)
 }
 
 /// Header first; the query fallback is scoped to the one SSE endpoint so the
@@ -773,14 +756,12 @@ mod tests {
     }
 
     #[test]
-    fn f7_legacy_grant_downgrades_acp_tool_permissions() {
+    fn tool_permission_mapping_is_exact() {
         let body = |tool: &str| {
             serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool}})
                 .to_string()
                 .into_bytes()
         };
-        // 默认 fail-closed：ACP 新工具要求独立权限码。
-        std::env::remove_var("AI_PM_MCP_LEGACY_PERMISSION_GRANT");
         assert_eq!(
             super::required_tool_permission(&body("pm_report_interaction")).unwrap(),
             "PM_MCP_AGENT_REPORT"
@@ -789,17 +770,10 @@ mod tests {
             super::required_tool_permission(&body("pm_ack_command")).unwrap(),
             "PM_MCP_COMMAND"
         );
-        // 过渡开关（真实栈联调）：降级为仅 PM_MCP_READ；既有工具不受影响。
-        std::env::set_var("AI_PM_MCP_LEGACY_PERMISSION_GRANT", "1");
-        assert_eq!(
-            super::required_tool_permission(&body("pm_report_interaction")).unwrap(),
-            "PM_MCP_READ"
-        );
         assert_eq!(
             super::required_tool_permission(&body("pm_submit_document")).unwrap(),
             "PM_MCP_DOCUMENT_WRITE"
         );
-        std::env::remove_var("AI_PM_MCP_LEGACY_PERMISSION_GRANT");
     }
 
     #[test]

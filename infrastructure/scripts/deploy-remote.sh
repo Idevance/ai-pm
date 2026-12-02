@@ -146,7 +146,7 @@ if [[ "$DEPLOY_MODE" == "prod" ]]; then
     POSTGRES_HOST POSTGRES_USER POSTGRES_PASSWORD DATABASE_URL
     RABBITMQ_DEFAULT_PASS
     IAM_DEV_BT TOKEN_DEV_BT NOTIFICATION_DEV_BT AUDIT_DEV_BT
-    PRUE_DEV_BT GATEWAY_DEV_BT FILE_DEV_BT
+    GATEWAY_DEV_BT FILE_DEV_BT
   )
   for v in "${REQUIRED[@]}"; do
     if [[ -z "${!v:-}" ]]; then
@@ -171,7 +171,7 @@ fi
 SERVICES=(config-service file-service \
            token-service iam-service iam-outbox-publisher \
            notification-service notification-outbox-publisher \
-           audit-service prue_backend \
+           audit-service \
            api-gateway frontend)
 
 # 后台 worker 服务：无 HTTP 端口，不复用 HTTP 服务的 HEALTHCHECK 判定。
