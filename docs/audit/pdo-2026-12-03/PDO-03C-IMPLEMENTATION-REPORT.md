@@ -372,3 +372,95 @@ CI 证据以两层替代呈现：
 
 本分支随 PR #24 合并链进入 master 后（或任何 master-基 PR 复用这些提交时），
 CI 将按既有配置触发；届时上述两条基线签名预期复现（与本分支改动无关）。
+
+---
+
+## 9. FIX1 — 第一轮独立安全审查 P1 缺口修复（2026-12-04）
+
+> 审计轨迹声明：上文 §1–§8 完整保留 PDO-03C 首轮实施与首轮审查前基线记录，未删除任何首轮记录；本节记录针对第一轮独立安全审查两个 P1 发现的定向安全修复（**不扩面新功能、不改迁移、不改写授权/Product Scope/Discussion Memory 语义**）。
+
+### 9.1 问题根因
+
+| 编号 | 问题 | 根因 |
+|---|---|---|
+| **P1-1** | Chat 动态 injected context 未经 Secret Gate，历史凭据可能直接进入模型 Prompt | `crates/pm-ai/src/conversation_reply.rs` 的 `build_messages()` 仅对 `history` 调用了 `redact_history()`，而 `injected`（由 `chat_context::build_chat_context_with_objects` 汇总 S1 `project_profile`、S2 `project_records`、S3 `repository_facts`、S3+ `ai_context_items` 挂载对象标题/元数据/正文生成）未经过 `secret_gate::redact()` 即作为第二个 `system` message 拼入最终模型输入。此外，对象正文 `clip` 与分节预算 `clip_chars` 位于遮蔽前，截断边界可能把凭据切碎；`LlmIntentClassifier::classify` 也缺少直接调用时的最终输入兜底。 |
+| **P1-2** | Discovery 历史消息读取与编排器 Prompt 未执行 Secret Gate 遮蔽 | ① `crates/pm-application/src/discovery/message.rs` 的共享行投影 `to_message()` 直接透出原始 `content`，导致 `list_messages()`、`get_session_detail()`、REST `GET /v1/pm/projects/{project_id}/discovery/sessions/{session_id}` 与 MCP `pm_discovery_get*` 均会原样返回 Gate 上线前的历史污染消息；② `crates/pm-ai/src/discovery_orchestrator.rs` 的 `load_recent_messages()` 直接查询 `discovery.discovery_message.content` 并经 `build_prompt()` / `assemble_prompt()` 送入 `conversation_model::complete()`，且 `assemble_prompt()` 未对动态 sections（S1–S6 + supplemental）与 turns 执行统一遮蔽。 |
+
+### 9.2 修复位置与统一遮蔽边界
+
+全部修复**严格复用既有 `pm_application::secret_gate::redact()` 单一实现**（零新规则、零双套检测），命中片段替换为 `[REDACTED:<classification>]`，保留正常业务文本、分节结构与全部消息元数据：
+
+| 问题 | 文件 | 统一遮蔽边界与实现方式 |
+|---|---|---|
+| **P1-1** | `crates/pm-ai/src/conversation_reply.rs` | 新增 `pub fn redact_injected_context()` 委托 `pm_application::secret_gate::redact`；公开 `ConversationReplyWorker::build_messages()`，在最终模型输入边界对 `injected` 执行 `redact_injected_context()` 并保持 `redact_history()`，确保进入 `conversation_model::complete()` 的全部动态内容均已遮蔽。 |
+| **P1-1** | `crates/pm-ai/src/discovery_context.rs` | `assemble_chat()`（及访谈 `assemble()`）在按预算删除与 `clip_chars` 截断前对每个 `SectionDraft` 的 `title`/`body` 执行 `secret_gate::redact()`，避免截断边界切碎凭据并使预算记账反映真实发送长度。 |
+| **P1-1** | `crates/pm-ai/src/chat_context.rs` | `build_chat_context_with_objects()` 在 `take(room)` 截断前对对象 `title`/`meta`/`body` 执行 `secret_gate::redact()`（位于 D1 SQL 静态扫描区间之后）。 |
+| **P1-1** | `crates/pm-application/src/ai_context_items.rs` | `clip()` 先执行 `secret_gate::redact()` 再按 `INJECTION_BODY_CAP_CHARS`（1,400）截断，覆盖 requirement/design/adr/knowledge/task 附件正文。 |
+| **P1-1** | `crates/pm-ai/src/conversation_router_model.rs` | 纵深防御：`LlmIntentClassifier::classify()` 在按 `MAX_CLASSIFIER_INPUT_CHARS` 截断前执行 `secret_gate::redact()`（`send_message` 原有前置 `reject` 与零调用语义保持不变）。 |
+| **P1-2** | `crates/pm-application/src/discovery/message.rs` | 在共享读取投影 `to_message()` 对 `row.4`（`content`）执行 `crate::secret_gate::redact()`，一次性覆盖 `list_messages()`、`get_session_detail()`、REST `pm_discovery::get_handler` 与 MCP `pm_discovery_get` / `pm_discovery_get_context`；完整保留 `id`、`session_id`、`speaker`、`source`、`seq`、`created_at`。 |
+| **P1-2** | `crates/pm-ai/src/discovery_orchestrator.rs` | ① `load_recent_messages()` 读取 `discovery.discovery_message` 后立即对 `content` 执行 `secret_gate::redact()`（覆盖 Prompt、`validate_output` quote 匹配与 `answer_text`）；② `build_prompt()` 对历史轮次先遮蔽再按 `MAX_TURN_CHARS` 截断；③ `assemble_prompt()` 在最终模型 Prompt 组装边界对全部动态小节（S1–S6 + supplemental）与全部 `turns` 执行幂等 `secret_gate::redact()`。 |
+| 格式修正 | `crates/pm-application/src/lib.rs` | 修复 PDO-03C（`ebb81508`）引入的 `pub use` 排序漂移，使 `cargo fmt --check -p pm-application -p pm-api -p pm-mcp` 通过。 |
+
+### 9.3 历史数据边界明确声明
+
+**重要声明：历史数据的读取遮蔽与 Prompt 遮蔽不等于历史数据已被清除。**
+- 数据库中在 Secret Gate 上线前已落库的 `ai.conversation_message`、`discovery.discovery_message`、项目画像/记录/对象正文等存量行仍保留原始存储内容（本修复零数据库迁移、不做原地数据改写/清洗）。
+- 本次修复保证的是**运行时出口防泄漏**：存量污染数据在经由共享读取投影（`list_messages` / `get_session_detail` / REST / MCP）或最终模型调用 Prompt（Chat 回复、Discovery 编排、意图分类器）输出前被统一遮蔽。
+- 若后续存在合规/审计要求需彻底擦除数据库底层历史明文，应另立专项数据清理任务评估与审批，不在本次范围。
+
+### 9.4 全链路安全检查结论
+
+| 检查项 | 核查结论 |
+|---|---|
+| Secret Gate 拒绝写入时不持久化原文 | ✅ `send_message`、`append_message`、`create_conversation`、`discovery::append_message_in_tx` 均先于任何 SQL 写操作执行 `reject`。 |
+| Secret Gate 拒绝时不调用意图分类器 | ✅ `conversation_router::send_message` 在 `read_link`/`decide`/`classifier.classify` 之前执行 `reject`（Spy 分类器 0 调用）。 |
+| Prompt 组装前无未遮蔽动态入口（Chat + Discovery） | ✅ Chat（`project_profile` / `project_records` / `repository_facts` / `ai_context_items` / `history`）、Intent Classifier、Discovery Orchestrator（S1–S6 / supplemental / `discovery_message` recent turns）均在截断前与最终模型输入边界统一遮蔽。 |
+| REST 历史读取不暴露旧敏感数据 | ✅ `GET /conversations`（title）、`GET /conversations/{id}/messages`（content）、`GET /discovery/sessions/{id}`（messages.content）均通过共享读投影遮蔽；MCP `pm_discovery_get*` 同步受惠。 |
+| 错误信息 / 日志 / 模型调用记录不含原始 canary | ✅ `SecretGateError` 仅含分类码与偏移；`ai.llm_call_record` 与 assistant `metadata` 仅记统计与节键；`tracing::warn!` 不输出消息正文或 Prompt 内容；wiremock 集成测试断言 `llm_call_record` 与 `metadata` 零 canary。 |
+| 权限 / Product Scope / Discussion Memory 不变性 | ✅ 未改动 `ai_conversations` 写链、`conversation_router`、`ai_interactions`、`planner_scope`、`conversation_sharing`、`discussion_memory` 及 REST 授权校验。 |
+
+### 9.5 新增测试与验证结果
+
+**新增测试（6 项，覆盖最终 HTTP 模型调用 payload 与 REST 响应）**：
+
+| 文件 | 测试用例 | 覆盖路径 |
+|---|---|---|
+| `crates/pm-ai/tests/conversation_prompt_secret_gate.rs` | `build_messages_redacts_all_canary_classes_in_injected_context_and_keeps_business_text` | `ConversationReplyWorker::build_messages` 对 Bearer/JWT/API Key/password & secret 赋值/DSN 五类 canary 遮蔽并保留业务文本 |
+| `crates/pm-ai/tests/conversation_prompt_secret_gate.rs` | `reply_round_final_model_payload_redacts_injected_context_across_all_sources` | **真实端到端最终模型调用**：`ConversationReplyWorker::reply_round()` + `wiremock` 拦截 `POST /chat/completions` 完整 HTTP JSON，覆盖 `core.project`（S1）+ `delivery.requirement`（S2）+ `integration.project_repository`（S3）+ `ai.conversation_context_item` & approved revision body（S3+）五类 canary + `llm_call_record`/assistant metadata 零 canary |
+| `crates/pm-ai/tests/conversation_prompt_secret_gate.rs` | `discovery_orchestrator_final_model_payload_redacts_historical_messages_and_context` | **真实端到端最终模型调用**：`DiscoveryOrchestratorWorker::orchestrate_round()`（挂 `PgInterviewContextBuilder`）+ `wiremock` 拦截 `POST /chat/completions`，覆盖直插历史污染 `discovery.discovery_message`（ai + user）与污染项目上下文，断言 HTTP 请求体及 `llm_call_record` 零 canary 且普通文本保留 |
+| `crates/pm-ai/tests/conversation_prompt_secret_gate.rs` | `intent_classifier_final_model_payload_redacts_direct_input` | **真实端到端最终模型调用**：直调 `LlmIntentClassifier::classify()` + `wiremock` 拦截 `POST /chat/completions`，验证纵深防御下 HTTP 请求体零 canary |
+| `crates/pm-application/tests/conversation_secret_gate.rs` | `legacy_discovery_messages_are_redacted_on_list_and_session_detail` | 直插历史污染 `discovery.discovery_message`（user + ai + 干净消息），验证 `discovery::list_messages()` 与 `discovery::get_session_detail()` 零 canary、保留业务文本与全部元数据（`id`/`session_id`/`speaker`/`source`/`seq`/`created_at`） |
+| `apps/pm-api/tests/conversation_sharing_boundary.rs` | `discovery_session_detail_rest_masks_legacy_contaminated_messages` | 直插历史污染 `discovery.discovery_message`，验证真实 REST `GET /v1/pm/projects/{project}/discovery/sessions/{session_id}` 返回 200、原始 HTTP JSON 零 canary、五类占位符齐备、业务文本与元数据完整保留 |
+
+**实测验证汇总（2026-12-04，干净独立 worktree，`127.0.0.1:16433`）**：
+
+| 检查项 | 结果 |
+|---|---|
+| `cargo check -p pm-api -p pm-application -p pm-infrastructure -p pm-mcp -p pm-ai -p ai-pm-worker` | ✅ 0 error / 0 warning |
+| `cargo fmt --check -p pm-application -p pm-api -p pm-mcp` & 修改文件 `rustfmt --edition 2021 --check` | ✅ 全绿（全仓仅 `crates/pm-ai/src/lib.rs` 保留既有基线漂移） |
+| `cargo clippy`（受影响包） | ✅ 本次改动路径 0 告警 |
+| `pm-ai` 全量 9 个集成测试目标（含 `conversation_prompt_secret_gate` 6/6、`chat_context` 10/10、`project_records` 6/6） | ✅ **62 passed / 0 failed**（`pm-ai --lib` 存量 E0063 基线断裂不变） |
+| `pm-api` 全量（`-- --skip q10`，78 targets） | ✅ **537 passed / 0 failed**（含 `conversation_sharing_boundary` 4/4、`discovery` 7/7、`ai_conversations` 10/10、`conversation_router` 15/15） |
+| `pm-application` 全量（`-- --skip q10`，97 targets） | 首轮 970 passed / 1 failed：`knowledge_index_v2::k28_stale_base_revision_is_refused` 遇 Windows Docker 端口转发瞬态断连（`Os { code: 10054, kind: ConnectionReset }`）；复跑整个 `knowledge_index_v2` 目标 **29/29 passed / 0 failed**（合计有效 **971/971 全绿**） |
+| `pm-infrastructure` + `pm-mcp` 全量（`-- --skip q10`，36 targets） | ✅ **166 passed / 0 failed**（含 `pm-mcp::discovery` 6/6） |
+| `pm-application` Q10 独立回归（`q10_race_closure` / `q10_r3_snapshot_check` / `q10_classify_matrix`） | ✅ **18/18 passed / 0 failed** |
+
+### 9.6 更新后的剩余风险（超出本次修复范围，独立登记）
+
+保留 §6 全部既有剩余风险，并补充本次全链路审计新识别的两项独立风险（按纪律不顺手扩大本次修复范围）：
+
+1. **`ai_context_items::list_interactions` 的 `message_excerpt` 未遮蔽**：`crates/pm-application/src/ai_context_items.rs:1293` 使用 SQL `LEFT(m.content, 160)` 直接截取 `ai.conversation_message.content` 返回给交互记录列表接口；若历史带交互信封的消息正文含凭据，可能经 `message_excerpt` 暴露（且 SQL 先截断 160 字可能切碎凭据）。建议后续改为读取完整 `m.content` 后在应用层先 `secret_gate::redact` 再截断，并与交互 `reason`/`answer` 门禁一并收口。
+2. **非 Chat / 非 Discovery 域的其他 LLM Prompt 链尚未统一接入 `secret_gate`**：`writeback_model`（需求起草/任务分解，消费已确认 findings）、`retrieval_planner`、`identity_synthesis`、`repo_model`、`snapshot_model`、`commit_model`、`openai_adapter` 当前未统一接入 `secret_gate::redact`。建议后续结合各业务域的凭据边界评估统一接入。
+
+### 9.7 FIX1 交付记录
+
+| 项 | 值 |
+|---|---|
+| 原始 HEAD | `22e23dc8e11e9e14901352224f974d761b660d8e` |
+| FIX1 代码与测试提交 | `9338c6845fda589b4f6b26d5d134612894078a71` |
+| 分支 HEAD | 以 `git log --oneline -n 2` 最新文档提交为准（`github` = `origin` = 本地三端一致） |
+| PR #25 状态 | Open + Draft（base 仍为 `feat/pdo-03b-product-planner-read-scope`） |
+| PR #24 状态 | Open + Draft，零修改（HEAD 仍为 `9d550dbd`） |
+| CI 说明 | 本 PR 仍为 stacked PR（base ≠ `master`），按仓库工作流触发规则不产生 GitHub Actions runs；以本地全量回归与静态检查作为实测证据（同 §8 说明）。 |
+
+**结论：PDO-03C-FIX1 完成，等待第二轮独立安全审查。**
