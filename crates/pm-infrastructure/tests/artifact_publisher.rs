@@ -127,10 +127,10 @@ async fn publish_version_commits_then_sets_current_in_order() {
         .await;
     Mock::given(method("POST"))
         .and(path(format!("/v1/artifacts/{artifact_id}/current-version")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(artifact_response(
-            artifact_id,
-            Uuid::new_v4(),
-        )))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(artifact_response(artifact_id, Uuid::new_v4())),
+        )
         .mount(&server)
         .await;
 
@@ -178,10 +178,9 @@ async fn create_artifact_with_version_returns_service_refs() {
 
     Mock::given(method("POST"))
         .and(path("/v1/artifacts"))
-        .respond_with(ResponseTemplate::new(201).set_body_json(artifact_response(
-            artifact_id,
-            project_id,
-        )))
+        .respond_with(
+            ResponseTemplate::new(201).set_body_json(artifact_response(artifact_id, project_id)),
+        )
         .mount(&server)
         .await;
     Mock::given(method("POST"))
@@ -195,18 +194,20 @@ async fn create_artifact_with_version_returns_service_refs() {
         .await;
 
     let refs = publisher(&server.uri())
-        .create_artifact_with_version(pm_application::visualization::artifact_service::ServiceDraftRequest {
-            tenant_id: Uuid::new_v4(),
-            project_id,
-            subject: "user-1".to_string(),
-            lmms_tid: Some("1".to_string()),
-            artifact_key: "req-trace".to_string(),
-            name: "viz/req-trace".to_string(),
-            artifact_type: "visualization".to_string(),
-            source_format: "viz-spec-json".to_string(),
-            source_sha256: "abc".to_string(),
-            spec: json!({ "spec_version": "1.0", "nodes": [], "edges": [] }),
-        })
+        .create_artifact_with_version(
+            pm_application::visualization::artifact_service::ServiceDraftRequest {
+                tenant_id: Uuid::new_v4(),
+                project_id,
+                subject: "user-1".to_string(),
+                lmms_tid: Some("1".to_string()),
+                artifact_key: "req-trace".to_string(),
+                name: "viz/req-trace".to_string(),
+                artifact_type: "visualization".to_string(),
+                source_format: "viz-spec-json".to_string(),
+                source_sha256: "abc".to_string(),
+                spec: json!({ "spec_version": "1.0", "nodes": [], "edges": [] }),
+            },
+        )
         .await
         .expect("create_artifact_with_version 成功");
 
@@ -271,16 +272,14 @@ async fn fetch_spec_returns_manifest_and_none_on_missing() {
         .and(path(format!(
             "/v1/artifacts/{artifact_id}/versions/{missing}"
         )))
-        .respond_with(
-            ResponseTemplate::new(404).set_body_json(json!({
-                "error": {
-                    "code": "RESOURCE_NOT_FOUND",
-                    "message": "version not found",
-                    "request_id": null,
-                    "retryable": false
-                }
-            })),
-        )
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "error": {
+                "code": "RESOURCE_NOT_FOUND",
+                "message": "version not found",
+                "request_id": null,
+                "retryable": false
+            }
+        })))
         .mount(&server)
         .await;
     let none = publisher(&server.uri())
@@ -351,10 +350,9 @@ async fn object_store_uploads_spec_triggers_seecode_and_fetches_svg_output() {
 
     Mock::given(method("POST"))
         .and(path("/v1/artifacts"))
-        .respond_with(ResponseTemplate::new(201).set_body_json(artifact_response(
-            artifact_id,
-            project_id,
-        )))
+        .respond_with(
+            ResponseTemplate::new(201).set_body_json(artifact_response(artifact_id, project_id)),
+        )
         .mount(&server)
         .await;
     Mock::given(method("POST"))
@@ -425,7 +423,11 @@ async fn object_store_uploads_spec_triggers_seecode_and_fetches_svg_output() {
         .expect("draft with object store");
 
     let received = server.received_requests().await.unwrap();
-    assert_eq!(received.len(), 3, "create_artifact + create_version + request_generation");
+    assert_eq!(
+        received.len(),
+        3,
+        "create_artifact + create_version + request_generation"
+    );
     let version_body: serde_json::Value = serde_json::from_slice(&received[1].body).unwrap();
     assert_eq!(version_body["source_object_id"], "file-req-trace.spec.json");
     let gen_body: serde_json::Value = serde_json::from_slice(&received[2].body).unwrap();

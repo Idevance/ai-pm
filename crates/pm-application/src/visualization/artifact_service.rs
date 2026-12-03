@@ -522,12 +522,13 @@ pub async fn decide_approval(
     // approve：先服务发布（commit + set_current），失败则整体回滚（fail-closed）
     if action == "approve" {
         let publisher = publisher.ok_or(VizError::ServiceNotConfigured)?;
-        let (service_artifact_id, service_version_id): (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
-            "SELECT service_artifact_id, service_version_id FROM viz.artifact WHERE id = $1",
-        )
-        .bind(artifact_id)
-        .fetch_one(&mut *tx)
-        .await?;
+        let (service_artifact_id, service_version_id): (Option<Uuid>, Option<Uuid>) =
+            sqlx::query_as(
+                "SELECT service_artifact_id, service_version_id FROM viz.artifact WHERE id = $1",
+            )
+            .bind(artifact_id)
+            .fetch_one(&mut *tx)
+            .await?;
         let (Some(service_artifact_id), Some(service_version_id)) =
             (service_artifact_id, service_version_id)
         else {

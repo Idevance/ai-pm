@@ -176,7 +176,14 @@ async fn full_lifecycle_draft_to_published_to_stale(pool: PgPool) {
         Some(&mock),
         project,
         &a,
-        draft_input(&sample_spec(), "req-trace", "business", "spec-hash-1", "source-hash-1", &serde_json::json!({ "source_domain": "delivery" })),
+        draft_input(
+            &sample_spec(),
+            "req-trace",
+            "business",
+            "spec-hash-1",
+            "source-hash-1",
+            &serde_json::json!({ "source_domain": "delivery" }),
+        ),
     )
     .await
     .expect("创建 draft");
@@ -221,7 +228,14 @@ async fn rejection_requires_reason_and_goes_to_rejected(pool: PgPool) {
         Some(&mock),
         project,
         &a,
-        draft_input(&sample_spec(), "req-trace", "business", "spec-hash-1", "source-hash-1", &serde_json::json!({ "source_domain": "delivery" })),
+        draft_input(
+            &sample_spec(),
+            "req-trace",
+            "business",
+            "spec-hash-1",
+            "source-hash-1",
+            &serde_json::json!({ "source_domain": "delivery" }),
+        ),
     )
     .await
     .expect("创建 draft");
@@ -237,9 +251,16 @@ async fn rejection_requires_reason_and_goes_to_rejected(pool: PgPool) {
     );
 
     // 带理由拒绝 → 成功，artifact 置 rejected；服务零调用（reject 不发布）
-    decide_approval(&pool, Some(&mock), approval, &a, "reject", Some("不符合追踪语义"))
-        .await
-        .expect("带理由拒绝");
+    decide_approval(
+        &pool,
+        Some(&mock),
+        approval,
+        &a,
+        "reject",
+        Some("不符合追踪语义"),
+    )
+    .await
+    .expect("带理由拒绝");
     let rejected = get_artifact(&pool, artifact.id).await.expect("读取");
     assert_eq!(rejected.state, "rejected");
     assert_eq!(mock.calls(), vec!["create"], "reject 不触服务");
@@ -255,7 +276,14 @@ async fn explanatory_artifact_cannot_request_approval(pool: PgPool) {
         Some(&mock),
         project,
         &a,
-        draft_input(&sample_spec(), "explanatory-demo", "explanatory", "h", "s", &serde_json::json!({ "source_domain": "ai" })),
+        draft_input(
+            &sample_spec(),
+            "explanatory-demo",
+            "explanatory",
+            "h",
+            "s",
+            &serde_json::json!({ "source_domain": "ai" }),
+        ),
     )
     .await
     .expect("创建解释图草稿");
@@ -276,7 +304,14 @@ async fn hash_drift_causes_conflict(pool: PgPool) {
         Some(&mock),
         project,
         &a,
-        draft_input(&sample_spec(), "req-trace", "business", "spec-hash-1", "source-hash-1", &serde_json::json!({ "source_domain": "delivery" })),
+        draft_input(
+            &sample_spec(),
+            "req-trace",
+            "business",
+            "spec-hash-1",
+            "source-hash-1",
+            &serde_json::json!({ "source_domain": "delivery" }),
+        ),
     )
     .await
     .expect("创建 draft");
@@ -310,7 +345,14 @@ async fn second_pending_on_same_slot_conflicts(pool: PgPool) {
         Some(&mock),
         project,
         &a,
-        draft_input(&sample_spec(), "req-trace", "business", "h1", "s1", &serde_json::json!({ "source_domain": "delivery" })),
+        draft_input(
+            &sample_spec(),
+            "req-trace",
+            "business",
+            "h1",
+            "s1",
+            &serde_json::json!({ "source_domain": "delivery" }),
+        ),
     )
     .await
     .expect("第一个 draft");
@@ -319,7 +361,14 @@ async fn second_pending_on_same_slot_conflicts(pool: PgPool) {
         Some(&mock),
         project,
         &a,
-        draft_input(&sample_spec(), "req-trace", "business", "h2", "s2", &serde_json::json!({ "source_domain": "delivery" })),
+        draft_input(
+            &sample_spec(),
+            "req-trace",
+            "business",
+            "h2",
+            "s2",
+            &serde_json::json!({ "source_domain": "delivery" }),
+        ),
     )
     .await
     .expect("第二个 draft（version 2）");
@@ -344,7 +393,14 @@ async fn decided_approval_cannot_be_redecided(pool: PgPool) {
         Some(&mock),
         project,
         &a,
-        draft_input(&sample_spec(), "req-trace", "business", "h", "s", &serde_json::json!({ "source_domain": "delivery" })),
+        draft_input(
+            &sample_spec(),
+            "req-trace",
+            "business",
+            "h",
+            "s",
+            &serde_json::json!({ "source_domain": "delivery" }),
+        ),
     )
     .await
     .expect("创建 draft");
@@ -355,7 +411,8 @@ async fn decided_approval_cannot_be_redecided(pool: PgPool) {
         .await
         .expect("批准");
 
-    let result = decide_approval(&pool, Some(&mock), approval, &a, "reject", Some("再来一次")).await;
+    let result =
+        decide_approval(&pool, Some(&mock), approval, &a, "reject", Some("再来一次")).await;
     assert!(matches!(result, Err(VizError::Conflict(_))), "终态不得重审");
     assert_eq!(mock.calls(), vec!["create", "publish"], "重审不重复发布");
 }
@@ -371,7 +428,14 @@ async fn accept_does_not_touch_business_tables(pool: PgPool) {
         Some(&mock),
         project,
         &a,
-        draft_input(&sample_spec(), "req-trace", "business", "h", "s", &serde_json::json!({ "source_domain": "delivery" })),
+        draft_input(
+            &sample_spec(),
+            "req-trace",
+            "business",
+            "h",
+            "s",
+            &serde_json::json!({ "source_domain": "delivery" }),
+        ),
     )
     .await
     .expect("创建 draft");
@@ -414,7 +478,14 @@ async fn regenerate_creates_new_version_not_overwrite(pool: PgPool) {
         Some(&mock),
         project,
         &a,
-        draft_input(&sample_spec(), "req-trace", "business", "h1", "s1", &serde_json::json!({ "source_domain": "delivery" })),
+        draft_input(
+            &sample_spec(),
+            "req-trace",
+            "business",
+            "h1",
+            "s1",
+            &serde_json::json!({ "source_domain": "delivery" }),
+        ),
     )
     .await
     .expect("v1");
@@ -423,7 +494,14 @@ async fn regenerate_creates_new_version_not_overwrite(pool: PgPool) {
         Some(&mock),
         project,
         &a,
-        draft_input(&sample_spec(), "req-trace", "business", "h2", "s2", &serde_json::json!({ "source_domain": "delivery" })),
+        draft_input(
+            &sample_spec(),
+            "req-trace",
+            "business",
+            "h2",
+            "s2",
+            &serde_json::json!({ "source_domain": "delivery" }),
+        ),
     )
     .await
     .expect("v2");
@@ -447,7 +525,14 @@ async fn unconfigured_port_fails_closed(pool: PgPool) {
         None,
         project,
         &a,
-        draft_input(&sample_spec(), "req-trace", "business", "h", "s", &serde_json::json!({})),
+        draft_input(
+            &sample_spec(),
+            "req-trace",
+            "business",
+            "h",
+            "s",
+            &serde_json::json!({}),
+        ),
     )
     .await;
     assert!(
@@ -473,7 +558,14 @@ async fn approve_without_port_fails_closed(pool: PgPool) {
         Some(&mock),
         project,
         &a,
-        draft_input(&sample_spec(), "req-trace", "business", "h", "s", &serde_json::json!({})),
+        draft_input(
+            &sample_spec(),
+            "req-trace",
+            "business",
+            "h",
+            "s",
+            &serde_json::json!({}),
+        ),
     )
     .await
     .expect("创建 draft");
@@ -515,7 +607,14 @@ async fn service_failure_rolls_back_local_state(pool: PgPool) {
         Some(&mock),
         project,
         &a,
-        draft_input(&sample_spec(), "req-trace", "business", "h", "s", &serde_json::json!({})),
+        draft_input(
+            &sample_spec(),
+            "req-trace",
+            "business",
+            "h",
+            "s",
+            &serde_json::json!({}),
+        ),
     )
     .await
     .expect("创建 draft");

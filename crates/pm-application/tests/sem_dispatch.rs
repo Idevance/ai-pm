@@ -307,7 +307,12 @@ impl SemExecutionPort for SyncReleaseMockPort {
     }
 }
 
-fn snapshot_read(execution_id: Uuid, state: &str, epoch: Option<u64>, version: u64) -> SemExecutionRead {
+fn snapshot_read(
+    execution_id: Uuid,
+    state: &str,
+    epoch: Option<u64>,
+    version: u64,
+) -> SemExecutionRead {
     SemExecutionRead::Modified {
         etag: Some(format!("\"v{version}\"")),
         snapshot: SemExecutionSnapshot {
@@ -325,7 +330,10 @@ fn snapshot_read(execution_id: Uuid, state: &str, epoch: Option<u64>, version: u
 async fn sync_round_advances_status_and_release_sweep_releases_cancelled_run(pool: PgPool) {
     let (_project_id, _task_id, run_id) = seed_eligible_run(&pool, "SEM-SYNC").await;
     let submit_port = MockSemPort::new(vec![acceptance(run_id)]);
-    assert_eq!(dispatch_round(&pool, &submit_port, &cfg()).await.unwrap(), 1);
+    assert_eq!(
+        dispatch_round(&pool, &submit_port, &cfg()).await.unwrap(),
+        1
+    );
 
     // 1. Bound → claimed；Running → running
     let sync_port = SyncReleaseMockPort::new(vec![
@@ -351,7 +359,9 @@ async fn sync_round_advances_status_and_release_sweep_releases_cancelled_run(poo
     assert_eq!(status, "running");
 
     // 2. REST 侧取消（无 SemExecutionPort）→ worker release_terminal_round 补偿下发 bound release
-    assert!(cancel_run(&pool, None, run_id, "user_cancel").await.unwrap());
+    assert!(cancel_run(&pool, None, run_id, "user_cancel")
+        .await
+        .unwrap());
     assert_eq!(release_terminal_round(&pool, &sync_port).await.unwrap(), 1);
     let releases = sync_port.releases.lock().unwrap();
     assert_eq!(releases.len(), 1);
@@ -367,10 +377,15 @@ async fn sync_round_advances_status_and_release_sweep_releases_cancelled_run(poo
 async fn cancel_run_cancels_queued_sem_run_and_sweep_sends_unbound_release(pool: PgPool) {
     let (_project_id, _task_id, run_id) = seed_eligible_run(&pool, "SEM-QCAN").await;
     let submit_port = MockSemPort::new(vec![acceptance(run_id)]);
-    assert_eq!(dispatch_round(&pool, &submit_port, &cfg()).await.unwrap(), 1);
+    assert_eq!(
+        dispatch_round(&pool, &submit_port, &cfg()).await.unwrap(),
+        1
+    );
 
     // 仍是 queued + executor_kind='sem' 时用户取消应成功
-    assert!(cancel_run(&pool, None, run_id, "user_cancel").await.unwrap());
+    assert!(cancel_run(&pool, None, run_id, "user_cancel")
+        .await
+        .unwrap());
     let status: String = sqlx::query_scalar("SELECT status FROM delivery.task_run WHERE id = $1")
         .bind(run_id)
         .fetch_one(&pool)

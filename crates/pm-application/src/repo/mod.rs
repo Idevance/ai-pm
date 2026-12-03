@@ -13,15 +13,15 @@ pub mod acceptance_read;
 pub mod ai_team_monitor;
 pub mod baseline;
 pub mod cognition;
-pub mod identity;
 pub mod customer;
 pub mod design_guard;
 pub mod guard_query;
-pub mod platform_ops;
+pub mod identity;
 pub mod kb_pc_query;
+pub mod lists;
+pub mod platform_ops;
 pub mod runs;
 pub mod team_members;
-pub mod lists;
 
 pub mod viz_read;
 

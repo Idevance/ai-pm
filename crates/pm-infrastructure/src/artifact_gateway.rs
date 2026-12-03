@@ -42,10 +42,8 @@ impl ArtifactGateway {
             &config.private_key_pem,
         )?);
         let shared: SharedDelegationSigner = signer.clone();
-        let delegating = DelegatingClient::with_signer(
-            ArtifactClientConfig::new(config.base_url),
-            shared,
-        )?;
+        let delegating =
+            DelegatingClient::with_signer(ArtifactClientConfig::new(config.base_url), shared)?;
         Ok(Self { delegating, signer })
     }
 
@@ -56,12 +54,11 @@ impl ArtifactGateway {
         signer: Arc<Rs256Signer>,
         delegation_signer: SharedDelegationSigner,
     ) -> Result<Self, SdkError> {
-        let delegating =
-            DelegatingClient::with_signer(ArtifactClientConfig::new(base_url.into()), delegation_signer)?;
-        Ok(Self {
-            delegating,
-            signer,
-        })
+        let delegating = DelegatingClient::with_signer(
+            ArtifactClientConfig::new(base_url.into()),
+            delegation_signer,
+        )?;
+        Ok(Self { delegating, signer })
     }
 
     /// 委托调用入口（写调用逐请求签发操作绑定 token）。

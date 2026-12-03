@@ -22,9 +22,7 @@ pub fn bootstrap_token_from_env() -> Option<String> {
     let path = match std::env::var("SERVICE_BOOTSTRAP_FILE") {
         Ok(p) if !p.trim().is_empty() => p,
         _ => {
-            tracing::warn!(
-                "SERVICE_BOOTSTRAP_FILE unset — file proxy disabled (/v1/file/* → 503)"
-            );
+            tracing::warn!("SERVICE_BOOTSTRAP_FILE unset — file proxy disabled (/v1/file/* → 503)");
             return None;
         }
     };
@@ -68,7 +66,8 @@ mod tests {
     use super::*;
 
     fn write_temp(contents: &str) -> String {
-        let dir = std::env::temp_dir().join(format!("aipm-bootstrap-test-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("aipm-bootstrap-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("service-bootstrap.json");
         std::fs::write(&path, contents).unwrap();

@@ -52,10 +52,8 @@ impl DelegatingArtifactPublisher {
             &config.private_key_pem,
         )?);
         let shared: SharedDelegationSigner = signer.clone();
-        let delegating = DelegatingClient::with_signer(
-            ArtifactClientConfig::new(config.base_url),
-            shared,
-        )?;
+        let delegating =
+            DelegatingClient::with_signer(ArtifactClientConfig::new(config.base_url), shared)?;
         Ok(Self {
             delegating,
             signer,
@@ -95,7 +93,8 @@ impl DelegatingArtifactPublisher {
             tracing::warn!("ARTIFACT_SERVICE_BASE_URL 已配置但缺 {name}，artifact 服务通道停用");
             None
         };
-        let issuer = env("ARTIFACT_SERVICE_ISSUER").or_else(|| missing("ARTIFACT_SERVICE_ISSUER"))?;
+        let issuer =
+            env("ARTIFACT_SERVICE_ISSUER").or_else(|| missing("ARTIFACT_SERVICE_ISSUER"))?;
         let signing_kid = env("ARTIFACT_SERVICE_SIGNING_KID")
             .or_else(|| missing("ARTIFACT_SERVICE_SIGNING_KID"))?;
         let private_key_pem = env("ARTIFACT_SERVICE_PRIVATE_KEY_PEM")
@@ -140,14 +139,10 @@ impl DelegatingArtifactPublisher {
 
     /// 尽力触发 `seecode` 渲染生成 Job（供 `artifact-worker` 异步渲染 SVG）。
     /// 不阻断草稿创建：若 spec 为空图或渲染服务暂不可用，仅记录告警。
-    async fn trigger_seecode_generation(
-        &self,
-        request: &ServiceDraftRequest,
-        artifact_id: Uuid,
-    ) {
-        let Ok(viz_spec) = serde_json::from_value::<pm_domain::visualization::VizSpec>(
-            request.spec.clone(),
-        ) else {
+    async fn trigger_seecode_generation(&self, request: &ServiceDraftRequest, artifact_id: Uuid) {
+        let Ok(viz_spec) =
+            serde_json::from_value::<pm_domain::visualization::VizSpec>(request.spec.clone())
+        else {
             return;
         };
         let Ok(compiled) = pm_application::visualization::seecode_compiler::compile(&viz_spec)
@@ -273,23 +268,23 @@ impl ArtifactPublisher for DelegatingArtifactPublisher {
 
         // 若装配了对象存储（LMMS file-service）且租户具备 lmms_tid，先把 spec JSON 上传为源对象，
         // 满足 smark-artifact-service WP-AS-05 的 `source_object_id` + `source_sha256` 校验契约。
-        let (source_object_id, source_sha256) = match (
-            self.object_store.as_ref(),
-            request.lmms_tid.as_deref(),
-        ) {
-            (Some(store), Some(tid)) => {
-                let bytes = serde_json::to_vec(&request.spec).map_err(|e| {
-                    ArtifactServiceError::Rejected(format!("serialize viz spec failed: {e}"))
-                })?;
-                let sha = sha256_hex(&bytes);
-                let filename = format!("{}.spec.json", request.artifact_key.replace('/', "_"));
-                let object_id = store.put(tid, &filename, bytes).await.map_err(|e| {
-                    ArtifactServiceError::Transport(format!("upload viz spec to file-service failed: {e}"))
-                })?;
-                (Some(object_id), sha)
-            }
-            _ => (None, request.source_sha256.clone()),
-        };
+        let (source_object_id, source_sha256) =
+            match (self.object_store.as_ref(), request.lmms_tid.as_deref()) {
+                (Some(store), Some(tid)) => {
+                    let bytes = serde_json::to_vec(&request.spec).map_err(|e| {
+                        ArtifactServiceError::Rejected(format!("serialize viz spec failed: {e}"))
+                    })?;
+                    let sha = sha256_hex(&bytes);
+                    let filename = format!("{}.spec.json", request.artifact_key.replace('/', "_"));
+                    let object_id = store.put(tid, &filename, bytes).await.map_err(|e| {
+                        ArtifactServiceError::Transport(format!(
+                            "upload viz spec to file-service failed: {e}"
+                        ))
+                    })?;
+                    (Some(object_id), sha)
+                }
+                _ => (None, request.source_sha256.clone()),
+            };
 
         let grant = Self::grant(
             request.tenant_id,
@@ -386,7 +381,11 @@ impl ArtifactPublisher for DelegatingArtifactPublisher {
             .map_err(map_sdk_error)?;
         let version = match self
             .delegating
-            .get_version(&token, request.service_artifact_id, request.service_version_id)
+            .get_version(
+                &token,
+                request.service_artifact_id,
+                request.service_version_id,
+            )
             .await
         {
             Ok(v) => v,
@@ -415,7 +414,9 @@ impl ArtifactPublisher for DelegatingArtifactPublisher {
             object_id,
         ) {
             let bytes = store.get(tid, oid).await.map_err(|e| {
-                ArtifactServiceError::Transport(format!("download viz spec from file-service failed: {e}"))
+                ArtifactServiceError::Transport(format!(
+                    "download viz spec from file-service failed: {e}"
+                ))
             })?;
             let parsed: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
                 ArtifactServiceError::Rejected(format!("parse viz spec json failed: {e}"))

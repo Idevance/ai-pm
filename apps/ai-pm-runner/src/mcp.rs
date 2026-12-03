@@ -167,6 +167,55 @@ impl McpClient {
             .map_err(|e| RunnerError::Malformed(format!("text content is not JSON: {e}")))
     }
 
+    /// `tools/list` 轻量连通与凭据自检（供 `--check` 模式验证 `/mcp` 与 `cpk_` 可用性）。
+    pub async fn list_tools(&self) -> Result<Vec<String>, RunnerError> {
+        let id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/list",
+            "params": {},
+        });
+        let response = self
+            .http
+            .post(&self.url)
+            .header("Accept", "application/json, text/event-stream")
+            .bearer_auth(&self.bearer_token)
+            .json(&body)
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let detail = response.text().await.unwrap_or_default();
+            return if status.as_u16() == 401 || status.as_u16() == 403 {
+                Err(RunnerError::Unauthorized {
+                    status: status.as_u16(),
+                    detail,
+                })
+            } else {
+                Err(RunnerError::HttpStatus {
+                    status: status.as_u16(),
+                    detail,
+                })
+            };
+        }
+        let resp: Value = response.json().await?;
+        if let Some(err) = resp.get("error") {
+            return Err(RunnerError::Tool(format!("json-rpc error: {err}")));
+        }
+        let tools = resp
+            .get("result")
+            .and_then(|r| r.get("tools"))
+            .and_then(|t| t.as_array())
+            .ok_or_else(|| RunnerError::Malformed(format!("no tools array in response: {resp}")))?;
+        Ok(tools
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|n| n.as_str()).map(str::to_string))
+            .collect())
+    }
+
     pub async fn list_ready_tasks(
         &self,
         project_id: Uuid,

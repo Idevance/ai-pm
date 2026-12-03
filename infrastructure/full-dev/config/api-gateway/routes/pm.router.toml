@@ -14,6 +14,30 @@ downstream = "/health"
 service    = "pm-api"
 public     = true
 
+# 1b) /install 与 /install/*：执行端接入引导、技能包与预编译 ai-pm-runner 下载
+#     （免鉴权公开路径——AI Agent 在拿到凭据之前必须先读取引导并下载二进制）。
+[[route]]
+upstream   = "/install"
+downstream = "/install"
+service    = "pm-api"
+public     = true
+
+[[route]]
+upstream   = "/install/{rest}"
+downstream = "/install/{rest}"
+service    = "pm-api"
+public     = true
+timeout_ms = 120000
+
+# 1c) /mcp：Streamable HTTP MCP 入口（同时接受 LMMS JWT 与非 JWT 的 cpk_ 设备凭据，
+#     因此网关不作边缘 JWT 校验，交由 pm-api 完整执行 Bearer/cpk_ 鉴权与权限门）。
+[[route]]
+upstream   = "/mcp"
+downstream = "/mcp"
+service    = "pm-api"
+public     = true
+timeout_ms = 300000
+
 # 5) D-4 业务身份综合：同步 LLM 长调用——路由级超时覆盖
 #    （ADR-003；全局 3000ms 不足以覆盖 DeepSeek 三草案生成）。
 [[route]]

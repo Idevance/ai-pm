@@ -4,6 +4,7 @@
 //! 依赖已摘除——检查点 2 §2.1 清理）。
 
 pub mod adapter;
+pub mod env_file;
 pub mod mcp;
 pub mod metrics;
 pub mod profiles;

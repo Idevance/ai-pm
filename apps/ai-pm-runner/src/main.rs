@@ -7,8 +7,10 @@
 //!
 //! 非目标（V0.5 基线 §八）：多 Runner 高可用、自动升级、LLM 凭据透传。
 
+use ai_pm_runner::env_file;
 use ai_pm_runner::mcp;
 use ai_pm_runner::runner_loop::{self, Config};
+use ai_pm_runner::workspace;
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -16,13 +18,96 @@ const EXIT_OK: i32 = 0;
 const EXIT_ERROR: i32 = 1;
 const EXIT_CREDENTIAL: i32 = 2;
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CliArgs {
+    version: bool,
+    help: bool,
+    check: bool,
+    env_file: Option<PathBuf>,
+}
+
+fn parse_cli_args<I, S>(args: I) -> Result<CliArgs, String>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
+    let mut parsed = CliArgs::default();
+    let mut iter = args.into_iter().map(Into::into).skip(1);
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--version" | "-V" => parsed.version = true,
+            "--help" | "-h" => parsed.help = true,
+            "--check" => parsed.check = true,
+            "--env-file" => {
+                let path = iter
+                    .next()
+                    .ok_or_else(|| "--env-file requires a path argument".to_string())?;
+                parsed.env_file = Some(PathBuf::from(path));
+            }
+            other if other.starts_with("--env-file=") => {
+                let path = other.trim_start_matches("--env-file=");
+                if path.is_empty() {
+                    return Err("--env-file requires a non-empty path".to_string());
+                }
+                parsed.env_file = Some(PathBuf::from(path));
+            }
+            other => return Err(format!("unknown argument: {other} (try --help)")),
+        }
+    }
+    Ok(parsed)
+}
+
+fn print_usage() {
+    println!(
+        "ai-pm-runner {}\n\n\
+         Usage:\n  \
+           ai-pm-runner [--env-file <path>] [--check]\n  \
+           ai-pm-runner --version\n\n\
+         Options:\n  \
+           --env-file <path>   Load environment variables from a .env file (default: auto-load .env beside exe or cwd)\n  \
+           --check             Validate config, git-map, workspace root, and verify /mcp tools/list connectivity, then exit\n  \
+           -V, --version       Print version and exit\n  \
+           -h, --help          Print this help and exit",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
 fn main() {
     let code = real_main();
     std::process::exit(code);
 }
 
 fn real_main() -> i32 {
-    init_tracing();
+    let cli = match parse_cli_args(std::env::args()) {
+        Ok(cli) => cli,
+        Err(message) => {
+            eprintln!("[cli] {message}");
+            return EXIT_ERROR;
+        }
+    };
+    if cli.version {
+        println!("ai-pm-runner {}", env!("CARGO_PKG_VERSION"));
+        return EXIT_OK;
+    }
+    if cli.help {
+        print_usage();
+        return EXIT_OK;
+    }
+    let loaded_env = match env_file::auto_load_dotenv(cli.env_file.as_deref()) {
+        Ok(loaded) => loaded,
+        Err(message) => {
+            eprintln!("[config] {message}");
+            return EXIT_ERROR;
+        }
+    };
+    if !cli.check {
+        init_tracing();
+    }
+    if let Some(ref path) = loaded_env {
+        if !cli.check {
+            tracing::info!(env_file = %path.display(), "loaded runner .env");
+        }
+    }
     let cfg = match load_config() {
         Ok(cfg) => cfg,
         Err(message) => {
@@ -34,18 +119,26 @@ fn real_main() -> i32 {
         eprintln!("[config] {message}");
         return EXIT_ERROR;
     }
-    let bearer_token = std::env::var("AI_PM_RUNNER_TOKEN").unwrap_or_default();
+    let bearer_token = std::env::var("AI_PM_RUNNER_TOKEN")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     let client = mcp::McpClient::new(&cfg.platform_mcp_url, &bearer_token);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime builds");
+
+    if cli.check {
+        return run_check(&runtime, &cfg, &client, loaded_env.as_deref());
+    }
+
     tracing::info!(
         project = %cfg.project_id,
         client = %cfg.client_name,
         adapter = %cfg.adapter,
         "ai-pm-runner starting"
     );
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("tokio runtime builds");
     match runtime.block_on(async {
         ai_pm_runner::metrics::start_from_env();
         runner_loop::run_loop(&cfg, &client).await
@@ -58,6 +151,58 @@ fn real_main() -> i32 {
         }
         Err(e) => {
             eprintln!("[fatal] {e}");
+            EXIT_ERROR
+        }
+    }
+}
+
+fn run_check(
+    runtime: &tokio::runtime::Runtime,
+    cfg: &Config,
+    client: &mcp::McpClient,
+    env_path: Option<&std::path::Path>,
+) -> i32 {
+    if let Err(e) = std::fs::create_dir_all(&cfg.workspace_root) {
+        eprintln!(
+            "[check] workspace_root {} is not creatable: {e}",
+            cfg.workspace_root.display()
+        );
+        return EXIT_ERROR;
+    }
+    if let Some(ref git_map_path) = cfg.git_map {
+        if let Err(e) = workspace::load_git_map(Some(git_map_path.as_path())) {
+            eprintln!(
+                "[check] git_map {} failed to load: {e}",
+                git_map_path.display()
+            );
+            return EXIT_ERROR;
+        }
+    }
+    match runtime.block_on(client.list_tools()) {
+        Ok(tools) => {
+            let summary = serde_json::json!({
+                "ok": true,
+                "version": env!("CARGO_PKG_VERSION"),
+                "env_file": env_path.map(|p| p.display().to_string()),
+                "platform_mcp_url": cfg.platform_mcp_url,
+                "project_id": cfg.project_id,
+                "client_name": cfg.client_name,
+                "adapter": cfg.adapter,
+                "workspace_root": cfg.workspace_root.display().to_string(),
+                "tools_count": tools.len(),
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&summary).unwrap_or_else(|_| "{}".to_string())
+            );
+            EXIT_OK
+        }
+        Err(e) if e.is_unauthorized() => {
+            eprintln!("[credential] {e}");
+            EXIT_CREDENTIAL
+        }
+        Err(e) => {
+            eprintln!("[check] mcp connectivity failed: {e}");
             EXIT_ERROR
         }
     }
@@ -98,7 +243,11 @@ fn load_config() -> Result<Config, String> {
     let url = std::env::var("AI_PM_PLATFORM_URL").map_err(|_| {
         "AI_PM_PLATFORM_URL is required (e.g. http://192.168.2.10:8090/mcp)".to_string()
     })?;
-    if std::env::var("AI_PM_RUNNER_TOKEN").is_err() {
+    if std::env::var("AI_PM_RUNNER_TOKEN")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .is_none()
+    {
         return Err("AI_PM_RUNNER_TOKEN is required (Bearer credential for /mcp; cpk_ on the client channel)".to_string());
     }
     let project_id: Uuid = std::env::var("AI_PM_RUNNER_PROJECT_ID")
@@ -144,4 +293,26 @@ fn load_config() -> Result<Config, String> {
         backoff_base_ms: runner_loop::env_num("AI_PM_RUNNER_BACKOFF_BASE_MS", 2000),
         backoff_cap_ms: runner_loop::env_num("AI_PM_RUNNER_BACKOFF_CAP_MS", 60_000),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_cli_args_supports_version_check_and_env_file() {
+        let a = parse_cli_args(["ai-pm-runner", "--version"]).unwrap();
+        assert!(a.version);
+        assert!(!a.check);
+
+        let b = parse_cli_args(["ai-pm-runner", "--env-file", "/tmp/r.env", "--check"]).unwrap();
+        assert!(b.check);
+        assert_eq!(b.env_file, Some(PathBuf::from("/tmp/r.env")));
+
+        let c = parse_cli_args(["ai-pm-runner", "--env-file=/etc/aipm.env"]).unwrap();
+        assert_eq!(c.env_file, Some(PathBuf::from("/etc/aipm.env")));
+
+        assert!(parse_cli_args(["ai-pm-runner", "--env-file"]).is_err());
+        assert!(parse_cli_args(["ai-pm-runner", "--unknown"]).is_err());
+    }
 }

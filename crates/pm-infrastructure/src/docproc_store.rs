@@ -27,17 +27,16 @@ pub struct FileServiceStore {
 impl FileServiceStore {
     /// pm-api（用户面）与 pm-worker（产物写面）共用同一构造。
     pub fn from_env(caller_service: &'static str) -> Option<Arc<Self>> {
-        let bootstrap_token =
-            match crate::bootstrap_token::bootstrap_token_from_env() {
-                Some(t) => t,
-                None => {
-                    tracing::warn!(
-                        service = caller_service,
-                        "docproc store disabled: no bootstrap token (SERVICE_BOOTSTRAP_FILE)"
-                    );
-                    return None;
-                }
-            };
+        let bootstrap_token = match crate::bootstrap_token::bootstrap_token_from_env() {
+            Some(t) => t,
+            None => {
+                tracing::warn!(
+                    service = caller_service,
+                    "docproc store disabled: no bootstrap token (SERVICE_BOOTSTRAP_FILE)"
+                );
+                return None;
+            }
+        };
         let file_service_url =
             std::env::var("FILE_SERVICE_URL").unwrap_or_else(|_| "http://file-service:8082".into());
         let token_service_url = std::env::var("AI_PM_TOKEN_SERVICE_URL")

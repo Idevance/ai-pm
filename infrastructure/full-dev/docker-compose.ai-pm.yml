@@ -78,6 +78,11 @@ services:
       # 已有用户落记号文件下次启动跳过；空系统置 Pending（前端据此强制注册页）。
       AI_PM_SETUP_STATUS_URL: http://api-gateway:3000/v1/iam/auth/setup-status
       AI_PM_SETUP_MARKER_PATH: /app/data/setup-admin.marker
+      # 执行端安装引导渲染用的对外基址（例如 http://192.168.2.145:8092/api）。
+      # 留空则回退 http://127.0.0.1:8090 并在指引中给出告警。
+      AI_PM_PUBLIC_BASE_URL: "${AI_PM_PUBLIC_BASE_URL:-}"
+      # 预编译 ai-pm-runner 二进制分发目录（镜像内置 Linux + Windows 产物；可挂载覆盖补充其他平台）。
+      AI_PM_RUNNER_DIST_DIR: "${AI_PM_RUNNER_DIST_DIR:-/app/dist/runners}"
       # T-081：/mcp 跨机暴露的 Host 白名单（rmcp DNS-rebinding 防护默认只放回环）。
       # 部署方声明部署地址；只增不减，回环默认值恒在。留空 = 仅回环可访问。
       AI_PM_MCP_ALLOWED_HOSTS: "${AI_PM_MCP_ALLOWED_HOSTS:-}"

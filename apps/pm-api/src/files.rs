@@ -56,11 +56,10 @@ impl FileProxy {
     /// `FILE_SERVICE_URL`（默认 http://file-service:8082）。缺 bootstrap ⇒
     /// 代理禁用。
     pub fn from_env() -> Option<Arc<FileProxy>> {
-        let bootstrap_token =
-            match pm_infrastructure::bootstrap_token::bootstrap_token_from_env() {
-                Some(t) => t,
-                None => return None, // warn 已在 helper 内打出
-            };
+        let bootstrap_token = match pm_infrastructure::bootstrap_token::bootstrap_token_from_env() {
+            Some(t) => t,
+            None => return None, // warn 已在 helper 内打出
+        };
         let token_service_url = std::env::var("AI_PM_TOKEN_SERVICE_URL")
             .unwrap_or_else(|_| "http://token-service:8082".into());
         let file_service_url =
@@ -147,7 +146,9 @@ fn sdk_err(e: SdkError) -> Response {
         // HttpStatus 为新增变体，业务状态照常透传。
         SdkError::NotFound { message, .. } => (StatusCode::NOT_FOUND, message.clone()),
         SdkError::Conflict { message, .. } => (StatusCode::CONFLICT, message.clone()),
-        SdkError::HttpStatus { status, message, .. } => (
+        SdkError::HttpStatus {
+            status, message, ..
+        } => (
             StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_GATEWAY),
             message.clone(),
         ),

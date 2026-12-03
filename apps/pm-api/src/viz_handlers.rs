@@ -93,9 +93,10 @@ fn map_error(err: VizError) -> ApiError {
         VizError::Conflict(message) => ApiError::Text(StatusCode::CONFLICT, message),
         VizError::Validation(message) => ApiError::Text(StatusCode::BAD_REQUEST, message),
         // Artifact 服务未配置/不可达：fail-closed，不降级为本地-only（503/502）
-        VizError::ServiceNotConfigured => {
-            ApiError::Text(StatusCode::SERVICE_UNAVAILABLE, "artifact service not configured".to_string())
-        }
+        VizError::ServiceNotConfigured => ApiError::Text(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "artifact service not configured".to_string(),
+        ),
         VizError::Service(e) => {
             tracing::warn!(error = %e, "artifact service call failed");
             ApiError::Text(StatusCode::BAD_GATEWAY, e.to_string())

@@ -11,10 +11,10 @@ pub mod artifact_service;
 pub mod data_conformance;
 pub mod live_graph;
 pub mod projection;
-pub mod seecode_compiler;
 pub mod queries;
 pub mod registry_loader;
 pub mod resolver;
+pub mod seecode_compiler;
 pub mod source_hash;
 
 // 自研渲染链（adapter_contract / render_job / artifact_safety 与其测试

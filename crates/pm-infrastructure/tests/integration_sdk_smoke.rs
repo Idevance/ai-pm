@@ -3,9 +3,9 @@
 //! 不发起网络请求：只验证配置解析、密钥解析、DTO 映射与错误分类。
 //! 端到端联调用真 SEM/AS 服务，见 `sem-sdks-integration-guide.md` / D-05 证据。
 
+use pm_application::sem_execution::{SemExecutionPort, SemPortError};
 use pm_infrastructure::artifact_gateway::ArtifactGateway;
 use pm_infrastructure::sem_sdk_adapter::SemSdkAdapter;
-use pm_application::sem_execution::{SemExecutionPort, SemPortError};
 
 /// D-04 SEC-01 draft test vectors 的 deterministic seed（测试专用，勿用于生产）。
 const TEST_SIGNING_SEED_B64: &str = "n4Ni-Hh6SEqVTm50DFtMDoQikTmiCqirVv9mWG9qfSk";
@@ -20,7 +20,11 @@ fn sem_adapter_constructs_with_valid_keys() {
         "sem-key-v1",
         TEST_PEER_KEY_B64,
     );
-    assert!(adapter.is_ok(), "valid keys should construct: {:?}", adapter.err());
+    assert!(
+        adapter.is_ok(),
+        "valid keys should construct: {:?}",
+        adapter.err()
+    );
 }
 
 #[test]
@@ -72,7 +76,11 @@ async fn sem_adapter_rejects_unknown_supervision_mode() {
         supervision_mode: "magic".to_string(),
         correlation_id: None,
     };
-    let err = adapter.submit_execution(request).await.err().expect("must fail");
+    let err = adapter
+        .submit_execution(request)
+        .await
+        .err()
+        .expect("must fail");
     assert!(matches!(err, SemPortError::Config(_)), "got: {err:?}");
 }
 

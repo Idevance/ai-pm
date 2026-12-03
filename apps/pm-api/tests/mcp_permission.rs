@@ -102,10 +102,7 @@ async fn body_json(response: axum::response::Response) -> Value {
 }
 
 /// ── cpk 夹具：owner 真人 + 设备 + 凭据（granted_permissions 可裁剪）───────
-async fn seed_cpk(
-    pool: &PgPool,
-    permissions: &[&str],
-) -> device_credential::IssuedCredential {
+async fn seed_cpk(pool: &PgPool, permissions: &[&str]) -> device_credential::IssuedCredential {
     let principal_id: Uuid = sqlx::query_scalar(
         "INSERT INTO core.principal (kind, display_name, is_active) \
          VALUES ('human', 'cpk-gate-owner', true) RETURNING id",
