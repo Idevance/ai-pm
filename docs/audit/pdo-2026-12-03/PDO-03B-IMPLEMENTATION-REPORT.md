@@ -240,9 +240,18 @@ flaky（与 Q10 类同类现象，AGENTS 规则 6 记录在案）；其余全部
 
 FIX1 后验证：planner_scope 14/14、planner_context 8/8、doctest 4/4、pm-api
 边界 1/1、定向回归 15 目标 98 用例全绿；fmt 改动面干净（pm-ai 存量漂移未触碰）；
-clippy 新改代码 0 告警；四包全量回归逐包串行复跑（`-- --skip q10`），逐包结果
-见 FIX1 提交时的运行记录回填；若有并行失败目标，均已单独复跑并记录首次失败
-与复跑结果。
+clippy 新改代码 0 告警；四包全量回归（逐包串行，`-- --skip q10`）：**1617 用例全绿、零失败、
+零 flake**：
+
+| 包 | 结果 |
+|---|---|
+| `pm-api` | 533 passed / 0 failed |
+| `pm-application` | 918 passed / 0 failed |
+| `pm-infrastructure` | 134 passed / 0 failed |
+| `pm-mcp` | 32 passed / 0 failed |
+
+（上一轮全量中并行竞争 flake 的
+`team_onboarding_qa` 本轮串行跑 34/34 直接绿；无任何失败目标，无需复跑。）
 
 ### FIX1 附记：GitHub Actions `public-registry-build` 失败调查
 
