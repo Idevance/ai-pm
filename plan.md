@@ -81,3 +81,15 @@
 
 **实施前阻断项**：先解决 Device/Runner/Executor Session/Slot 身份与并发策略冲突；先建立 Authority Matrix；再裁定 Module / Release / Conversation provenance 的最小语义。PDO-01 不应提前进入大规模 migration。
 
+
+
+## 6. PDO-F07 调度不变量（2026-12-03 用户确认）
+
+- [x] 产品策略确认：多台 Computer 组成执行集群，由 AI-PM 统一调度并行开发；每台 Computer 同一时刻最多一个活动/不确定 Execution。
+- [x] 历史 ADR-SEM-26 已标记 Historical / Not an Implementation Contract，不再作为同机多任务并发依据。
+- [x] 决策文档：`docs/architecture/decisions/PDO-F07-MULTI-COMPUTER-SINGLE-TASK.md`。
+- [x] PDO-00 F07 审计结论已修正：原“当前跨仓并发设计冲突”改为“产品不变量已确认、实现映射待核验”。
+- [ ] 核验 migration 0053 唯一索引与 `lease_client_id` 的实际语义及 SEM dispatch 覆盖范围。
+- [ ] 核验 SEM Computer 级原子单任务预留、Runner 多实例映射、断连隔离、进程终止证据与重启恢复。
+- [ ] 完成部署态 Computer ↔ Runner ↔ Agent Provider 映射核验。
+- [ ] 根据证据形成最小实现修复 PR；不得先删除唯一约束或引入同机多 Slot。
