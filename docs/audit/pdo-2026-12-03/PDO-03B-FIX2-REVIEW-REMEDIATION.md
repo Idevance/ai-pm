@@ -247,6 +247,19 @@ interleaving 点）。本轮按任务书允许的等价机制验证竞态链两�
   改动文件 0 告警（其余告警为存量文件既有项，非本轮引入）。
 - 四包逐包全量与 Q10 单独跑：见 `PDO-03B-IMPLEMENTATION-REPORT.md` 附录 C。
 
+## CI 重核验（FIX3 HEAD `48409edd`，2026-12-03）
+
+| Run | 结论 | 根因定性 |
+|---|---|---|
+| PA-08 Registry Portability `47054763581` | failure（4 job 全红） | 已知基线环境问题：`Failed to connect to 192.168.2.12:16444`（内网 kellnr 对 GitHub runner 不可达），失败签名与 FIX1/FIX2 轮及 master 自身基线 run `47022787699` 逐字相同；本 FIX3 提交未触碰 Cargo.lock |
+| Frontend CI `47054763529` | failure | **master 基线问题**：`~20` 个与本 PR 无关的存量文件 prettier 格式漂移（AdrView/AssistantView/DatePicker/TopBar/auth.ts 等）；**本 PR 的 4 个前端文件 0 次出现**于失败日志；master 自身同 commit 的 Frontend CI run `47022787768`（base `38da0846`，早于本 PR 全部 run）同样 failure 同因 |
+
+补充事实：本 PR 分支此前 5 次 Frontend CI（`457fd673`→`81001216`）全部为
+**cancelled**（self-hosted runner 离线、排队后被新 push 取消）——FIX1/FIX2
+轮从未有 Frontend CI 真正跑完；`48409edd` 是首次完成，结果与 master 基线
+一致。结论：两条 CI 失败均为基线问题，与本 PR 代码无关；未放宽检查、未改
+格式配置。
+
 ## 遗留事项（承 FIX2，不变）
 
 1. **四个前端文件仍在 PR #24**（commit `457fd673`，并行会话；保留分支

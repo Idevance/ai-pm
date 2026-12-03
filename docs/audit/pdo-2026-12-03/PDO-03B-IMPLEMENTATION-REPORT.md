@@ -300,6 +300,15 @@ PDO-03B 访问范围。
 | FIX3-01 错误转换 | `From<RetrievalError> for PlannerContextError` 的 `NotFound` 分支不再折叠成 `Forbidden`（→ `PlannerContextError::NotFound`，与两入口统一 NotFound 口径一致）；Forbidden / Invalid（既有映射，全仓零构造点）/ Db 保留不变 | 四分支纯转换测试 + 全仓其他转换路径审查（`PlannerScopeError` 两跳转换与 REST `map_error` 均正确，无其他 `From<RetrievalError>` 实现） | 已解决 |
 | FIX3-02 并发删除竞态 | scope 在 anchor 存活时解析 → anchor 删除 → Retrieval 入口重核验 NotFound（**SpyPlanner=0**：LLM/通道/sibling 读取未发生）→ 生产 `?` 所用同一 `From` 转换 → Assembly 最终语义 NotFound；写入副作用零增量 | `anchor_deleted_race_yields_not_found_through_context_conversion`（真实 DB） | 已解决（等价机制；装配函数内部 interleaving 点无测试接缝，如实声明不声称端到端竞态验证） |
 
+### FIX3 后 CI 结论（run IDs）
+
+- PA-08 `47054763581`：failure = 已知基线环境问题（内网 kellnr 不可达，与
+  master 基线 run `47022787699` 同因）；Frontend CI `47054763529`：failure =
+  master 基线 prettier 存量漂移（失败文件与本 PR 4 前端文件零交集；master
+  自身 run `47022787768` 同因 failure；PR 分支此前 Frontend CI 因 runner
+  离线均为 cancelled，本轮首次跑完）。两条 CI 失败均与本 PR 代码无关，
+  详见 FIX2 记录文档 §FIX3「CI 重核验」。
+
 ### FIX3 后测试汇总（定向 + 全量）
 
 - 定向全绿：`planner_context` 13/13（+2）、`planner_scope` 14/14、
