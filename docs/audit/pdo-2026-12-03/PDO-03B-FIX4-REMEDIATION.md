@@ -139,10 +139,15 @@ AGENTS 规则 3）；`CARGO_BUILD_RUSTC_WRAPPER=""`；Q10 按 AGENTS 规则 6 �
   未触碰（本轮仅改降级两个字段的类型与来源）。
 - 回归证据：第 6 节全量 930 + Q10 18 全绿。
 
-## 8. CI 结论
+## 8. CI 结论（HEAD `ec82524c`，2026-12-03，全证据本轮实取）
 
-（推送后由后续 docs 提交补记 run IDs 与基线对照，见 IMPLEMENTATION-REPORT
-附录 D；FIX4 代码提交本身先于 CI 结果。）
+| Run | Workflow | 结论 | 失败签名 | 与 master 基线对照 | 定性 |
+|---|---|---|---|---|---|
+| `47064815728` | PA-08 Registry Portability | failure | `Updating kellnr index → spurious network error: transfer too slow (transferred 0 bytes)`，四个 job（public-registry-build / linux-test-archive / Linux doctests / windows-mirror-lock）同因 | master 自身 run `47022787699` 同因 failure（内网 kellnr 对 GitHub runner 不可达） | 基础设施问题，与本 PR 代码无关 |
+| `47064815886` | Frontend CI | failure | ESLint+Prettier `prettier/prettier` 存量漂移，失败文件全部在 `ai-frontend/**`（AdrDetailView / DatePicker / AssistantView / DiscoveryView / TechnicalDesign* 等 20 文件）；FIX4 提交改动 5 文件 = pm-application×3 + docs×2，**与失败文件零交集** | master 自身 run `47022787768` 同因 failure | 存量基线漂移，与本 PR 代码无关（PR 内 4 个并行会话前端文件亦不在失败清单） |
+
+两条失败均非本轮代码问题；未放宽任何检查。run list 另见 master 两条基线
+run 现仍为最新 master push run（本轮实查，非复制 FIX3 结论）。
 
 ## 9. 范围外与遗留（如实）
 

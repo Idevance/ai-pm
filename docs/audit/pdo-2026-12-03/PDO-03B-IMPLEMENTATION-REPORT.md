@@ -351,4 +351,14 @@ FIX1/FIX2/FIX3 实现与公开 REST Retrieval 行为。**未经独立审查。**
 
 单 Project REST `query()` 路径存在同构问题（`degraded` 只反映 Planner 降级）；
 任务书禁止事项 11 明确不动公开 REST Retrieval 行为，且 R4-P2-01 发现范围仅
-针对 PlannerScopeQuery。CI run IDs 推送后补记于本附录（与 FIX3 同流程）。
+针对 PlannerScopeQuery。
+
+### FIX4 后 CI 结论（HEAD `ec82524c`，run IDs 本轮实取）
+
+- PA-08 `47064815728`：failure = 内网 kellnr 对 GitHub runner 不可达（
+  `Updating kellnr index → spurious network error`，四 job 同因），与 master
+  基线 run `47022787699` 同签名——基础设施问题，与本 PR 代码无关。
+- Frontend CI `47064815886`：failure = `ai-frontend/**` prettier 存量漂移
+  （失败文件与 FIX4 改动 5 文件零交集；PR 内 4 个并行会话前端文件亦不在失败
+  清单），与 master 基线 run `47022787768` 同签名。未放宽任何检查。
+- 详见 `PDO-03B-FIX4-REMEDIATION.md` §8。
