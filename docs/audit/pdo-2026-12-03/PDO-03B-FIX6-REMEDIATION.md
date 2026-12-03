@@ -168,8 +168,11 @@ AGENTS 规则 3）；`CARGO_BUILD_RUSTC_WRAPPER=""`；Q10 按 AGENTS 规则 6 �
 
 | Run | Workflow | 结论 | 实取失败签名 | master 基线对照 | 定性 |
 |---|---|---|---|---|---|
-| （见 push 后附注提交） | PA-08 Registry Portability | failure | 内网 kellnr `192.168.2.12:16444` 连接超时 + spurious network error（四 job 同因） | master `47022787699` 同签名 | 基础设施问题，与本 PR 代码无关 |
-| （见 push 后附注提交） | Frontend CI | failure | type check / unit tests 步骤级 success，唯一失败步骤 = lint `prettier/prettier` 存量漂移（`ai-frontend/**`，与 FIX6 改动零交集） | master `47022787768` 同签名 | 存量基线漂移，与本 PR 代码无关 |
+| `47104184491` | PA-08 Registry Portability | failure | `Failed to connect to 192.168.2.12:16444` ×19 + spurious network error（内网 kellnr 对 GitHub runner 不可达，四 job 同因） | master `47022787699` 同签名（×19） | 基础设施问题，与本 PR 代码无关 |
+| `47104184564` | Frontend CI | failure | type check / unit tests 步骤级 success，唯一失败步骤 = lint `prettier/prettier` ×60（`ai-frontend/**` 存量漂移，与 FIX6 改动零交集） | master `47022787768` 同签名（×60） | 存量基线漂移，与本 PR 代码无关 |
+
+基点 `2bbf812d` 的两条 run（`47099644537` / `47099644543`）同签名交叉印证；
+两条失败均非本轮代码问题；未放宽任何检查。
 
 ## 10. FIX1–FIX5 回归验证
 

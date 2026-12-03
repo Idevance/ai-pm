@@ -423,3 +423,14 @@ Caller 身份可信性（FIX2 既有声明）、单 Project REST `query()` 同�
 
 Caller 身份可信性、单 Project REST `query()` 同构降级问题、PR 内 4 个并行会话
 前端文件归属——三者本轮均未触碰。PR #24 保持 Open + Draft，停等第七轮审查。
+
+### FIX6 后 CI 结论（FIX6 HEAD `7ff5e583`，run IDs 与失败签名本轮实取）
+
+- PA-08 `47104184491`：failure = 内网 kellnr `192.168.2.12:16444` 对 GitHub
+  runner 不可达（`Failed to connect` ×19，四 job 同因），与 master 基线 run
+  `47022787699` 同签名——基础设施问题，与本 PR 代码无关。
+- Frontend CI `47104184564`：type check / unit tests 步骤级 success，唯一失败
+  步骤 = lint `prettier/prettier` ×60（22 文件全在 `ai-frontend/**`，与 FIX6
+  改动零交集），与 master 基线 run `47022787768` 同签名。基点 `2bbf812d` 两条
+  run（`47099644537`/`47099644543`）同签名交叉印证。未放宽任何检查。
+- 详见 `PDO-03B-FIX6-REMEDIATION.md` §9。
