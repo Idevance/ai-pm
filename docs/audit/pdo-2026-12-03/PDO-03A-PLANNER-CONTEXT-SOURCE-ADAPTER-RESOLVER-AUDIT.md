@@ -25,7 +25,7 @@ However, the current code does **not** yet satisfy the product-level sharing and
 
 ### Blocking findings
 
-1. **No implemented Product → Project scope resolver was found.** P4-01/P4-02 define the Product and Product–Project model, and P4-02 DR-01~DR-06 are accepted, but the cited code audit records the Product–Project link as DESIGN_ONLY / zero runtime implementation. Current PC, ProjC and RetrievalPort are Project-scoped.
+1. **Product and Product–Project runtime entities are implemented; the Planner read-scope resolver is not.** `core.product`, `core.product_member`, and `core.product_project_link` exist (migrations 0038/0040); Product API and application services support Product/Link CRUD; migration 0047 preserves withdrawn Link history. The missing capability is a trusted read-only resolver that expands an anchor Project to directly linked sibling Projects for Planner context. Do not recreate Product tables, Product Membership, or Link CRUD.
 2. **Conversation reads remain principal-owner scoped.** `ai.conversation` carries `principal_id`; message retrieval and Discussion Memory reference validation enforce the owner. This conflicts with the user's later decision that ordinary content, including project conversation content, is readable across Projects of the same Product.
 3. **No general secret scrubber was found in the Chat → persistence → prompt path.** Existing Discovery Context deliberately avoids provider credential tables and has credential-free SQL tests, but that is not equivalent to detecting and excluding secrets accidentally pasted into user messages, project records or KB content.
 4. **Plan Revision Manifest is not write-through compatible yet.** JSONB and hash primitives are suitable in principle, but create/update APIs rebuild content from `tasks[]` only. A supplied Manifest would not currently survive those paths.
@@ -250,7 +250,7 @@ These existing projections should be composed or adapted where appropriate, not 
 
 | ID | Severity | Finding | Consequence | Required next action |
 |---|---|---|---|---|
-| PDO-03A-01 | P0 / blocker | Product and Product–Project runtime scope resolver absent | Same-Product sharing cannot be implemented safely | Reuse P4-01/P4-02 accepted decisions; implement/verify Product association runtime first |
+| PDO-03A-01 | P1 / blocker | Product/Link entities and CRUD exist, but no Planner one-hop Product-linked read-scope resolver | Planner cannot read sibling Project content through existing RetrievalPort | Reuse 0038/0047 and Product service; add a trusted read-only scope resolver, no Product schema rebuild |
 | PDO-03A-02 | P0 / blocker | Chat/Conversation owner-private read path conflicts with Product-level ordinary-content sharing | Planner cannot read sibling Project conversation content as decided | Align read and evidence-reference paths with Product scope; retain attribution and governance |
 | PDO-03A-03 | P0 / security | No general secret exclusion gate found in Chat ingress → persistence → prompt path | Secrets pasted into Chat may persist or reach LLM | Add deterministic ingress and prompt gates; verify sensitive-page JWT route |
 | PDO-03A-04 | P1 | RetrievalPort validates a single Project and denies cross-Project traversal | Existing retrieval cannot satisfy Product-wide Planner context | Extend trusted scope validation only after Product resolver exists |
@@ -331,6 +331,6 @@ The critical prerequisite is a real Product-level scope resolver based on the al
 
 Plan Revision JSONB remains the preferred Manifest candidate, but current backend create/update APIs reconstruct a tasks-only object and would drop the Manifest. The content hash itself is suitable because it covers the complete serialized JSON value once the field is actually preserved.
 
-Recommended next step: PDO-03B should verify/complete Product association runtime and define trusted source-read contracts. In parallel, PDO-03C should address Conversation read-scope alignment and generic secret exclusion. Only after these blockers are resolved should the Evidence Bundle be wired into the Planner.
+Recommended next step: PDO-03B should implement the read-only Planner Product-scope resolver over the existing Product Link model and define source-read contracts. PDO-03C should align project Conversation evidence reads and implement generic secret exclusion. The existing public Project visibility helper must not be widened blindly because it is also used by write/operation handlers. Only after these blockers are resolved should the Evidence Bundle be wired into the Planner.
 
 This audit is read-only. It does not alter the accepted P4-01/P4-02 decisions, authorize schema/runtime changes, or approve PR #23 for merge.
