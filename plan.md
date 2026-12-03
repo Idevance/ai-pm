@@ -68,3 +68,30 @@
 ### 4.2 镜像与部署
 - [ ] Harbor：`cognivance/{pm-api,pm-worker,ai-pm-worker,ai-frontend-web}:1.0.1`、`cognivance/artifact-{api,worker}:0.1.1`（0.1.0 已存在不可覆盖）；`cognivance/sem-server:0.2.0` 复用已发布镜像（sem 仓无代码变更）。
 - [ ] 部署 `192.168.2.145` 并完成五链路端到端验收。
+
+
+## 5. WP-PDO-1.0（AI-PM Project Development Organization）
+
+> 状态：规划基线 / 待评审｜决策：Q1=Continuous、Q2=Dynamic、Q3=Mixed  
+> 详细规划：[AI-PM Project Development Organization](docs/roadmap/AI-PROJECT-DEVELOPMENT-ORGANIZATION.md)
+
+**目标**：将 AI-PM 建设为持续理解项目、维护需求/模块/设计/版本基线、动态拆分与排程 Task、协调 AI Agent / Runner / 人工工作，并完成集成验证和版本验收的 AI 项目研发组织。
+
+**核心约束**：
+- Continuous：持续对话和知识沉淀；候选需求不自动成为正式需求；版本基线须人类确认。
+- Dynamic：任务依赖、执行状态、Agent 能力和 Runner 资源变化触发可解释重排；不得越过已批准范围和权限。
+- Mixed：AI 在授权范围内自主执行；业务决策、关键基线、风险接受、权限提升和最终验收保留人工硬门槛。
+- 复用现有 Requirement / Module / Design Revision / ADR / Task / Task Run / Approval；不建立重复权威状态机。
+- Markdown + Git 保持权威正文，PostgreSQL 管理关系、状态、审批、事件与审计；PageIndex 为可重建派生数据。
+- AI-PM 负责业务规划和调度；SEM 负责 Runner / Workspace 执行基础设施。
+
+**实施阶段**：
+1. PDO-00：现有能力盘点与架构缺口审计。
+2. PDO-01：Continuous Project Intelligence（需求、模块、设计、ADR、版本基线追踪）。
+3. PDO-02/03：Task Contract、DAG 与 Human Work Queue。
+4. PDO-04/05：Planner Agent Contract 与 Dynamic Scheduler。
+5. PDO-06：Worktree 隔离、多 Agent / Runner 并行执行。
+6. PDO-07：集成队列、独立验证与版本验收。
+
+**当前执行策略**：先启动 PDO-00 审计，不立即大规模改造 SEM 或扩充服务器；四仓内测集成计划继续独立推进。PDO-00 产出后再依据真实代码现状细化并行 Task 和 PR。
+
