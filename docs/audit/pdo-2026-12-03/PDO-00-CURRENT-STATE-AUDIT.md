@@ -137,17 +137,48 @@ SEM ADR-SEM-26 则定义 Runner 资源准入和原子资源预留。职责边界
 
 **建议**：先确定 Project Release / Version 是否需要独立聚合根，避免把 Implementation Baseline 改名冒充 Release。可先用版本清单/快照引用验证业务流程，再决定数据库实体。Release 应钉定 Requirement Revision、Design Revision、ADR、Task/Delivery 和 Acceptance Evidence 的精确引用。
 
-### PDO-F07 — 多 Agent 并行策略与 per-device 单活跃 Run 存在冲突
+### PDO-F07 — 多电脑并行、单电脑单任务执行策略
 
-**级别：P1（架构决策冲突，扩展并发前必须解决）**
+**级别：P1（核心调度不变量；产品方向已确认，跨仓实现核验待完成）**
 
-AI-PM 当前迁移基线包含 `uq_task_run_device_active`：同一 `lease_client_id` 同时最多一条 claimed/running Run。迁移注释明确这是服务端 per-device 单活跃约束，未来多槽位必须显式修改约束。
+**用户确认的目标：多台电脑组成 AI Agent 执行集群；AI-PM 统一调度不同电脑并行开发；每台电脑同一时间只执行一个 Task/Execution。** 一台电脑可安装多个 Agent Provider/类型，但安装数量不增加该电脑的并发额度。目标是提高集群总吞吐量，不是提高单机 Agent 并发数。
 
-另一方面，SEM 的 ADR-SEM-26《Runner 资源感知与同机并发调度》明确目标是在 CPU/内存/Workspace 磁盘预算和原子资源预留允许时，同一 Runner 可承载多个任务。
+本次跨仓复核发现，不能继续把旧 ADR-SEM-26 当作当前实现契约：该文档已明确标记为 **Historical — Not an Implementation Contract**，其“同一 Runner 多任务”目标已被新的 SEM Authority Boundary、Execution Message Protocol Draft 和 Identity/Lifecycle/Fencing/Delivery Contract Draft 取代。新基线将 SEM 定位为基础设施执行消息路由与资源协调层，AI-PM 保持业务任务和 Run 的唯一权威；SEM 选择 Runner 并管理执行资源，Runner Supervisor 管理本机 Harness 进程。
 
-这两项不能在同一个 device 身份语义下同时成立。若 `lease_client_id` 代表设备，AI-PM DB 索引会阻止 SEM 实现多槽位并发；若它代表执行会话/槽位，则当前迁移和命名语义需要澄清。
+因此，原审计所述“AI-PM per-device 单活跃 Run 与 SEM 多槽位并发设计冲突”**不再成立为当前架构冲突**。ADR-SEM-26 是历史材料，不能据此删除或放宽任何单活跃约束。
 
-**建议**：在 PDO-06 前建立跨仓 ADR，明确 Device、Runner、Executor Session、Slot 的身份关系及并发上限归属。不要先删掉唯一索引；先证明防重复执行、Lease/Generation fencing、Runner 失联回收和资源预留在多槽位下仍正确。
+#### 目标不变量
+
+1. 一个稳定的 Computer 身份，在任一时刻最多有一个未被可靠终止/释放的活动 Execution。
+2. Computer 身份不能等同于 TCP/WSS 连接、Runner 进程实例、OS boot、Harness 进程或一次性 Execution ID；这些都是可变化的连接/进程/尝试身份。
+3. Runner 是连接和执行服务实例；若同一台物理/虚拟电脑允许多个 Runner 注册，仍必须在 Computer 级别共享同一个并发额度，不能按 Runner 数量重复计额。
+4. 一台电脑上的多个 Agent Provider/CLI 是可选执行能力；同一时刻只能有一个 Task 被该电脑执行。Provider 选择属于执行配置，不创建额外 Slot。
+5. 不同 Computer 可同时执行不同的、依赖已满足且已获授权的 Task；同一 Task 的重复尝试仍受 AI-PM Run/Retry 规则约束。
+6. 断连、心跳超时、SEM 重启或资源样本过期都不证明旧 Harness 已停止。旧执行状态不确定时，该 Computer 必须隔离，不得向它派发第二个 Execution。
+7. 只有获得可靠进程终止/清理证据并完成 SEM 与 AI-PM 对账后，才可释放 Computer 的单任务额度。
+
+#### 身份与职责建议（待代码核验）
+
+| 概念 | 语义 | 稳定性/权威 |
+|---|---|---|
+| Computer / Device | 一台实际运行 Agent 的物理或虚拟电脑 | 稳定注册身份；需明确注册、轮换、退役与重装策略 |
+| Runner | 连接 SEM 的执行服务实例 | SEM 管理；重启/重连可变化 |
+| Runner boot / connection | Runner 本次启动与连接 | 临时身份，不可作为并发额度主键 |
+| Execution | 一次被接受的执行尝试 | AI-PM 创建不透明 execution_id；SEM 管交付与基础设施生命周期 |
+| Harness / Agent process | 本机实际执行进程 | Runner Supervisor 观测和清理 |
+| Provider / Agent profile | Codex、Claude Code 等执行工具/配置 | 能力参数，不是并发身份 |
+
+**并发门禁归属建议**：AI-PM 决定哪些业务 Task/Run 可并行、优先级与项目配额；SEM 在实际选择 Computer/Runner 时，以稳定 Computer 身份原子预留唯一执行额度，拒绝同机第二个活动 Execution；Runner Supervisor 对本机进程执行单任务启动/清理约束。AI-PM 不应在未确定 SEM 所选 Computer 的情况下，假设自己的 Run 唯一索引已经完成 SEM 侧的 Computer 级防重。现有 `uq_task_run_device_active` 的实际适用路径、`lease_client_id` 语义，以及它是否覆盖 SEM dispatch，仍需结合 migration 0053、0060、当前协议实现和部署配置核验。
+
+#### 尚待验证
+
+- `lease_client_id` 是否代表稳定 Computer/Device，还是某种 Runner/客户端凭证身份；其生命周期是否跨 Runner 重启保持。
+- migration 0053 的唯一索引具体覆盖哪些 Run 状态和执行通道，是否会影响 SEM 新协议路径。
+- SEM 当前实现是否已经具备 Computer 级唯一活动执行预留；若只有 runner_id 级锁，则多个 Runner 注册到同一台电脑可能绕过约束。
+- Runner 重连、boot_id 变化、重复/迟到请求、释放失败、进程退出证据和 SEM 重启后的隔离/恢复是否闭环。
+- 真实部署中 Computer、Runner、Agent Provider 的一对多映射。
+
+**结论**：产品策略已明确为“多电脑并行、单电脑单任务”。不新增多槽位能力，不放宽现有唯一约束。下一步是按该不变量做 AI-PM + SEM 代码/迁移/协议/部署的证据审计；只有发现实现缺口后，才提出最小修复方案。
 
 ### PDO-F08 — 权威正文架构与当前实现存在差距
 
@@ -226,7 +257,7 @@ PA-07 Agent Team 基线明确：每个 Project 一个逻辑 AI-PM；专业 Agent
 **PDO 可以进入下一阶段的架构收敛，但不建议直接开始 Dynamic Scheduler 或多 Agent 并发功能编码。**
 
 推荐顺序：
-1. 对 F07 做跨仓 ADR 与身份模型核验；
+1. 按已确认的“多电脑并行、单电脑单任务”不变量完成跨仓身份、并发门禁与恢复路径核验；
 2. 对 F08 建立 Authority Matrix；
 3. 裁定 F01/F06/F05 的最小领域语义；
 4. 形成 PDO-01 实施设计；
