@@ -11,7 +11,10 @@ repositories:
     cancel: 取消
     verify: 核验可达性
     archive: 移出项目
-    archiveConfirm: 确认移出？
+  archive:
+    confirmTitle: 移出项目
+    confirmDescription: 将「{name}」移出本项目？历史记录保留、之后可重新接入；移出后不再参与代码分析。
+    confirm: 移出
   filter:
     searchPlaceholder: 搜索名称或地址…
     allRoles: 全部用途

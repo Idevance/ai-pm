@@ -85,9 +85,11 @@ const projectId = settingsFrame.projectId;
 
 /* ── 派生：Primary（G-03 前端派生）与基准前移提示（G-05） ── */
 
-/** 仅当恰好一个 `role === "main"` 时给建议标记；0/≥2 → null（V1.2 §2.2）。 */
+/** 仅当恰好一个活跃 `role === "main"` 时给建议标记；0/≥2 → null（V1.2 §2.2）。 */
 const primaryRepositoryId = computed(() => {
-  const mains = repositories.value.filter(r => r.role === "main");
+  const mains = repositories.value.filter(
+    r => r.status !== "archived" && r.role === "main"
+  );
   return mains.length === 1 ? mains[0]!.id : null;
 });
 
@@ -153,11 +155,12 @@ const form = ref({
   description: ""
 });
 
-/* ── 软解绑两段式确认（V1.2 §4.4：第一击武装、第二击执行；换选中/成功后复位） ── */
-const confirmingArchiveId = ref("");
+/* ── 软解绑确认（V1.2 §4.4）：走公用 ConfirmationDialog（Settings Framework
+   §6.7 破坏性操作必须显式确认），与项目关闭/成员移除同款；不再用行内两段式。 ── */
+const archiveTarget = ref<RepositoryV2 | null>(null);
+const archiveOpen = computed(() => archiveTarget.value !== null);
 
 watch(selectedId, () => {
-  confirmingArchiveId.value = "";
   panelNotice.value = null;
 });
 
@@ -327,14 +330,17 @@ function changeRole(row: RepositoryV2, role: string) {
   );
 }
 
-/** V1.2 §4.4：软解绑（archive 语义，不删行不删远端仓库）；两段式确认。 */
+/** V1.2 §4.4：软解绑（archive 语义，不删行不删远端仓库）；弹层显式确认。 */
 function onArchive(row: RepositoryV2) {
-  if (confirmingArchiveId.value !== row.id) {
-    confirmingArchiveId.value = row.id;
-    return;
-  }
-  confirmingArchiveId.value = "";
-  void runInPanel(
+  if (row.status === "archived") return;
+  archiveTarget.value = row;
+}
+
+async function confirmArchive() {
+  const row = archiveTarget.value;
+  if (!row) return;
+  archiveTarget.value = null;
+  await runInPanel(
     `archive-${row.id}`,
     async () => {
       await disconnectRepository(row.id);
@@ -559,14 +565,24 @@ const reanalyzeFull = computed({
 function onReanalyze(row: RepositoryV2): void {
   if (reanalyzeMode.value === "full") {
     fullReanalyzeTarget.value = row;
-    fullReanalyzeConfirmOpen.value = true;
     return;
   }
   void reanalyzeSelected(row);
 }
 
 const fullReanalyzeTarget = ref<RepositoryV2 | null>(null);
-const fullReanalyzeConfirmOpen = ref(false);
+const fullReanalyzeOpen = computed(() => fullReanalyzeTarget.value !== null);
+
+function cancelFullReanalyze() {
+  fullReanalyzeTarget.value = null;
+}
+
+async function confirmFullReanalyze() {
+  const row = fullReanalyzeTarget.value;
+  if (!row) return;
+  fullReanalyzeTarget.value = null;
+  await reanalyzeSelected(row);
+}
 
 async function reanalyzeSelected(row: RepositoryV2) {
   if (singleAnalyzeKey.value || row.status !== "verified") return;
@@ -580,7 +596,10 @@ async function reanalyzeSelected(row: RepositoryV2) {
     });
     panelNotice.value = {
       variant: "success",
-      text: t("s01.repositories.analysis.reanalyzeAccepted") as string
+      text:
+        reanalyzeMode.value === "full"
+          ? (t("s01.repositories.analysis.fullAccepted") as string)
+          : (t("s01.repositories.analysis.reanalyzeAccepted") as string)
     };
     await loadImports();
   } catch (error) {
@@ -728,6 +747,46 @@ onMounted(() => {
         @update:open="analysisConfirmOpen = $event"
         @confirm="confirmAnalysis"
         @cancel="analysisConfirmOpen = false"
+      />
+
+      <!-- 移出项目确认（公用 ConfirmationDialog，danger；Settings Framework §6.7） -->
+      <ConfirmationDialog
+        :open="archiveOpen"
+        :title="t('s01.repositories.archive.confirmTitle')"
+        :description="
+          archiveTarget
+            ? t('s01.repositories.archive.confirmDescription', {
+                name: archiveTarget.name
+              })
+            : ''
+        "
+        :confirm-label="t('s01.repositories.archive.confirm')"
+        :cancel-label="t('s01.repositories.action.cancel')"
+        variant="danger"
+        :icon="TriangleAlert"
+        @update:open="archiveTarget = null"
+        @confirm="confirmArchive"
+        @cancel="archiveTarget = null"
+      />
+
+      <!-- D-2：整库重析二次确认（danger；确认后才发 mode=full） -->
+      <ConfirmationDialog
+        :open="fullReanalyzeOpen"
+        :title="t('s01.repositories.analysis.fullConfirmTitle')"
+        :description="
+          fullReanalyzeTarget
+            ? t('s01.repositories.analysis.fullConfirmDescription', {
+                repo: fullReanalyzeTarget.name
+              })
+            : ''
+        "
+        :confirm-label="t('s01.repositories.analysis.fullConfirm')"
+        :cancel-label="t('s01.repositories.action.cancel')"
+        variant="danger"
+        :icon="TriangleAlert"
+        @update:open="cancelFullReanalyze"
+        @confirm="confirmFullReanalyze"
+        @cancel="cancelFullReanalyze"
       />
 
       <!-- 接入表单（可折叠；V1 无 OAuth 步骤，G-04 落地后再引入） -->
@@ -993,6 +1052,10 @@ onMounted(() => {
                   :value="selected.role"
                   data-testid="role-select"
                   class="rm-input rm-input--compact"
+                  :disabled="
+                    selected.status === 'archived' ||
+                    busy === `role-${selected.id}`
+                  "
                   @change="
                     changeRole(
                       selected!,
@@ -1013,7 +1076,10 @@ onMounted(() => {
                   :value="selected.ssh_key_id ?? ''"
                   data-testid="bind-key-select"
                   class="rm-input rm-input--compact"
-                  :disabled="busy === `bind-${selected.id}`"
+                  :disabled="
+                    selected.status === 'archived' ||
+                    busy === `bind-${selected.id}`
+                  "
                   @change="
                     changeKeyBinding(
                       selected!,
@@ -1100,7 +1166,10 @@ onMounted(() => {
             <Button
               variant="secondary"
               size="sm"
-              :disabled="busy === `verify-${selected.id}`"
+              :disabled="
+                selected.status === 'archived' ||
+                busy === `verify-${selected.id}`
+              "
               data-testid="verify-btn"
               @click="verify(selected)"
             >
@@ -1113,6 +1182,7 @@ onMounted(() => {
               <input
                 v-model="reanalyzeFull"
                 type="checkbox"
+                :disabled="selected.status !== 'verified' || !!singleAnalyzeKey"
                 data-testid="reanalyze-full-toggle"
               />
               {{ t("s01.repositories.analysis.fullMode") }}
@@ -1128,18 +1198,14 @@ onMounted(() => {
               {{ t("s01.repositories.analysis.reanalyzeOne") }}
             </Button>
             <Button
+              v-if="selected.status !== 'archived'"
               variant="ghost"
               size="sm"
-              :class="{ 'is-confirming': confirmingArchiveId === selected.id }"
               :disabled="busy === `archive-${selected.id}`"
               data-testid="archive-btn"
               @click="onArchive(selected)"
             >
-              {{
-                confirmingArchiveId === selected.id
-                  ? t("s01.repositories.action.archiveConfirm")
-                  : t("s01.repositories.action.archive")
-              }}
+              {{ t("s01.repositories.action.archive") }}
             </Button>
           </div>
         </aside>
@@ -1532,11 +1598,6 @@ onMounted(() => {
   align-items: center;
   gap: var(--space-2);
   flex-wrap: wrap;
-}
-
-.rm-actions .is-confirming {
-  color: var(--ws-accent);
-  border-color: var(--ws-accent);
 }
 
 /* 分析工具条：标题与动作同行，窄列自动换行（不新增表格列）。 */
