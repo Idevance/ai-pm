@@ -556,8 +556,8 @@ The static source-adapter / resolver audit is complete. See:
 
 The audit confirms the Context Assembly direction, but records the following implementation blockers:
 
-1. Product → Project runtime association and same-Product scope resolver are not present in the audited code snapshot; accepted P4-01/P4-02 design records are not runtime implementation.
-2. Current PC, ProjC and RetrievalPort reads remain Project-scoped; RetrievalPort's V1 validation explicitly denies cross-Project traversal.
+1. Product and Product–Project runtime association are implemented (`core.product`, `core.product_member`, `core.product_project_link`, migrations 0038/0040/0047, Product application/API services). What is missing is a Planner-facing, trusted, read-only one-hop resolver that expands an anchor Project to sibling Projects sharing its active Product Links.
+2. Current PC, ProjC and RetrievalPort reads remain Project-scoped; RetrievalPort's V1 validation explicitly denies cross-Project traversal. Existing Product Membership is governance membership, not a per-object content ACL.
 3. Conversation Message reads and Discussion Memory references retain principal-owner checks, which must be aligned with the later same-Product ordinary-content sharing decision.
 4. A generic secret-exclusion gate for Chat ingress → persistence → model prompt was not demonstrated. Provider-credential-free Discovery Context projections do not satisfy this requirement.
 5. Task Plan Revision JSONB is a viable Manifest candidate, and the hash covers the full serialized JSON value, but backend create/update currently rebuilds a tasks-only object and drops unmodeled fields.
@@ -571,3 +571,47 @@ Accordingly, the implementation order is refined:
 - PDO-03F: Planner and verified D5 result integration.
 
 This addendum supersedes the earlier assumption that PDO-03A is merely an adapter inventory. No runtime/schema/migration/deployment change is authorized by this audit.
+
+
+---
+
+## 19. Product-scoped Planner read resolver (PDO-03B)
+
+### 19.1 Existing model reuse
+
+The Product domain and Product–Project Link runtime already exist:
+
+- `core.product` / `core.product_project_link`: migration `0038_org_model_phase1.sql`;
+- `core.product_member`: migration `0040_product_membership.sql`;
+- Link withdrawal history (`withdrawn_at / withdrawn_by`): migration `0047_product_link_withdraw.sql`;
+- Product and Link application operations: `crates/pm-application/src/product.rs`;
+- Product / Link HTTP routes: `apps/pm-api/src/products.rs`.
+
+PDO must not recreate these tables or APIs. `delivery.task_product` remains a distinct Task-to-Product business-benefit association and is not the Project scope source.
+
+### 19.2 Planner read scope
+
+For a trusted Planner context anchored in Project A, the Planner may read ordinary content from Projects that share at least one **direct active Product Link** with A.
+
+- Include A itself.
+- Resolve A's active Product Links (`withdrawn_at IS NULL`).
+- Include Projects linked to those same Product IDs by active Links.
+- Do not traverse through sibling Projects' other Product Links.
+- Preserve source Project ID and Link provenance on every Evidence.
+- Link withdrawal immediately removes that sibling from the next resolved scope.
+- Product Member identity is not a per-object content ACL for this Planner read rule.
+- Product lifecycle / Project Closed write gates remain separate from historical ordinary-content reading; Project deleted remains excluded.
+
+This is an application-layer, read-only Planner context capability. It does not by itself redefine every public Project API's user-facing eligibility rules.
+
+### 19.3 Authorization separation
+
+Do not widen `project_visible` / `require_project_visible` blindly: existing handlers use these functions for different operations, including writes. PDO must add an explicitly read-only Planner scope contract and keep operation authorization / state gates unchanged.
+
+P4-PA OPEN-6 remains the formal status for general user-facing Project read eligibility until separately updated. The user-confirmed same-Product ordinary-content rule is applied here to Planner Context Assembly only; this is not permission to grant cross-Project writes or to merge Product Member governance with content ACL.
+
+### 19.4 Implementation task
+
+See `docs/architecture/PDO-03B-PRODUCT-SCOPED-PLANNER-READ-RESOLVER-TASK.md`.
+
+The taskbook requires no new Product schema/migration, a trusted one-hop resolver, PC/KB/ProjC/formal-object/Conversation source adapters, explicit source provenance, no model-controlled scope expansion, and regression tests proving that the scope is read-only and non-transitive.
