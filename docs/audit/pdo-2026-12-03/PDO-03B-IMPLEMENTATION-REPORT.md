@@ -385,14 +385,16 @@ FIX1/FIX2/FIX3 实现与公开 REST Retrieval 行为。**未经独立审查。**
   不修）；clippy 改动文件 0 命中（32 个存量错误全部在未触碰文件，`-D warnings`
   口径，未放宽检查）。
 
-### FIX5 后 CI 结论（HEAD `12335171`，run IDs 与失败签名本轮实取）
+### FIX5 后 CI 结论（FIX5 HEAD `eda5b615`，run IDs 与失败签名本轮实取）
 
-- PA-08 `47067193156`：failure = 内网 kellnr `192.168.2.12:16444` 对 GitHub
-  runner 不可达（四 job 同因），与 master 基线 run `47022787699` 同签名——
-  基础设施问题，与本 PR 代码无关。
-- Frontend CI `47067193014`：vitest 1438/1438 全过后挂 lint 步骤
-  `prettier/prettier` 存量漂移（失败文件全在 `ai-frontend/**`，与 FIX5 改动
-  零交集），与 master 基线 run `47022787768` 同签名。未放宽任何检查。
+- PA-08 `47099644537`：failure = 内网 kellnr `192.168.2.12:16444` 对 GitHub
+  runner 不可达（`Failed to connect` ×19 + spurious ×54，四 job 同因），与
+  master 基线 run `47022787699` 同签名——基础设施问题，与本 PR 代码无关。
+- Frontend CI `47099644543`：type check / unit tests 全过（步骤级 success），
+  唯一失败步骤 = lint `prettier/prettier` ×60（22 文件全在 `ai-frontend/**`，
+  与 FIX5 改动零交集），与 master 基线 run `47022787768` 同签名（×60 逐条同因）。
+  基点 `12335171` 的两条 run（`47067193156` / `47067193014`）同签名交叉印证。
+  未放宽任何检查。
 - 详见 `PDO-03B-FIX5-REMEDIATION.md` §9。
 
 ### FIX5 范围外留档（不修，如实）

@@ -188,12 +188,13 @@ AGENTS 规则 3）；`CARGO_BUILD_RUSTC_WRAPPER=""`；Q10 按 AGENTS 规则 6 �
   / `pc/proposal.rs` / `ai_context_items.rs` 等，与 FIX3/FIX4 记录的存量 warning
   口径一致）；本轮改动文件（`retrieval/service.rs` / `retrieval/validator.rs` /
   `src/planner_context.rs` / `tests/planner_context.rs`）**零命中**。未放宽任何检查。
-- CI（PR 分支 HEAD `12335171`，与 master 基线逐条对照日志签名，非仅比对步骤名）：
+- CI（**FIX5 HEAD `eda5b615`** 的 run，与 master 基线逐条对照日志签名，非仅比对
+  步骤名；FIX5 前基点 `12335171` 的两条 run `47067193156` / `47067193014` 同签名，
+  交叉印证与 FIX5 提交无关）：
 
 | Run | Workflow | 结论 | 实取失败签名 | master 基线对照 | 定性 |
 |---|---|---|---|---|---|
-| `47067193156` | PA-08 Registry Portability | failure | `Updating kellnr index → Failed to connect to 192.168.2.12:16444 … spurious network error`（内网 kellnr 对 GitHub runner 不可达，四 job 同因） | master run `47022787699` 同签名（`Failed to connect to 192.168.2.12:16444` ×19 + spurious ×58，本轮实取） | 基础设施问题，与本 PR 代码无关 |
-| `47067193014` | Frontend CI | failure | vitest **1438/1438 全过后**，lint 步骤 `prettier/prettier` 存量漂移，失败文件全部在 `ai-frontend/**`（release-guard.ts / designs.ts / TopBar.test.ts / DatePicker 等）；FIX5 改动 4 文件全在 `crates/pm-application/**` + docs，**与失败文件零交集** | master run `47022787768` 同签名（prettier ×60，本轮实取） | 存量基线漂移，与本 PR 代码无关（PR 内 4 个并行会话前端文件亦不在失败清单） |
+| `47099644537` | PA-08 Registry Portability | failure | `Failed to connect to 192.168.2.12:16444` ×19 + `spurious network error` ×54（内网 kellnr 对 GitHub runner 不可达；public-registry-build / linux-test-archive / Linux doctests / windows-mirror-lock 四 job 同因，shard 跳过） | master run `47022787699` 同签名（connect ×19 + spurious ×58，本轮实取） | 基础设施问题，与本 PR 代码无关 |
+| `47099644543` | Frontend CI | failure | 步骤级：type check / **Frontend unit tests 全过（success）**，唯一失败步骤 = `ESLint and Prettier`（`prettier/prettier` ×60，22 个失败文件全部在 `ai-frontend/**`：release-guard.ts / designs.ts / TopBar.test.ts / DatePicker / AssistantView / AdrDetailView / TechnicalDesign* / DiscoveryView 等），Production build 因此 skipped；FIX5 改动 4 文件全在 `crates/pm-application/**` + docs，**与失败文件零交集** | master run `47022787768` 同签名（prettier ×60，逐条同因，本轮实取） | 存量基线漂移，与本 PR 代码无关（PR 内 4 个并行会话前端文件亦不在失败清单） |
 
-两条失败均非本轮代码问题；未放宽任何检查；本轮未触发新的 CI run（提交 push
-后由 GitHub Actions 自动运行，结论见 PR 页面）。
+两条失败均非本轮代码问题；未放宽任何检查。
