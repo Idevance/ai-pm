@@ -177,11 +177,10 @@ Discussion Memory 模块明确区分：
 
 ## 7. 建议的后续实施顺序
 
-1. **PDO-02A Task Agent Client Binding**：先做最小会话绑定契约（task_id/run_id/client/SEM execution/session reference、启动/回访、状态与访问控制）。不托管 transcript，不新增会话状态机。
-2. **PDO-02B Result Envelope vNext**：扩展既有 `pm_submit_result` / progress 合同，增加逐验收证据、阻塞/风险/变更请求等管理事实，保持旧 Agent Client 向后兼容。
-3. **PDO-03 Continuous Planner**：在 `plan_decomposition` 和 Task Plan Revision 上做事件触发、影响分析、粒度控制、增量差异。
-4. **PDO-04 Project Scheduler**：在现有 TaskReady/Run Dispatch/Role Capability/SEM capacity contract 上实现候选排序、配额、公平性、冲突感知。
-5. **PDO-05 Integration & Replanning**：将最终交付、CI、Review、Task 结果变成项目级状态更新与局部重规划触发。
+1. **PDO-02 Outcome-Driven Progressive Planner**：先实现阶段 Task → 阶段成果 → 验收/知识更新 → 影响分析 → 下一版 Plan Revision 的闭环；在现有 `plan_decomposition` / Task Plan Revision 上增加增量规划和阶段边界，不预先生成信息不足的实现 Task。
+2. **PDO-03 Task Agent Client Binding + Result Envelope**：定义 Task/Run/Client/SEM execution/session reference 的启动与回访契约，并兼容扩展既有 `pm_submit_result` / progress 合同，回流验收证据、阻塞、风险和变更请求；不托管原始 transcript，不新增会话状态机。
+3. **PDO-04 Project Scheduler**：在现有 TaskReady/Run Dispatch/Role Capability/SEM capacity contract 上实现候选排序、配额、公平性、冲突感知。
+4. **PDO-05 Integration & Replanning**：将阶段成果、最终交付、CI、Review、Task 结果变成项目级状态更新与局部重规划触发。
 
 ## 8. 非目标与禁止重复建设
 
