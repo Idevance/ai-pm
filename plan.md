@@ -68,3 +68,16 @@
 ### 4.2 镜像与部署
 - [ ] Harbor：`cognivance/{pm-api,pm-worker,ai-pm-worker,ai-frontend-web}:1.0.1`、`cognivance/artifact-{api,worker}:0.1.1`（0.1.0 已存在不可覆盖）；`cognivance/sem-server:0.2.0` 复用已发布镜像（sem 仓无代码变更）。
 - [ ] 部署 `192.168.2.145` 并完成五链路端到端验收。
+
+
+## 5. WP-PDO-1.0 审计进展（2026-12-03）
+
+- [x] PDO-00 静态代码/迁移/架构文档审计：`docs/audit/pdo-2026-12-03/PDO-00-CURRENT-STATE-AUDIT.md`
+- [ ] PDO-00 部署态与数据库核验（worker 开关、实际 schema/数据、Runner 身份和并发配置）。
+- [ ] PDO-00 跨仓 SEM 核验（ADR-SEM-26 多槽位调度与 AI-PM migration 0053 per-device 单活跃 Run 的兼容性）。
+- [ ] PDO-00 当前 HEAD 全量测试/关键 E2E 复验。
+
+**静态审计结论**：已有 Requirement/Design/ADR/Implementation Baseline、Task Plan/Revision、Task Revision、Task Dependency DAG、Human Consultation/Approval、Run Dispatch 等基础能力；不得重复建设。主要缺口为 Module 独立模型、持续对话到需求/变更的 provenance、事件驱动 Planner、项目级 Dynamic Scheduler、通用人工工作读面、Project Release 语义，以及 Markdown/Git 权威正文与当前 JSONB 实现之间的差距。
+
+**实施前阻断项**：先解决 Device/Runner/Executor Session/Slot 身份与并发策略冲突；先建立 Authority Matrix；再裁定 Module / Release / Conversation provenance 的最小语义。PDO-01 不应提前进入大规模 migration。
+
