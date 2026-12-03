@@ -9,7 +9,12 @@ fn to_message(row: MessageRow) -> DiscoveryMessageView {
         session_id: row.1,
         speaker: row.2,
         source: row.3,
-        content: row.4,
+        // PDO-03C-FIX1（P1-2）：Discovery Message 共享读取投影统一执行
+        // `secret_gate::redact`——覆盖 `list_messages()`、`get_session_detail()`、
+        // REST `GET /discovery/sessions/{id}` 与 MCP `pm_discovery_get*`，
+        // 防止 ingress 门禁上线前的历史污染行经读取面外泄；
+        // id / session_id / speaker / source / seq / created_at 原样保留。
+        content: crate::secret_gate::redact(&row.4),
         seq: row.5,
         created_at: row.6,
     }

@@ -118,11 +118,9 @@ pub use actor::AuditActor;
 // 注意：append_message / list_messages 已被 discovery 占用（lib 级非限定名），
 // 对话域的同名函数走 `ai_conversations::` 限定路径（REST 侧即如此引用）。
 pub use ai_conversations::{
-    create_conversation, ConversationError, ConversationView, MessageView,
-    CONVERSATION_LIST_LIMIT, DEFAULT_MESSAGE_LIMIT, MAX_CONTENT_CHARS, MAX_MESSAGE_LIMIT,
-    MAX_TITLE_CHARS, MESSAGE_ROLES,
+    create_conversation, ConversationError, ConversationView, MessageView, CONVERSATION_LIST_LIMIT,
+    DEFAULT_MESSAGE_LIMIT, MAX_CONTENT_CHARS, MAX_MESSAGE_LIMIT, MAX_TITLE_CHARS, MESSAGE_ROLES,
 };
-pub use conversation_sharing::{list_conversations_in_scope, list_messages_in_scope};
 pub use ai_roles::{
     list_project_roles, list_role_versions, set_project_role_enabled, AiRoleError,
     AiRoleVersionSummary, AiRoleVersionView, ProjectAiRoleView,
@@ -141,6 +139,7 @@ pub use command_executor::{
     ActorKind, CommandSource, CompensableTable, CompensationSpec, ExecutionContext,
     ExecutionReceipt, PgCommandExecutor, SnapshotEntry, MAX_BATCH_ITEMS,
 };
+pub use conversation_sharing::{list_conversations_in_scope, list_messages_in_scope};
 pub use discovery::{
     add_finding, add_proposal, add_question, answer_question, append_message, create_session,
     defer_question, get_session, get_session_detail, list_findings, list_messages, list_questions,

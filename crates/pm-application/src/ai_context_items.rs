@@ -991,10 +991,13 @@ pub struct InjectionSource {
 pub const INJECTION_BODY_CAP_CHARS: usize = 1_400;
 
 fn clip(text: &str, cap: usize) -> String {
-    if text.chars().count() <= cap {
-        text.to_string()
+    // PDO-03C-FIX1（P1-1）：先过统一 Secret Gate 再截断，避免截断边界切碎
+    // 历史对象正文中的凭据（例如引号赋值或 DSN）导致下游正则漏检。
+    let safe = crate::secret_gate::redact(text);
+    if safe.chars().count() <= cap {
+        safe
     } else {
-        text.chars().take(cap).collect()
+        safe.chars().take(cap).collect()
     }
 }
 

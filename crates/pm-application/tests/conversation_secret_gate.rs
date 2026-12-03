@@ -402,3 +402,143 @@ async fn ordinary_content_is_not_false_positived(pool: PgPool) {
     }
     assert_eq!(canary_rows(&pool).await, 0);
 }
+
+/// PDO-03C-FIX1（P1-2）：历史污染的 Discovery Message 经共享读取投影
+/// （`list_messages` / `get_session_detail`）返回时统一执行 Secret Gate 遮蔽，
+/// 原始 canary 不可见，普通文本与消息元数据（id/session_id/speaker/source/seq/created_at）完整保留。
+#[sqlx::test(migrations = "../../migrations")]
+async fn legacy_discovery_messages_are_redacted_on_list_and_session_detail(pool: PgPool) {
+    let (project, owner) = seed_project_with_owner(&pool).await;
+    let session = pm_application::discovery::create_session(
+        &pool,
+        SYSTEM_TENANT,
+        project,
+        "WEB",
+        "TASK_DISCOVERY",
+        owner,
+    )
+    .await
+    .unwrap();
+
+    // 绕过写入门禁直插历史污染行（模拟 Gate 上线前的存量数据）。
+    let msg_user_id = Uuid::new_v4();
+    let msg_ai_id = Uuid::new_v4();
+    let msg_clean_id = Uuid::new_v4();
+    let user_raw =
+        format!("需求背景：订单导出接口；旧凭据 {CANARY_BEARER} / {CANARY_JWT} / {CANARY_API_KEY}");
+    let ai_raw = format!("收到，请确认配置项：{CANARY_PASSWORD} 与 {CANARY_DSN} 及 {CANARY_PEM}");
+    let clean_raw = "普通业务对话：确认本周五评审发布计划。";
+
+    sqlx::query(
+        "INSERT INTO discovery.discovery_message \
+         (id, tenant_id, session_id, speaker, source, content, seq) \
+         VALUES ($1, $2, $3, 'user', 'WEB', $4, 1), \
+                ($5, $2, $3, 'ai', 'WEB', $6, 2), \
+                ($7, $2, $3, 'user', 'WEB', $8, 3)",
+    )
+    .bind(msg_user_id)
+    .bind(SYSTEM_TENANT)
+    .bind(session.id)
+    .bind(&user_raw)
+    .bind(msg_ai_id)
+    .bind(&ai_raw)
+    .bind(msg_clean_id)
+    .bind(clean_raw)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 1) list_messages() 统一遮蔽。
+    let listed = pm_application::discovery::list_messages(&pool, SYSTEM_TENANT, session.id)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 3);
+
+    assert_eq!(listed[0].id, msg_user_id);
+    assert_eq!(listed[0].session_id, session.id);
+    assert_eq!(listed[0].speaker, "user");
+    assert_eq!(listed[0].source, "WEB");
+    assert_eq!(listed[0].seq, 1);
+    assert!(
+        !listed[0].content.contains(CANARY_MARK),
+        "{}",
+        listed[0].content
+    );
+    assert!(
+        listed[0].content.contains("[REDACTED:bearer_token]"),
+        "{}",
+        listed[0].content
+    );
+    assert!(
+        listed[0].content.contains("[REDACTED:jwt]"),
+        "{}",
+        listed[0].content
+    );
+    assert!(
+        listed[0].content.contains("[REDACTED:github_token]"),
+        "{}",
+        listed[0].content
+    );
+    assert!(
+        listed[0].content.contains("需求背景：订单导出接口"),
+        "{}",
+        listed[0].content
+    );
+
+    assert_eq!(listed[1].id, msg_ai_id);
+    assert_eq!(listed[1].session_id, session.id);
+    assert_eq!(listed[1].speaker, "ai");
+    assert_eq!(listed[1].source, "WEB");
+    assert_eq!(listed[1].seq, 2);
+    assert!(
+        !listed[1].content.contains(CANARY_MARK),
+        "{}",
+        listed[1].content
+    );
+    assert!(
+        listed[1].content.contains("[REDACTED:password_assignment]"),
+        "{}",
+        listed[1].content
+    );
+    assert!(
+        listed[1]
+            .content
+            .contains("[REDACTED:connection_string_credentials]"),
+        "{}",
+        listed[1].content
+    );
+    assert!(
+        listed[1].content.contains("[REDACTED:private_key]"),
+        "{}",
+        listed[1].content
+    );
+    assert!(
+        listed[1].content.contains("收到，请确认配置项"),
+        "{}",
+        listed[1].content
+    );
+
+    assert_eq!(listed[2].id, msg_clean_id);
+    assert_eq!(listed[2].session_id, session.id);
+    assert_eq!(listed[2].speaker, "user");
+    assert_eq!(listed[2].source, "WEB");
+    assert_eq!(listed[2].seq, 3);
+    assert_eq!(listed[2].content, clean_raw);
+
+    // 2) get_session_detail() 同样返回已遮蔽消息且完整保留会话与消息结构。
+    let detail = pm_application::discovery::get_session_detail(&pool, SYSTEM_TENANT, session.id)
+        .await
+        .unwrap();
+    assert_eq!(detail.session.id, session.id);
+    assert_eq!(detail.messages.len(), 3);
+    let serialized = serde_json::to_string(&detail).unwrap();
+    assert!(
+        !serialized.contains(CANARY_MARK),
+        "session detail leaks canary: {serialized}"
+    );
+    assert_eq!(detail.messages[0].id, msg_user_id);
+    assert_eq!(detail.messages[0].created_at, listed[0].created_at);
+    assert_eq!(detail.messages[1].id, msg_ai_id);
+    assert_eq!(detail.messages[1].created_at, listed[1].created_at);
+    assert_eq!(detail.messages[2].content, clean_raw);
+}

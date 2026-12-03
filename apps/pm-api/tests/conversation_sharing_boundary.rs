@@ -535,3 +535,116 @@ async fn secret_gate_rejects_and_masks_over_rest(pool: PgPool) {
     );
     assert!(content.contains("[REDACTED:private_key]"), "{content}");
 }
+
+/// PDO-03C-FIX1（P1-2）REST 投影验证：
+/// 历史污染的 `discovery.discovery_message` 经真实 REST 端点
+/// `GET /v1/pm/projects/{project}/discovery/sessions/{session_id}` 读取时
+/// 不暴露任何原始 canary，保留普通业务文本与消息元数据。
+#[sqlx::test(migrations = "../../migrations")]
+async fn discovery_session_detail_rest_masks_legacy_contaminated_messages(pool: PgPool) {
+    let tenant = seed_tenant(&pool, "1").await;
+    let alice = seed_member(&pool, tenant, "alice").await;
+    let customer = seed_customer(&pool, tenant, "c-disc").await;
+    let project = seed_project(&pool, tenant, customer, "disc-sg", alice).await;
+
+    let session = pm_application::discovery::create_session(
+        &pool,
+        tenant,
+        project,
+        "WEB",
+        "TASK_DISCOVERY",
+        alice,
+    )
+    .await
+    .unwrap();
+
+    // 使用分段拼接构造 API Key / Token canary，避免 push protection 误判。
+    let bearer_secret = "DiscRestCanaryBearer1234567890";
+    let jwt_sig = "DiscRestCanaryJwtSig1234567890";
+    let api_key_body = "DiscRestCanaryKey0123456789abcdEF";
+    let pass_val = "DiscRestCanaryPass99";
+    let dsn_pass = "DiscRestCanaryDsnPw88";
+
+    let msg_1 = Uuid::new_v4();
+    let msg_2 = Uuid::new_v4();
+    let contaminated = format!(
+        "访谈历史记录：支付网关改造 Bearer {bearer_secret} \
+         eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkaXNjIn0.{jwt_sig} \
+         {}{} password = \"{pass_val}\" \
+         postgres://svc:{dsn_pass}@127.0.0.1:5432/pay",
+        "ghp_", api_key_body,
+    );
+    let clean = "普通访谈消息：确认灰度发布窗口。";
+
+    sqlx::query(
+        "INSERT INTO discovery.discovery_message \
+         (id, tenant_id, session_id, speaker, source, content, seq) \
+         VALUES ($1, $2, $3, 'user', 'WEB', $4, 1), \
+                ($5, $2, $3, 'ai', 'WEB', $6, 2)",
+    )
+    .bind(msg_1)
+    .bind(tenant)
+    .bind(session.id)
+    .bind(&contaminated)
+    .bind(msg_2)
+    .bind(clean)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let app = app(pool.clone());
+    let alice_token = token_for("alice", 1);
+
+    let (status, v) = body_json(
+        app.oneshot(request(
+            "GET",
+            &format!(
+                "/v1/pm/projects/{project}/discovery/sessions/{}",
+                session.id
+            ),
+            &alice_token,
+            None,
+        ))
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "discovery GET response: {v}");
+
+    let raw_json = v.to_string();
+    for needle in [bearer_secret, jwt_sig, api_key_body, pass_val, dsn_pass] {
+        assert!(
+            !raw_json.contains(needle),
+            "discovery REST response leaked raw canary `{needle}`: {raw_json}"
+        );
+    }
+
+    let messages = v["messages"].as_array().expect("messages array");
+    assert_eq!(messages.len(), 2);
+
+    assert_eq!(messages[0]["id"], json!(msg_1));
+    assert_eq!(messages[0]["session_id"], json!(session.id));
+    assert_eq!(messages[0]["speaker"], "user");
+    assert_eq!(messages[0]["source"], "WEB");
+    assert_eq!(messages[0]["seq"], 1);
+    assert!(messages[0]["created_at"].as_str().is_some());
+
+    let masked = messages[0]["content"].as_str().unwrap();
+    for marker in [
+        "[REDACTED:bearer_token]",
+        "[REDACTED:jwt]",
+        "[REDACTED:github_token]",
+        "[REDACTED:password_assignment]",
+        "[REDACTED:connection_string_credentials]",
+    ] {
+        assert!(masked.contains(marker), "missing {marker} in: {masked}");
+    }
+    assert!(masked.contains("访谈历史记录：支付网关改造"), "{masked}");
+
+    assert_eq!(messages[1]["id"], json!(msg_2));
+    assert_eq!(messages[1]["session_id"], json!(session.id));
+    assert_eq!(messages[1]["speaker"], "ai");
+    assert_eq!(messages[1]["source"], "WEB");
+    assert_eq!(messages[1]["seq"], 2);
+    assert_eq!(messages[1]["content"], clean);
+}
