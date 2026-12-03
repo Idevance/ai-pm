@@ -283,4 +283,6 @@ kellnr（`sparse+http://192.168.2.12:16444`，v1.9.0；引入链 0764df37 → 90
   PR 首个 run）4 job 全 failure，失败原因逐字相同**（`Failed to connect to
   192.168.2.12:16444` + crates.io `transfer too slow`）——全部 CI 失败为
   基线环境问题，与本 PR 代码无关。
-- 本轮在 FIX2 提交 HEAD 上重跑四包逐包全量（`--skip q10`），结果见 PR 评论。
+- 本轮在 FIX2 提交 HEAD `eb142eff` 上重跑四包逐包全量（`-- --skip q10`，逐包串行）：
+  **1620 用例全绿、零失败、零 flake**（pm-api 533 / pm-application 921 /
+  pm-infrastructure 134 / pm-mcp 32）——无失败目标，无需复跑。
