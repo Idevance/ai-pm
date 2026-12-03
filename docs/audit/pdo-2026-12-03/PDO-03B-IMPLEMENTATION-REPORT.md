@@ -322,3 +322,33 @@ PDO-03B 访问范围。
   pm-infrastructure 134 / pm-mcp 32）；Q10 系列单独跑 **18/18 绿**
   （`q10_race_closure` 14 + `q10_r3_snapshot_check` 2 + `q10_classify_matrix`
   2，AGENTS 规则 6）。
+
+## 附录 D — FIX4 附记：检索降级状态语义统一（2026-12-03，第五轮复审前）
+
+第四轮独立审查 R4-P2-01（PlannerScopeQuery 降级状态不能完整反映 Retrieval
+实际降级）的修复。逐项记录见 `PDO-03B-FIX4-REMEDIATION.md`。不改变授权体系、
+FIX1/FIX2/FIX3 实现与公开 REST Retrieval 行为。**未经独立审查。**
+
+| 项 | 修复 | 语义变化 | 状态 |
+|---|---|---|---|
+| FIX4-01 降级状态统一 | 新增唯一生产汇总点 `aggregate_degradations`（Planner 原因 → 通道不可用码 → anchor-only 码；确定性顺序、去重）；同一原因序列同源喂给 Evidence 组装与状态字段 | `PlannerScopeQuery.degraded` = 任一降级即 true；`degradation_reason: Option<String>` → `degradation_reasons: Vec<String>`（不再只含 Planner 原因；现有错误码全部保留） | 已解决（等第五轮审查） |
+| FIX4-02 PlannerContext 映射 | `PlannerContextBundle.retrieval_degradation_reason` → `retrieval_degradation_reasons: Vec<String>`；`retrieval_degraded` 随之反映整体降级 | 消费点核查：全仓仅 pm-application 内 1 构造 + 1 映射消费，无 REST/前端消费者（bundle 生产接线未实施）；`cargo check --workspace` 通过 | 已解决（等第五轮审查） |
+| FIX4-03 五组回归 | A 全正常 / B 部分通道不可用 / C 遍历受限 / D Planner 降级 / E 多降级并存——全部走 `query_for_planner_scope` / `assemble_planner_context` 真实路径；三类并存组合（当前编排器不可达）由生产汇总函数单测覆盖（如实声明见记录文档 §5） | 新增集成测试 5 + 模块内单测 2 | 全绿 |
+
+### FIX4 测试汇总（实测，环境同附录 C 口径）
+
+- 定向：`planner_context` **18/18**（存量 13 + 新增 5）、`planner_scope` 14/14、
+  `retrieval_service` 9/9、`retrieval_traversal` 9/9、
+  `retrieval_negative_matrix` 6/6、`retrieval_index` 11/11、
+  `retrieval_corpus_smoke` 1/1、汇总单测 2/2。
+- pm-application 全量（`-- --skip q10`）：94 二进制 **930 / 0 failed**
+  （= FIX3 的 923 + FIX4 新增 7）；Q10 单独 **18/18 绿**。
+- doctests 4/4；`cargo check --workspace` 通过；`cargo fmt -p pm-application
+  --check` clean（`pm-ai/src/lib.rs` 存量漂移维持不修）；clippy 改动文件
+  0 告警；pm-api `planner_scope_boundary` 1/1。
+
+### FIX4 范围外留档（不修，如实）
+
+单 Project REST `query()` 路径存在同构问题（`degraded` 只反映 Planner 降级）；
+任务书禁止事项 11 明确不动公开 REST Retrieval 行为，且 R4-P2-01 发现范围仅
+针对 PlannerScopeQuery。CI run IDs 推送后补记于本附录（与 FIX3 同流程）。

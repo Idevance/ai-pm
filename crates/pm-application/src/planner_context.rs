@@ -126,8 +126,11 @@ pub const SECRET_GATE_STATUS: &str = "pending_pdo_03c";
 pub struct PlannerContextBundle {
     pub scope: PlannerProjectReadScope,
     pub retrieval_plan_source: String,
+    /// 是否存在**任何**检索降级（FIX4：Planner 计划降级或 Retrieval 执行降级）。
     pub retrieval_degraded: bool,
-    pub retrieval_degradation_reason: Option<String>,
+    /// 全部降级原因码（FIX4：不再只含 Planner 原因；顺序 = Planner 原因 →
+    /// 通道不可用码 → scope 遍历受限码；与 evidence 内 degradations 同源同序）。
+    pub retrieval_degradation_reasons: Vec<String>,
     pub projects_queried: Vec<Uuid>,
     pub projects_skipped: Vec<(Uuid, String)>,
     /// 跨 Project 检索证据（PC/KB；已融合去重，provenance 逐条保留）。
@@ -268,7 +271,7 @@ pub async fn assemble_planner_context(
         scope,
         retrieval_plan_source: retrieval.plan_source,
         retrieval_degraded: retrieval.degraded,
-        retrieval_degradation_reason: retrieval.degradation_reason,
+        retrieval_degradation_reasons: retrieval.degradation_reasons,
         projects_queried: retrieval.projects_queried,
         projects_skipped: retrieval.projects_skipped,
         evidence,

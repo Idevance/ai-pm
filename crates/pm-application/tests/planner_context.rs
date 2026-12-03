@@ -997,3 +997,301 @@ async fn anchor_deleted_race_yields_not_found_through_context_conversion(pool: P
             .unwrap();
     assert_eq!(reqs_after, reqs_before, "no sibling formal records written");
 }
+
+// ─────────── FIX4-01/02/03：降级状态语义统一（R4-P2-01）───────────
+//
+// Planner 计划降级（如 planner_disabled）与 Retrieval 执行降级（通道不可用 /
+// scope 遍历受限）都必须进 `degraded` / `degradation_reasons`；Evidence 的
+// degradations 与 PlannerScopeQuery 状态同源一致。
+
+/// 脚本化规划模型（按预设返回；`Ok(合法计划 JSON)` = Planner 正常）。
+struct ScriptedPlanner {
+    result: Result<String, PlannerModelError>,
+}
+
+#[async_trait::async_trait]
+impl PlannerModel for ScriptedPlanner {
+    async fn plan(&self, _project_id: Uuid, _query: &str) -> Result<String, PlannerModelError> {
+        self.result.clone()
+    }
+}
+
+/// 合法计划 JSON（PcOnly + pc_entity 通道；retrieval_service.rs 同款形状）。
+fn pc_entity_plan_json(query: &str) -> String {
+    serde_json::json!({
+        "intent": "factual_lookup",
+        "mode": "pc_only",
+        "domains": ["PC"],
+        "retrieval_modes": ["pc_entity"],
+        "entities": [],
+        "rewritten_queries": [query],
+        "include_history": false,
+        "budget": { "max_candidates": 60, "max_hops": 3, "timeout_ms": 8000 }
+    })
+    .to_string()
+}
+
+/// 合法计划 JSON（PC 双通道：pc_entity + pc_fts）。
+fn pc_entity_fts_plan_json(query: &str) -> String {
+    serde_json::json!({
+        "intent": "factual_lookup",
+        "mode": "pc_only",
+        "domains": ["PC"],
+        "retrieval_modes": ["pc_entity", "pc_fts"],
+        "entities": [],
+        "rewritten_queries": [query],
+        "include_history": false,
+        "budget": { "max_candidates": 60, "max_hops": 3, "timeout_ms": 8000 }
+    })
+    .to_string()
+}
+
+/// 合法计划 JSON（cross_domain + relationship 通道 → 请求受限关系遍历）。
+fn cross_domain_relationship_plan_json(query: &str) -> String {
+    serde_json::json!({
+        "intent": "impact_analysis",
+        "mode": "cross_domain",
+        "retrieval_modes": ["pc_entity", "relationship"],
+        "rewritten_queries": [query],
+        "traversal": { "enabled": true, "max_hops": 3 },
+        "budget": { "max_candidates": 60, "max_hops": 3, "timeout_ms": 8000 }
+    })
+    .to_string()
+}
+
+/// 模拟 FTS 索引设施故障：删除 `pc.document_revision.search_tsv` 列使 pc_fts
+/// 通道 SQL 必然执行失败（通道将执行错误映射为不可用码 `pc_fts_index_unavailable`
+/// ——走生产错误路径，非注入钩子）。pc_entity 通道不引用该列，仍健康（正对照：
+/// 证据非空，证明通道确实执行、断言非空转）。
+async fn break_pc_fts_index(pool: &PgPool) {
+    sqlx::query("ALTER TABLE pc.document_revision DROP COLUMN search_tsv")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// FIX4 共用种子：A(anchor)+B(sibling) 共享 Product P；B 有一个 PC 认知对象。
+async fn seed_fix4_scope(pool: &PgPool, tag: &str) -> (Uuid, Uuid, Uuid) {
+    let (a, human) = project(pool, &format!("{tag}-A")).await;
+    let (b, _) = project(pool, &format!("{tag}-B")).await;
+    let p = seed_product(pool, &format!("Fix4-{tag}")).await;
+    seed_link(pool, p, a).await;
+    seed_link(pool, p, b).await;
+    seed_pc_object(
+        pool,
+        b,
+        human,
+        &format!("fix4-{}", tag.to_lowercase()),
+        &format!("Fix4 {tag}"),
+        "FIX4 共享认知正文",
+    )
+    .await;
+    (a, b, human)
+}
+
+/// 测试 A（全部正常）：Planner 正常 + 通道健康 + 不请求受限遍历 →
+/// degraded=false、无虚假降级原因、sibling 证据照常取回（非空转）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn all_normal_scope_query_reports_no_degradation(pool: PgPool) {
+    let (a, b, human) = seed_fix4_scope(&pool, "Normal").await;
+    let planner = Arc::new(ScriptedPlanner {
+        result: Ok(pc_entity_plan_json("fix4 normal")),
+    }) as Arc<dyn PlannerModel>;
+
+    let bundle =
+        assemble_planner_context(&pool, SYSTEM_TENANT, a, human, "fix4 normal", Some(planner))
+            .await
+            .unwrap();
+
+    // 正对照：通道确实执行（sibling 证据非空）——false 不是空转假象。
+    assert!(
+        bundle.evidence.iter().any(|e| e.evidence.project_id == b),
+        "sibling evidence must be retrieved on the healthy path"
+    );
+    assert!(
+        !bundle.retrieval_degraded,
+        "healthy planner + healthy channels must not be degraded"
+    );
+    assert!(
+        bundle.retrieval_degradation_reasons.is_empty(),
+        "no fabricated degradation reasons, got {:?}",
+        bundle.retrieval_degradation_reasons
+    );
+}
+
+/// 测试 B（部分检索通道不可用）：Planner 正常 + pc_fts 通道执行失败 →
+/// degraded=true、原因含 unavailable code、Evidence 与 PlannerScopeQuery 状态
+/// 同源一致、Assembly 映射同步。
+#[sqlx::test(migrations = "../../migrations")]
+async fn unavailable_channel_sets_degraded_with_code(pool: PgPool) {
+    let (a, b, human) = seed_fix4_scope(&pool, "Channel").await;
+    break_pc_fts_index(&pool).await;
+
+    // ① 执行入口层：统一降级状态 + Evidence 一致性。
+    let scope = resolve_planner_project_read_scope(&pool, SYSTEM_TENANT, a)
+        .await
+        .unwrap();
+    let service = RetrievalServiceLive::new(
+        pool.clone(),
+        Some(Arc::new(ScriptedPlanner {
+            result: Ok(pc_entity_fts_plan_json("fix4 channel")),
+        }) as Arc<dyn PlannerModel>),
+    );
+    let caller = RetrievalCaller {
+        principal_id: human,
+        tenant_id: SYSTEM_TENANT,
+        project_id: a,
+        auth_mode: "interactive".into(),
+    };
+    let out = service
+        .query_for_planner_scope("fix4 channel", &caller, &scope)
+        .await
+        .unwrap();
+    assert!(
+        out.evidence.evidence.iter().any(|e| e.project_id == b),
+        "pc_entity stays healthy (positive control, not a vacuous run)"
+    );
+    assert!(out.degraded, "unavailable retrieval channel must degrade");
+    assert_eq!(
+        out.degradation_reasons,
+        vec!["pc_fts_index_unavailable".to_string()],
+        "unavailable code must be surfaced, got {:?}",
+        out.degradation_reasons
+    );
+    assert_eq!(
+        out.evidence.degradations, out.degradation_reasons,
+        "Evidence degradations must equal PlannerScopeQuery state (same source)"
+    );
+
+    // ② Assembly 层（FIX4-02）：bundle 反映同一状态。
+    let bundle = assemble_planner_context(
+        &pool,
+        SYSTEM_TENANT,
+        a,
+        human,
+        "fix4 channel",
+        Some(Arc::new(ScriptedPlanner {
+            result: Ok(pc_entity_fts_plan_json("fix4 channel")),
+        }) as Arc<dyn PlannerModel>),
+    )
+    .await
+    .unwrap();
+    assert!(bundle.retrieval_degraded);
+    assert_eq!(
+        bundle.retrieval_degradation_reasons,
+        vec!["pc_fts_index_unavailable".to_string()]
+    );
+}
+
+/// 测试 C（关系遍历受限）：Planner 正常 + 请求关系遍历（V1 仅 anchor 执行）→
+/// degraded=true、含 `planner_scope_traversal_anchor_only` 且不重复。
+#[sqlx::test(migrations = "../../migrations")]
+async fn traversal_anchor_only_limitation_sets_degraded(pool: PgPool) {
+    let (a, _b, human) = seed_fix4_scope(&pool, "Traversal").await;
+    let planner = Arc::new(ScriptedPlanner {
+        result: Ok(cross_domain_relationship_plan_json("fix4 traversal")),
+    }) as Arc<dyn PlannerModel>;
+
+    let bundle = assemble_planner_context(
+        &pool,
+        SYSTEM_TENANT,
+        a,
+        human,
+        "fix4 traversal",
+        Some(planner),
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        bundle.retrieval_degraded,
+        "anchor-only traversal limitation must degrade"
+    );
+    assert_eq!(
+        bundle.retrieval_degradation_reasons,
+        vec!["planner_scope_traversal_anchor_only".to_string()],
+        "exactly the anchor-only gap code, got {:?}",
+        bundle.retrieval_degradation_reasons
+    );
+}
+
+/// 测试 D（Planner 自身降级）：Planner 未注入（关闭）+ Retrieval 通道全部健康 →
+/// degraded=true 且保留 Planner 原始原因 `planner_disabled`（唯一原因）；
+/// 确定性降级计划仍取回 sibling 证据（降级 ≠ 不可用）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn planner_degradation_reason_preserved_with_healthy_retrieval(pool: PgPool) {
+    let (a, b, human) = seed_fix4_scope(&pool, "PlannerOff").await;
+
+    let bundle = assemble_planner_context(&pool, SYSTEM_TENANT, a, human, "fix4 planneroff", None)
+        .await
+        .unwrap();
+
+    assert!(bundle.retrieval_degraded, "planner-off must degrade");
+    assert_eq!(
+        bundle.retrieval_degradation_reasons,
+        vec!["planner_disabled".to_string()],
+        "planner reason preserved verbatim; healthy channels add no codes, got {:?}",
+        bundle.retrieval_degradation_reasons
+    );
+    assert!(
+        bundle.evidence.iter().any(|e| e.evidence.project_id == b),
+        "deterministic fallback still retrieves sibling evidence"
+    );
+}
+
+/// 测试 E（多种降级同时发生，编排器可达组合）：Planner 关闭 + pc_fts 通道不可用
+/// → 两类原因都保留（Planner 在前、通道码在后）、无重复、重复执行顺序稳定、
+/// Evidence 与状态一致。
+///
+/// 覆盖说明（如实）：「Planner 降级 + anchor-only 遍历受限」经当前生产
+/// `build_plan` 不可同时产生（确定性降级计划不请求 relationship 通道）；该
+/// 三类并存组合在**生产汇总函数** `aggregate_degradations` 的模块内单测覆盖
+/// （service.rs `degradation_aggregation_tests`）——汇总逻辑是真实验产逻辑，
+/// 非手造结果。
+#[sqlx::test(migrations = "../../migrations")]
+async fn multiple_degradations_all_preserved_in_stable_order(pool: PgPool) {
+    let (a, _b, human) = seed_fix4_scope(&pool, "Multi").await;
+    break_pc_fts_index(&pool).await;
+
+    let scope = resolve_planner_project_read_scope(&pool, SYSTEM_TENANT, a)
+        .await
+        .unwrap();
+    let service = RetrievalServiceLive::new(pool.clone(), None::<Arc<dyn PlannerModel>>);
+    let caller = RetrievalCaller {
+        principal_id: human,
+        tenant_id: SYSTEM_TENANT,
+        project_id: a,
+        auth_mode: "interactive".into(),
+    };
+    let out = service
+        .query_for_planner_scope("fix4 multi", &caller, &scope)
+        .await
+        .unwrap();
+
+    assert!(
+        out.degraded,
+        "planner-off + unavailable channel must degrade"
+    );
+    assert_eq!(
+        out.degradation_reasons,
+        vec![
+            "planner_disabled".to_string(),
+            "pc_fts_index_unavailable".to_string(),
+        ],
+        "both planner and retrieval reasons preserved, planner first, no loss"
+    );
+    assert_eq!(
+        out.evidence.degradations, out.degradation_reasons,
+        "Evidence degradations must equal PlannerScopeQuery state"
+    );
+
+    // 顺序确定性：同一状态重复执行，原因序列不变。
+    let again = service
+        .query_for_planner_scope("fix4 multi", &caller, &scope)
+        .await
+        .unwrap();
+    assert_eq!(
+        again.degradation_reasons, out.degradation_reasons,
+        "degradation reason order must be deterministic across runs"
+    );
+}

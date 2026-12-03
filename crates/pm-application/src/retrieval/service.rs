@@ -22,20 +22,58 @@ use super::validator;
 use super::RetrievalResponse;
 use crate::planner_scope::PlannerProjectReadScope;
 
+/// scope 内关系遍历受限码（PDO-03B：V1 遍历仅在 anchor 上执行，sibling 结构化
+/// 遍历随 PDO-03D 设计——以缺口码显式记录，不静默丢弃）。
+const PLANNER_SCOPE_TRAVERSAL_ANCHOR_ONLY: &str = "planner_scope_traversal_anchor_only";
+
 /// 单次聚合查询结果（scope 内多 Project 证据已融合去重；Evidence.project_id
 /// 保留各自来源 Project）。
 #[derive(Debug, Clone)]
 pub struct PlannerScopeQuery {
     pub scope: PlannerProjectReadScope,
     pub plan_source: String,
+    /// 是否存在**任何**降级（FIX4：Planner 计划降级 **或** Retrieval 执行降级——
+    /// 通道不可用 / scope 遍历受限；二者任一即 `true`）。
     pub degraded: bool,
-    pub degradation_reason: Option<String>,
+    /// 全部降级原因码（FIX4：不再只含 Planner 原因）。确定性顺序 = Planner 原因
+    /// （如有）→ 通道不可用码（收集序）→ 遍历受限码（如有）；同一原因只出现
+    /// 一次；与 [`PlannerScopeQuery::evidence`] 内 `degradations` 同源同序。
+    pub degradation_reasons: Vec<String>,
     /// scope 内实际查询的 Project（顺序 = scope 稳定序）。
     pub projects_queried: Vec<Uuid>,
     /// 因校验失败被跳过的 Project 与原因（如 Link 并发撤回后 scope 竞态）。
     pub projects_skipped: Vec<(Uuid, String)>,
     /// 融合去重后的证据包（gaps/degradations/budget 汇总）。
     pub evidence: EvidenceBundle,
+}
+
+/// 降级汇总（FIX4-01，**唯一生产汇总点**）：把 Planner 计划阶段降级与
+/// Retrieval 执行阶段降级（通道不可用 / scope 遍历受限）合并为一条确定性原因
+/// 序列——两类信息并存时不丢失任何一方，同一原因不重复（保留首次出现位置）。
+///
+/// 顺序契约：Planner 原因（如有）→ 通道不可用码（收集序）→ 遍历受限码。
+fn aggregate_degradations(
+    planner_degradation: Option<RetrievalDegradationReason>,
+    unavailable_codes: &[String],
+    traversal_anchor_only: bool,
+) -> Vec<String> {
+    let mut reasons: Vec<String> = Vec::new();
+    if let Some(reason) = planner_degradation {
+        reasons.push(reason.as_str().to_string());
+    }
+    for code in unavailable_codes {
+        if !reasons.contains(code) {
+            reasons.push(code.clone());
+        }
+    }
+    if traversal_anchor_only
+        && !reasons
+            .iter()
+            .any(|r| r == PLANNER_SCOPE_TRAVERSAL_ANCHOR_ONLY)
+    {
+        reasons.push(PLANNER_SCOPE_TRAVERSAL_ANCHOR_ONLY.to_string());
+    }
+    reasons
 }
 
 /// 检索编排错误。
@@ -388,20 +426,17 @@ impl RetrievalServiceLive {
         }
 
         // ④ 融合 + 组装（跨 Project 同池；budget 由组装器统一裁剪）。
-        let mut degradations: Vec<String> = degradation
-            .map(|r| r.as_str().to_string())
-            .into_iter()
-            .collect();
-        degradations.extend(unavailable_codes.clone());
-        if wants_traversal {
-            degradations.push("planner_scope_traversal_anchor_only".to_string());
-        }
+        // FIX4-01：降级原因走唯一汇总点——Planner 降级与 Retrieval 执行降级
+        // （通道不可用 / 遍历受限）都进 `degradation_reasons`，Evidence 与
+        // PlannerScopeQuery 状态同源（不得只报 Planner 一侧）。
+        let degradation_reasons =
+            aggregate_degradations(degradation, &unavailable_codes, wants_traversal);
 
         let fused = super::fusion::fuse(all_hits);
         let output = super::assembly::assemble(super::assembly::AssembleInput {
             evidence: fused,
             traversal: merged_traversal,
-            degradations,
+            degradations: degradation_reasons.clone(),
             as_of: chrono::Utc::now(),
         });
         let bundle_gaps = output.traversal.gaps.clone();
@@ -416,8 +451,8 @@ impl RetrievalServiceLive {
         Ok(PlannerScopeQuery {
             scope: scope.clone(),
             plan_source: validator::plan_source_label(source),
-            degraded: degradation.is_some(),
-            degradation_reason: degradation.map(|r| r.as_str().to_string()),
+            degraded: !degradation_reasons.is_empty(),
+            degradation_reasons,
             projects_queried,
             projects_skipped,
             evidence,
@@ -509,5 +544,65 @@ impl RetrievalPort for RetrievalServiceLive {
             degradations: hits.unavailable_codes.clone(),
             budget_report: BudgetReport::default(),
         })
+    }
+}
+
+#[cfg(test)]
+mod degradation_aggregation_tests {
+    //! FIX4-01 汇总函数单测：多类降级并存（Planner + 通道不可用 + 遍历受限）
+    //! 时不丢失、不重复、顺序确定。
+    //!
+    //! 覆盖说明（如实）：当前 `build_plan` 的确定性降级计划不请求 relationship
+    //! 通道，「Planner 降级 + 遍历受限」经编排器不可同时产生；该组合在**生产
+    //! 汇总函数**层面验证（编排器可达的组合由 tests/planner_context.rs 集成
+    //! 测试走真实路径覆盖）。
+
+    use super::aggregate_degradations;
+    use kb_pc_contracts::retrieval::RetrievalDegradationReason;
+
+    fn codes(unavailable: &[&str]) -> Vec<String> {
+        unavailable.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// 三类降级并存：全部保留、无重复、顺序 = Planner → 通道 → 遍历受限。
+    #[test]
+    fn keeps_all_reasons_when_planner_and_retrieval_degrade_together() {
+        let reasons = aggregate_degradations(
+            Some(RetrievalDegradationReason::PlannerTimeout),
+            &codes(&["pc_fts_index_unavailable", "kb_section_index_unavailable"]),
+            true,
+        );
+        assert_eq!(
+            reasons,
+            vec![
+                "planner_timeout".to_string(),
+                "pc_fts_index_unavailable".to_string(),
+                "kb_section_index_unavailable".to_string(),
+                "planner_scope_traversal_anchor_only".to_string(),
+            ],
+            "planner + channel + traversal degradations must all be preserved in order"
+        );
+    }
+
+    /// 同一原因重复出现（如多 Project 同码）只保留首次；空输入 → 空序列。
+    #[test]
+    fn dedupes_repeated_codes_and_stays_empty_when_healthy() {
+        let reasons = aggregate_degradations(
+            Some(RetrievalDegradationReason::PlannerDisabled),
+            &codes(&["pc_fts_index_unavailable", "pc_fts_index_unavailable"]),
+            false,
+        );
+        assert_eq!(
+            reasons,
+            vec![
+                "planner_disabled".to_string(),
+                "pc_fts_index_unavailable".to_string()
+            ],
+            "duplicate unavailable codes must collapse to first occurrence"
+        );
+        assert!(
+            aggregate_degradations(None, &[], false).is_empty(),
+            "healthy run must aggregate to zero reasons (degraded = false)"
+        );
     }
 }
