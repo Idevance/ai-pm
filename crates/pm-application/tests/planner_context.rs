@@ -1295,3 +1295,232 @@ async fn multiple_degradations_all_preserved_in_stable_order(pool: PgPool) {
         "degradation reason order must be deterministic across runs"
     );
 }
+
+// ─────────── FIX5-01/02：遍历降级误报与逐 Project 校验失败降级（R5-P2-01/02）───────
+//
+// FIX5-01：单 Project scope 请求遍历 ≠ 降级（anchor 遍历已覆盖全部可访问范围）；
+// 多 Project scope 请求遍历仍降级（sibling 结构化遍历缺口不变）。
+// FIX5-02：校验 IO 事实读取失败（基础设施故障）不得静默跳过——门禁处明确终止
+// （Db 语义），循环内异常跳过（门禁通过后的瞬时故障）触发整体降级码。
+// 全部用例走真实生产执行路径（query_for_planner_scope / assemble_planner_context），
+// 故障注入只用数据库能力（删列使校验 IO 必然失败），无生产竞态钩子。
+
+/// FIX5 共用种子：独立 anchor（无任何 Product Link）+ PC 对象——scope = 仅 anchor。
+async fn seed_single_project_scope(pool: &PgPool, tag: &str) -> (Uuid, Uuid) {
+    let (a, human) = project(pool, &format!("{tag}-A")).await;
+    seed_pc_object(
+        pool,
+        a,
+        human,
+        &format!("f5-{}", tag.to_lowercase()),
+        &format!("F5 {tag}"),
+        "FIX5 anchor 内容",
+    )
+    .await;
+    (a, human)
+}
+
+fn entry_caller(principal_id: Uuid, project_id: Uuid) -> RetrievalCaller {
+    RetrievalCaller {
+        principal_id,
+        tenant_id: SYSTEM_TENANT,
+        project_id,
+        auth_mode: "interactive".into(),
+    }
+}
+
+/// FIX5-01 场景①③：单 Project scope——请求遍历与不请求遍历都**不得**产生
+/// 遍历降级（anchor 遍历已覆盖整个 scope，无未覆盖 sibling）。
+/// 正对照：通道确实执行（anchor 证据非空），断言非空转。
+#[sqlx::test(migrations = "../../migrations")]
+async fn single_project_scope_never_reports_traversal_degradation(pool: PgPool) {
+    let (a, human) = seed_single_project_scope(&pool, "Single").await;
+    let scope = resolve_planner_project_read_scope(&pool, SYSTEM_TENANT, a)
+        .await
+        .unwrap();
+    assert_eq!(scope.projects().len(), 1, "precondition: anchor-only scope");
+
+    let caller = entry_caller(human, a);
+
+    // ① 请求关系遍历（cross_domain + relationship 通道，Planner 正常产出）：
+    //    wants_traversal=true 但 scope 无 sibling → 不误报 anchor-only 降级。
+    //    （确定性降级计划不请求 relationship 通道，须用脚本化计划驱动遍历请求。）
+    let planner = Arc::new(ScriptedPlanner {
+        result: Ok(cross_domain_relationship_plan_json("f5 single")),
+    }) as Arc<dyn PlannerModel>;
+    let service = RetrievalServiceLive::new(pool.clone(), Some(planner));
+    let out = service
+        .query_for_planner_scope("f5 single", &caller, &scope)
+        .await
+        .unwrap();
+    assert_eq!(
+        out.projects_queried,
+        vec![a],
+        "single-project scope queries exactly the anchor"
+    );
+    assert!(
+        !out.degraded,
+        "single-project scope with requested traversal must NOT be degraded, got {:?}",
+        out.degradation_reasons
+    );
+    assert!(
+        !out.degradation_reasons
+            .iter()
+            .any(|r| r == "planner_scope_traversal_anchor_only"),
+        "anchor-only code must not appear without siblings, got {:?}",
+        out.degradation_reasons
+    );
+    assert_eq!(
+        out.evidence.degradations, out.degradation_reasons,
+        "Evidence degradations must equal PlannerScopeQuery state"
+    );
+    assert!(
+        !out.evidence.evidence.is_empty(),
+        "positive control: anchor evidence must be retrieved (channels actually ran)"
+    );
+
+    // ② 不请求遍历（planner 正常 + pc_entity 单通道）→ 同样零降级。
+    let planner = Arc::new(ScriptedPlanner {
+        result: Ok(pc_entity_plan_json("f5 single")),
+    }) as Arc<dyn PlannerModel>;
+    let service = RetrievalServiceLive::new(pool.clone(), Some(planner));
+    let out = service
+        .query_for_planner_scope("f5 single", &caller, &scope)
+        .await
+        .unwrap();
+    assert!(
+        !out.degraded && out.degradation_reasons.is_empty(),
+        "single-project scope without traversal must not degrade, got {:?}",
+        out.degradation_reasons
+    );
+
+    // ③ Assembly 层同状态：bundle（健康 Planner）不产生遍历降级。
+    let bundle = assemble_planner_context(
+        &pool,
+        SYSTEM_TENANT,
+        a,
+        human,
+        "f5 single",
+        Some(Arc::new(ScriptedPlanner {
+            result: Ok(pc_entity_plan_json("f5 single")),
+        }) as Arc<dyn PlannerModel>),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !bundle.retrieval_degraded,
+        "assembly must not report traversal degradation for single-project scope, got {:?}",
+        bundle.retrieval_degradation_reasons
+    );
+    assert!(bundle.retrieval_degradation_reasons.is_empty());
+}
+
+/// FIX5-01 场景②④：多 Project scope——请求遍历仍降级（sibling 缺口保留），
+/// 不请求遍历不降级。执行入口层断言（FIX4 测试 C 为 Assembly 层，此处补齐
+/// `query_for_planner_scope` 层）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn multi_project_scope_traversal_degradation_only_when_requested(pool: PgPool) {
+    let (a, _b, human) = seed_fix4_scope(&pool, "F5Multi").await;
+    let scope = resolve_planner_project_read_scope(&pool, SYSTEM_TENANT, a)
+        .await
+        .unwrap();
+    assert_eq!(scope.projects().len(), 2, "precondition: anchor + sibling");
+    let caller = entry_caller(human, a);
+
+    // ① 请求遍历 → degraded=true 且**恰好**是 anchor-only 缺口码。
+    let planner = Arc::new(ScriptedPlanner {
+        result: Ok(cross_domain_relationship_plan_json("f5 multi")),
+    }) as Arc<dyn PlannerModel>;
+    let service = RetrievalServiceLive::new(pool.clone(), Some(planner));
+    let out = service
+        .query_for_planner_scope("f5 multi", &caller, &scope)
+        .await
+        .unwrap();
+    assert!(
+        out.degraded,
+        "multi-project scope with requested traversal must degrade"
+    );
+    assert_eq!(
+        out.degradation_reasons,
+        vec!["planner_scope_traversal_anchor_only".to_string()],
+        "exactly the anchor-only gap code, got {:?}",
+        out.degradation_reasons
+    );
+    assert_eq!(
+        out.evidence.degradations, out.degradation_reasons,
+        "Evidence degradations must equal PlannerScopeQuery state"
+    );
+
+    // ② 不请求遍历（planner 正常 + pc_entity）→ 无遍历降级。
+    let planner = Arc::new(ScriptedPlanner {
+        result: Ok(pc_entity_plan_json("f5 multi")),
+    }) as Arc<dyn PlannerModel>;
+    let service = RetrievalServiceLive::new(pool.clone(), Some(planner));
+    let out = service
+        .query_for_planner_scope("f5 multi", &caller, &scope)
+        .await
+        .unwrap();
+    assert!(
+        !out.degradation_reasons
+            .iter()
+            .any(|r| r == "planner_scope_traversal_anchor_only"),
+        "no traversal degradation without a traversal request, got {:?}",
+        out.degradation_reasons
+    );
+}
+
+/// FIX5-02 场景：校验 IO 事实读取失败（基础设施故障，生产错误路径）——计划
+/// 门禁处**明确终止**，错误语义为 `Db`（REST 500），不得伪装成授权拒绝
+/// （403 plan rejected），也不得静默跳过 anchor 继续执行。
+/// 注入方式与 FIX4 `break_pc_fts_index` 同纪律：删列使白名单查询必然失败。
+#[sqlx::test(migrations = "../../migrations")]
+async fn validation_io_failure_at_plan_gate_terminates_with_db_error(pool: PgPool) {
+    let (a, _b, human) = seed_fix4_scope(&pool, "F5Io").await;
+    let scope = resolve_planner_project_read_scope(&pool, SYSTEM_TENANT, a)
+        .await
+        .unwrap();
+    let caller = entry_caller(human, a);
+    let planner = Arc::new(ScriptedPlanner {
+        result: Ok(cross_domain_relationship_plan_json("f5 io")),
+    }) as Arc<dyn PlannerModel>;
+    let service = RetrievalServiceLive::new(pool.clone(), Some(planner));
+
+    // ① 正对照：白名单 IO 健康 → 查询成功（多 Project + 请求遍历 → 含缺口码）。
+    let ok = service
+        .query_for_planner_scope("f5 io", &caller, &scope)
+        .await
+        .unwrap();
+    assert!(
+        ok.degraded
+            && ok
+                .degradation_reasons
+                .contains(&"planner_scope_traversal_anchor_only".to_string()),
+        "positive control: healthy run must succeed with the traversal gap code, got {:?}",
+        ok.degradation_reasons
+    );
+
+    // ② 注入基础设施故障：删 `pc.relationship_type.status` 列（白名单查询的
+    //    过滤列，无 FK 依赖）→ 校验 IO 事实读取必然失败。
+    sqlx::query("ALTER TABLE pc.relationship_type DROP COLUMN status")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // ③ 门禁终止 + 正确错误语义：Db（非 Forbidden、非部分结果成功）。
+    let err = service
+        .query_for_planner_scope("f5 io", &caller, &scope)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            pm_application::retrieval::service::RetrievalError::Db(_)
+        ),
+        "validation IO failure must terminate as Db (infrastructure), not be disguised as \
+         authorization rejection or partial success, got: {err}"
+    );
+    assert!(
+        !err.to_string().contains("plan rejected"),
+        "infrastructure failure must not render as plan rejection, got: {err}"
+    );
+}

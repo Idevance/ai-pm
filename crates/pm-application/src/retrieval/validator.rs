@@ -96,6 +96,22 @@ pub async fn validate(
     kb_pc_contracts::retrieval::validate_plan(plan, caller, &inputs)
 }
 
+/// PDO-03B scope 校验入口的两类失败（FIX5-02，**结构化区分**）。
+///
+/// 此前 IO 事实收集失败被折叠进 `ValidationReport`（合成 `id="io"` 的检查项），
+/// 调用方无法安全区分「授权裁决拒绝」与「数据库读取失败」——后者曾被静默当作
+/// 正常跳过（R5-P2-02）。现在两类失败以变体区分，调用方按语义分别处置：
+/// - [`PlannerScopeValidationError::Rejected`]：授权/合规裁决（权限语义）；
+/// - [`PlannerScopeValidationError::Db`]：基础设施故障（**非授权语义**，
+///   不得伪装成计划拒绝，也不得静默跳过）。
+#[derive(Debug)]
+pub enum PlannerScopeValidationError {
+    /// 计划校验拒绝（契约纯函数裁决：成员资格/跨域/历史/白名单/敏感/查询安全）。
+    Rejected(ValidationReport),
+    /// 校验所需 IO 事实读取失败（数据库/基础设施故障）——与权限无关。
+    Db(sqlx::Error),
+}
+
 /// PDO-03B：Planner 跨 Project **只读**检索的校验入口。
 ///
 /// 与 [`validate`] 的唯一差异：①（成员可见性）的 IO 事实不查 `core.project_member`，
@@ -107,6 +123,8 @@ pub async fn validate(
 /// - 其余 ②~⑥ 事实收集与单 Project 路径**完全一致**（同一契约纯函数
 ///   `validate_plan` 裁决）。
 ///
+/// 失败分类见 [`PlannerScopeValidationError`]（FIX5-02）。
+///
 /// 该入口只服务内部 Planner 读路径；公开 REST（`/v1/retrieval/query`）的
 /// `require_project_visible` 行为不变。
 pub async fn validate_for_planner_scope(
@@ -114,20 +132,15 @@ pub async fn validate_for_planner_scope(
     plan: RetrievalPlan,
     caller: &RetrievalCaller,
     scope: &PlannerProjectReadScope,
-) -> Result<ValidatedPlan, ValidationReport> {
+) -> Result<ValidatedPlan, PlannerScopeValidationError> {
     // ① 可信 scope 成员资格（租户 + 项目双核对；scope 关键字段私有——
     //    只能由数据库 resolver 产出，见 planner_scope 模块文档 FIX1-02）。
     let in_scope = caller.tenant_id == scope.tenant_id() && scope.contains(caller.project_id);
     let inputs = collect_scope_independent_inputs(pool, &plan, in_scope)
         .await
-        .map_err(|e| ValidationReport {
-            checks: vec![kb_pc_contracts::retrieval::ValidationCheck {
-                id: "io".into(),
-                passed: false,
-                reason: Some(format!("validation inputs unavailable: {e}")),
-            }],
-        })?;
+        .map_err(PlannerScopeValidationError::Db)?;
     kb_pc_contracts::retrieval::validate_plan(plan, caller, &inputs)
+        .map_err(PlannerScopeValidationError::Rejected)
 }
 
 /// 跨域模式判定（供编排层记录用；不代表放行——放行只由校验器裁决）。

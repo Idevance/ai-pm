@@ -23,8 +23,17 @@ use super::RetrievalResponse;
 use crate::planner_scope::PlannerProjectReadScope;
 
 /// scope 内关系遍历受限码（PDO-03B：V1 遍历仅在 anchor 上执行，sibling 结构化
-/// 遍历随 PDO-03D 设计——以缺口码显式记录，不静默丢弃）。
+/// 遍历随 PDO-03D 设计——以缺口码显式记录，不静默丢弃。FIX5-01：仅当**请求了
+/// 遍历且 scope 实际存在 sibling** 时才标记；单 Project scope 的 anchor 遍历
+/// 已覆盖全部可访问范围，不存在遍历能力缺口，不产生此码）。
 const PLANNER_SCOPE_TRAVERSAL_ANCHOR_ONLY: &str = "planner_scope_traversal_anchor_only";
+
+/// 逐 Project 校验 IO 不可用码（FIX5-02 / R5-P2-02）：校验所需 IO 事实读取
+/// 失败（数据库/基础设施故障）导致的**异常跳过**。与授权裁决拒绝（正常跳过，
+/// 不计降级）结构化区分后，异常跳过保留其余 Project 的部分结果，但必须反映
+/// 为整体检索降级——部分结果不得被误报为完整结果。
+const PLANNER_SCOPE_PROJECT_VALIDATION_UNAVAILABLE: &str =
+    "planner_scope_project_validation_unavailable";
 
 /// 单次聚合查询结果（scope 内多 Project 证据已融合去重；Evidence.project_id
 /// 保留各自来源 Project）。
@@ -33,29 +42,39 @@ pub struct PlannerScopeQuery {
     pub scope: PlannerProjectReadScope,
     pub plan_source: String,
     /// 是否存在**任何**降级（FIX4：Planner 计划降级 **或** Retrieval 执行降级——
-    /// 通道不可用 / scope 遍历受限；二者任一即 `true`）。
+    /// 通道不可用 / scope 遍历受限；FIX5-02：逐 Project 校验 IO 失败的异常跳过；
+    /// 任一即 `true`）。
     pub degraded: bool,
     /// 全部降级原因码（FIX4：不再只含 Planner 原因）。确定性顺序 = Planner 原因
-    /// （如有）→ 通道不可用码（收集序）→ 遍历受限码（如有）；同一原因只出现
-    /// 一次；与 [`PlannerScopeQuery::evidence`] 内 `degradations` 同源同序。
+    /// （如有）→ 通道不可用码（收集序）→ 遍历受限码（如有）→ Project 校验
+    /// 不可用码（如有，FIX5-02）；同一原因只出现一次；与
+    /// [`PlannerScopeQuery::evidence`] 内 `degradations` 同源同序。
     pub degradation_reasons: Vec<String>,
     /// scope 内实际查询的 Project（顺序 = scope 稳定序）。
     pub projects_queried: Vec<Uuid>,
-    /// 因校验失败被跳过的 Project 与原因（如 Link 并发撤回后 scope 竞态）。
+    /// 被跳过的 Project 与原因（FIX5-02 结构化区分两类，留痕**不替代**
+    /// `degraded` 标志）：
+    /// - **正常跳过**：授权/合规裁决拒绝（如并发 Link 撤回后 scope 成员资格
+    ///   防御分支）——遵守既有权限语义，不计入降级、不伪装成成功；
+    /// - **异常跳过**：校验 IO 事实读取失败（基础设施故障）——同时触发整体
+    ///   降级码 [`PLANNER_SCOPE_PROJECT_VALIDATION_UNAVAILABLE`]。
     pub projects_skipped: Vec<(Uuid, String)>,
     /// 融合去重后的证据包（gaps/degradations/budget 汇总）。
     pub evidence: EvidenceBundle,
 }
 
-/// 降级汇总（FIX4-01，**唯一生产汇总点**）：把 Planner 计划阶段降级与
-/// Retrieval 执行阶段降级（通道不可用 / scope 遍历受限）合并为一条确定性原因
-/// 序列——两类信息并存时不丢失任何一方，同一原因不重复（保留首次出现位置）。
+/// 降级汇总（FIX4-01，**唯一生产汇总点**；FIX5 扩展为四类）：把 Planner 计划
+/// 阶段降级与 Retrieval 执行阶段降级（通道不可用 / scope 遍历受限 / Project
+/// 校验 IO 不可用）合并为一条确定性原因序列——多类信息并存时不丢失任何一方，
+/// 同一原因不重复（保留首次出现位置）。
 ///
-/// 顺序契约：Planner 原因（如有）→ 通道不可用码（收集序）→ 遍历受限码。
+/// 顺序契约：Planner 原因（如有）→ 通道不可用码（收集序）→ 遍历受限码（如有）
+/// → Project 校验不可用码（如有）。
 fn aggregate_degradations(
     planner_degradation: Option<RetrievalDegradationReason>,
     unavailable_codes: &[String],
     traversal_anchor_only: bool,
+    project_validation_unavailable: bool,
 ) -> Vec<String> {
     let mut reasons: Vec<String> = Vec::new();
     if let Some(reason) = planner_degradation {
@@ -73,7 +92,48 @@ fn aggregate_degradations(
     {
         reasons.push(PLANNER_SCOPE_TRAVERSAL_ANCHOR_ONLY.to_string());
     }
+    if project_validation_unavailable
+        && !reasons
+            .iter()
+            .any(|r| r == PLANNER_SCOPE_PROJECT_VALIDATION_UNAVAILABLE)
+    {
+        reasons.push(PLANNER_SCOPE_PROJECT_VALIDATION_UNAVAILABLE.to_string());
+    }
     reasons
+}
+
+/// scope 是否存在 anchor 之外的 sibling Project（FIX5-01 生产判定：遍历降级
+/// 只在 sibling 存在而遍历仅在 anchor 执行时成立——单 Project scope 的 anchor
+/// 遍历已覆盖整个可访问范围，无未覆盖 sibling，不构成能力缺口）。
+fn scope_has_sibling(scope: &PlannerProjectReadScope) -> bool {
+    scope
+        .projects()
+        .iter()
+        .any(|p| p.project_id() != scope.anchor_project_id())
+}
+
+/// 逐 Project 校验失败分类（FIX5-02，**唯一生产分类点**）：把校验入口的两类
+/// 结构化失败映射为跳过原因——授权裁决拒绝 = 正常跳过（留痕、不计降级）；
+/// IO 事实读取失败 = 异常跳过（留痕 + 触发整体降级码）。
+#[derive(Debug)]
+enum SkippedValidation {
+    /// 正常跳过：授权/合规裁决拒绝（权限语义；不伪装成成功，也不转化为降级）。
+    Rejected(String),
+    /// 异常跳过：校验 IO 事实读取失败（基础设施故障；同时置整体降级）。
+    Unavailable(String),
+}
+
+fn classify_per_project_validation(
+    err: validator::PlannerScopeValidationError,
+) -> SkippedValidation {
+    match err {
+        validator::PlannerScopeValidationError::Rejected(report) => {
+            SkippedValidation::Rejected(render_report(&report))
+        }
+        validator::PlannerScopeValidationError::Db(err) => {
+            SkippedValidation::Unavailable(format!("validation inputs unavailable: {err}"))
+        }
+    }
 }
 
 /// 检索编排错误。
@@ -324,7 +384,9 @@ impl RetrievalServiceLive {
     ///   去重键 = domain|object|revision|locator，同物多 Project 不可能碰撞，
     ///   来源 `project_id` 不丢）。
     /// - relationship 遍历（跨域扩展）V1 仅在 anchor 上执行：sibling 的结构化
-    ///   遍历边界随 PDO-03D 证据聚合一并设计；此处以缺口码显式记录，不静默丢弃。
+    ///   遍历边界随 PDO-03D 证据聚合一并设计；scope 存在 sibling 时以缺口码
+    ///   显式记录，不静默丢弃（FIX5-01：单 Project scope 无未覆盖 sibling，
+    ///   anchor 遍历已覆盖全部可访问范围，不标记降级）。
     pub async fn query_for_planner_scope(
         &self,
         query: &str,
@@ -359,27 +421,43 @@ impl RetrievalServiceLive {
         // ② 计划（一次；LLM 产物仍只含查询语义，无任何 project 维度）。
         let (plan, source, degradation) = self.build_plan(caller.project_id, query).await;
         let wants_traversal = validator::wants_cross_domain(&plan);
+        // FIX5-01（R5-P2-01）：遍历降级只在「请求了遍历 且 scope 实际存在
+        // sibling」时成立——单 Project scope 的 anchor 遍历已覆盖整个可访问
+        // 范围，无未覆盖 sibling，不误报 anchor-only 缺口。
+        let traversal_anchor_only = wants_traversal && scope_has_sibling(scope);
 
         // ②b 计划级校验先在 anchor 上过一次：恶意/不合规计划在此整体拒绝
         //    （与单 Project `query()` 同语义——校验拒绝不静默降级）。
+        //    FIX5-02：两类失败按结构化变体分别处置——
+        //    - Rejected（授权裁决）→ `Forbidden`，消息与既有行为逐字一致；
+        //    - Db（IO 事实读取失败 = 基础设施故障）→ `Db` 明确终止（REST 500）：
+        //      数据库故障不得伪装成授权拒绝（403）；门禁失败时无任何已校验计划，
+        //      不存在「部分结果」，明确终止是唯一安全语义。
         let anchor_validated =
             validator::validate_for_planner_scope(&self.pool, plan.clone(), caller, scope)
                 .await
-                .map_err(|report| {
-                    RetrievalError::Forbidden(format!(
-                        "retrieval plan rejected: {}",
-                        render_report(&report)
-                    ))
+                .map_err(|err| match err {
+                    validator::PlannerScopeValidationError::Rejected(report) => {
+                        RetrievalError::Forbidden(format!(
+                            "retrieval plan rejected: {}",
+                            render_report(&report)
+                        ))
+                    }
+                    validator::PlannerScopeValidationError::Db(db_err) => {
+                        RetrievalError::Db(db_err)
+                    }
                 })?;
         let _ = anchor_validated;
 
-        // ③ 逐 Project 校验 + 执行（同一执行路径；校验失败跳过并记录，不放大授权——
-        //    仅可能源于解析后的并发 Link 撤回等竞态）。
+        // ③ 逐 Project 校验 + 执行（同一执行路径；FIX5-02：校验失败按类型分类
+        //    处置，见 [`classify_per_project_validation`]——正常跳过不放大授权，
+        //    异常跳过不静默）。
         let mut all_hits: Vec<RetrievalEvidence> = Vec::new();
         let mut merged_traversal = TraversalResult::default();
         let mut unavailable_codes: Vec<String> = Vec::new();
         let mut projects_queried: Vec<Uuid> = Vec::new();
         let mut projects_skipped: Vec<(Uuid, String)> = Vec::new();
+        let mut project_validation_unavailable = false;
 
         for entry in scope.projects() {
             let sub_caller = RetrievalCaller {
@@ -397,10 +475,17 @@ impl RetrievalServiceLive {
             .await
             {
                 Ok(v) => v,
-                Err(report) => {
-                    projects_skipped.push((entry.project_id(), render_report(&report)));
-                    continue;
-                }
+                Err(err) => match classify_per_project_validation(err) {
+                    SkippedValidation::Rejected(reason) => {
+                        projects_skipped.push((entry.project_id(), reason));
+                        continue;
+                    }
+                    SkippedValidation::Unavailable(reason) => {
+                        project_validation_unavailable = true;
+                        projects_skipped.push((entry.project_id(), reason));
+                        continue;
+                    }
+                },
             };
 
             let hits = self.execute_channels(&validated).await?;
@@ -429,8 +514,14 @@ impl RetrievalServiceLive {
         // FIX4-01：降级原因走唯一汇总点——Planner 降级与 Retrieval 执行降级
         // （通道不可用 / 遍历受限）都进 `degradation_reasons`，Evidence 与
         // PlannerScopeQuery 状态同源（不得只报 Planner 一侧）。
-        let degradation_reasons =
-            aggregate_degradations(degradation, &unavailable_codes, wants_traversal);
+        // FIX5-02：逐 Project 校验 IO 失败的异常跳过作为第四类原因并入，
+        // `degraded` 随之置真——部分结果不得被误报为完整结果。
+        let degradation_reasons = aggregate_degradations(
+            degradation,
+            &unavailable_codes,
+            traversal_anchor_only,
+            project_validation_unavailable,
+        );
 
         let fused = super::fusion::fuse(all_hits);
         let output = super::assembly::assemble(super::assembly::AssembleInput {
@@ -550,26 +641,35 @@ impl RetrievalPort for RetrievalServiceLive {
 #[cfg(test)]
 mod degradation_aggregation_tests {
     //! FIX4-01 汇总函数单测：多类降级并存（Planner + 通道不可用 + 遍历受限）
-    //! 时不丢失、不重复、顺序确定。
+    //! 时不丢失、不重复、顺序确定；FIX5-02 扩展第四类（Project 校验 IO 不可用）
+    //! 与失败分类。
     //!
     //! 覆盖说明（如实）：当前 `build_plan` 的确定性降级计划不请求 relationship
     //! 通道，「Planner 降级 + 遍历受限」经编排器不可同时产生；该组合在**生产
     //! 汇总函数**层面验证（编排器可达的组合由 tests/planner_context.rs 集成
-    //! 测试走真实路径覆盖）。
+    //! 测试走真实路径覆盖）。逐 Project 校验 IO 失败的**循环内**异常跳过在生产
+    //! 中源于门禁通过后的瞬时故障（门禁先行且读同一 IO 事实，确定性复现只能
+    //! 在门禁处拦截——集成测试覆盖该终止语义），分类与聚合逻辑在本模块以真实
+    //! 错误值/真实校验报告驱动验证。
 
-    use super::aggregate_degradations;
-    use kb_pc_contracts::retrieval::RetrievalDegradationReason;
+    use super::{aggregate_degradations, classify_per_project_validation, SkippedValidation};
+    use crate::retrieval::validator::{self, PlannerScopeValidationError};
+    use kb_pc_contracts::retrieval::{
+        deterministic_fallback_plan, RetrievalCaller, RetrievalDegradationReason, ValidationInputs,
+    };
 
     fn codes(unavailable: &[&str]) -> Vec<String> {
         unavailable.iter().map(|s| s.to_string()).collect()
     }
 
-    /// 三类降级并存：全部保留、无重复、顺序 = Planner → 通道 → 遍历受限。
+    /// 四类降级并存：全部保留、无重复、顺序 = Planner → 通道 → 遍历受限 →
+    /// Project 校验不可用。
     #[test]
     fn keeps_all_reasons_when_planner_and_retrieval_degrade_together() {
         let reasons = aggregate_degradations(
             Some(RetrievalDegradationReason::PlannerTimeout),
             &codes(&["pc_fts_index_unavailable", "kb_section_index_unavailable"]),
+            true,
             true,
         );
         assert_eq!(
@@ -579,17 +679,20 @@ mod degradation_aggregation_tests {
                 "pc_fts_index_unavailable".to_string(),
                 "kb_section_index_unavailable".to_string(),
                 "planner_scope_traversal_anchor_only".to_string(),
+                "planner_scope_project_validation_unavailable".to_string(),
             ],
-            "planner + channel + traversal degradations must all be preserved in order"
+            "planner + channel + traversal + project-validation degradations must all be preserved in order"
         );
     }
 
-    /// 同一原因重复出现（如多 Project 同码）只保留首次；空输入 → 空序列。
+    /// 同一原因重复出现（如多 Project 同码）只保留首次；空输入 → 空序列；
+    /// 第四类码单独出现与缺席的两种形态。
     #[test]
     fn dedupes_repeated_codes_and_stays_empty_when_healthy() {
         let reasons = aggregate_degradations(
             Some(RetrievalDegradationReason::PlannerDisabled),
             &codes(&["pc_fts_index_unavailable", "pc_fts_index_unavailable"]),
+            false,
             false,
         );
         assert_eq!(
@@ -601,8 +704,81 @@ mod degradation_aggregation_tests {
             "duplicate unavailable codes must collapse to first occurrence"
         );
         assert!(
-            aggregate_degradations(None, &[], false).is_empty(),
+            aggregate_degradations(None, &[], false, false).is_empty(),
             "healthy run must aggregate to zero reasons (degraded = false)"
         );
+        // FIX5-02：仅异常跳过（无其他降级）→ 唯一原因码，degraded 随之为真。
+        assert_eq!(
+            aggregate_degradations(None, &[], false, true),
+            vec!["planner_scope_project_validation_unavailable".to_string()],
+            "project-validation unavailability alone must surface its stable code"
+        );
+    }
+
+    /// FIX5-02 分类（真实错误值驱动）：IO 失败 → 异常跳过（原因标注基础设施
+    /// 故障）；真实授权拒绝报告（契约纯函数产出，project_visible=false）→
+    /// 正常跳过（渲染报告、无基础设施语义）。
+    #[test]
+    fn per_project_validation_classification_separates_normal_from_abnormal() {
+        // ① Db 变体（真实 sqlx 错误值）→ 异常跳过。
+        let classified = classify_per_project_validation(PlannerScopeValidationError::Db(
+            sqlx::Error::RowNotFound,
+        ));
+        match classified {
+            SkippedValidation::Unavailable(reason) => {
+                assert!(
+                    reason.starts_with("validation inputs unavailable"),
+                    "db failure must be classified as infrastructure unavailability, got: {reason}"
+                );
+            }
+            other => panic!("db failure must not classify as normal rejection: {other:?}"),
+        }
+
+        // ② Rejected 变体（真实生产校验报告：非成员 → project_membership deny）。
+        let caller = RetrievalCaller {
+            principal_id: uuid::Uuid::new_v4(),
+            tenant_id: uuid::Uuid::new_v4(),
+            project_id: uuid::Uuid::new_v4(),
+            auth_mode: "interactive".into(),
+        };
+        let report = kb_pc_contracts::retrieval::validate_plan(
+            deterministic_fallback_plan("q"),
+            &caller,
+            &ValidationInputs {
+                project_visible: false,
+                cross_domain_allowed: true,
+                allow_historical: false,
+                allowed_relationship_types: Vec::new(),
+                sensitive_blocked: false,
+            },
+        )
+        .expect_err("project_visible=false must produce a real rejection report");
+        let classified =
+            classify_per_project_validation(PlannerScopeValidationError::Rejected(report));
+        match classified {
+            SkippedValidation::Rejected(reason) => {
+                assert!(
+                    reason.contains("project_membership"),
+                    "authorization rejection must render the real report, got: {reason}"
+                );
+                assert!(
+                    !reason.contains("validation inputs unavailable"),
+                    "authorization rejection must not carry infrastructure semantics"
+                );
+            }
+            other => panic!("rejected plan must classify as normal rejection: {other:?}"),
+        }
+    }
+
+    /// validator 的结构化错误：Db 变体必须是 `sqlx::Error`（非报告）——编译期
+    /// 保证 IO 失败与授权裁决不可混淆（FIX5-02 分类前提的存在性证明）。
+    #[test]
+    fn planner_scope_validation_error_variants_are_structurally_distinct() {
+        let db = PlannerScopeValidationError::Db(sqlx::Error::RowNotFound);
+        assert!(
+            matches!(db, PlannerScopeValidationError::Db(_)),
+            "db variant must wrap the raw sqlx error"
+        );
+        let _ = validator::wants_cross_domain(&deterministic_fallback_plan("q"));
     }
 }

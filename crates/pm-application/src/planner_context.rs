@@ -126,12 +126,17 @@ pub const SECRET_GATE_STATUS: &str = "pending_pdo_03c";
 pub struct PlannerContextBundle {
     pub scope: PlannerProjectReadScope,
     pub retrieval_plan_source: String,
-    /// 是否存在**任何**检索降级（FIX4：Planner 计划降级或 Retrieval 执行降级）。
+    /// 是否存在**任何**检索降级（FIX4：Planner 计划降级或 Retrieval 执行降级；
+    /// FIX5-02：逐 Project 校验 IO 失败的异常跳过）。
     pub retrieval_degraded: bool,
     /// 全部降级原因码（FIX4：不再只含 Planner 原因；顺序 = Planner 原因 →
-    /// 通道不可用码 → scope 遍历受限码；与 evidence 内 degradations 同源同序）。
+    /// 通道不可用码 → scope 遍历受限码 → Project 校验不可用码（FIX5-02）；
+    /// 与 evidence 内 degradations 同源同序）。
     pub retrieval_degradation_reasons: Vec<String>,
     pub projects_queried: Vec<Uuid>,
+    /// 被跳过的 Project 与原因（语义与 [`crate::retrieval::service::
+    /// PlannerScopeQuery::projects_skipped`] 一致：正常跳过不计降级、异常跳过
+    /// 必然伴随整体降级码；留痕不替代 `retrieval_degraded`）。
     pub projects_skipped: Vec<(Uuid, String)>,
     /// 跨 Project 检索证据（PC/KB；已融合去重，provenance 逐条保留）。
     pub evidence: Vec<PlannerContextEvidence>,
