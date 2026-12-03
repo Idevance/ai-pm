@@ -544,3 +544,30 @@ PDO-03 是架构设计，不直接批准运行时代码。后续建议按以下�
 **设计结论：** 建立应用层 Planner Context Assembly，以 Evidence Envelope 统一消费 PC-P / PC-J / ProjC / KB / 正式项目对象；普通内容按同 Product 范围共享；敏感凭据只经受 JWT 保护的专门页面处理；Plan Revision 保存可追溯的 Context Manifest；Task 结果经 D5 验证后驱动渐进式重规划。
 
 本文件仅定义架构与后续验证顺序，不改变各领域既有权威和人工治理门，不批准运行代码、数据库迁移或部署变更。
+
+
+---
+
+## 18. PDO-03A audit outcome (2026-12-03)
+
+The static source-adapter / resolver audit is complete. See:
+
+`docs/audit/pdo-2026-12-03/PDO-03A-PLANNER-CONTEXT-SOURCE-ADAPTER-RESOLVER-AUDIT.md`
+
+The audit confirms the Context Assembly direction, but records the following implementation blockers:
+
+1. Product → Project runtime association and same-Product scope resolver are not present in the audited code snapshot; accepted P4-01/P4-02 design records are not runtime implementation.
+2. Current PC, ProjC and RetrievalPort reads remain Project-scoped; RetrievalPort's V1 validation explicitly denies cross-Project traversal.
+3. Conversation Message reads and Discussion Memory references retain principal-owner checks, which must be aligned with the later same-Product ordinary-content sharing decision.
+4. A generic secret-exclusion gate for Chat ingress → persistence → model prompt was not demonstrated. Provider-credential-free Discovery Context projections do not satisfy this requirement.
+5. Task Plan Revision JSONB is a viable Manifest candidate, and the hash covers the full serialized JSON value, but backend create/update currently rebuilds a tasks-only object and drops unmodeled fields.
+
+Accordingly, the implementation order is refined:
+
+- PDO-03B: Product scope resolver and source read contracts (dependent on implementing/confirming the accepted P4-01/P4-02 Product association model).
+- PDO-03C: Conversation read-scope alignment and generic secret exclusion.
+- PDO-03D: Evidence Envelope / Context Bundle composition.
+- PDO-03E: Plan Revision Manifest write-through compatibility.
+- PDO-03F: Planner and verified D5 result integration.
+
+This addendum supersedes the earlier assumption that PDO-03A is merely an adapter inventory. No runtime/schema/migration/deployment change is authorized by this audit.
