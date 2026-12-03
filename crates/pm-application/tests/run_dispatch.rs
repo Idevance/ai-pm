@@ -328,6 +328,28 @@ async fn unbound_runner_binding_does_not_exclude(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn revoked_runner_binding_does_not_exclude(pool: PgPool) {
+    // 已吊销设备的残留绑定不得阻断 worker 派单（排除子查询只认 active 设备）：
+    // runner 设备吊销后，其未解绑的项目必须立即回到 worker 可领取域。
+    let fx = seed(&pool, "RD-RB4", true).await;
+    bind_device(&pool, fx.project_id, fx.human_id, true, false).await;
+    sqlx::query(
+        "UPDATE devenv.device SET status = 'revoked', revoked_at = now() \
+         WHERE tenant_id = $1 AND name = 'runner-dev'",
+    )
+    .bind(SYSTEM_TENANT)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let outcome = claim_once(&pool, "w1", &cfg(), DispatchMode::On)
+        .await
+        .unwrap();
+    assert!(outcome.is_some(), "吊销设备的绑定不影响 worker 领取");
+    assert_eq!(run_status(&pool, fx.run_id).await, "claimed");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn second_claim_of_same_run_returns_none(pool: PgPool) {
     let _fx = seed(&pool, "RD-C2", true).await;
     let cfg = cfg();

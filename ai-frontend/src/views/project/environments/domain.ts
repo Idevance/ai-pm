@@ -168,7 +168,7 @@ export function envMetrics(devices: Device[]): EnvMetrics {
 export interface EnvFilters {
   /** 关键字：匹配设备 ID / 名称 / 系统版本 / 执行器 */
   query: string;
-  /** all | ready | degraded | failed | unchecked | revoked */
+  /** all（默认，不含已吊销）| ready | degraded | failed | unchecked | revoked */
   status: string;
   /** all | windows | macos | linux */
   platform: string;
@@ -183,11 +183,15 @@ export function filterDevices(
   return devices.filter(device => {
     if (filters.status === "revoked") {
       if (device.status !== "revoked") return false;
-    } else if (
-      filters.status !== "all" &&
-      device.readiness !== filters.status
-    ) {
-      return false;
+    } else {
+      // 已吊销设备默认不出现在列表（仅「已吊销」档按需查看）。
+      if (device.status === "revoked") return false;
+      if (
+        filters.status !== "all" &&
+        device.readiness !== filters.status
+      ) {
+        return false;
+      }
     }
     if (filters.platform !== "all" && device.platform !== filters.platform) {
       return false;
