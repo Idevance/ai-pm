@@ -35,7 +35,7 @@ struct FormatQuery {
 }
 
 /// 平台地址与来源：`AI_PM_PUBLIC_BASE_URL` 缺省时回落回环地址，并标记来源。
-fn platform_base_url() -> (String, pm_application::onboarding::BaseUrlSource) {
+pub(crate) fn platform_base_url() -> (String, pm_application::onboarding::BaseUrlSource) {
     match std::env::var("AI_PM_PUBLIC_BASE_URL") {
         Ok(raw) if !raw.trim().is_empty() => {
             let trimmed = raw.trim().trim_end_matches('/').to_string();
@@ -149,13 +149,27 @@ async fn guide_handler(
         Err(err) => return err.into_response(),
     };
     let (base_url, source) = platform_base_url();
-    let guide = pm_application::onboarding::install_guide(&tool, &base_url, source);
+    let skills_summary = pm_application::onboarding::SkillsPackageSummary {
+        version: crate::skills_package::PACKAGE_VERSION.to_string(),
+        package_url: format!(
+            "{base_url}/install/packages/pm-ai-skills-{}.zip",
+            crate::skills_package::PACKAGE_VERSION
+        ),
+        manifest_url: format!("{base_url}/install/packages/release-manifest.json"),
+        sha256: crate::skills_package::package_sha256(),
+    };
+    let runner_artifacts = crate::runner_package::available_artifacts(&base_url);
+    let guide = pm_application::onboarding::install_guide_with_artifacts(
+        &tool,
+        &base_url,
+        source,
+        Some(skills_summary),
+        runner_artifacts,
+    );
     match format {
         Format::Json => {
-            // T-089：JSON 形态增 `bootstrap` 段——技能包地址、release manifest
-            // 摘要与 Bootstrap 端点清单（Codex Bootstrap V1.3 §〇-B 裁清点 5：
-            // `/install/{tool}` 是唯一稳定入口）。Markdown 形态不加（给人看的
-            // 指引由 T-090 按七步 lifecycle 重写）。
+            // JSON 形态同时保留 `bootstrap` 机器摘要与 `guide.runner` 预编译二进制清单，
+            // 让任意 AI Agent 经单次拉取即可完成技能包 + Runner + MCP + 设备登记全链。
             let manifest = crate::skills_package::release_manifest();
             let bootstrap = serde_json::json!({
                 "package_url": format!(
@@ -164,10 +178,19 @@ async fn guide_handler(
                     crate::skills_package::PACKAGE_VERSION
                 ),
                 "release_manifest": manifest,
+                "runner_manifest_url": guide.runner.manifest_url,
+                "runners": guide.runner.artifacts,
                 "endpoints": {
+                    "login": format!("{}/v1/iam/auth/login", guide.platform_base_url),
+                    "me": format!("{}/v1/pm/me", guide.platform_base_url),
+                    "projects": format!("{}/v1/pm/projects", guide.platform_base_url),
                     "devices": format!("{}/v1/pm/devices", guide.platform_base_url),
                     "bindings": format!(
                         "{}/v1/pm/devices/{{device_id}}/bindings",
+                        guide.platform_base_url
+                    ),
+                    "credential": format!(
+                        "{}/v1/pm/devices/{{device_id}}/credential",
                         guide.platform_base_url
                     ),
                     "checks": format!(
@@ -179,7 +202,7 @@ async fn guide_handler(
                         guide.platform_base_url
                     ),
                 },
-                "key_handling": "API Key 由用户当面提供；只写入本工具的 MCP 配置，不进入安装指令、URL 或日志。",
+                "key_handling": "个人访问令牌由用户当面提供，仅用于设备登记与签发长期 cpk_ 凭据；cpk_ 写入本机 .env 与 MCP 配置，任何真实凭据不得进入安装提示词、URL 或日志。",
             });
             let mut value = serde_json::to_value(&guide).unwrap_or_else(|_| serde_json::json!({}));
             value["bootstrap"] = bootstrap;

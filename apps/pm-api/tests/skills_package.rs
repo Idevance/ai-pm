@@ -204,10 +204,26 @@ async fn install_tool_json_carries_bootstrap_section(pool: sqlx::PgPool) {
         url.ends_with(&format!("/install/packages/pm-ai-skills-{version}.zip")),
         "{url}"
     );
-    // 端点清单齐
-    for key in ["devices", "bindings", "checks", "revoke"] {
+    // 端点清单齐（含 Runner 凭据签发与项目查询端点）
+    for key in [
+        "devices",
+        "bindings",
+        "credential",
+        "checks",
+        "revoke",
+        "projects",
+        "me",
+        "login",
+    ] {
         assert!(boot["endpoints"][key].is_string(), "endpoint {key} missing");
     }
+    assert!(
+        boot["runner_manifest_url"]
+            .as_str()
+            .is_some_and(|u| u.ends_with("/install/runners/manifest.json")),
+        "runner_manifest_url missing: {boot}"
+    );
+    assert!(boot["runners"].is_array(), "runners array missing: {boot}");
     // key 红线在场
     assert!(boot["key_handling"].as_str().unwrap().contains("当面提供"));
     // release_manifest 内嵌
@@ -218,13 +234,21 @@ async fn install_tool_json_carries_bootstrap_section(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn install_tool_markdown_has_no_bootstrap_section(pool: sqlx::PgPool) {
+async fn install_tool_markdown_is_executable_by_ai_agent(pool: sqlx::PgPool) {
     let (status, bytes) = get(pool, "/install/codex", None).await;
     assert_eq!(status, StatusCode::OK);
     let text = String::from_utf8_lossy(&bytes);
-    assert!(
-        !text.contains("bootstrap"),
-        "markdown 是给人看的指引，不含机器段"
-    );
     assert!(text.contains("/mcp"), "仍含 MCP 端点");
+    assert!(
+        text.contains("/install/runners/manifest.json"),
+        "Markdown 须包含预编译 Runner 清单地址"
+    );
+    assert!(
+        text.contains("/install/packages/pm-ai-skills-"),
+        "Markdown 须包含技能包下载地址"
+    );
+    assert!(
+        text.contains("is_runner") && text.contains("ai-pm-runner --check"),
+        "Markdown 须包含设备登记与 Runner 自检命令"
+    );
 }

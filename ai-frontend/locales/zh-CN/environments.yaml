@@ -11,6 +11,8 @@ environments:
   action:
     refresh: 刷新
     installGuide: 安装引导
+    copyAgentPrompt: 复制 AI 安装提示词
+    copiedAgentPrompt: 已复制提示词
     add: 添加设备
   metrics:
     total: 设备总数
@@ -73,13 +75,21 @@ environments:
     title: 添加执行环境
     stepOf: 第 {step} / {total} 步
     step1Title: 选择设备平台
-    step2Title: 下载并安装 Runner
-    step2Desc: 按设备平台打开安装引导，安装包与安装命令以引导页为准。
-    step2Hint: 安装引导页会完成系统自检（系统版本 / 依赖 / 网络连通）。
+    toolTitle: 选择 AI 编程工具
+    step2Title: 把提示词发给 AI Agent 自动安装
+    step2Desc: 复制下方提示词粘贴给本机 AI Agent（Codex / ZCode / Trae 等），Agent 会自动下载并校验预编译 ai-pm-runner 与技能包、配置 MCP、登记设备并自检。
+    step2Hint: 安装引导页同时提供预编译 Runner 清单（SHA-256 校验）与完整 REST / MCP 配置步骤。
+    openGuide: 打开安装引导页
+    binariesTitle: 预编译 Runner 二进制
+    binariesLoading: 正在检查服务端预编译产物...
+    binariesEmpty: 服务端暂未检测到预编译 Runner 二进制（请检查 AI_PM_RUNNER_DIST_DIR）。
+    binaryAvailable: 当前平台已有预编译包（{target} · {size}）
+    binaryMissing: 当前平台暂无预编译包，可参考引导页自行构建或等待管理员放入分发目录。
+    downloadBinary: 直接下载
     step3Title: 注册与连接验证
-    step3Desc: 登记设备后，由设备侧 Runner 完成连接、认证与仓库访问自检，服务端计算就绪快照。
+    step3Desc: 如需提前手工登记设备，可填写以下信息；若已由 AI Agent 按第 2 步完成自动安装，可直接关闭向导并刷新列表。
     notReadyNote: 安装成功 ≠ 注册完成 ≠ Execution Ready——注册与验证通过前，该设备不会被派发执行任务。
-    copy: 复制
+    copy: 复制提示词
     copied: 已复制
     back: 上一步
     next: 下一步
@@ -87,7 +97,21 @@ environments:
     done: 完成
     goDetail: 查看设备详情
     successTitle: 设备已登记
-    successDesc: 设备 {id} 已进入执行环境目录。等待 Runner 连接与自检后即可绑定项目。
+    successDesc: 设备 {id} 已进入执行环境目录。可立即签发长期 Runner 凭据（cpk_），或等待 Runner 连接与自检后绑定项目。
+    issueCredential: 签发 Runner 凭据 (cpk_)
+    tool:
+      codex: Codex
+      z-code: ZCode
+      trae: Trae
+      dsh: DeepSeek Harness
+      generic: 通用 MCP 工具
+    agentPrompt: |-
+      请阅读安装引导 {guideUrl}（也可拉取 {guideUrl}?format=json），按指引帮我完成本机（{platform}）AI-PM 执行端与 ai-pm-runner 的安装、配置、设备登记、凭据签发、启动与自检，直到设备就绪（ready）。
+      要求：
+      1. 从服务端下载匹配本机 OS/Arch 的预编译 ai-pm-runner 与技能包，并严格校验 SHA-256。
+      2. 需要个人访问令牌或项目/仓库确认时请直接向我当面询问，不要臆造凭据，也不要把任何密钥写入日志。
+      3. 配置好 .env 与 MCP 后执行 ai-pm-runner --check 并向平台上报自检，最后启动 ai-pm-runner。
+    agentPromptProjectLine: "目标项目 ID：{projectId}"
     platformHint:
       windows: Windows 10 及以上
       macos: macOS 12 及以上
@@ -150,6 +174,15 @@ environments:
     deviceId: 设备 ID
     createdAt: 注册时间
     lastCheckAt: 最近自检
+  credential:
+    title: Runner 凭据（cpk_）
+    description: 长期设备凭据专用于 ai-pm-runner 与 /mcp 通道，明文仅在签发响应返回一次；如需轮换请先撤销旧凭据再重新签发。
+    issue: 签发新凭据
+    revoke: 撤销当前凭据
+    copyKey: 复制凭据
+    copiedKey: 已复制
+    oneTimeWarning: 请立即将此 cpk_ 凭据写入 ai-pm-runner 的 .env（AI_PM_RUNNER_TOKEN），关闭或刷新页面后无法再次查看。
+    revokedNotice: 当前设备的 Runner 凭据已撤销，旧凭据立即失效。
   danger:
     title: 危险操作
     description: 撤销设备授权后，该设备立即无法获得新的执行授权；正在运行的 Run 按平台既定终止与清理流程处理。

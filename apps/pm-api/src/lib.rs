@@ -61,6 +61,7 @@ pub mod project_lifecycle;
 pub mod project_members;
 pub mod retrieval;
 pub mod routes;
+pub mod runner_package;
 pub mod setup;
 pub mod skills_package;
 pub mod support;

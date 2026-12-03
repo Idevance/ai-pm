@@ -1,12 +1,14 @@
-//! 执行端接入引导（T-080）：把「粘贴 URL → 帮我安装」变成一次可执行的步骤。
+//! 执行端接入引导（T-080 + Runner 一键安装升级）：把「粘贴提示词给 AI Agent → 自动完成安装」
+//! 变成可执行、可校验的端到端指引。
 //!
-//! 本模块是**纯数据 + 纯渲染**：无状态、不碰库、不读环境变量。平台地址由调用方
-//! （`pm-api`）从 `AI_PM_PUBLIC_BASE_URL` 读出后传入。
+//! 本模块是**纯数据 + 纯渲染**：无状态、不碰库、不读环境变量。平台地址与可下载的预编译
+//! `ai-pm-runner` 清单由调用方（`pm-api`）传入。
 //!
 //! 两处硬规则：
 //!
-//! 1. **URL 与指引内容不承载凭据**——key 只以 `<API_KEY>` 占位符出现。
-//! 2. **Markdown 与 JSON 是同一份事实的两种渲染**——不存在两套内容源。
+//! 1. **URL 与指引内容不承载真实凭据**——只使用 `<API_KEY>` / `<RUNNER_TOKEN>` 占位符。
+//! 2. **Markdown 与 JSON 是同一份事实的两种渲染**——AI Agent 直接拉取 `/install/{tool}`
+//!    （Markdown）或 `?format=json` 均能拿到完整安装步骤、下载清单与自检命令。
 
 pub mod catalog;
 pub mod render;
@@ -15,8 +17,11 @@ use serde::{Deserialize, Serialize};
 
 pub use catalog::{find, is_valid_slug, ConfigFormat, ToolEntry};
 
-/// API Key 在指引里的占位符（出现即为占位，不是真实凭据）。
+/// API Key / 登录令牌在指引里的占位符（出现即为占位，不是真实凭据）。
 pub const API_KEY_PLACEHOLDER: &str = "<API_KEY>";
+
+/// Runner 长期设备凭据（`cpk_...`）在 `.env` 模板中的占位符。
+pub const RUNNER_TOKEN_PLACEHOLDER: &str = "<RUNNER_TOKEN>";
 
 /// 平台地址的缺省值（本机单机部署）。
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8090";
@@ -31,6 +36,59 @@ pub enum BaseUrlSource {
     Default,
 }
 
+/// 一个预编译可下载的 `ai-pm-runner` 二进制条目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerArtifact {
+    /// 规范操作系统：`linux` / `windows` / `macos`。
+    pub os: String,
+    /// 架构：`x86_64` / `aarch64` 等。
+    pub arch: String,
+    /// 完整目标标识（如 `linux-x86_64`、`windows-x86_64`）。
+    pub target: String,
+    /// 下载文件名（如 `ai-pm-runner-windows-x86_64.exe`）。
+    pub filename: String,
+    /// 同源绝对下载地址。
+    pub url: String,
+    /// 文件 SHA-256（64 位小写 hex）。
+    pub sha256: String,
+    /// 文件字节大小。
+    pub size_bytes: u64,
+}
+
+/// 技能包摘要信息（供 Markdown 与 JSON 共用）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillsPackageSummary {
+    pub version: String,
+    pub package_url: String,
+    pub manifest_url: String,
+    pub sha256: String,
+}
+
+/// `ai-pm-runner` 下载、配置、校验与启动指引。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunnerGuide {
+    pub manifest_url: String,
+    pub recommended_adapter: String,
+    pub install_paths: RunnerInstallPaths,
+    pub artifacts: Vec<RunnerArtifact>,
+    pub env_template: String,
+    pub git_map_template: String,
+    pub check_command: RunnerCommands,
+    pub start_command: RunnerCommands,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunnerInstallPaths {
+    pub windows: String,
+    pub unix: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunnerCommands {
+    pub windows: String,
+    pub unix: String,
+}
+
 /// 一个执行端的接入指引（agent 可读的事实源）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Guide {
@@ -41,6 +99,8 @@ pub struct Guide {
     pub tool: ToolInfo,
     /// 该工具的 MCP 配置片段；key 位置用 `<API_KEY>` 占位。
     pub config_template: serde_json::Value,
+    pub skills_package: Option<SkillsPackageSummary>,
+    pub runner: RunnerGuide,
     pub requirements: Vec<String>,
     pub steps: Vec<Step>,
     pub verify: Vec<VerifyStep>,
@@ -119,14 +179,17 @@ pub struct CatalogItem {
 pub struct Catalog {
     pub platform_base_url: String,
     pub base_url_source: BaseUrlSource,
+    pub runner_manifest_url: String,
     pub tools: Vec<CatalogItem>,
 }
 
 /// 工具清单（`/install`）。
 pub fn tool_catalog(base_url: &str, source: BaseUrlSource) -> Catalog {
+    let base = base_url.trim_end_matches('/');
     Catalog {
-        platform_base_url: base_url.to_string(),
+        platform_base_url: base.to_string(),
         base_url_source: source,
+        runner_manifest_url: format!("{base}/install/runners/manifest.json"),
         tools: catalog::TOOLS
             .iter()
             .map(|entry| CatalogItem {
@@ -140,12 +203,47 @@ pub fn tool_catalog(base_url: &str, source: BaseUrlSource) -> Catalog {
     }
 }
 
-/// 构造某个工具的接入指引。`slug` 命中不了清单时落通用兜底条目（**不 404**）。
+/// 构造某个工具的接入指引（无运行时产物列表时的便捷入口）。
 pub fn install_guide(slug: &str, base_url: &str, source: BaseUrlSource) -> Guide {
+    install_guide_with_artifacts(slug, base_url, source, None, Vec::new())
+}
+
+/// 构造某个工具的完整接入指引（含实时可下载 `ai-pm-runner` 清单与技能包摘要）。
+/// `slug` 命中不了清单时落通用兜底条目（**不 404**）。
+pub fn install_guide_with_artifacts(
+    slug: &str,
+    base_url: &str,
+    source: BaseUrlSource,
+    skills_package: Option<SkillsPackageSummary>,
+    runner_artifacts: Vec<RunnerArtifact>,
+) -> Guide {
     let entry = catalog::find(slug);
     let base_url = base_url.trim_end_matches('/');
     let mcp_endpoint = format!("{base_url}/mcp");
     let host_header = host_header_for(base_url);
+    let adapter = recommended_adapter(entry.slug);
+    let runner_manifest_url = format!("{base_url}/install/runners/manifest.json");
+
+    let env_template = format!(
+        "AI_PM_PLATFORM_URL={mcp_endpoint}\n\
+         AI_PM_RUNNER_TOKEN={RUNNER_TOKEN_PLACEHOLDER}\n\
+         AI_PM_RUNNER_PROJECT_ID=<PROJECT_ID>\n\
+         AI_PM_RUNNER_CLIENT_NAME=<DEVICE_NAME>\n\
+         AI_PM_RUNNER_WORKSPACE_ROOT=<WORKSPACE_DIR>\n\
+         AI_PM_RUNNER_ADAPTER={adapter}\n\
+         # 若 AI_PM_RUNNER_ADAPTER=custom，请取消注释并填写本地代理 CLI 启动命令：\n\
+         # AI_PM_RUNNER_AGENT_CMD=<AGENT_CMD>\n\
+         AI_PM_RUNNER_GIT_MAP=<GIT_MAP_JSON_PATH>\n\
+         AI_PM_RUNNER_LOG_DIR=<LOG_DIR>\n"
+    );
+
+    let git_map_template = serde_json::to_string_pretty(&serde_json::json!({
+        "<REPOSITORY_ID_OR_NAME>": {
+            "local_path": "<LOCAL_REPO_PATH>",
+            "url": "<GIT_CLONE_URL>"
+        }
+    }))
+    .unwrap_or_else(|_| "{}".to_string());
 
     Guide {
         platform_base_url: base_url.to_string(),
@@ -160,27 +258,66 @@ pub fn install_guide(slug: &str, base_url: &str, source: BaseUrlSource) -> Guide
             config_format: entry.config_format.as_str().to_string(),
         },
         config_template: config_template(&entry, &mcp_endpoint, &host_header),
+        skills_package,
+        runner: RunnerGuide {
+            manifest_url: runner_manifest_url.clone(),
+            recommended_adapter: adapter.to_string(),
+            install_paths: RunnerInstallPaths {
+                windows: r"%LOCALAPPDATA%\aipm-runner\ai-pm-runner.exe".to_string(),
+                unix: "$HOME/.local/bin/ai-pm-runner".to_string(),
+            },
+            artifacts: runner_artifacts,
+            env_template,
+            git_map_template,
+            check_command: RunnerCommands {
+                windows: r#"& "$env:LOCALAPPDATA\aipm-runner\ai-pm-runner.exe" --check"#.to_string(),
+                unix: r#""$HOME/.local/bin/ai-pm-runner" --check"#.to_string(),
+            },
+            start_command: RunnerCommands {
+                windows: r#"& "$env:LOCALAPPDATA\aipm-runner\ai-pm-runner.exe""#.to_string(),
+                unix: r#""$HOME/.local/bin/ai-pm-runner""#.to_string(),
+            },
+        },
         requirements: vec![
-            "一个支持 MCP（Streamable HTTP）的客户端".to_string(),
-            "平台签发的 API Key（已绑定真人）——请向平台管理员索取".to_string(),
+            "一个支持 MCP（Streamable HTTP）的本地 AI 编程工具（如 Codex / ZCode / Trae / DSH）"
+                .to_string(),
+            "本机已安装 git 且能访问目标代码仓库（使用本机已有 ssh-agent / credential helper）"
+                .to_string(),
+            "平台有效用户账号或已签发的个人访问令牌（仅用于首次登记设备与签发长期 Runner 凭据 cpk_；不要臆造，不要写入 URL/日志）"
+                .to_string(),
         ],
         steps: vec![
             Step {
                 id: "read_guide".to_string(),
-                title: "读取本指引".to_string(),
+                title: "读取本指引与预编译 Runner/技能包清单".to_string(),
+            },
+            Step {
+                id: "download_runner".to_string(),
+                title: "按本机 OS/Arch 下载预编译 ai-pm-runner 并校验 SHA-256 后落盘".to_string(),
+            },
+            Step {
+                id: "install_skills".to_string(),
+                title: "下载 pm-ai-skills 技能包，校验 SHA-256 并解压到本工具技能目录".to_string(),
             },
             Step {
                 id: "ask_api_key".to_string(),
-                title: "向用户索取 API Key（不要臆造，也不要写入本 URL）".to_string(),
+                title: "向用户当面索取个人访问令牌（或通过 /v1/iam/auth/login 登录获取短期 JWT），并用 /v1/pm/me 确认 is_active=true".to_string(),
+            },
+            Step {
+                id: "register_device".to_string(),
+                title: "调用 POST /v1/pm/devices（is_runner: true）登记设备并写入本地 device.json，随后绑定项目与仓库（POST .../bindings）".to_string(),
+            },
+            Step {
+                id: "issue_credential".to_string(),
+                title: "调用 POST /v1/pm/devices/{device_id}/credential 签发长期设备凭据 cpk_（明文仅返回一次，妥善落盘）".to_string(),
             },
             Step {
                 id: "write_config".to_string(),
-                title: "把 config_template 写入 config_target，并把 <API_KEY> 替换为用户给的 key"
-                    .to_string(),
+                title: "在 ai-pm-runner 同目录写入 .env 与 git-map.json，并把 config_template 写入本工具 MCP 配置（可用 cpk_ 替代 <API_KEY>）".to_string(),
             },
             Step {
                 id: "verify".to_string(),
-                title: "按 verify 列表逐条自检".to_string(),
+                title: "运行 ai-pm-runner --check 验证 MCP 与凭据，上报 POST /v1/pm/devices/{device_id}/checks 至 ready，并启动 ai-pm-runner".to_string(),
             },
         ],
         verify: vec![
@@ -191,6 +328,14 @@ pub fn install_guide(slug: &str, base_url: &str, source: BaseUrlSource) -> Guide
                 headers: serde_json::json!({}),
                 expect_status: 200,
                 expect_field: None,
+            },
+            VerifyStep {
+                name: "runner_manifest".to_string(),
+                method: "GET".to_string(),
+                url: runner_manifest_url,
+                headers: serde_json::json!({}),
+                expect_status: 200,
+                expect_field: Some("artifacts".to_string()),
             },
             VerifyStep {
                 name: "identity".to_string(),
@@ -207,16 +352,28 @@ pub fn install_guide(slug: &str, base_url: &str, source: BaseUrlSource) -> Guide
             endpoint: "PATCH /v1/pm/principals/{principal_id}".to_string(),
         },
         next_steps: NextSteps {
-            claim: "从 Web 控制台挑选 ready 任务拿到 task_id 与 project_id，再调用 pm_claim_task 领取（当前版本没有任务列表工具，执行端不能自行发现任务）。".to_string(),
+            claim: "启动 ai-pm-runner 后会自动轮询绑定项目的 ready 任务、准备工作区并拉起本地 Agent；也可在支持 MCP 的会话中直接调用 pm_list_tasks / pm_claim_task 协作执行。".to_string(),
         },
         lease_hint: LeaseHint {
             lease_secs: 300,
             recommended_lease_secs: 7200,
-            recommendation: "人工档建议租约 ≥ 7200s、心跳 ≤ 1800s（需运维调整 AI_PM_RUN_LEASE_SECS；服务端默认 300s）。".to_string(),
+            recommendation: "Runner 自动模式默认租约 300s、心跳 60s（须满足 heartbeat*2 < lease_secs）；人工 MCP 交互档建议租约 ≥ 7200s（需运维调整 AI_PM_RUN_LEASE_SECS）。".to_string(),
         },
         known_constraints: vec![
             "/mcp 默认只接受回环 Host；跨机接入需服务端设置 AI_PM_MCP_ALLOWED_HOSTS 放行本平台地址（T-081）。".to_string(),
+            "cpk_ 设备凭据仅允许访问 /mcp，不可用于调用 /v1/pm/* REST 管理接口；登记设备/绑定项目/上报自检需使用用户个人访问令牌（JWT）。".to_string(),
+            "ai-pm-runner 会自动读取可执行文件同目录（或当前目录）的 .env，且进程环境变量优先级高于 .env；无需额外包装脚本。".to_string(),
         ],
+    }
+}
+
+/// 将工具 slug 映射为 `ai-pm-runner` 的 `AI_PM_RUNNER_ADAPTER` 推荐值。
+pub fn recommended_adapter(slug: &str) -> &'static str {
+    match slug {
+        "codex" => "codex",
+        "z-code" => "zcode",
+        "dsh" | "deepseek-harness" => "dsh",
+        _ => "custom",
     }
 }
 

@@ -10,6 +10,8 @@ import type { Device } from "@/api/devices";
 
 const listDevices = vi.fn();
 const registerDevice = vi.fn();
+const getRunnerManifest = vi.fn();
+const issueDeviceCredential = vi.fn();
 
 vi.mock("@/api/devices", () => ({
   listDevices: (...args: unknown[]) => listDevices(...args),
@@ -18,7 +20,10 @@ vi.mock("@/api/devices", () => ({
   bindDevice: vi.fn(),
   unbindDevice: vi.fn(),
   reportDeviceChecks: vi.fn(),
-  revokeDevice: vi.fn()
+  revokeDevice: vi.fn(),
+  getRunnerManifest: (...args: unknown[]) => getRunnerManifest(...args),
+  issueDeviceCredential: (...args: unknown[]) => issueDeviceCredential(...args),
+  revokeDeviceCredential: vi.fn()
 }));
 
 function device(overrides: Partial<Device>): Device {
@@ -78,6 +83,22 @@ describe("SettingsProjectRunnersView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     listDevices.mockResolvedValue({ items: [], total: 0 });
+    getRunnerManifest.mockResolvedValue({
+      binary: "ai-pm-runner",
+      version: "1.0.0",
+      integrity_only: true,
+      artifacts: [
+        {
+          os: "linux",
+          arch: "x86_64",
+          target: "linux-x86_64",
+          filename: "ai-pm-runner-linux-x86_64",
+          url: "http://192.168.2.145:8092/api/install/runners/ai-pm-runner-linux-x86_64",
+          sha256: "a".repeat(64),
+          size_bytes: 5_800_000
+        }
+      ]
+    });
   });
 
   it("指标三件套来自列表派生（总数 / Execution Ready / 异常）", async () => {
@@ -173,14 +194,19 @@ describe("SettingsProjectRunnersView", () => {
     ).trigger("click");
     await findBodyButton("下一步").trigger("click");
 
-    // ② 安装引导（命令块展示引导地址）
+    // ② 安装引导（AI Agent 提示词含引导地址与预编译 Runner 下载入口）
+    const promptText =
+      document.querySelector('[data-testid="env-wizard-command"]')
+        ?.textContent ?? "";
+    expect(promptText).toContain("/api/install/codex");
+    expect(promptText).toContain("ai-pm-runner");
     expect(
-      document.querySelector('[data-testid="env-wizard-command"]')?.textContent
-    ).toContain("/api/install/codex");
+      document.querySelector('[data-testid="env-wizard-download-runner"]')
+    ).toBeTruthy();
     expect(document.body.textContent).toContain("安装成功 ≠ 注册完成");
     await findBodyButton("下一步").trigger("click");
 
-    // ③ 注册表单 → 真实契约
+    // ③ 注册表单 → 真实契约（含 is_runner: true）
     await new DOMWrapper(
       document.querySelector('[data-testid="env-wizard-name"]')!
     ).setValue("Linux Box");
@@ -195,7 +221,8 @@ describe("SettingsProjectRunnersView", () => {
       platform: "linux",
       os_version: "22.04",
       executor_kind: "codex",
-      executor_version: undefined
+      executor_version: undefined,
+      is_runner: true
     });
     expect(
       document.querySelector('[data-testid="env-wizard-success"]')

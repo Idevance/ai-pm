@@ -425,3 +425,37 @@ async fn acp08_job_object_assigned_and_tree_terminates() {
     let outcome = terminate_spawned(&mut spawn).await.unwrap();
     assert_eq!(outcome, ExitOutcome::Killed);
 }
+
+#[tokio::test]
+async fn mcp_client_list_tools_checks_connectivity_and_auth() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(body_partial_json(json!({ "method": "tools/list" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "tools": [
+                    { "name": "pm_list_tasks" },
+                    { "name": "pm_claim_task" }
+                ]
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let client = McpClient::new(format!("{}/mcp", server.uri()), "cpk_ok");
+    let tools = client.list_tools().await.unwrap();
+    assert_eq!(tools, vec!["pm_list_tasks", "pm_claim_task"]);
+
+    let auth_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("invalid client credential"))
+        .mount(&auth_server)
+        .await;
+    let bad_client = McpClient::new(format!("{}/mcp", auth_server.uri()), "cpk_bad");
+    let err = bad_client.list_tools().await.unwrap_err();
+    assert!(err.is_unauthorized());
+}

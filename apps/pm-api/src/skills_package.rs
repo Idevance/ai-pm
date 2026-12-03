@@ -30,6 +30,11 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// 当前内嵌技能包 zip 的 SHA-256（64 位小写 hex）。
+pub fn package_sha256() -> String {
+    sha256_hex(SKILLS_ZIP)
+}
+
 /// `release-manifest.json`（服务端从内嵌包生成——单一事实源）。
 pub fn release_manifest() -> serde_json::Value {
     json!({

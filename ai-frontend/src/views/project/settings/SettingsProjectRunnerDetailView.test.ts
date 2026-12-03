@@ -12,6 +12,8 @@ const getDevice = vi.fn();
 const bindDevice = vi.fn();
 const unbindDevice = vi.fn();
 const revokeDevice = vi.fn();
+const issueDeviceCredential = vi.fn();
+const revokeDeviceCredential = vi.fn();
 const listProjects = vi.fn();
 
 vi.mock("@/api/devices", () => ({
@@ -21,7 +23,11 @@ vi.mock("@/api/devices", () => ({
   bindDevice: (...args: unknown[]) => bindDevice(...args),
   unbindDevice: (...args: unknown[]) => unbindDevice(...args),
   reportDeviceChecks: vi.fn(),
-  revokeDevice: (...args: unknown[]) => revokeDevice(...args)
+  revokeDevice: (...args: unknown[]) => revokeDevice(...args),
+  getRunnerManifest: vi.fn(),
+  issueDeviceCredential: (...args: unknown[]) => issueDeviceCredential(...args),
+  revokeDeviceCredential: (...args: unknown[]) =>
+    revokeDeviceCredential(...args)
 }));
 
 // scope store 的项目目录（绑定项目名映射用）
@@ -163,6 +169,35 @@ describe("SettingsProjectRunnerDetailView", () => {
     );
     expect(wrapper.find('[data-testid="env-danger"]').text()).toContain(
       "设备已吊销"
+    );
+  });
+
+  it("活跃设备支持签发与撤销 Runner 凭据（cpk_）", async () => {
+    issueDeviceCredential.mockResolvedValue({
+      device_id: "dev-1",
+      key: "cpk_0123456789abcdef",
+      issued_at: "2026-12-03T00:00:00Z",
+      warning: "store this key now"
+    });
+    revokeDeviceCredential.mockResolvedValue({
+      device_id: "dev-1",
+      revoked: true
+    });
+    const { wrapper } = await mountView();
+    await wrapper.find('[data-testid="env-credential-issue"]').trigger("click");
+    await flushPromises();
+    expect(issueDeviceCredential).toHaveBeenCalledWith("dev-1");
+    expect(wrapper.find('[data-testid="env-credential-key"]').text()).toContain(
+      "cpk_0123456789abcdef"
+    );
+
+    await wrapper
+      .find('[data-testid="env-credential-revoke"]')
+      .trigger("click");
+    await flushPromises();
+    expect(revokeDeviceCredential).toHaveBeenCalledWith("dev-1");
+    expect(wrapper.find('[data-testid="env-credential-key"]').exists()).toBe(
+      false
     );
   });
 

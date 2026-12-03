@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import {
   CircleCheck,
+  Copy,
   ExternalLink,
   Monitor,
   Plus,
@@ -21,9 +22,11 @@ import type { SelectOption } from "@/components/ui/select/types";
 import { StatCard } from "@/components/ui/stat-card";
 import SettingsAppFrame from "@/views/settings/SettingsAppFrame.vue";
 import { listDevices, type Device } from "@/api/devices";
+import { SCOPE_ALL, useScopeStore } from "@/api/scope";
 import DeviceCard from "../environments/components/DeviceCard.vue";
 import DeviceWizardDialog from "../environments/components/DeviceWizardDialog.vue";
 import { envMetrics, filterDevices } from "../environments/domain";
+import { buildAgentInstallPrompt } from "../environments/installPrompt";
 import { useProjectSettingsFrame } from "./shared";
 
 /**
@@ -38,7 +41,9 @@ import { useProjectSettingsFrame } from "./shared";
  * 列表为租户级设备目录（listDevices 不含项目绑定），项目绑定操作在详情页。
  */
 const { t } = useI18n();
+const route = useRoute();
 const router = useRouter();
+const scope = useScopeStore();
 const settingsFrame = useProjectSettingsFrame();
 
 const devices = ref<Device[]>([]);
@@ -50,8 +55,35 @@ const statusFilter = ref("all");
 const platformFilter = ref("all");
 
 const showWizard = ref(false);
+const promptCopied = ref(false);
 
 const INSTALL_GUIDE_URL = "/api/install/codex";
+
+const projectId = computed(() => {
+  const q = route.query.project_id;
+  if (typeof q === "string" && q) return q;
+  return scope.currentProjectId && scope.currentProjectId !== SCOPE_ALL
+    ? scope.currentProjectId
+    : "";
+});
+
+async function copyAgentPrompt() {
+  const prompt = buildAgentInstallPrompt({
+    toolSlug: "codex",
+    platform: "windows",
+    projectId: projectId.value,
+    t: (key, params) => t(key, params ?? {})
+  });
+  try {
+    await navigator.clipboard?.writeText(prompt);
+    promptCopied.value = true;
+    setTimeout(() => {
+      promptCopied.value = false;
+    }, 2000);
+  } catch {
+    promptCopied.value = false;
+  }
+}
 
 async function load() {
   loading.value = true;
@@ -138,6 +170,19 @@ onMounted(load);
       <Button variant="ghost" size="sm" :disabled="loading" @click="load">
         <RefreshCw :size="14" aria-hidden="true" />
         {{ t("environments.action.refresh") }}
+      </Button>
+      <Button
+        variant="secondary"
+        size="sm"
+        data-testid="env-copy-prompt"
+        @click="copyAgentPrompt"
+      >
+        <Copy :size="14" aria-hidden="true" />
+        {{
+          promptCopied
+            ? t("environments.action.copiedAgentPrompt")
+            : t("environments.action.copyAgentPrompt")
+        }}
       </Button>
       <a
         :href="INSTALL_GUIDE_URL"
@@ -254,6 +299,7 @@ onMounted(load);
     <DeviceWizardDialog
       v-model:open="showWizard"
       :install-guide-url="INSTALL_GUIDE_URL"
+      :project-id="projectId"
       @registered="onRegistered"
       @go-detail="openDevice"
     />

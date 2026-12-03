@@ -57,6 +57,8 @@ export interface Device {
   revoked_at: string | null;
   created_at: string;
   updated_at: string;
+  is_runner?: boolean;
+  last_heartbeat_at?: string | null;
 }
 
 export interface DeviceDetail extends Device {
@@ -84,6 +86,7 @@ export interface RegisterDevicePayload {
   os_version?: string | null;
   executor_kind?: string;
   executor_version?: string | null;
+  is_runner?: boolean;
 }
 
 export function registerDevice(body: RegisterDevicePayload) {
@@ -118,6 +121,55 @@ export function reportDeviceChecks(
 
 export function revokeDevice(deviceId: string) {
   return http.post<Device>(`/v1/pm/devices/${deviceId}/revoke`, {});
+}
+
+export interface IssuedDeviceCredential {
+  device_id: string;
+  key: string;
+  issued_at: string;
+  warning: string;
+}
+
+export interface RevokedDeviceCredential {
+  device_id: string;
+  revoked: boolean;
+}
+
+/** V-05-1：签发长期 Runner 设备凭据（`cpk_`），明文仅本响应返回一次。 */
+export function issueDeviceCredential(deviceId: string) {
+  return http.post<IssuedDeviceCredential>(
+    `/v1/pm/devices/${deviceId}/credential`,
+    {}
+  );
+}
+
+/** V-05-1：撤销当前设备凭据（下一请求立即 401）。 */
+export function revokeDeviceCredential(deviceId: string) {
+  return http.delete<RevokedDeviceCredential>(
+    `/v1/pm/devices/${deviceId}/credential`
+  );
+}
+
+export interface RunnerArtifact {
+  os: string;
+  arch: string;
+  target: string;
+  filename: string;
+  url: string;
+  sha256: string;
+  size_bytes: number;
+}
+
+export interface RunnerManifest {
+  binary: string;
+  version: string;
+  integrity_only: boolean;
+  artifacts: RunnerArtifact[];
+}
+
+/** 公开端点：拉取服务端预编译 `ai-pm-runner` 二进制清单。 */
+export function getRunnerManifest() {
+  return http.get<RunnerManifest>("/install/runners/manifest.json");
 }
 
 /** `/install/{tool}?format=json` 的 bootstrap 段（T-089 b2f0a0c）。 */

@@ -11,6 +11,8 @@ environments:
   action:
     refresh: Refresh
     installGuide: Install Guide
+    copyAgentPrompt: Copy AI Install Prompt
+    copiedAgentPrompt: Prompt Copied
     add: Add Device
   metrics:
     total: Total Devices
@@ -73,13 +75,21 @@ environments:
     title: Add Execution Environment
     stepOf: "Step {step} / {total}"
     step1Title: Select device platform
-    step2Title: Download and install the Runner
-    step2Desc: Open the install guide for your platform; the package and commands follow the guide.
-    step2Hint: The install guide runs local prerequisite checks (OS version / dependencies / network).
+    toolTitle: Select AI coding tool
+    step2Title: Give this prompt to your AI Agent
+    step2Desc: Copy and paste the prompt below into your local AI Agent (Codex / ZCode / Trae, etc.). It will download & verify the prebuilt ai-pm-runner and skills package, configure MCP, register the device, and run self-checks.
+    step2Hint: The install guide includes the prebuilt Runner manifest (SHA-256 verified) and complete REST / MCP configuration steps.
+    openGuide: Open Install Guide
+    binariesTitle: Prebuilt Runner Binaries
+    binariesLoading: Checking prebuilt Runner binaries on server...
+    binariesEmpty: No prebuilt Runner binaries found on server (check AI_PM_RUNNER_DIST_DIR).
+    binaryAvailable: Prebuilt binary available for this platform ({target} · {size})
+    binaryMissing: No prebuilt binary for this platform yet — follow the guide to build from source or contact your admin.
+    downloadBinary: Download
     step3Title: Register and verify
-    step3Desc: After registration the device-side Runner performs connection, authentication and repository checks; readiness is computed server-side.
+    step3Desc: Register a device manually below if needed; if your AI Agent already completed Step 2, you can close this dialog and refresh the list.
     notReadyNote: Installation ≠ registration ≠ Execution Ready — the device receives no tasks until registration and verification pass.
-    copy: Copy
+    copy: Copy Prompt
     copied: Copied
     back: Back
     next: Next
@@ -87,7 +97,21 @@ environments:
     done: Done
     goDetail: View device detail
     successTitle: Device registered
-    successDesc: Device {id} joined the execution environment directory. It becomes bindable once the Runner connects and reports checks.
+    successDesc: Device {id} joined the execution environment directory. You can issue a long-lived Runner credential (cpk_) now, or wait for the Runner to report checks.
+    issueCredential: Issue Runner Credential (cpk_)
+    tool:
+      codex: Codex
+      z-code: ZCode
+      trae: Trae
+      dsh: DeepSeek Harness
+      generic: Generic MCP Client
+    agentPrompt: |-
+      Please read the installation guide at {guideUrl} (or fetch {guideUrl}?format=json) and complete the full setup of the AI-PM executor and ai-pm-runner on this {platform} machine: download & verify binaries, configure MCP and .env, register the device, issue its cpk_ credential, run checks until ready, and start the runner.
+      Requirements:
+      1. Download the prebuilt ai-pm-runner matching this OS/arch and the skills package from the server, strictly verifying SHA-256 digests.
+      2. Ask me directly whenever you need my personal access token or project/repository confirmation; never invent credentials or write secrets to logs.
+      3. Run `ai-pm-runner --check`, report device checks to the platform until readiness is `ready`, and start ai-pm-runner.
+    agentPromptProjectLine: "Target project ID: {projectId}"
     platformHint:
       windows: Windows 10 or later
       macos: macOS 12 or later
@@ -150,6 +174,15 @@ environments:
     deviceId: Device ID
     createdAt: Registered at
     lastCheckAt: Last check
+  credential:
+    title: Runner Credential (cpk_)
+    description: Long-lived device credential dedicated to ai-pm-runner and /mcp. Plaintext is shown once at issuance; revoke the active credential first to rotate.
+    issue: Issue Credential
+    revoke: Revoke Credential
+    copyKey: Copy Key
+    copiedKey: Copied
+    oneTimeWarning: Save this cpk_ token to ai-pm-runner .env (AI_PM_RUNNER_TOKEN) now — it cannot be retrieved again after leaving this page.
+    revokedNotice: The active Runner credential has been revoked immediately.
   danger:
     title: Danger Zone
     description: Revoking the device immediately blocks new execution authorization; running Runs follow the platform termination and cleanup lifecycle.

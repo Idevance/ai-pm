@@ -387,6 +387,8 @@ fn build_router(
         .merge(crate::onboarding::router())
         // 技能包同源分发（T-089）：manifest + zip 下载（公开，`/install*` 已放行）。
         .merge(crate::skills_package::router())
+        // 预编译 ai-pm-runner 二进制同源分发（公开，`/install*` 已放行）。
+        .merge(crate::runner_package::router())
         // 开发环境目录（T-088）：设备登记 / 绑定 / 自检 / 撤销。
         .merge(crate::pm_devices::router())
         // S01-04 认知（Run/Item/Knowledge）：人工启动 + 逐项确认。

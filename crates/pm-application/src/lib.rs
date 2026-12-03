@@ -172,8 +172,10 @@ pub use knowledge_write_coordinator::{
     OperationClaim, ProjectWriteGuard, WriteCommand,
 };
 pub use onboarding::{
-    install_guide, tool_catalog, Activation, BaseUrlSource, Catalog, CatalogItem, Guide, LeaseHint,
-    NextSteps, Step, ToolInfo, VerifyStep, API_KEY_PLACEHOLDER,
+    install_guide, install_guide_with_artifacts, recommended_adapter, tool_catalog, Activation,
+    BaseUrlSource, Catalog, CatalogItem, Guide, LeaseHint, NextSteps, RunnerArtifact,
+    RunnerCommands, RunnerGuide, RunnerInstallPaths, SkillsPackageSummary, Step, ToolInfo,
+    VerifyStep, API_KEY_PLACEHOLDER, RUNNER_TOKEN_PLACEHOLDER,
 };
 pub use outbox::{OutboxAppend, OutboxEvent, PgOutboxAppend};
 pub use outbox_ops::{

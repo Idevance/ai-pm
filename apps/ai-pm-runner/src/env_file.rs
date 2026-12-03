@@ -29,11 +29,7 @@ pub fn parse_dotenv(content: &str) -> Vec<(String, String)> {
             continue;
         };
         let key = raw_key.trim();
-        if key.is_empty()
-            || !key
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
+        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             continue;
         }
         let value = parse_value(raw_val.trim());

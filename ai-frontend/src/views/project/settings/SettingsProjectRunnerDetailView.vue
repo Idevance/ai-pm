@@ -2,7 +2,13 @@
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
-import { ExternalLink, RefreshCw, TriangleAlert } from "lucide-vue-next";
+import {
+  Copy,
+  ExternalLink,
+  KeyRound,
+  RefreshCw,
+  TriangleAlert
+} from "lucide-vue-next";
 
 import Alert from "@/components/ui/alert/Alert.vue";
 import Badge from "@/components/ui/badge/Badge.vue";
@@ -13,10 +19,13 @@ import SettingsAppFrame from "@/views/settings/SettingsAppFrame.vue";
 import {
   bindDevice,
   getDevice,
+  issueDeviceCredential,
   revokeDevice,
+  revokeDeviceCredential,
   unbindDevice,
   type DeviceBinding,
-  type DeviceDetail
+  type DeviceDetail,
+  type IssuedDeviceCredential
 } from "@/api/devices";
 import { useScopeStore, SCOPE_ALL } from "@/api/scope";
 import {
@@ -29,6 +38,7 @@ import {
   type EnvHealthRow,
   type HealthState
 } from "../environments/domain";
+import { buildAgentInstallPrompt } from "../environments/installPrompt";
 import { useProjectSettingsFrame } from "./shared";
 
 /**
@@ -53,6 +63,10 @@ const loading = ref(true);
 const errorMessage = ref("");
 const busy = ref("");
 const showRevoke = ref(false);
+const issuedCredential = ref<IssuedDeviceCredential | null>(null);
+const credentialMessage = ref("");
+const copiedKey = ref(false);
+const promptCopied = ref(false);
 
 const INSTALL_GUIDE_URL = "/api/install/codex";
 
@@ -243,6 +257,67 @@ function confirmRevoke() {
   void run("revoke", () => revokeDevice(device.value!.id));
 }
 
+async function issueCredential() {
+  if (!device.value) return;
+  busy.value = "issue-cred";
+  errorMessage.value = "";
+  credentialMessage.value = "";
+  try {
+    issuedCredential.value = await issueDeviceCredential(device.value.id);
+    copiedKey.value = false;
+  } catch (error) {
+    errorMessage.value =
+      error instanceof Error ? error.message : String(error ?? "");
+  } finally {
+    busy.value = "";
+  }
+}
+
+async function revokeCredential() {
+  if (!device.value) return;
+  busy.value = "revoke-cred";
+  errorMessage.value = "";
+  credentialMessage.value = "";
+  try {
+    await revokeDeviceCredential(device.value.id);
+    issuedCredential.value = null;
+    credentialMessage.value = t("environments.credential.revokedNotice");
+  } catch (error) {
+    errorMessage.value =
+      error instanceof Error ? error.message : String(error ?? "");
+  } finally {
+    busy.value = "";
+  }
+}
+
+async function copyIssuedKey() {
+  if (!issuedCredential.value) return;
+  try {
+    await navigator.clipboard?.writeText(issuedCredential.value.key);
+    copiedKey.value = true;
+  } catch {
+    copiedKey.value = false;
+  }
+}
+
+async function copyAgentPrompt() {
+  const prompt = buildAgentInstallPrompt({
+    toolSlug: device.value?.executor_kind || "codex",
+    platform: device.value?.platform || "windows",
+    projectId: projectId.value,
+    t: (key, params) => t(key, params ?? {})
+  });
+  try {
+    await navigator.clipboard?.writeText(prompt);
+    promptCopied.value = true;
+    setTimeout(() => {
+      promptCopied.value = false;
+    }, 2000);
+  } catch {
+    promptCopied.value = false;
+  }
+}
+
 function backToList() {
   void router.push(settingsFrame.withProject("/project/settings/runners"));
 }
@@ -269,6 +344,19 @@ onMounted(load);
       <Button variant="ghost" size="sm" :disabled="loading" @click="load">
         <RefreshCw :size="14" aria-hidden="true" />
         {{ t("environments.action.refresh") }}
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        data-testid="env-copy-prompt"
+        @click="copyAgentPrompt"
+      >
+        <Copy :size="14" aria-hidden="true" />
+        {{
+          promptCopied
+            ? t("environments.action.copiedAgentPrompt")
+            : t("environments.action.copyAgentPrompt")
+        }}
       </Button>
       <a
         :href="INSTALL_GUIDE_URL"
@@ -426,6 +514,63 @@ onMounted(load);
                   <dd>{{ row.value }}</dd>
                 </div>
               </dl>
+            </section>
+
+            <section
+              v-if="device.status === 'active'"
+              class="env-panel"
+              data-testid="env-credential"
+            >
+              <h2 class="env-panel__title">
+                <KeyRound aria-hidden="true" :size="15" />
+                {{ t("environments.credential.title") }}
+              </h2>
+              <p class="env-panel__footnote">
+                {{ t("environments.credential.description") }}
+              </p>
+              <div class="env-cred__actions">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  :disabled="busy === 'issue-cred'"
+                  data-testid="env-credential-issue"
+                  @click="issueCredential"
+                >
+                  {{ t("environments.credential.issue") }}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  :disabled="busy === 'revoke-cred'"
+                  data-testid="env-credential-revoke"
+                  @click="revokeCredential"
+                >
+                  {{ t("environments.credential.revoke") }}
+                </Button>
+              </div>
+              <div
+                v-if="issuedCredential"
+                class="env-cred__box"
+                data-testid="env-credential-key"
+              >
+                <div class="env-cred__row">
+                  <code class="env-cred__code">{{ issuedCredential.key }}</code>
+                  <Button variant="ghost" size="sm" @click="copyIssuedKey">
+                    <Copy :size="14" aria-hidden="true" />
+                    {{
+                      copiedKey
+                        ? t("environments.credential.copiedKey")
+                        : t("environments.credential.copyKey")
+                    }}
+                  </Button>
+                </div>
+                <p class="env-cred__warning">
+                  {{ t("environments.credential.oneTimeWarning") }}
+                </p>
+              </div>
+              <p v-if="credentialMessage" class="env-panel__footnote">
+                {{ credentialMessage }}
+              </p>
             </section>
 
             <section
@@ -702,5 +847,44 @@ onMounted(load);
   margin: 0;
   color: var(--ws-text-primary);
   word-break: break-all;
+}
+
+.env-cred__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.env-cred__box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.env-cred__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background-color: var(--ws-canvas);
+  border: var(--border-1) solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
+.env-cred__code {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+  color: var(--ws-text-primary);
+  word-break: break-all;
+}
+
+.env-cred__warning {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background-color: var(--ws-elevated);
+  color: var(--ws-color-warning-text);
+  font-size: var(--font-size-micro);
 }
 </style>
