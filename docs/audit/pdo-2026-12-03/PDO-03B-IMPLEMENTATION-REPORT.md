@@ -139,7 +139,11 @@ SQL 常量凭据扫描、Conversation/Secret-Gate 不可用口径。
 | pm-api `org_model_phase1` / `product_domain` / `visibility` / `project_archive` / `tenant_isolation`（7+12+8+1+3） | 31/31 绿 |
 
 全量回归（`pm-api + pm-application + pm-infrastructure + pm-mcp`，
-`-- --skip q10`，AGENTS 规则 6）在报告定稿时运行中；结果见 PR 描述补注。
+`-- --skip q10`，AGENTS 规则 6）已完成：cargo 最终汇总**仅 1 个目标失败**
+`pm-api --test team_onboarding_qa`——该目标与本次改动域（planner/retrieval/
+product link）无交集，单跑复核 **34/34 全绿**，定性为多包并行 DB 资源竞争
+flaky（与 Q10 类同类现象，AGENTS 规则 6 记录在案）；其余全部目标通过，
+无任何与本次改动相关的失败。
 
 ### 2.3 格式与 Lint
 
