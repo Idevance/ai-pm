@@ -351,6 +351,7 @@ pub(crate) async fn claim_core(
                 AND NOT EXISTS ( \
                   SELECT 1 FROM devenv.device_project_binding b \
                    JOIN devenv.device d ON d.id = b.device_id AND d.is_runner \
+                   AND d.status = 'active' \
                   WHERE b.project_id = r.project_id AND b.unbound_at IS NULL) \
               ORDER BY r.next_dispatch_at, r.created_at \
               LIMIT $1",
@@ -371,6 +372,7 @@ pub(crate) async fn claim_core(
                 AND NOT EXISTS ( \
                   SELECT 1 FROM devenv.device_project_binding b \
                    JOIN devenv.device d ON d.id = b.device_id AND d.is_runner \
+                   AND d.status = 'active' \
                   WHERE b.project_id = r.project_id AND b.unbound_at IS NULL) \
               ORDER BY r.next_dispatch_at, r.created_at \
               LIMIT $1",
