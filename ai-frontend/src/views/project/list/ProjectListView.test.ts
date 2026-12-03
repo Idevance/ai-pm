@@ -196,7 +196,9 @@ describe("ProjectListView", () => {
     // deleter 被调且项目被移除
     expect(deletedIds).toEqual(["proj-001"]);
     expect(mounted.wrapper.text()).not.toContain("Atlas Platform");
-    expect(document.body.textContent).not.toContain(t("pm.projects.deleteTitle"));
+    expect(document.body.textContent).not.toContain(
+      t("pm.projects.deleteTitle")
+    );
   });
 
   it("删除失败：deleter reject 时条目保留并弹错误 toast（应用级单例）", async () => {
@@ -218,9 +220,100 @@ describe("ProjectListView", () => {
 
     // 失败：项目仍在列表，确认弹窗已关，错误经 toast 单例透出
     expect(mounted.wrapper.text()).toContain("Atlas Platform");
-    expect(document.body.textContent).not.toContain(t("pm.projects.deleteTitle"));
+    expect(document.body.textContent).not.toContain(
+      t("pm.projects.deleteTitle")
+    );
     const { current } = useToastState();
     expect(current.value?.variant).toBe("danger");
     expect(String(current.value?.title)).toContain("boom");
+  });
+
+  it("归档接真 API：确认菜单触发注入的 archiver，成功后进入已归档档位", async () => {
+    const archivedIds: string[] = [];
+    const mounted = await mountList({
+      archiver: (id: string) => {
+        archivedIds.push(id);
+        return Promise.resolve();
+      }
+    });
+
+    // 第一行（Atlas Platform）操作菜单 → 归档
+    const trigger = mounted.wrapper.find('[aria-haspopup="menu"]');
+    await trigger.trigger("click");
+    await flushMenu();
+    const archiveItem = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    ).find(node => node.textContent?.includes(t("pm.projects.menuArchive")));
+    expect(archiveItem).toBeTruthy();
+    archiveItem?.click();
+    await flushPromises();
+
+    // archiver 被调且项目进入已归档档位（归档指标过滤后可见）
+    expect(archivedIds).toEqual(["proj-001"]);
+    const archivedMetric = mounted.wrapper
+      .findAll("button")
+      .find(node => node.text().includes(t("pm.projects.metricArchived")));
+    await archivedMetric?.trigger("click");
+    await flushPromises();
+    expect(mounted.wrapper.text()).toContain("Atlas Platform");
+  });
+
+  it("恢复接真 API：归档行菜单触发注入的 restorer，成功后回到进行中", async () => {
+    const restoredIds: string[] = [];
+    const mounted = await mountList({
+      restorer: (id: string) => {
+        restoredIds.push(id);
+        return Promise.resolve();
+      }
+    });
+
+    // 归档行（Legacy Reporter，proj-005）操作菜单 → 恢复
+    const row = mounted.wrapper
+      .findAll(".proj-row")
+      .find(node => node.text().includes("Legacy Reporter"));
+    expect(row).toBeTruthy();
+    await row!.find('[aria-haspopup="menu"]').trigger("click");
+    await flushMenu();
+    const restoreItem = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    ).find(node => node.textContent?.includes(t("pm.projects.menuRestore")));
+    expect(restoreItem).toBeTruthy();
+    restoreItem?.click();
+    await flushPromises();
+
+    // restorer 被调且项目回到进行中档位（active 指标过滤后可见）
+    expect(restoredIds).toEqual(["proj-005"]);
+    const activeMetric = mounted.wrapper
+      .findAll("button")
+      .find(node => node.text().includes(t("pm.projects.metricRecent")));
+    await activeMetric?.trigger("click");
+    await flushPromises();
+    expect(mounted.wrapper.text()).toContain("Legacy Reporter");
+  });
+
+  it("归档失败：archiver reject 时状态保留并弹错误 toast", async () => {
+    const mounted = await mountList({
+      archiver: () => Promise.reject(new Error("archive boom"))
+    });
+
+    const trigger = mounted.wrapper.find('[aria-haspopup="menu"]');
+    await trigger.trigger("click");
+    await flushMenu();
+    const archiveItem = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    ).find(node => node.textContent?.includes(t("pm.projects.menuArchive")));
+    archiveItem?.click();
+    await flushPromises();
+
+    // 失败：项目未进入已归档档位，错误经 toast 单例透出
+    const archivedMetric = mounted.wrapper
+      .findAll("button")
+      .find(node => node.text().includes(t("pm.projects.metricArchived")));
+    await archivedMetric?.trigger("click");
+    await flushPromises();
+    expect(mounted.wrapper.text()).not.toContain("Atlas Platform");
+    const { current } = useToastState();
+    expect(current.value?.variant).toBe("danger");
+    expect(String(current.value?.title)).toContain("archive boom");
   });
 });

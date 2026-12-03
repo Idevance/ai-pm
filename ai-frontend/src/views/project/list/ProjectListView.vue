@@ -33,14 +33,18 @@ import ProjectGrid from "./components/ProjectGrid.vue";
  *   - 过滤只用域支持的生命周期（all / active / archived），placeholder 归入进行中；
  *   - 仓库只做摘要展示（多仓库 / 无主仓库 / 零仓库均可），不做仓库管理；
  *   - 删除为不可逆操作，必须经 ConfirmationDialog 显式确认；归档可逆、直接执行。
- *   - 删除走真实 DELETE /v1/pm/projects/{id}（后端软删终态）；归档/恢复仍为
- *     前端本地态（生命周期词表未接 close/reopen，属在途工作）。
+ *   - 删除走真实 DELETE /v1/pm/projects/{id}（后端软删终态）；归档/恢复接
+ *     close/reopen API（列表「已归档」档位 = 后端 closed；守卫=Product Owner）。
  */
 interface Props {
   /** 数据加载器（测试注入；缺省按 VITE_USE_MOCK 选真实接口或 fixtures） */
   loader?: ProjectsLoader;
   /** 删除执行器（测试注入；缺省 mock 纯本地移除、发布态调 DELETE API） */
   deleter?: (projectId: string) => Promise<void>;
+  /** 归档执行器（测试注入；缺省 mock 纯本地、发布态调 close API） */
+  archiver?: (projectId: string) => Promise<void>;
+  /** 恢复执行器（测试注入；缺省 mock 纯本地、发布态调 reopen API） */
+  restorer?: (projectId: string) => Promise<void>;
 }
 
 const props = defineProps<Props>();
@@ -157,15 +161,43 @@ async function onAction(kind: ProjectActionKind, id: string): Promise<void> {
     });
     return;
   }
-  if (kind === "archive") {
-    setEntryStatus(id, "archived");
-    return;
-  }
-  if (kind === "restore") {
-    setEntryStatus(id, "active");
+  if (kind === "archive" || kind === "restore") {
+    // 归档/恢复接真实生命周期 API（close/reopen，守卫=Product Owner）；
+    // 成功才本地置状态，失败保留原状态并弹错误 toast。
+    if (lifecycleBusy.value) return;
+    lifecycleBusy.value = true;
+    try {
+      const run =
+        kind === "archive"
+          ? (props.archiver ?? defaultArchiver)
+          : (props.restorer ?? defaultRestorer);
+      await run(id);
+      setEntryStatus(id, kind === "archive" ? "archived" : "active");
+    } catch (err) {
+      toast.toast({ title: translateError(String(err)), variant: "danger" });
+    } finally {
+      lifecycleBusy.value = false;
+    }
     return;
   }
   pendingDeleteId.value = id;
+}
+
+/** 归档进行中标记：API 返回前禁止重复提交。 */
+const lifecycleBusy = ref(false);
+
+/** 缺省归档源：mock（本地 dev / 单测）纯本地置状态；发布态调 close API。 */
+async function defaultArchiver(projectId: string): Promise<void> {
+  if (import.meta.env.VITE_USE_MOCK === "1") return;
+  const { closeProject } = await import("@/api/projects");
+  await closeProject(projectId);
+}
+
+/** 缺省恢复源：mock 纯本地置状态；发布态调 reopen API。 */
+async function defaultRestorer(projectId: string): Promise<void> {
+  if (import.meta.env.VITE_USE_MOCK === "1") return;
+  const { reopenProject } = await import("@/api/projects");
+  await reopenProject(projectId);
 }
 
 const pendingDelete = computed(

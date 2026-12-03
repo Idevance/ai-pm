@@ -27,10 +27,12 @@ function formatTimestamp(value: string): string {
   )} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
 }
 
-/** core.project.status → 列表生命周期（placeholder 属进行中，不单独成档） */
+/** core.project.status → 列表生命周期（placeholder 属进行中，不单独成档）。
+ *  后端状态域 {active, closed, planning, initializing, deleted}（0048/0062）：
+ *  closed（可逆关闭）对应列表「已归档」档位；planning/initializing/active 均
+ *  归进行中；deleted 已被列表接口排除，不会到达。 */
 function lifecycleOf(status: string): ProjectEntry["status"] {
-  if (status === "archived") return "archived";
-  if (status === "placeholder") return "placeholder";
+  if (status === "closed") return "archived";
   return "active";
 }
 
