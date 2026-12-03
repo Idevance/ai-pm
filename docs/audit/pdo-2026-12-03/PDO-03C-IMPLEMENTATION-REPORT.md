@@ -345,7 +345,9 @@ doctests 4 例）。
 
 | 项 | 值 |
 |---|---|
-| 分支 HEAD（github=origin=本地） | `1fefbecd4367a2b2a3179450aa652620bd0385da`（docs）← `ebb81508`（feat）← 审计基点 `cec7abb9` |
+| 实现提交 | `ebb8150845c2f0531e2b469477e2fd05652d5a6c`（feat；测试 canary 为运行期拼接假值） |
+| 审计基点 | `cec7abb9`（初始审计）← 基分支 `feat/pdo-03b-product-planner-read-scope` @ `9d550dbd` |
+| 分支 HEAD | 以 `git log --oneline docs(pdo-03c)` 最新为准（github=origin=本地三端一致；本报告的文档修订不触碰代码） |
 | PR | [#25](https://github.com/luqizheng/ai-pm/pull/25)（**Draft**，base=`feat/pdo-03b-product-planner-read-scope`） |
 | PR #24（PDO-03B 冻结） | 保持 Open + Draft，零变更（push 前后状态核对一致） |
 
