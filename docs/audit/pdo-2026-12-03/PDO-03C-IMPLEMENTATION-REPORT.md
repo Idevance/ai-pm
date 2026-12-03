@@ -257,8 +257,10 @@ doctests 4 例）。
 
 - `rustfmt`：全部改动文件已格式化；两份既有对话测试文件 check 零漂移。
   `crates/pm-ai/src/lib.rs` 存量漂移维持不修（PDO-03B 既定口径）。
-- clippy：改动文件 0 告警（见 §6 CI 记录；存量告警全在未触碰文件，与 FIX5
-  「32 个存量错误全部在未触碰文件」口径一致）。
+- clippy：改动文件 0 告警（本机 `cargo clippy -p pm-application -p pm-api
+  -p pm-ai -p pm-mcp --all-targets` 实测，命中改动路径告警 6 条已全部修复并
+  复测；存量告警全在未触碰文件，与 FIX5「32 个存量错误全部在未触碰文件」
+  口径一致）。
 - 基线存量断裂（非本分支）：pm-ai lib-test 目标 E0063
   （`discovery_writeback` 测试 `RawTask` 缺 `deliverables/goal`）在基点
   `9d550dbd` 即存在——已用 `git show 9d550dbd:...` 核实。该目标无法编译，
@@ -333,6 +335,38 @@ doctests 4 例）。
 | Discussion Memory 测试（4 项） | ✅ §3.1 |
 | 更新 PDO-03 架构文档 | ✅ §20（本分支落盘） |
 | 实施报告（规则/位置/历史数据/剩余风险） | ✅ 本报告 |
-| PR Draft + base=PDO-03B 分支 | ✅（提交后创建） |
+| PR Draft + base=PDO-03B 分支 | ✅ PR #25（Draft） |
 
 **结论：READY FOR INDEPENDENT SECURITY REVIEW（限本任务书范围）。**
+
+---
+
+## 8. 交付记录与 CI 结论
+
+| 项 | 值 |
+|---|---|
+| 分支 HEAD（github=origin=本地） | `1fefbecd4367a2b2a3179450aa652620bd0385da`（docs）← `ebb81508`（feat）← 审计基点 `cec7abb9` |
+| PR | [#25](https://github.com/luqizheng/ai-pm/pull/25)（**Draft**，base=`feat/pdo-03b-product-planner-read-scope`） |
+| PR #24（PDO-03B 冻结） | 保持 Open + Draft，零变更（push 前后状态核对一致） |
+
+### CI 说明（如实）
+
+本仓库两条工作流（`pa08-registry-portability.yml` / `frontend-ci.yml`）的触发
+条件均为 `pull_request: branches: [master]`（+ 部分主分支 push）。本 PR 是
+**stacked PR（base = PDO-03B 分支）**，按配置**不产生 CI runs**
+（`gh pr checks` = "no checks reported"）；仓库亦未配置 `workflow_dispatch`。
+
+CI 证据以两层替代呈现：
+
+1. **基线对照**：base 分支（PR #24）最近一轮 CI——PA-08
+   run `47109585689` failure = 内网 kellnr `192.168.2.12:16444` 对 GitHub
+   runner 不可达（日志 59 处 `Failed to connect` / `spurious network error`，
+   与 master 基线 run `47022787699` 同签名）；Frontend CI run `47109585705`
+   failure = 唯一失败步骤 `ESLint and Prettier`（存量 prettier 漂移，22 文件
+   全在 `ai-frontend/**`，与本 PR 的前端改动面——**零文件**——无交集）。
+   两者均为既有记录在案的基线环境问题，与本分支代码无关。
+2. **本地全量门禁**：§3.4~3.6（四包 1672 用例全绿 + Q10 单独 18/18 + fmt/
+   clippy 改动面干净）。
+
+本分支随 PR #24 合并链进入 master 后（或任何 master-基 PR 复用这些提交时），
+CI 将按既有配置触发；届时上述两条基线签名预期复现（与本分支改动无关）。
