@@ -247,19 +247,8 @@ pub async fn assemble_planner_context(
         .query_for_planner_scope(query, &anchor_caller, &scope)
         .await?;
 
-    // ③ Evidence 逐条附加 Link provenance（按来源 Project 查 scope；去重后的
-    //    同一条证据携带其来源 Project 的全部共同 Product Link）。
-    let evidence: Vec<PlannerContextEvidence> = retrieval
-        .evidence
-        .evidence
-        .into_iter()
-        .map(|e| PlannerContextEvidence {
-            product_links: scope.provenance_of(e.project_id).unwrap_or(&[]).to_vec(),
-            evidence: e,
-        })
-        .collect();
-
-    // ④ 正式记录快照（scope 内逐 Project；元数据级、行数上限）。
+    // ③④ 检索层状态 → Context 层 Bundle 的传播（FIX6-02 唯一生产实现，
+    //     见 [`build_context_bundle`]；formal_records 在此之前逐 Project 采集）。
     let mut formal_records: Vec<PlannerFormalRecordEvidence> = Vec::new();
     for project in scope.projects() {
         append_formal_records(
@@ -272,8 +261,35 @@ pub async fn assemble_planner_context(
         .await?;
     }
 
-    Ok(PlannerContextBundle {
-        scope,
+    Ok(build_context_bundle(&scope, retrieval, formal_records))
+}
+
+/// 检索层状态 → Context 层 Bundle 的传播尾段（FIX6-02 / R6-P2-02，**唯一生产
+/// 实现**）：Evidence 逐条附加 Link provenance（去重后的同一条证据携带其来源
+/// Project 的全部共同 Product Link）+ [`PlannerScopeQuery`] 降级状态 / 查询 /
+/// 跳过清单的逐字段透传 + 不可用域与 secret gate 固定披露。
+///
+/// `pub(crate)` 仅供 crate 内检索编排确定性测试（service.rs R6-P2-02 seam 测试）
+/// 复用同一条传播路径——测试注入受控的 per-Project 校验失败后，经本函数得到
+/// **真实传播产物**并做序列化断言；非 crate 外公开 API。`formal_records` 由
+/// 调用方按各自入口供给（Assembly 入口在调用前逐 Project 真实采集）。
+pub(crate) fn build_context_bundle(
+    scope: &PlannerProjectReadScope,
+    retrieval: crate::retrieval::service::PlannerScopeQuery,
+    formal_records: Vec<PlannerFormalRecordEvidence>,
+) -> PlannerContextBundle {
+    let evidence: Vec<PlannerContextEvidence> = retrieval
+        .evidence
+        .evidence
+        .into_iter()
+        .map(|e| PlannerContextEvidence {
+            product_links: scope.provenance_of(e.project_id).unwrap_or(&[]).to_vec(),
+            evidence: e,
+        })
+        .collect();
+
+    PlannerContextBundle {
+        scope: scope.clone(),
         retrieval_plan_source: retrieval.plan_source,
         retrieval_degraded: retrieval.degraded,
         retrieval_degradation_reasons: retrieval.degradation_reasons,
@@ -296,7 +312,7 @@ pub async fn assemble_planner_context(
             },
         ],
         secret_gate_status: SECRET_GATE_STATUS,
-    })
+    }
 }
 
 /// 单 Project 的四域正式记录快照（按 scope provenance 逐条附加）。

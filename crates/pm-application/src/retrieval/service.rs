@@ -112,9 +112,16 @@ fn scope_has_sibling(scope: &PlannerProjectReadScope) -> bool {
         .any(|p| p.project_id() != scope.anchor_project_id())
 }
 
-/// 逐 Project 校验失败分类（FIX5-02，**唯一生产分类点**）：把校验入口的两类
-/// 结构化失败映射为跳过原因——授权裁决拒绝 = 正常跳过（留痕、不计降级）；
-/// IO 事实读取失败 = 异常跳过（留痕 + 触发整体降级码）。
+/// 逐 Project 校验失败分类（FIX5-02，**唯一生产分类点**；FIX6-01 信息边界收紧）：
+/// 把校验入口的两类结构化失败映射为跳过原因——授权裁决拒绝 = 正常跳过（留痕、
+/// 不计降级）；IO 事实读取失败 = 异常跳过（留痕 + 触发整体降级码）。
+///
+/// **信息边界（FIX6-01 / R6-P2-01）**：`Unavailable` 的原因串是**稳定常量描述**
+/// （`validation inputs unavailable`），**不得**携带原始 `sqlx::Error` Display/
+/// Debug 内容——该串进入 `projects_skipped` 并随 PlannerContextBundle 序列化
+/// 暴露给 Planner 消费方，数据库内部信息（表/列/约束/驱动上下文）不属于
+/// Planner Context 信息边界。原始错误仅经 `tracing::warn!`（受控日志，与
+/// channels/traversal 同款机制）进入运维日志面，不进任何序列化字段。
 #[derive(Debug)]
 enum SkippedValidation {
     /// 正常跳过：授权/合规裁决拒绝（权限语义；不伪装成成功，也不转化为降级）。
@@ -123,6 +130,9 @@ enum SkippedValidation {
     Unavailable(String),
 }
 
+/// 异常跳过的稳定安全原因串（FIX6-01：不含任何原始数据库错误内容）。
+const VALIDATION_INPUTS_UNAVAILABLE: &str = "validation inputs unavailable";
+
 fn classify_per_project_validation(
     err: validator::PlannerScopeValidationError,
 ) -> SkippedValidation {
@@ -130,8 +140,13 @@ fn classify_per_project_validation(
         validator::PlannerScopeValidationError::Rejected(report) => {
             SkippedValidation::Rejected(render_report(&report))
         }
-        validator::PlannerScopeValidationError::Db(err) => {
-            SkippedValidation::Unavailable(format!("validation inputs unavailable: {err}"))
+        validator::PlannerScopeValidationError::Db(db_err) => {
+            tracing::warn!(
+                error = %db_err,
+                "planner-scope per-project validation unavailable (database error); \
+                 project skipped as degraded"
+            );
+            SkippedValidation::Unavailable(VALIDATION_INPUTS_UNAVAILABLE.to_string())
         }
     }
 }
@@ -419,12 +434,10 @@ impl RetrievalServiceLive {
         }
 
         // ② 计划（一次；LLM 产物仍只含查询语义，无任何 project 维度）。
+        //    FIX5-01 的遍历降级判定（wants_traversal × sibling）随编排主体在
+        //    [`Self::execute_scope`] 内执行。
         let (plan, source, degradation) = self.build_plan(caller.project_id, query).await;
         let wants_traversal = validator::wants_cross_domain(&plan);
-        // FIX5-01（R5-P2-01）：遍历降级只在「请求了遍历 且 scope 实际存在
-        // sibling」时成立——单 Project scope 的 anchor 遍历已覆盖整个可访问
-        // 范围，无未覆盖 sibling，不误报 anchor-only 缺口。
-        let traversal_anchor_only = wants_traversal && scope_has_sibling(scope);
 
         // ②b 计划级校验先在 anchor 上过一次：恶意/不合规计划在此整体拒绝
         //    （与单 Project `query()` 同语义——校验拒绝不静默降级）。
@@ -449,9 +462,63 @@ impl RetrievalServiceLive {
                 })?;
         let _ = anchor_validated;
 
+        // ③~④ 逐 Project 编排 + 降级汇总 + 证据组装（FIX6-02 私有 seam）：
+        //    校验入口经 `validate` 参数注入——生产传**真实校验器**（下方闭包，
+        //    语义与此前内联调用逐字一致）；模块内确定性测试注入受控失败以覆盖
+        //    完整编排路径（R6-P2-02）。编排 / 分类 / 汇总 / 组装逻辑唯一，
+        //    无测试专用副本。
+        let validate = |sub_caller: &RetrievalCaller| {
+            let pool = self.pool.clone();
+            let plan = plan.clone();
+            let scope = scope.clone();
+            let sub_caller = sub_caller.clone();
+            async move { validator::validate_for_planner_scope(&pool, plan, &sub_caller, &scope).await }
+        };
+        self.execute_scope(
+            source,
+            degradation,
+            caller,
+            scope,
+            wants_traversal,
+            validate,
+        )
+        .await
+    }
+
+    /// 逐 Project 编排主体（FIX6-02 私有 seam，**生产唯一实现**）：对 scope 内
+    /// 每个 Project 逐一校验（经 `validate` 注入点）→ 分类处置（正常跳过 /
+    /// 异常跳过，[`classify_per_project_validation`]）→ 同一执行路径执行通道 →
+    /// anchor 遍历 → FIX4 唯一汇总点 → 融合组装为 [`PlannerScopeQuery`]。
+    ///
+    /// `validate` 是**校验结果注入点**（私有参数，非生产公共 API、非竞态钩子）：
+    /// 生产路径传入真实 `validator::validate_for_planner_scope` 闭包（行为与
+    /// FIX5 前内联调用一致）；`#[cfg(test)]` 模块内测试注入受控失败（如单
+    /// Project 校验 IO 失败），从而确定性覆盖完整编排路径——门禁（②b）与
+    /// 逐 Project 校验读同一 IO 事实，真实数据库故障无法稳定落在循环内
+    /// （FIX5 记录 §2/§5），该 seam 是任务书允许的最小测试方案
+    /// （「抽取最小范围的内部编排辅助函数 / 私有验证结果注入」）。
+    async fn execute_scope<V, Fut>(
+        &self,
+        source: kb_pc_contracts::retrieval::RetrievalPlanSource,
+        planner_degradation: Option<kb_pc_contracts::retrieval::RetrievalDegradationReason>,
+        caller: &RetrievalCaller,
+        scope: &PlannerProjectReadScope,
+        wants_traversal: bool,
+        validate: V,
+    ) -> Result<PlannerScopeQuery, RetrievalError>
+    where
+        V: Fn(&RetrievalCaller) -> Fut,
+        Fut: std::future::Future<
+            Output = Result<ValidatedPlan, validator::PlannerScopeValidationError>,
+        >,
+    {
+        // FIX5-01（R5-P2-01）：遍历降级只在「请求了遍历 且 scope 实际存在
+        // sibling」时成立——单 Project scope 的 anchor 遍历已覆盖整个可访问
+        // 范围，无未覆盖 sibling，不误报 anchor-only 缺口。
+        let traversal_anchor_only = wants_traversal && scope_has_sibling(scope);
+
         // ③ 逐 Project 校验 + 执行（同一执行路径；FIX5-02：校验失败按类型分类
-        //    处置，见 [`classify_per_project_validation`]——正常跳过不放大授权，
-        //    异常跳过不静默）。
+        //    处置——正常跳过不放大授权，异常跳过不静默）。
         let mut all_hits: Vec<RetrievalEvidence> = Vec::new();
         let mut merged_traversal = TraversalResult::default();
         let mut unavailable_codes: Vec<String> = Vec::new();
@@ -466,14 +533,7 @@ impl RetrievalServiceLive {
                 project_id: entry.project_id(),
                 auth_mode: caller.auth_mode.clone(),
             };
-            let validated: ValidatedPlan = match validator::validate_for_planner_scope(
-                &self.pool,
-                plan.clone(),
-                &sub_caller,
-                scope,
-            )
-            .await
-            {
+            let validated: ValidatedPlan = match validate(&sub_caller).await {
                 Ok(v) => v,
                 Err(err) => match classify_per_project_validation(err) {
                     SkippedValidation::Rejected(reason) => {
@@ -517,7 +577,7 @@ impl RetrievalServiceLive {
         // FIX5-02：逐 Project 校验 IO 失败的异常跳过作为第四类原因并入，
         // `degraded` 随之置真——部分结果不得被误报为完整结果。
         let degradation_reasons = aggregate_degradations(
-            degradation,
+            planner_degradation,
             &unavailable_codes,
             traversal_anchor_only,
             project_validation_unavailable,
@@ -652,7 +712,10 @@ mod degradation_aggregation_tests {
     //! 在门禁处拦截——集成测试覆盖该终止语义），分类与聚合逻辑在本模块以真实
     //! 错误值/真实校验报告驱动验证。
 
-    use super::{aggregate_degradations, classify_per_project_validation, SkippedValidation};
+    use super::{
+        aggregate_degradations, classify_per_project_validation, SkippedValidation,
+        VALIDATION_INPUTS_UNAVAILABLE,
+    };
     use crate::retrieval::validator::{self, PlannerScopeValidationError};
     use kb_pc_contracts::retrieval::{
         deterministic_fallback_plan, RetrievalCaller, RetrievalDegradationReason, ValidationInputs,
@@ -715,20 +778,31 @@ mod degradation_aggregation_tests {
         );
     }
 
-    /// FIX5-02 分类（真实错误值驱动）：IO 失败 → 异常跳过（原因标注基础设施
-    /// 故障）；真实授权拒绝报告（契约纯函数产出，project_visible=false）→
-    /// 正常跳过（渲染报告、无基础设施语义）。
+    /// FIX5-02 分类（真实错误值驱动）+ FIX6-01 信息边界：IO 失败 → 异常跳过
+    /// （原因=稳定安全常量，**不含**原始 sqlx 错误内容——金丝雀标记实证）；
+    /// 真实授权拒绝报告（契约纯函数产出，project_visible=false）→ 正常跳过
+    /// （渲染报告、无基础设施语义）。
     #[test]
     fn per_project_validation_classification_separates_normal_from_abnormal() {
-        // ① Db 变体（真实 sqlx 错误值）→ 异常跳过。
-        let classified = classify_per_project_validation(PlannerScopeValidationError::Db(
-            sqlx::Error::RowNotFound,
-        ));
+        // ① Db 变体（真实 sqlx 错误值，携带明显泄漏标记）→ 异常跳过 + 安全原因。
+        //    金丝雀：原始错误的 Display 确实包含标记（证明若实现回归为拼接
+        //    `{err}`，标记必然进入跳过原因并被序列化断言捕获）。
+        const CANARY: &str = "SENSITIVE_DB_TABLE_INTERNAL_DETAIL";
+        let raw = sqlx::Error::Io(std::io::Error::other(format!("{CANARY}: relation missing")));
+        assert!(
+            raw.to_string().contains(CANARY),
+            "canary sanity: raw sqlx error display must carry the marker"
+        );
+        let classified = classify_per_project_validation(PlannerScopeValidationError::Db(raw));
         match classified {
             SkippedValidation::Unavailable(reason) => {
+                assert_eq!(
+                    reason, VALIDATION_INPUTS_UNAVAILABLE,
+                    "db failure must surface exactly the stable safe reason (FIX6-01), got: {reason}"
+                );
                 assert!(
-                    reason.starts_with("validation inputs unavailable"),
-                    "db failure must be classified as infrastructure unavailability, got: {reason}"
+                    !reason.contains(CANARY),
+                    "skip reason must never embed raw database error content"
                 );
             }
             other => panic!("db failure must not classify as normal rejection: {other:?}"),
@@ -780,5 +854,373 @@ mod degradation_aggregation_tests {
             "db variant must wrap the raw sqlx error"
         );
         let _ = validator::wants_cross_domain(&deterministic_fallback_plan("q"));
+    }
+}
+
+/// FIX6-02（R6-P2-02）：完整 per-Project 编排路径的确定性测试——经私有 seam
+/// `RetrievalServiceLive::execute_scope` 的校验注入点模拟单 Project 校验 IO
+/// 失败，验证**真实生产编排**（同一循环 / 分类 / 汇总 / 组装实现）+ Planner
+/// Context 传播（`planner_context::build_context_bundle` 唯一生产实现）+ 序列
+/// 化信息边界（FIX6-01）全链。
+///
+/// 为什么需要 seam：门禁（②b）与逐 Project 校验读同一 IO 事实，真实数据库
+/// 故障无法稳定落在循环内（FIX5 记录 §5 覆盖边界）；任务书允许「私有验证结果
+/// 注入」最小方案。seam 是生产唯一实现（生产闭包=真实校验器，语义与 FIX5 前
+/// 内联调用一致），**不是**测试专用副本——测试注入只替换校验结果来源，其余
+/// 逻辑全部共享。
+#[cfg(test)]
+mod per_project_orchestration_tests {
+    use super::{
+        classify_per_project_validation, RetrievalServiceLive, SkippedValidation,
+        VALIDATION_INPUTS_UNAVAILABLE,
+    };
+    use crate::bootstrap::{bootstrap_project, BootstrapRequest};
+    use crate::planner_context::build_context_bundle;
+    use crate::retrieval::validator::{self, PlannerScopeValidationError};
+    use kb_pc_contracts::retrieval::{
+        PlannerModel, RetrievalCaller, RetrievalDegradationReason, RetrievalPlanSource,
+    };
+    use pm_domain::SYSTEM_TENANT;
+    use sqlx::PgPool;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    /// 泄漏金丝雀：若实现回归为拼接原始 sqlx 错误，该标记必然进入
+    /// `projects_skipped` 并被序列化断言捕获。
+    const CANARY: &str = "SENSITIVE_DB_TABLE_INTERNAL_DETAIL";
+
+    /// 共用种子：A(anchor)+B(sibling) 共享 Product P；A 有一个 PC 认知对象
+    /// （display_name 含查询串 → ILIKE 正对照非空）。
+    async fn seed_two_project_scope(pool: &PgPool, tag: &str) -> (Uuid, Uuid, Uuid) {
+        let a_out = bootstrap_project(
+            pool,
+            BootstrapRequest {
+                project_code: format!("{tag}-A"),
+                project_name: format!("{tag}-A"),
+                tenant_id: SYSTEM_TENANT,
+            },
+        )
+        .await
+        .unwrap();
+        let (a, human) = (a_out.project_id, a_out.human_id);
+        let b_out = bootstrap_project(
+            pool,
+            BootstrapRequest {
+                project_code: format!("{tag}-B"),
+                project_name: format!("{tag}-B"),
+                tenant_id: SYSTEM_TENANT,
+            },
+        )
+        .await
+        .unwrap();
+        let b = b_out.project_id;
+
+        let product_id: Uuid = sqlx::query_scalar(
+            "WITH t AS ( \
+                 INSERT INTO core.team (tenant_id, name) \
+                 SELECT $2, $1 || '-team' RETURNING id, tenant_id \
+             ) INSERT INTO core.product (team_id, tenant_id, key, name) \
+               SELECT id, tenant_id, 'P-' || upper(substring(gen_random_uuid()::text from 1 for 8)), $1 \
+               FROM t RETURNING id",
+        )
+        .bind(format!("F6-{tag}"))
+        .bind(SYSTEM_TENANT)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        for project_id in [a, b] {
+            sqlx::query(
+                "INSERT INTO core.product_project_link (product_id, project_id, tenant_id) \
+                 VALUES ($1, $2, (SELECT tenant_id FROM core.project WHERE id = $2))",
+            )
+            .bind(product_id)
+            .bind(project_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+
+        // A 的 PC 认知对象（与 tests/planner_context.rs 种子同款形状）。
+        let document_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO pc.document (tenant_id, project_id, doc_key, canonical_path) \
+             VALUES ($1, $2, $3, $4) RETURNING id",
+        )
+        .bind(SYSTEM_TENANT)
+        .bind(a)
+        .bind(format!("pc-f6-{tag}"))
+        .bind(format!("pc/f6-{tag}.md"))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let document_revision_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO pc.document_revision \
+             (tenant_id, project_id, document_id, revision_no, content_hash, content, created_by) \
+             VALUES ($1, $2, $3, 1, $4, $5, $6) RETURNING id",
+        )
+        .bind(SYSTEM_TENANT)
+        .bind(a)
+        .bind(document_id)
+        .bind(format!("hash-f6-{tag}"))
+        .bind("FIX6 anchor evidence body")
+        .bind(human)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let object_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO pc.cognition_object \
+             (tenant_id, project_id, object_type, object_key, display_name, lifecycle_status, created_by) \
+             VALUES ($1, $2, 'domain_object', $3, $4, 'active', $5) RETURNING id",
+        )
+        .bind(SYSTEM_TENANT)
+        .bind(a)
+        .bind(format!("f6-{tag}"))
+        .bind(format!("F6 {tag} anchor evidence"))
+        .bind(human)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let revision_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO pc.cognition_revision \
+             (tenant_id, project_id, object_id, revision_no, created_by, document_id, \
+              document_revision_id, content_hash) \
+             VALUES ($1, $2, $3, 1, $4, $5, $6, $7) RETURNING id",
+        )
+        .bind(SYSTEM_TENANT)
+        .bind(a)
+        .bind(object_id)
+        .bind(human)
+        .bind(document_id)
+        .bind(document_revision_id)
+        .bind(format!("hash-f6-{tag}"))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE pc.cognition_object SET current_revision_id = $2 WHERE id = $1")
+            .bind(object_id)
+            .bind(revision_id)
+            .execute(pool)
+            .await
+            .unwrap();
+
+        (a, b, human)
+    }
+
+    /// 完整编排（A 成功 / B 校验 IO 失败）：A 证据保留、B 安全留痕、整体
+    /// degraded + 稳定原因码、Evidence/Bundle/序列化三层一致且不含原始
+    /// 数据库错误详情。
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn per_project_io_failure_keeps_partial_results_degraded_and_safe(pool: PgPool) {
+        let (a, b, human) = seed_two_project_scope(&pool, "Orch").await;
+        let scope =
+            crate::planner_scope::resolve_planner_project_read_scope(&pool, SYSTEM_TENANT, a)
+                .await
+                .unwrap();
+        assert_eq!(
+            scope.project_ids().len(),
+            2,
+            "precondition: anchor + sibling in scope"
+        );
+
+        let service = RetrievalServiceLive::new(pool.clone(), None::<Arc<dyn PlannerModel>>);
+        let caller = RetrievalCaller {
+            principal_id: human,
+            tenant_id: SYSTEM_TENANT,
+            project_id: a,
+            auth_mode: "interactive".into(),
+        };
+
+        // 真实生产计划构建（None → 确定性降级计划；planner_disabled 为合法原因）。
+        let (plan, _source, degradation) = service
+            .build_plan(caller.project_id, "f6 orch anchor evidence")
+            .await;
+        let wants_traversal = validator::wants_cross_domain(&plan);
+        assert!(
+            !wants_traversal,
+            "precondition: deterministic plan requests no relationship traversal"
+        );
+        assert_eq!(
+            degradation,
+            Some(RetrievalDegradationReason::PlannerDisabled),
+            "precondition: planner-off is the only planner-side degradation"
+        );
+
+        // 校验结果注入：仅 B 在 per-Project 校验阶段发生 Db 失败（携带金丝雀
+        // 标记的原始 sqlx 错误）；A 走**真实校验器**。闭包构造与生产调用点
+        // 同形（非 move、逐参克隆）。
+        let validate = |sub_caller: &RetrievalCaller| {
+            let pool = pool.clone();
+            let plan = plan.clone();
+            let scope = scope.clone();
+            let sub_caller = sub_caller.clone();
+            let fail_here = sub_caller.project_id == b;
+            async move {
+                if fail_here {
+                    Err(PlannerScopeValidationError::Db(sqlx::Error::Io(
+                        std::io::Error::other(format!("{CANARY}: pc.relationship_type missing")),
+                    )))
+                } else {
+                    validator::validate_for_planner_scope(&pool, plan, &sub_caller, &scope).await
+                }
+            }
+        };
+
+        let retrieval = service
+            .execute_scope(
+                RetrievalPlanSource::DeterministicFallback,
+                degradation,
+                &caller,
+                &scope,
+                wants_traversal,
+                validate,
+            )
+            .await
+            .unwrap();
+
+        // ① 编排结果：A 查询成功（证据非空、全部来自 A），B 被安全留痕跳过。
+        assert_eq!(
+            retrieval.projects_queried,
+            vec![a],
+            "only the healthy project is queried"
+        );
+        assert_eq!(
+            retrieval.projects_skipped,
+            vec![(b, VALIDATION_INPUTS_UNAVAILABLE.to_string())],
+            "failed project recorded with the stable safe reason, never raw db content"
+        );
+        assert!(
+            !retrieval.evidence.evidence.is_empty(),
+            "positive control: anchor evidence retained (channels actually ran)"
+        );
+        assert!(
+            retrieval
+                .evidence
+                .evidence
+                .iter()
+                .all(|e| e.project_id == a),
+            "no evidence may originate from the failed project"
+        );
+
+        // ② 降级状态：degraded=true，原因 = Planner（真实 build_plan 产物）→
+        //    Project 校验不可用码（既有稳定码，FIX4/FIX5 顺序契约不变）。
+        assert!(
+            retrieval.degraded,
+            "per-project IO failure must degrade the result"
+        );
+        assert_eq!(
+            retrieval.degradation_reasons,
+            vec![
+                "planner_disabled".to_string(),
+                "planner_scope_project_validation_unavailable".to_string(),
+            ],
+            "planner reason first, then the stable validation-unavailable code"
+        );
+        assert_eq!(
+            retrieval.evidence.degradations, retrieval.degradation_reasons,
+            "Evidence degradations must equal PlannerScopeQuery state (same source)"
+        );
+
+        // ③ PlannerContextBundle 传播（真实生产传播实现 build_context_bundle）。
+        let bundle = build_context_bundle(&scope, retrieval.clone(), Vec::new());
+        assert!(bundle.retrieval_degraded);
+        assert_eq!(
+            bundle.retrieval_degradation_reasons, retrieval.degradation_reasons,
+            "bundle must forward the exact degradation reasons"
+        );
+        assert_eq!(bundle.projects_queried, retrieval.projects_queried);
+        assert_eq!(bundle.projects_skipped, retrieval.projects_skipped);
+        assert!(
+            bundle
+                .evidence
+                .iter()
+                .all(|e| e.evidence.project_id == a && e.product_links.len() == 1),
+            "bundle evidence keeps provenance mapping on the propagated path"
+        );
+
+        // ④ FIX6-01 信息边界（序列化实证，非内部 helper 断言）：Bundle 序列化
+        //    结果不含金丝雀标记（原始数据库错误内容），含稳定安全原因串与稳定
+        //    降级码。
+        let json = serde_json::to_string(&bundle).unwrap();
+        assert!(
+            !json.contains(CANARY),
+            "serialized PlannerContextBundle must never leak raw database error details"
+        );
+        assert!(
+            json.contains(VALIDATION_INPUTS_UNAVAILABLE),
+            "serialized bundle carries the stable safe skip reason"
+        );
+        assert!(
+            json.contains("planner_scope_project_validation_unavailable"),
+            "serialized bundle carries the stable degradation code"
+        );
+    }
+
+    /// 编排行为回归（同一路径、零注入）：全部健康时不产生校验降级——证明
+    /// seam 注入是唯一失败来源，上一个测试非空转；同时回归生产闭包构造。
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn healthy_orchestration_via_same_seam_reports_no_validation_degradation(pool: PgPool) {
+        let (a, _b, human) = seed_two_project_scope(&pool, "OrchOK").await;
+        let scope =
+            crate::planner_scope::resolve_planner_project_read_scope(&pool, SYSTEM_TENANT, a)
+                .await
+                .unwrap();
+        let service = RetrievalServiceLive::new(pool.clone(), None::<Arc<dyn PlannerModel>>);
+        let caller = RetrievalCaller {
+            principal_id: human,
+            tenant_id: SYSTEM_TENANT,
+            project_id: a,
+            auth_mode: "interactive".into(),
+        };
+        let (plan, _source, degradation) = service
+            .build_plan(caller.project_id, "f6 orchok anchor evidence")
+            .await;
+
+        // 真实校验闭包（与生产调用点同一构造形状）。
+        let validate = |sub_caller: &RetrievalCaller| {
+            let pool = pool.clone();
+            let plan = plan.clone();
+            let scope = scope.clone();
+            let sub_caller = sub_caller.clone();
+            async move { validator::validate_for_planner_scope(&pool, plan, &sub_caller, &scope).await }
+        };
+        let retrieval = service
+            .execute_scope(
+                RetrievalPlanSource::DeterministicFallback,
+                degradation,
+                &caller,
+                &scope,
+                validator::wants_cross_domain(&plan),
+                validate,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(retrieval.projects_skipped, Vec::new());
+        assert_eq!(
+            retrieval.degradation_reasons,
+            vec!["planner_disabled".to_string()],
+            "healthy validation adds no degradation beyond the real planner-off reason"
+        );
+        assert!(
+            !retrieval.evidence.evidence.is_empty(),
+            "positive control: anchor evidence retrieved"
+        );
+        assert_eq!(
+            retrieval.evidence.degradations, retrieval.degradation_reasons,
+            "Evidence consistency on the healthy path too"
+        );
+    }
+
+    /// FIX6-01 分类金丝雀（与聚合单测互补）：异常跳过原因恰为稳定安全常量。
+    #[test]
+    fn unavailable_skip_reason_is_the_stable_constant() {
+        let classified = classify_per_project_validation(PlannerScopeValidationError::Db(
+            sqlx::Error::RowNotFound,
+        ));
+        match classified {
+            SkippedValidation::Unavailable(reason) => {
+                assert_eq!(reason, VALIDATION_INPUTS_UNAVAILABLE);
+            }
+            other => panic!("db failure must classify as unavailable: {other:?}"),
+        }
     }
 }
