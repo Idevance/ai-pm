@@ -362,3 +362,40 @@ FIX1/FIX2/FIX3 实现与公开 REST Retrieval 行为。**未经独立审查。**
   （失败文件与 FIX4 改动 5 文件零交集；PR 内 4 个并行会话前端文件亦不在失败
   清单），与 master 基线 run `47022787768` 同签名。未放宽任何检查。
 - 详见 `PDO-03B-FIX4-REMEDIATION.md` §8。
+
+## 附录 E — FIX5 附记：降级状态误报与漏报修复（2026-12-03，第六轮复审前）
+
+第五轮独立审查两项 P2（R5-P2-01 / R5-P2-02）的修复。逐项记录见
+`PDO-03B-FIX5-REMEDIATION.md`。不改变授权规则、FIX1–FIX4 实现与结论、scope
+语义、公开 REST 行为、Migration/Schema。**未经独立审查。**
+
+| 项 | 修复 | 语义变化 | 状态 |
+|---|---|---|---|
+| FIX5-01 遍历降级误报（R5-P2-01） | 遍历降级判定改为 `wants_traversal && scope_has_sibling(scope)`——仅当请求遍历且 scope 实际存在未覆盖 sibling 时才标记 anchor-only 缺口 | 单 Project scope + 请求遍历 → 不再误报 `planner_scope_traversal_anchor_only`；多 Project scope 缺口码保留；遍历执行行为不变（仍仅 anchor），不扩 scope、不绕授权 | 已解决（等第六轮审查） |
+| FIX5-02 校验失败漏报（R5-P2-02） | 校验入口失败结构化区分：`PlannerScopeValidationError::{Rejected, Db}`；循环按唯一生产分类点处置——授权拒绝=正常跳过（留痕、不计降级）；校验 IO 失败=异常跳过（留痕 + 稳定码 `planner_scope_project_validation_unavailable` → `degraded=true` 全链一致）；门禁 IO 失败明确终止 | 数据库故障不再被静默当作正常跳过；部分结果必带降级标记。**行为修正如实声明**：门禁 IO 失败此前误标 `Forbidden`（403），本轮按任务书要求 5 修正为 `Db`（500）——授权判定零改动，仅基础设施故障的错误类别修正；门禁 `Rejected`→`Forbidden` 消息逐字不变 | 已解决（等第六轮审查） |
+| FIX5-03 回归 | 定向六套件全绿（`planner_context` 21 = FIX4 后 18 + 新增 3；`planner_scope` 14；`retrieval_service` 9；`retrieval_traversal` 9；`retrieval_negative_matrix` 6；pm-api `planner_scope_boundary` 1）+ 模块内单测 4（新增 2） | 新增集成 3 + 单测 2；循环内异常跳过的端到端确定性复现不可达（门禁先行读同一 IO 事实），分类/聚合以真实错误值单测覆盖、门禁终止语义以真实路径集成测试覆盖（如实声明见记录文档 §5） | 全绿 |
+
+### FIX5 测试汇总（实测，环境同附录 C/D 口径）
+
+- 定向六套件 + 单测：全绿（见上表）。
+- 四包全量（`cargo-test.sh … -E 'not (test(q10))'`）：**1630 / 0 failed**
+  （= FIX4 基线 1622 + 本轮新增 5 + 分支并行测试增量）；Q10 单独 **18/18 绿**；
+  doctests **4/4**。
+- `cargo fmt -p pm-application --check` clean（`pm-ai/src/lib.rs` 存量漂移维持
+  不修）；clippy 改动文件 0 命中（32 个存量错误全部在未触碰文件，`-D warnings`
+  口径，未放宽检查）。
+
+### FIX5 后 CI 结论（HEAD `12335171`，run IDs 与失败签名本轮实取）
+
+- PA-08 `47067193156`：failure = 内网 kellnr `192.168.2.12:16444` 对 GitHub
+  runner 不可达（四 job 同因），与 master 基线 run `47022787699` 同签名——
+  基础设施问题，与本 PR 代码无关。
+- Frontend CI `47067193014`：vitest 1438/1438 全过后挂 lint 步骤
+  `prettier/prettier` 存量漂移（失败文件全在 `ai-frontend/**`，与 FIX5 改动
+  零交集），与 master 基线 run `47022787768` 同签名。未放宽任何检查。
+- 详见 `PDO-03B-FIX5-REMEDIATION.md` §9。
+
+### FIX5 范围外留档（不修，如实）
+
+Caller 身份可信性（FIX2 既有声明）、单 Project REST `query()` 同构降级问题
+（FIX4 留档项）、PR 内 4 个并行会话前端文件归属——三者本轮均未触碰。
