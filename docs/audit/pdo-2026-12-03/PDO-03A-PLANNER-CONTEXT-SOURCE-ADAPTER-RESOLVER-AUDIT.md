@@ -58,35 +58,35 @@ This is a static repository audit. It did not inspect deployed environment varia
 
 ### 2.1 Current implementation facts
 
-- `apps/pm-api/src/retrieval.rs` requires `?project_id=` and calls `require_project_visible(...)` before retrieval.
-- `RetrievalCaller` in `crates/kb-pc-contracts/src/retrieval.rs` contains one `project_id`, not a Product scope or a set of authorized sibling Project IDs.
-- `ValidationInputs.cross_domain_allowed` explicitly documents V1 as same-Project allowed and cross-Project denied. `ValidatedPlan` carries one validated `project_id`.
-- PC schema uses `project_id NOT NULL`; the P4-03 code-evidence audit records no `product_id` column across `pc.*`.
-- ProjC object creation and relationship resolution use `tenant_id + project_id`; migration 0037 binds ProjC objects to `core.project(tenant_id,id)`.
-- Existing `kb.source_project` can link a KB source to Projects, but this is not a Product membership resolver and does not establish a Product-wide query boundary.
+- `migrations/0038_org_model_phase1.sql` creates `core.product` and `core.product_project_link`; Product belongs to one Team and Product↔Project is N:M.
+- `migrations/0040_product_membership.sql` creates `core.product_member`.
+- `migrations/0047_product_link_withdraw.sql` adds `withdrawn_at / withdrawn_by` and an active-link partial unique index. A valid link is `withdrawn_at IS NULL`; withdrawal preserves history and permits a later new Link row.
+- `crates/pm-application/src/product.rs` implements Product and Link application operations, including `create_product_link`, `end_product_link`, `list_product_links`; `apps/pm-api/src/products.rs` exposes Product and Link routes.
+- `apps/pm-api/src/support.rs::project_visible / require_project_visible` still define ordinary Project visibility by direct `core.project_member` membership. This helper does not expand scope through Product Links.
+- The Product API's Link listing is a Product administration/read surface; it is not a general project-content resolver.
 
-### 2.2 Product model status
+### 2.2 What is still missing
 
-- P4-01 Product domain model and P4-02 Product–Project association decisions are documented and frozen/accepted at the design level.
-- P4-02 DR-01 accepts N:M association and allows independent Projects; DR-02 accepts a retained link aggregate; DR-04 accepts create-then-link.
-- The P4-03 code-evidence audit explicitly records `product_project_link` as DESIGN_ONLY / zero code.
-- The P4-03 database migration evidence records no Product-level `product_id` columns in the audited existing schema.
-- Therefore the accepted design records must not be mistaken for implemented Product tables, links, or read APIs.
+- No shared application-layer service was found that takes a trusted anchor Project and returns all directly linked sibling Projects through active Product Links.
+- Existing `RetrievalCaller` / `ValidatedPlan` bind one `project_id`; retrieval validation explicitly denies cross-Project traversal.
+- Existing PC and ProjC read services are Project-scoped. The Product Link model exists, but neither domain has a Planner-facing Product-scope adapter.
+- `core.product_member` represents Product governance membership. It must not be reused as a per-object content ACL, nor confused with the user's simpler same-Product ordinary-content sharing rule.
+- `delivery.task_product` is a separate Task-to-Product business-benefit association; it is not the Project-to-Product scope relationship.
 
 ### 2.3 Consequence
 
-A Planner adapter cannot safely implement same-Product sharing by simply widening the current `project_id` query or dropping `require_project_visible`. There is currently no implemented, authoritative Product membership/link set from which to derive the sibling Projects.
+No Product tables, Product Membership table, Product–Project Link table, or Link CRUD should be recreated. The missing component is a trusted, read-only, one-hop Product-linked Project scope resolver for Planner Context Assembly. Widening `project_id` inside the LLM retrieval plan or dropping `require_project_visible` is not an acceptable substitute.
 
 ### 2.4 Recommendation
 
-1. Treat Product/Project scope resolution as an explicit prerequisite. Reuse the already accepted P4-01/P4-02 decisions; do not redesign them in PDO.
-2. Once the Product association implementation exists, introduce one trusted application-layer resolver that returns the current Project's Product and its active sibling Project IDs.
-3. Keep current-Project access validation. For sibling Projects in the same Product, use the Product scope decision rather than requiring the caller to be a member of each sibling Project.
-4. Keep other Products excluded by default.
-5. Preserve each source Project ID and object revision in Evidence Envelopes.
-6. Do not implement cross-Project access by bypassing the existing retrieval validator or by issuing raw SQL outside the domain/application service boundary.
+1. Reuse `core.product_project_link` and its active/withdrawn semantics; no schema migration is required for the resolver itself.
+2. Resolve the anchor Project's active Product Links, then directly linked sibling Projects for those same Product IDs. Do not traverse through a sibling Project's other Product Links.
+3. Keep current Project entry authorization separate from sibling read scope. Do not broaden a generic helper used by write handlers; use an explicit read-only Planner scope contract.
+4. Do not require `core.product_member` membership as a content ACL for this Planner context rule. Product Member remains a governance identity.
+5. Keep other Product content out of scope unless directly linked through a Product shared with the anchor Project.
+6. Preserve each source Project ID and object revision in Evidence Envelopes.
 
-**Status: BLOCKED on Product association runtime implementation / resolver.**
+**Status: Product/Link runtime exists; Planner Product-scope read resolver is missing.**
 
 ---
 
