@@ -401,3 +401,25 @@ FIX1/FIX2/FIX3 实现与公开 REST Retrieval 行为。**未经独立审查。**
 
 Caller 身份可信性（FIX2 既有声明）、单 Project REST `query()` 同构降级问题
 （FIX4 留档项）、PR 内 4 个并行会话前端文件归属——三者本轮均未触碰。
+
+## 附录 F — FIX6 附记：信息边界收紧与编排覆盖补齐（2026-12-03，第七轮复审前）
+
+第六轮独立审查两项 P2（R6-P2-01 / R6-P2-02）的修复。逐项记录见
+`PDO-03B-FIX6-REMEDIATION.md`。不改变 FIX1–FIX5 已验收行为；零公共 API 新增、
+零依赖/Migration/CI 变更。**未经独立审查。**
+
+| 项 | 修复 | 关键设计 | 状态 |
+|---|---|---|---|
+| FIX6-01 信息泄漏（R6-P2-01） | per-Project 校验 Db 分支的 `projects_skipped` 原因改为稳定安全常量 `validation inputs unavailable`（不再拼接 `sqlx::Error` 内容）；原始错误仅进 `tracing::warn!` 受控日志面（channels/traversal 同款机制） | 分类语义零改动（Db→异常跳过→既有稳定码 `planner_scope_project_validation_unavailable`→degraded）；`Rejected` 分支逐字不变；门禁 `RetrievalError::Db`（REST 错误通道）不在本轮范围、FIX5 语义维持 | 已解决（等第七轮审查） |
+| FIX6-02 编排覆盖（R6-P2-02） | 私有 seam `execute_scope`（`query_for_planner_scope` 门禁后编排主体**原样抽取**，校验入口经泛型闭包注入；生产闭包=真实校验器）+ `build_context_bundle`（`pub(crate)`，Bundle 传播尾段唯一生产实现） | 无公共 API/竞态钩子/DI/架构重写；测试注入仅替换校验结果来源——A 走真实校验器产生证据、B 注入携带金丝雀标记的 Db 失败；经**同一**编排/汇总/传播实现断言部分结果 + degraded + 三层一致 + 序列化不含原始数据库错误 | 已解决（等第七轮审查） |
+| FIX6-03 回归 | FIX6 定向 3/3、lib 213/213；planner_context 21、planner_scope 14、retrieval_service 9、retrieval_traversal 9、negative_matrix 6、pm-api 边界 1；FIX1–FIX5 既有测试原样全绿（逐项映射见记录文档 §10） | 四包全量/Q10/doctests/fmt/clippy 实测见记录文档 §9 | 全绿 |
+
+### FIX6 后 CI 结论（实测回填于 FIX6 实施提交 push 后）
+
+- 详见 `PDO-03B-FIX6-REMEDIATION.md` §9（run IDs 与失败签名按当时 HEAD 实取，
+  对照 master 基线 `47022787699` / `47022787768` 同签名定性）。
+
+### FIX6 范围外留档（不修，如实）
+
+Caller 身份可信性、单 Project REST `query()` 同构降级问题、PR 内 4 个并行会话
+前端文件归属——三者本轮均未触碰。PR #24 保持 Open + Draft，停等第七轮审查。
