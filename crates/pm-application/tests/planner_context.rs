@@ -827,3 +827,173 @@ async fn entry_authorization_semantics(pool: PgPool) {
         "B's member reads E through B's own Q link — symmetric rule, not a bypass"
     );
 }
+
+// ─────────── FIX3-01/02：NotFound 错误语义一致性（并发删除竞态）───────────
+
+/// FIX3-01 纯转换回归：`From<RetrievalError> for PlannerContextError` 不得把
+/// NotFound 折叠成 Forbidden（也不得折叠成内部错误）；Forbidden 消息原样保留；
+/// Invalid 维持既有映射（全仓无 `RetrievalError::Invalid` 构造点，防御分支）；
+/// Db 传播语义保留。
+#[test]
+fn retrieval_error_conversion_preserves_not_found_semantics() {
+    use pm_application::planner_context::PlannerContextError;
+    use pm_application::retrieval::service::RetrievalError;
+
+    // NotFound → NotFound（FIX3 修复点：anchor 并发删除竞态的最终语义）。
+    let ctx = PlannerContextError::from(RetrievalError::NotFound("project not found".into()));
+    assert!(
+        matches!(ctx, PlannerContextError::NotFound),
+        "NotFound must stay NotFound, got: {ctx}"
+    );
+
+    // Forbidden → Forbidden（既有语义保留，消息不丢）。
+    let ctx = PlannerContextError::from(RetrievalError::Forbidden("denied".into()));
+    match ctx {
+        PlannerContextError::Forbidden(m) => assert_eq!(m, "denied"),
+        other => panic!("Forbidden must stay Forbidden, got: {other}"),
+    }
+
+    // Invalid → Forbidden（既有映射维持不变；本轮不改）。
+    let ctx = PlannerContextError::from(RetrievalError::Invalid("bad".into()));
+    match ctx {
+        PlannerContextError::Forbidden(m) => assert_eq!(m, "bad"),
+        other => panic!("Invalid keeps its existing mapping, got: {other}"),
+    }
+
+    // Db → Db（数据库错误传播语义保留）。
+    let ctx = PlannerContextError::from(RetrievalError::Db(sqlx::Error::RowNotFound));
+    assert!(
+        matches!(ctx, PlannerContextError::Db(_)),
+        "Db must stay Db, got: {ctx}"
+    );
+}
+
+/// FIX3-02 并发删除竞态回归：scope 在 anchor 存活时解析完成（Assembly 入口检查
+/// 与 scope 解析均已通过）→ anchor 被删除 → Retrieval 执行入口重核验拦截。
+///
+/// 覆盖说明（如实）：`assemble_planner_context` 内部（scope 解析与检索入口之间）
+/// 没有测试接缝，无法在不引入生产竞态注入钩子的前提下做端到端 interleaving；
+/// 按任务书允许的等价机制验证竞态链的两段——
+/// ① 真实数据库状态下（解析后删除 anchor）执行入口返回 `RetrievalError::NotFound`
+///    且 **SpyPlanner 计数 = 0**：`build_plan`/LLM 先于一切通道执行，计数为 0
+///    证明流程在入口检查即中止 ⇒ sibling 证据/正式记录零读取、无写入副作用；
+/// ② 该**真实错误值**（非手造）经生产 `?` 传播所用的同一 `From` 转换后为
+///    `PlannerContextError::NotFound`——Assembly `?` 处无其他逻辑，两段合成即
+///    Assembly 在该竞态下的最终错误语义。
+#[sqlx::test(migrations = "../../migrations")]
+async fn anchor_deleted_race_yields_not_found_through_context_conversion(pool: PgPool) {
+    let (a, human) = project(&pool, "ER-A").await;
+    let (b, _) = project(&pool, "ER-B").await;
+    let p = seed_product(&pool, "Entry4").await;
+    seed_link(&pool, p, a).await;
+    seed_link(&pool, p, b).await;
+    seed_pc_object(
+        &pool,
+        b,
+        human,
+        "race-sib",
+        "Race Sibling",
+        "sibling 竞态内容",
+    )
+    .await;
+
+    // ① anchor 存活时解析 scope（等价于 Assembly ⓪入口检查 + ①scope 解析通过）。
+    let scope = resolve_planner_project_read_scope(&pool, SYSTEM_TENANT, a)
+        .await
+        .unwrap();
+    assert!(scope.contains(a) && scope.contains(b));
+
+    // ⑤a 写入副作用基线：错误路径执行前快照 Link 行 / sibling PC 对象 / 正式
+    //    记录行数（⑤b 用零增量断言收口；delta 对比不依赖 bootstrap 的 identity
+    //    预置对象数）。
+    let links_before: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM core.product_project_link WHERE tenant_id = $1")
+            .bind(SYSTEM_TENANT)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let objs_before: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM pc.cognition_object WHERE project_id = $1")
+            .bind(b)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let reqs_before: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM delivery.requirement WHERE project_id = $1")
+            .bind(b)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // ② 竞态窗口内 anchor 被并发删除。
+    sqlx::query("UPDATE core.project SET status = 'deleted' WHERE id = $1")
+        .bind(a)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // ③ Retrieval 入口重核验 → NotFound；spy=0 ⇒ LLM 未调用、通道未执行。
+    let spy = Arc::new(SpyPlanner {
+        calls: AtomicUsize::new(0),
+    });
+    let service =
+        RetrievalServiceLive::new(pool.clone(), Some(spy.clone() as Arc<dyn PlannerModel>));
+    let caller = RetrievalCaller {
+        principal_id: human,
+        tenant_id: SYSTEM_TENANT,
+        project_id: a,
+        auth_mode: "interactive".into(),
+    };
+    let err = service
+        .query_for_planner_scope("race sibling", &caller, &scope)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            pm_application::retrieval::service::RetrievalError::NotFound(_)
+        ),
+        "deleted-anchor race must be NotFound at the retrieval entry, got: {err}"
+    );
+    assert_eq!(
+        spy.calls.load(Ordering::SeqCst),
+        0,
+        "entry check must abort before build_plan (LLM/channels/sibling reads never ran)"
+    );
+
+    // ④ 生产 `?` 传播所用的同一 From 转换：真实错误值 → PlannerContextError。
+    let ctx_err: pm_application::planner_context::PlannerContextError = err.into();
+    assert!(
+        matches!(
+            ctx_err,
+            pm_application::planner_context::PlannerContextError::NotFound
+        ),
+        "Assembly final error must be NotFound (not Forbidden), got: {ctx_err}"
+    );
+
+    // ⑤b 无写入副作用：错误路径后与基线零增量（全链 SELECT）。
+    let links_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM core.product_project_link WHERE tenant_id = $1")
+            .bind(SYSTEM_TENANT)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        links_after, links_before,
+        "no link rows written on the error path"
+    );
+    let objs_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM pc.cognition_object WHERE project_id = $1")
+            .bind(b)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(objs_after, objs_before, "no sibling PC objects written");
+    let reqs_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM delivery.requirement WHERE project_id = $1")
+            .bind(b)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(reqs_after, reqs_before, "no sibling formal records written");
+}

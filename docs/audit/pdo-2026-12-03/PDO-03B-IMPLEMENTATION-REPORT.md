@@ -286,3 +286,30 @@ kellnr（`sparse+http://192.168.2.12:16444`，v1.9.0；引入链 0764df37 → 90
 - 本轮在 FIX2 提交 HEAD `eb142eff` 上重跑四包逐包全量（`-- --skip q10`，逐包串行）：
   **1620 用例全绿、零失败、零 flake**（pm-api 533 / pm-application 921 /
   pm-infrastructure 134 / pm-mcp 32）——无失败目标，无需复跑。
+
+---
+
+## 附录 C — FIX3 附记：NotFound 错误语义一致性（2026-12-03，第四轮复审前）
+
+第三轮独立审查 P2 发现的修复；逐项记录见
+`PDO-03B-FIX2-REVIEW-REMEDIATION.md` §FIX3。不改变授权体系、FIX2 实现与
+PDO-03B 访问范围。
+
+| 项 | 修复 | 测试证据 | 状态 |
+|---|---|---|---|
+| FIX3-01 错误转换 | `From<RetrievalError> for PlannerContextError` 的 `NotFound` 分支不再折叠成 `Forbidden`（→ `PlannerContextError::NotFound`，与两入口统一 NotFound 口径一致）；Forbidden / Invalid（既有映射，全仓零构造点）/ Db 保留不变 | 四分支纯转换测试 + 全仓其他转换路径审查（`PlannerScopeError` 两跳转换与 REST `map_error` 均正确，无其他 `From<RetrievalError>` 实现） | 已解决 |
+| FIX3-02 并发删除竞态 | scope 在 anchor 存活时解析 → anchor 删除 → Retrieval 入口重核验 NotFound（**SpyPlanner=0**：LLM/通道/sibling 读取未发生）→ 生产 `?` 所用同一 `From` 转换 → Assembly 最终语义 NotFound；写入副作用零增量 | `anchor_deleted_race_yields_not_found_through_context_conversion`（真实 DB） | 已解决（等价机制；装配函数内部 interleaving 点无测试接缝，如实声明不声称端到端竞态验证） |
+
+### FIX3 后测试汇总（定向 + 全量）
+
+- 定向全绿：`planner_context` 13/13（+2）、`planner_scope` 14/14、
+  `retrieval_service` 9/9、`retrieval_negative_matrix` 6/6、
+  `retrieval_traversal` 9/9、doctests 4/4、pm-api `planner_scope_boundary`
+  1/1。
+- fmt：仅剩 `pm-ai/src/lib.rs` 存量漂移；clippy 改动文件 0 告警。
+- 四包逐包全量（`-- --skip q10`，逐包串行，实际测试 HEAD 即本节 FIX3 提交前
+  工作树 = `81001216` + FIX3 改动）：**1622 用例全绿、0 失败、0 重跑**
+  （pm-api 533 / pm-application 923 = FIX2 的 921 + FIX3 新增 2 / 
+  pm-infrastructure 134 / pm-mcp 32）；Q10 系列单独跑 **18/18 绿**
+  （`q10_race_closure` 14 + `q10_r3_snapshot_check` 2 + `q10_classify_matrix`
+  2，AGENTS 规则 6）。

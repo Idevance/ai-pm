@@ -59,12 +59,18 @@ impl From<PlannerScopeError> for PlannerContextError {
     }
 }
 
+/// Retrieval → Context 错误语义保持（FIX3-01）：`query_for_planner_scope` 第 ⓪
+/// 步入口授权失败返回的 [`RetrievalError::NotFound`]（anchor 并发删除 / 撤权
+/// 竞态）不得在 Assembly 传播途中折叠成 `Forbidden`——Assembly 自身入口与
+/// Retrieval 入口同谓词同口径（统一 NotFound，不泄漏存在性），转换必须保持
+/// 该语义；Forbidden / Db 原样保留；Invalid 维持既有映射（当前仓库无
+/// `RetrievalError::Invalid` 构造点，纯防御分支）。
 impl From<RetrievalError> for PlannerContextError {
     fn from(e: RetrievalError) -> Self {
         match e {
             RetrievalError::Forbidden(m) => PlannerContextError::Forbidden(m),
             RetrievalError::Invalid(m) => PlannerContextError::Forbidden(m),
-            RetrievalError::NotFound(m) => PlannerContextError::Forbidden(m),
+            RetrievalError::NotFound(_) => PlannerContextError::NotFound,
             RetrievalError::Db(err) => PlannerContextError::Db(err),
         }
     }

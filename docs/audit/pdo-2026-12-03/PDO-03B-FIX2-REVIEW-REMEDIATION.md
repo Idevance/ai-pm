@@ -177,3 +177,83 @@ github——前端改动已有独立归属地，后续可由其所有者开独�
    port——本修复不预先抽象。
 4. CI 基线问题（kellnr 可达性 / registry 校验步骤）属基础设施任务，本 PR
    不处理。
+
+---
+
+# FIX3 — NotFound 错误语义一致性（第三轮独立审查，2026-12-03）
+
+| 项目 | 内容 |
+|---|---|
+| 基点 | `81001216`（FIX2 后文档提交；三方 HEAD 一致，工作区无归属不明变更） |
+| 性质 | 错误语义修复；不改变授权体系、FIX2 实现与 PDO-03B 访问范围 |
+
+## FIX3-01 错误转换修复
+
+### 原始发现（P2）
+
+`From<RetrievalError> for PlannerContextError`（`crates/pm-application/src/
+planner_context.rs`）把 `RetrievalError::NotFound` 折叠成
+`PlannerContextError::Forbidden`。并发 anchor 删除竞态下的实际链条：
+Assembly ⓪ 入口检查通过 → ① scope 解析成功 → Retrieval 入口 ⓪ 重核验拦截
+（FIX2-01 设计正确）返回 `RetrievalError::NotFound` → 该错误经装配调用点的
+`?` 被转换成 `Forbidden`——同一 anchor 事实，Assembly 自身路径报 NotFound、
+Retrieval 竞态路径报 Forbidden，语义不一致。
+
+### 修复
+
+`RetrievalError::NotFound(_) => PlannerContextError::NotFound`——与 Assembly
+入口 / `require_project_visible` / `PlannerScopeError` 同口径（不泄漏存在性）；
+`Forbidden → Forbidden`、`Invalid → Forbidden`（既有映射）、`Db → Db` 保留不变。
+
+**Invalid 分支保留依据**：全仓 grep 证实 `RetrievalError::Invalid` **零构造点**
+（唯一出现处即该转换分支本身，纯防御分支；REST 侧
+`apps/pm-api/src/retrieval.rs` 已有 Invalid→400 映射）——无现有代码证据表明
+该分支存在错误，按任务书要求维持既有语义不动。
+
+### 其他转换路径审查结果（全仓 grep 核对）
+
+| 转换路径 | 位置 | 结论 |
+|---|---|---|
+| `From<PlannerScopeError> for PlannerContextError` | `planner_context.rs` | ✓ NotFound→NotFound、Db→Db，正确 |
+| `PlannerScopeError → RetrievalError`（执行入口 ⓪） | `retrieval/service.rs` | ✓ NotFound→NotFound、Db→Db，正确 |
+| REST `map_error`（403/400/404/500） | `apps/pm-api/src/retrieval.rs` | ✓ 正确；只服务公开单项目 `query()`，`query_for_planner_scope` 无 REST 暴露 |
+| 其他 `From<RetrievalError>` 实现 | 全仓 | 无（planner_context.rs 唯一） |
+| `PlannerContextError` 的 REST 映射 | — | 不存在（生产调用点未接线，与 FIX1/FIX2 声明一致） |
+
+## FIX3-02 回归测试（新增 2 用例，`tests/planner_context.rs`）
+
+| 用例 | 覆盖 |
+|---|---|
+| `retrieval_error_conversion_preserves_not_found_semantics`（纯转换，无 DB） | 四分支全测：NotFound→NotFound（修复点）、Forbidden→Forbidden（消息不丢）、Invalid→Forbidden（既有映射）、Db→Db |
+| `anchor_deleted_race_yields_not_found_through_context_conversion`（真实 DB） | 竞态链：scope 在 anchor 存活时解析（等价 Assembly ⓪①已过）→ anchor 删除 → Retrieval 入口重核验 `RetrievalError::NotFound` 且 **SpyPlanner 计数=0**（build_plan/LLM、通道执行、sibling 证据/正式记录读取均未发生；计划构建先于一切通道执行，计数 0 证明流程在入口检查即中止）→ 该**真实错误值**经生产 `?` 所用同一 `From` 转换 → `PlannerContextError::NotFound`；Link / sibling PC 对象 / 正式记录行数零增量（无写入副作用） |
+
+### 真实竞态覆盖边界（如实声明）
+
+`assemble_planner_context` 内部 ①scope 解析与 ②检索入口之间**没有测试接缝**
+（同一函数内的连续 await，不引入生产竞态注入钩子——任务书禁止——无法拦截
+interleaving 点）。本轮按任务书允许的等价机制验证竞态链两段（真实 DB 状态下
+入口返回 NotFound + 生产传播所用同一 From 转换），`?` 传播处无其他逻辑，两段
+合成即 Assembly 最终语义；**不声称已验证「删除恰发生在装配函数内部两步之间」
+的端到端 interleaving**。
+
+## 测试结果（本节 HEAD 实测）
+
+- 定向：`planner_context` 13/13（+2）、`planner_scope` 14/14、
+  `retrieval_service` 9/9、`retrieval_negative_matrix` 6/6、
+  `retrieval_traversal` 9/9、pm-application doctests 4/4、pm-api
+  `planner_scope_boundary` 1/1（REST 边界不变）——全部绿。
+- fmt：仅剩 `crates/pm-ai/src/lib.rs` HEAD 存量漂移（本分支未触碰）；
+  clippy `-p pm-application --profile clippy --all-targets`：planner/retrieval
+  改动文件 0 告警（其余告警为存量文件既有项，非本轮引入）。
+- 四包逐包全量与 Q10 单独跑：见 `PDO-03B-IMPLEMENTATION-REPORT.md` 附录 C。
+
+## 遗留事项（承 FIX2，不变）
+
+1. **四个前端文件仍在 PR #24**（commit `457fd673`，并行会话；保留分支
+   `feat/frontend-repo-confirm-dialog` 已存在）。GitHub 当前真实 changed
+   files = **15**（4 前端 + 11 PDO-03B）——FIX2 节「14 文件」系少计（漏计
+   FIX2 记录文档自身），本轮修正口径；移除仍需所有者授权的历史重写，未执行。
+2. Caller 来源可信性：契约层公开类型的架构限制（FIX2-01 如实声明，本 FIX3
+   不改变该状态）。
+3. PA-08 CI 基线环境问题（内网 kellnr 对 GitHub runner 不可达），与本 PR
+   代码无关。
