@@ -379,9 +379,9 @@ impl ConversationReplyWorker {
             messages.push(ConversationTurn::new("system", context));
         }
         messages.extend(
-            history
-                .iter()
-                .map(|(role, content)| ConversationTurn::new(role, content.clone())),
+            redact_history(history)
+                .into_iter()
+                .map(|(role, content)| ConversationTurn::new(&role, content)),
         );
         messages
     }
@@ -471,6 +471,20 @@ impl ConversationReplyWorker {
         .await
         .map(|_| ())
     }
+}
+
+/// PDO-03C Secret Gate（egress，审计 C3C-A03）：历史逐轮遮蔽——ingress 门禁
+/// 上线前的存量污染行不得进入模型 Prompt；命中片段替换为
+/// `[REDACTED:<classification>]`，其余安全文本原样保留。
+///
+/// 独立成 `pub` 助手的原因：`build_messages` 是私有编排细节，而 pm-ai 的
+/// lib-test 目标存在基线存量断裂（`discovery_writeback` E0063，先于本分支），
+/// 遮蔽挂点须能被集成测试（只编译 lib 本体）独立验证。
+pub fn redact_history(history: &[(String, String)]) -> Vec<(String, String)> {
+    history
+        .iter()
+        .map(|(role, content)| (role.clone(), pm_application::secret_gate::redact(content)))
+        .collect()
 }
 
 /// Round-step failures. `NoProvider` carries the structured warn reason.

@@ -7,13 +7,17 @@
 //! - 消息只存储：assistant / system 消息的生产者是后续 AI 链批次；本模块对
 //!   role 只做词表校验（`user` / `assistant` / `system`），REST 侧只允许 `user`。
 //! - 无 outbox / 无审计：对话行不进事件链，也不写治理审计。
-//! - 属主隔离：会话按 `principal_id` 隔离，跨属主访问一律
-//!   [`ConversationError::NotFound`]（防探测）。
+//! - 属主隔离：**写路径**按 `principal_id` 隔离，跨属主写入一律
+//!   [`ConversationError::NotFound`]（防探测）。读路径自 PDO-03C 起放宽为
+//!   同 Product 一跳 scope 共享（见 [`crate::conversation_sharing`]），共享
+//!   读取不等于共享写入。
 
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use sqlx::Row;
 use uuid::Uuid;
+
+use crate::secret_gate;
 
 /// 消息角色词表（`ai.conversation_message.role` CHECK 同源）。
 pub const MESSAGE_ROLES: [&str; 3] = ["user", "assistant", "system"];
@@ -180,10 +184,17 @@ pub struct ConversationView {
 }
 
 /// 消息视图（REST 直接序列化）。
+///
+/// PDO-03C：共享读取要求每条消息携带完整溯源——来源 Project 与原始作者
+/// （会话属主）随视图返回，写入路径（[`insert_message_in`]）单点填充。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MessageView {
     pub id: Uuid,
     pub conversation_id: Uuid,
+    /// 来源 Project（会话所属项目；跨 Project 共享读取时不被抹掉）。
+    pub source_project_id: Uuid,
+    /// 原始作者 principal（会话属主；共享读取时保留，不归并为读者）。
+    pub author_principal_id: Uuid,
     pub role: String,
     pub content: String,
     pub content_type: String,
@@ -194,15 +205,31 @@ pub struct MessageView {
 /// 对话域失败。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConversationError {
-    /// 会话不存在 / 跨属主 / 跨项目（**上层映射 404**，不泄露存在性）。
+    /// 会话不存在 / 跨属主 / 跨项目 / scope 外（**上层映射 404**，不泄露存在性）。
     #[error("conversation not found")]
     NotFound,
     /// 校验失败。
     #[error("{0}")]
     Validation(String),
+    /// PDO-03C Secret Gate 拒绝（错误文本只含分类码与偏移，不含命中原文）。
+    #[error("message rejected by secret gate: {0}")]
+    SecretRejected(String),
     /// 数据库错误。
     #[error("database error: {0}")]
     Db(String),
+}
+
+/// ingress 门禁（PDO-03C）：`user` 消息命中即拒绝（不落库、不分类）；
+/// `assistant` / `system` 消息先遮蔽再落库（内部链路的防御纵深——模型输出
+/// 复述秘密也不得进入存储）。
+fn gate_persisted_content(role: &str, content: &str) -> Result<String, ConversationError> {
+    if role == "user" {
+        secret_gate::reject(content)
+            .map_err(|e| ConversationError::SecretRejected(e.to_string()))?;
+        Ok(content.to_string())
+    } else {
+        Ok(secret_gate::redact(content))
+    }
 }
 
 /// 建会话（属主 = 调用 principal；标题缺省空串）。
@@ -218,6 +245,8 @@ pub async fn create_conversation(
     context: Option<&ContextAnchor>,
 ) -> Result<ConversationView, ConversationError> {
     let title = title.trim();
+    // PDO-03C Secret Gate：标题是用户可控文本且会随会话视图 / 交接摘要外发。
+    secret_gate::reject(title).map_err(|e| ConversationError::SecretRejected(e.to_string()))?;
     if title.chars().count() > MAX_TITLE_CHARS {
         return Err(ConversationError::Validation(format!(
             "title must be at most {MAX_TITLE_CHARS} characters"
@@ -302,32 +331,6 @@ async fn validate_anchor_repository(
     Ok(())
 }
 
-/// 列出**本人**在本项目的会话（updated_at DESC，截断 [`CONVERSATION_LIST_LIMIT`]）。
-pub async fn list_conversations(
-    pool: &PgPool,
-    tenant_id: Uuid,
-    project_id: Uuid,
-    principal_id: Uuid,
-) -> Result<Vec<ConversationView>, ConversationError> {
-    let rows = sqlx::query(
-        "SELECT id, tenant_id, project_id, principal_id, title, status, \
-                created_at, updated_at, last_message_at, discovery_session_id, \
-                context_anchor \
-         FROM ai.conversation \
-         WHERE tenant_id = $1 AND project_id = $2 AND principal_id = $3 \
-         ORDER BY updated_at DESC \
-         LIMIT $4",
-    )
-    .bind(tenant_id)
-    .bind(project_id)
-    .bind(principal_id)
-    .bind(CONVERSATION_LIST_LIMIT)
-    .fetch_all(pool)
-    .await
-    .map_err(db)?;
-    Ok(rows.into_iter().map(conversation_from_row).collect())
-}
-
 /// 追加一条消息（同事务刷新会话 `updated_at` / `last_message_at`）。
 ///
 /// role 词表见 [`MESSAGE_ROLES`]；REST 侧只允许 `user`（assistant / system
@@ -353,6 +356,9 @@ pub async fn append_message(
     }
     let content_type = content_type.trim();
     validate_content(content, content_type)?;
+    // PDO-03C Secret Gate（强制执行位置 ②）：底层持久化入口同样强制——内部
+    // 调用方（回复 worker 等）绕过 router 也绕不过这里。
+    let content = gate_persisted_content(role, content)?;
 
     let mut tx = pool.begin().await.map_err(db)?;
     // 属主锁：同一行串行化，跨属主 / 跨项目 / 不存在统一 NotFound（防探测）。
@@ -374,9 +380,11 @@ pub async fn append_message(
 
     let message = insert_message_in(
         &mut tx,
+        project_id,
+        principal_id,
         conversation_id,
         role,
-        content,
+        &content,
         content_type,
         metadata,
     )
@@ -408,9 +416,12 @@ pub(crate) fn validate_content(content: &str, content_type: &str) -> Result<(), 
 /// 事务内落一条消息并刷新会话 `updated_at` / `last_message_at`（单点 INSERT）。
 ///
 /// 前置：调用方已在同事务内对会话行 `FOR UPDATE` 并完成属主校验、内容校验
-/// （[`append_message`] 与 DK-A `conversation_router` 共用）。
+/// 与 Secret Gate（[`append_message`] 与 DK-A `conversation_router` 共用）。
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn insert_message_in(
     conn: &mut sqlx::PgConnection,
+    source_project_id: Uuid,
+    author_principal_id: Uuid,
     conversation_id: Uuid,
     role: &str,
     content: &str,
@@ -441,11 +452,44 @@ pub(crate) async fn insert_message_in(
     .execute(&mut *conn)
     .await
     .map_err(db)?;
-    Ok(message_from_row(&row))
+    Ok(message_from_row(
+        &row,
+        source_project_id,
+        author_principal_id,
+    ))
+}
+
+/// 按 `(tenant, conversation_id)` 取会话行（**不带**属主/项目边界）。
+///
+/// PDO-03C 共享读取的定位原语：授权（同 Product scope 成员资格）由
+/// [`crate::conversation_sharing`] 在读取前完成；本函数只回答「该租户下
+/// 是否存在此会话」这一事实。跨租户 id → None（防探测同口径）。
+pub(crate) async fn fetch_conversation_by_tenant(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    conversation_id: Uuid,
+) -> Result<Option<ConversationView>, ConversationError> {
+    let rows = sqlx::query(
+        "SELECT id, tenant_id, project_id, principal_id, title, status, \
+                created_at, updated_at, last_message_at, discovery_session_id, \
+                context_anchor \
+         FROM ai.conversation \
+         WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(conversation_id)
+    .bind(tenant_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    Ok(rows.into_iter().next().map(conversation_from_row))
 }
 
 /// 列出会话内消息（`created_at, id` ASC；`limit` 缺省
 /// [`DEFAULT_MESSAGE_LIMIT`]，截到 [`MAX_MESSAGE_LIMIT`]）。
+///
+/// **PDO-03C Secret Gate（egress）**：返回前逐条遮蔽——存量污染行
+/// （ingress 门禁上线前的历史数据）不得经读取面外泄。溯源字段
+/// （来源 Project / 作者）取自会话行，单点填充。
 ///
 /// 双向 keyset 游标：
 /// - `before`：向后翻页，只取 `created_at < before`；
@@ -459,17 +503,12 @@ pub(crate) async fn insert_message_in(
 /// Batch G：`after` 组合是前端增量轮询的游标（清偿「>500 条新尾部不可达」）。
 ///
 /// Batch H `latest`（首屏「最新窗口」）：true 时按 `(created_at, id)` DESC
-/// 取 `limit` 行（即**最新**的 limit 条）再反转为 ASC 返回——前端首屏从
-/// 最旧窗口起的历史问题就此清偿。**从简裁决**：`latest` 与 `before` /
-/// `after` 任一同给一律 400（after 在 DESC 集内的语义复杂且无用例，不做
-/// 组合语义）；`latest` 缺省 false（旧行为：ASC 取最旧 limit 条）。
+/// 取 `limit` 行（即**最新**的 limit 条）再反转为 ASC 返回。**从简裁决**：
+/// `latest` 与 `before` / `after` 任一同给一律 400；`latest` 缺省 false。
 #[allow(clippy::too_many_arguments)]
-pub async fn list_messages(
+pub(crate) async fn load_messages(
     pool: &PgPool,
-    tenant_id: Uuid,
-    project_id: Uuid,
-    principal_id: Uuid,
-    conversation_id: Uuid,
+    conversation: &ConversationView,
     before: Option<DateTime<Utc>>,
     after: Option<DateTime<Utc>>,
     after_id: Option<Uuid>,
@@ -495,21 +534,7 @@ pub async fn list_messages(
     let limit = limit
         .unwrap_or(DEFAULT_MESSAGE_LIMIT)
         .clamp(1, MAX_MESSAGE_LIMIT);
-    // 属主 / 项目边界：会话不可见 → NotFound（与 append 同一口径）。
-    let owned = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM ai.conversation \
-         WHERE id = $1 AND tenant_id = $2 AND project_id = $3 AND principal_id = $4",
-    )
-    .bind(conversation_id)
-    .bind(tenant_id)
-    .bind(project_id)
-    .bind(principal_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db)?;
-    if owned.is_none() {
-        return Err(ConversationError::NotFound);
-    }
+    let conversation_id = conversation.id;
 
     let rows = if latest {
         // 最新窗口：DESC 取 limit 行再按双键 ASC 反转返回（SQL 内完成，
@@ -550,7 +575,16 @@ pub async fn list_messages(
         .await
         .map_err(db)?
     };
-    Ok(rows.iter().map(message_from_row).collect())
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let mut view =
+                message_from_row(row, conversation.project_id, conversation.principal_id);
+            // PDO-03C egress 遮蔽（含存量污染行）。
+            view.content = secret_gate::redact(&view.content);
+            view
+        })
+        .collect())
 }
 
 /// 取一行会话（带属主边界）。
@@ -578,8 +612,8 @@ async fn fetch_conversation(
     Ok(rows.into_iter().next().map(conversation_from_row))
 }
 
-fn conversation_from_row(row: sqlx::postgres::PgRow) -> ConversationView {
-    ConversationView {
+pub(crate) fn conversation_from_row(row: sqlx::postgres::PgRow) -> ConversationView {
+    let mut view = ConversationView {
         id: row.get("id"),
         tenant_id: row.get("tenant_id"),
         project_id: row.get("project_id"),
@@ -591,13 +625,23 @@ fn conversation_from_row(row: sqlx::postgres::PgRow) -> ConversationView {
         last_message_at: row.get("last_message_at"),
         discovery_session_id: row.get("discovery_session_id"),
         context_anchor: ContextAnchor::from_json(row.get("context_anchor")),
-    }
+    };
+    // PDO-03C egress 遮蔽：存量污染标题不得经会话视图外发（新建标题已被
+    // ingress 门禁拒绝，此处是历史行防御）。
+    view.title = secret_gate::redact(&view.title);
+    view
 }
 
-pub(crate) fn message_from_row(row: &sqlx::postgres::PgRow) -> MessageView {
+pub(crate) fn message_from_row(
+    row: &sqlx::postgres::PgRow,
+    source_project_id: Uuid,
+    author_principal_id: Uuid,
+) -> MessageView {
     MessageView {
         id: row.get("id"),
         conversation_id: row.get("conversation_id"),
+        source_project_id,
+        author_principal_id,
         role: row.get("role"),
         content: row.get("content"),
         content_type: row.get("content_type"),

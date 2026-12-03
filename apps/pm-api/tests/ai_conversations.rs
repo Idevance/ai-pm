@@ -313,10 +313,11 @@ async fn append_messages_order_and_last_message_at(pool: PgPool) {
     assert_eq!(v[0]["last_message_at"], v2["created_at"], "{v}");
 }
 
-/// 用例 3：同项目另一成员访问他人会话 → 404（属主隔离，防探测）；
-/// 对方自己的会话列表为空。
+/// 用例 3（PDO-03C 新契约）：同项目另一成员**可读**他人会话（共享读取），
+/// 溯源字段（来源 Project / 原始作者）完整；**写入仍属主私有**（404）；
+/// 列表含他人的会话。
 #[sqlx::test(migrations = "../../migrations")]
-async fn cross_owner_same_project_is_404(pool: PgPool) {
+async fn cross_owner_same_project_read_shared_write_private(pool: PgPool) {
     let tenant = seed_tenant(&pool, "1").await;
     let alice = seed_member(&pool, tenant, "alice").await;
     let bob = seed_member(&pool, tenant, "bob").await;
@@ -329,17 +330,18 @@ async fn cross_owner_same_project_is_404(pool: PgPool) {
 
     let (_, v) = create_conversation(app.clone(), &alice_token, project).await;
     let conversation_id: Uuid = v["id"].as_str().unwrap().parse().unwrap();
-    let (status, _) = post_message(
+    let (_, mv) = post_message(
         app.clone(),
         &alice_token,
         project,
         conversation_id,
-        json!({"content": "private"}),
+        json!({"content": "shared content"}),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(mv["source_project_id"], json!(project), "{mv}");
+    assert_eq!(mv["author_principal_id"], json!(alice), "{mv}");
 
-    // bob 能看见项目，但读 / 写他人会话一律 404。
+    // bob 读他人会话 → 200（共享读取），溯源不被归并为读者。
     let (status, v) = body_json(
         app.clone()
             .oneshot(request(
@@ -352,8 +354,13 @@ async fn cross_owner_same_project_is_404(pool: PgPool) {
             .unwrap(),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v.as_array().map(Vec::len), Some(1), "{v}");
+    assert_eq!(v[0]["content"], json!("shared content"), "{v}");
+    assert_eq!(v[0]["source_project_id"], json!(project), "{v}");
+    assert_eq!(v[0]["author_principal_id"], json!(alice), "{v}");
 
+    // bob 写他人会话 → 404（共享读取不等于共享写入）。
     let (status, v) = post_message(
         app.clone(),
         &bob_token,
@@ -364,7 +371,7 @@ async fn cross_owner_same_project_is_404(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
 
-    // bob 自己的会话列表为空（列表按属主过滤，不 404）。
+    // bob 的列表含 alice 的会话（跨属主列表，溯源保留）。
     let (status, v) = body_json(
         app.oneshot(request(
             "GET",
@@ -377,7 +384,10 @@ async fn cross_owner_same_project_is_404(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{v}");
-    assert_eq!(v.as_array().map(Vec::len), Some(0), "{v}");
+    assert_eq!(v.as_array().map(Vec::len), Some(1), "{v}");
+    assert_eq!(v[0]["id"], json!(conversation_id), "{v}");
+    assert_eq!(v[0]["principal_id"], json!(alice), "{v}");
+    assert_eq!(v[0]["project_id"], json!(project), "{v}");
 }
 
 /// 用例 4：不可见项目（同租户非成员）→ 404，不泄露存在性。

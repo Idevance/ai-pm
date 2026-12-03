@@ -87,6 +87,17 @@ pub(crate) async fn append_message_in_tx(
             "content must not be blank".to_string(),
         ));
     }
+    // PDO-03C Secret Gate（强制执行位置 ③，本函数是 discovery 消息唯一写点）：
+    // user 话语命中即拒绝（不落库）；ai 话语先遮蔽再落库（编排器复述用户输入
+    // 或模型输出携带凭据时不得进入存储）。
+    let content = match speaker {
+        "user" => {
+            crate::secret_gate::reject(content)
+                .map_err(|e| DiscoveryError::SecretRejected(e.to_string()))?;
+            content.to_string()
+        }
+        _ => crate::secret_gate::redact(content),
+    };
     let row: MessageRow = sqlx::query_as(&format!(
         "INSERT INTO discovery.discovery_message \
          (tenant_id, session_id, speaker, source, content, seq) \
