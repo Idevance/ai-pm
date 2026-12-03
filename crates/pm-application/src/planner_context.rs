@@ -19,9 +19,10 @@
 //! - **Secret Gate**：本模块不声称解决通用敏感信息排除（PDO-03C）；各域快照
 //!   仅投影元数据（code/title/状态/版本），不含正文与任何凭据列。
 //!
-//! 入口授权：调用方须先完成 anchor Project 的入口校验（REST 层
-/// `require_project_visible` 或可信 Task/Conversation 上下文）；本模块只做
-/// 数据库事实解析与只读聚合，不新增写路径。
+//! 入口授权（FIX1-03）：[`assemble_planner_context`] 在装配前于库内核验
+//! `principal_id` 是 anchor Project 的可见成员（与公开 REST
+//! `require_project_visible` 同一谓词，不新建权限体系）——非成员一律
+//! NotFound。数据库事实解析与只读聚合，不新增写路径。
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -173,10 +174,49 @@ const SQL_FORMAL_TASKS: &str = "SELECT t.id, t.code, t.title, \
 
 // ─────────────────────────────────────────────────────────── 装配
 
-/// 装配 anchor Project 的 Planner Context Bundle。
+/// anchor 入口授权（FIX1-03）：**复用既有成员可见性判定**——与公开 REST
+/// `require_project_visible`（`apps/pm-api/src/support.rs`）和检索校验器
+/// （`retrieval/validator.rs` ①）完全同一谓词：`core.project_member` 成员 +
+/// 同租户 + 项目非 deleted。不新建角色 / ACL / 授权表。
 ///
-/// - `principal_id` 用于构成检索 caller（审计与既有 caller 形状一致性）；
-///   scope 授权**不**依赖它——scope 由数据库事实解析（成员内容 ACL 不是本规则）。
+/// 未授权（非成员 / 跨租户 / 项目不存在或已 deleted）→
+/// [`PlannerContextError::NotFound`]——与 `require_project_visible` 同口径，
+/// 不泄漏项目存在性。
+const SQL_ANCHOR_ENTRY: &str = "SELECT EXISTS ( \
+     SELECT 1 FROM core.project_member m \
+     JOIN core.project p ON p.id = m.project_id AND p.tenant_id = m.tenant_id \
+     WHERE m.project_id = $1 AND m.principal_id = $2 AND m.tenant_id = $3 \
+       AND p.status <> 'deleted' \
+ )";
+
+async fn assert_anchor_entry(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    anchor_project_id: Uuid,
+    principal_id: Uuid,
+) -> Result<(), PlannerContextError> {
+    let visible: bool = sqlx::query_scalar(SQL_ANCHOR_ENTRY)
+        .bind(anchor_project_id)
+        .bind(principal_id)
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await?;
+    if !visible {
+        return Err(PlannerContextError::NotFound);
+    }
+    Ok(())
+}
+
+/// 装配 anchor Project 的 Planner Context Bundle（**授权入口**，FIX1-03）。
+///
+/// - `principal_id` 须是 anchor Project 的**可见成员**（与公开 REST
+///   `require_project_visible` 同一谓词，装配前在库内核验）——仅凭任意 UUID
+///   无法获得 anchor 的 Planner Scope；非成员一律 `NotFound`（不泄漏存在性）。
+///   授权通过后，scope 内 sibling 读取按 PDO-03B 既有规则执行（同 Product
+///   单层有效 Link；不做成员级内容 ACL——本入口授权不改变该既定产品规则）。
+/// - 调用链契约：生产接线点（未来 Planner / Conversation 注入）位于已通过
+///   REST 入口授权的可信上下文内；公开 REST `/v1/retrieval/query` 的成员
+///   权限语义不变；同 Product 关系**不**授予任何公开 REST 访问。
 /// - `planner`：检索计划模型；None = 确定性降级（同 RetrievalPort 语义）。
 pub async fn assemble_planner_context(
     pool: &PgPool,
@@ -186,7 +226,10 @@ pub async fn assemble_planner_context(
     query: &str,
     planner: Option<Arc<dyn PlannerModel>>,
 ) -> Result<PlannerContextBundle, PlannerContextError> {
-    // ① 可信 scope（唯一授权来源）。
+    // ⓪ anchor 入口授权（FIX1-03；先于任何 scope 解析）。
+    assert_anchor_entry(pool, tenant_id, anchor_project_id, principal_id).await?;
+
+    // ① 可信 scope（唯一授权来源；关键字段私有，只能由 resolver 产出）。
     let scope = resolve_planner_project_read_scope(pool, tenant_id, anchor_project_id).await?;
 
     // ② 跨 Project 检索聚合（PC/KB；LLM 计划无 project 维度，无法扩集合）。
@@ -215,11 +258,11 @@ pub async fn assemble_planner_context(
 
     // ④ 正式记录快照（scope 内逐 Project；元数据级、行数上限）。
     let mut formal_records: Vec<PlannerFormalRecordEvidence> = Vec::new();
-    for project in &scope.projects {
+    for project in scope.projects() {
         append_formal_records(
             pool,
             tenant_id,
-            project.project_id,
+            project.project_id(),
             &scope,
             &mut formal_records,
         )

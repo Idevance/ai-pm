@@ -278,7 +278,7 @@ impl RetrievalServiceLive {
         scope: &PlannerProjectReadScope,
     ) -> Result<PlannerScopeQuery, RetrievalError> {
         // ① anchor 一致性：scope 必须就是 caller 的项目上下文。
-        if caller.tenant_id != scope.tenant_id || caller.project_id != scope.anchor_project_id {
+        if caller.tenant_id != scope.tenant_id() || caller.project_id != scope.anchor_project_id() {
             return Err(RetrievalError::Forbidden(
                 "planner scope does not match caller context".into(),
             ));
@@ -309,11 +309,11 @@ impl RetrievalServiceLive {
         let mut projects_queried: Vec<Uuid> = Vec::new();
         let mut projects_skipped: Vec<(Uuid, String)> = Vec::new();
 
-        for entry in &scope.projects {
+        for entry in scope.projects() {
             let sub_caller = RetrievalCaller {
                 principal_id: caller.principal_id,
                 tenant_id: caller.tenant_id,
-                project_id: entry.project_id,
+                project_id: entry.project_id(),
                 auth_mode: caller.auth_mode.clone(),
             };
             let validated: ValidatedPlan = match validator::validate_for_planner_scope(
@@ -326,7 +326,7 @@ impl RetrievalServiceLive {
             {
                 Ok(v) => v,
                 Err(report) => {
-                    projects_skipped.push((entry.project_id, render_report(&report)));
+                    projects_skipped.push((entry.project_id(), render_report(&report)));
                     continue;
                 }
             };
@@ -338,10 +338,10 @@ impl RetrievalServiceLive {
                     unavailable_codes.push(code);
                 }
             }
-            projects_queried.push(entry.project_id);
+            projects_queried.push(entry.project_id());
 
             // relationship 遍历只在 anchor 上执行（sibling 显式缺口，见方法注释）。
-            if wants_traversal && entry.project_id == scope.anchor_project_id {
+            if wants_traversal && entry.project_id() == scope.anchor_project_id() {
                 let traversal = self.expand(&validated).await.unwrap_or_default();
                 merged_traversal.nodes.extend(traversal.nodes);
                 merged_traversal.edges.extend(traversal.edges);

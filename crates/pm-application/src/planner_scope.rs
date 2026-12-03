@@ -10,11 +10,73 @@
 //!   直接 sibling Projects。**不从 sibling 的其他 Product 继续扩张**（单层）。
 //! - 排除 `status='deleted'` 软删终态 Project（0062）；Closed/暂停/归档不拦
 //!   历史普通内容读取（执行门禁 ≠ 历史读取门禁）。
-//! - 全程租户硬约束（SQL 级 `tenant_id` 绑定 + join 双端校验）。
+//! - 全程租户硬约束（SQL 级，三端独立核对，见 [`SQL_SCOPE_LINKS`]）：即使库中
+//!   存在 FK 语义之外的人造/历史不一致行（migration 0038 的 FK 只约束存在性，
+//!   不约束 Product/Project/Link 三方同租户），任何跨租户组合都进不了 scope
+//!   ——读取路径 fail-closed，不依赖写入路径的规范。
 //! - **只读**：不返回任何写授权；不做 `core.product_member` 内容 ACL 检查
 //!   （Product Membership 仍是治理身份）；不触碰 `require_project_visible`
 //!   等通用入口。
 //! - 不缓存：每次实时查询；Link 撤回后下一次解析立即生效。
+//!
+//! # 封装边界（FIX1-02）
+//!
+//! [`PlannerProjectReadScope`] 与 [`PlannerScopeProject`] 的关键字段**私有**，
+//! 无公开构造函数、无 setter、无 `&mut` 访问途径：唯一构造点是数据库事实解析
+//! [`resolve_planner_project_read_scope`]（与契约层 `ValidatedPlan` 同纪律）。
+//! 外部调用者只能通过只读 getter 消费。编译期证据（`cargo test --doc` 实际
+//! 执行，compile_fail = 期望编译失败）：
+//!
+//! ```compile_fail
+//! use pm_application::planner_scope::PlannerProjectReadScope;
+//!
+//! // E0451：字段私有——本 crate 之外（集成测试 / 下游 crate）不可构造可信 Scope。
+//! let scope = PlannerProjectReadScope {
+//!     tenant_id: unimplemented!(),
+//!     anchor_project_id: unimplemented!(),
+//!     projects: unimplemented!(),
+//! };
+//! ```
+//!
+//! ```compile_fail
+//! use pm_application::planner_scope::PlannerProjectReadScope;
+//!
+//! // E0609：无任何公开途径读取/修改 Scope 的内部项目集合。
+//! fn tamper(scope: &PlannerProjectReadScope) {
+//!     let _ = scope.projects;
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use pm_application::planner_scope::PlannerScopeProject;
+//!
+//! // E0451：Scope 内部项目条目同样不可外部构造。
+//! let entry = PlannerScopeProject {
+//!     project_id: unimplemented!(),
+//!     code: unimplemented!(),
+//!     name: unimplemented!(),
+//!     status: unimplemented!(),
+//!     links: unimplemented!(),
+//! };
+//! ```
+//!
+//! 外部正常消费（getter 只读）不受影响：
+//!
+//! ```
+//! use pm_application::planner_scope::PlannerProjectReadScope;
+//!
+//! fn summarize(scope: &PlannerProjectReadScope) -> usize {
+//!     let _ = (scope.tenant_id(), scope.anchor_project_id());
+//!     scope.projects().len()
+//! }
+//! ```
+//!
+//! **边界如实声明**：Rust 隐私是**模块级**而非类型级——`planner_scope` 模块
+//! **内部**（resolver 与其 `#[cfg(test)]` 子模块）可以构造；模块外（含
+//! pm-application 其他模块、tests/、下游 crate）一律不可。这是可保证的全部
+//! 编译期边界；对模块内部的滥用防护由 code review 与上述「唯一构造点」纪律
+//! 承担。[`PlannerScopeLinkProvenance`] 是纯值类型（无 setter、只能经
+//! `links()` 以共享引用暴露），字段保持公开不影响 scope 不可伪造性。
 //!
 //! 复用边界：不新建 Product / Member / Link 表；`delivery.task_product` 是
 //! Task→Product 业务受益关联，与本项目范围无关。
@@ -41,6 +103,7 @@ pub enum PlannerScopeError {
 // ─────────────────────────────────────────────────────────── 行与载荷
 
 /// 单条 Link provenance：Evidence 可追溯「由哪个 Product / 哪条 Link 纳入 scope」。
+/// 纯值类型（只能由 resolver 产出、以共享引用消费）。
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct PlannerScopeLinkProvenance {
     pub link_id: Uuid,
@@ -50,30 +113,71 @@ pub struct PlannerScopeLinkProvenance {
     pub linked_at: DateTime<Utc>,
 }
 
-/// scope 内的一个 Project（anchor 或 sibling）。
+/// scope 内的一个 Project（anchor 或 sibling）。关键字段私有（FIX1-02）；
+/// 唯一构造点 = [`resolve_planner_project_read_scope`]。
 #[derive(Debug, Clone, Serialize)]
 pub struct PlannerScopeProject {
-    pub project_id: Uuid,
-    pub code: String,
-    pub name: String,
+    project_id: Uuid,
+    code: String,
+    name: String,
     /// 原生生命周期状态（active/closed/planning/initializing；deleted 永不出现）。
-    pub status: String,
+    status: String,
     /// 纳入本 scope 的全部有效 Link。无 Product Link 的 anchor 为空集；
     /// 多共同 Product 时多条（provenance 不因去重丢失）。
-    pub links: Vec<PlannerScopeLinkProvenance>,
+    links: Vec<PlannerScopeLinkProvenance>,
 }
 
-/// 已解析的 Planner 只读读取范围。构造点是 [`resolve_planner_project_read_scope`]
-/// （数据库事实解析，外部不可手造——与 `ValidatedPlan` 同纪律）。
+impl PlannerScopeProject {
+    pub fn project_id(&self) -> Uuid {
+        self.project_id
+    }
+
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// 原生生命周期状态（照抄，不映射语义）。
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
+    /// 该 Project 的全部纳入 Link（共享引用；不可变）。
+    pub fn links(&self) -> &[PlannerScopeLinkProvenance] {
+        &self.links
+    }
+}
+
+/// 已解析的 Planner 只读读取范围。关键字段私有（FIX1-02）：tenant / anchor /
+/// 项目集合均不可被外部伪造或篡改；唯一构造点是
+/// [`resolve_planner_project_read_scope`]（数据库事实解析）。
 #[derive(Debug, Clone, Serialize)]
 pub struct PlannerProjectReadScope {
-    pub tenant_id: Uuid,
-    pub anchor_project_id: Uuid,
+    tenant_id: Uuid,
+    anchor_project_id: Uuid,
     /// 稳定排序（code, project_id）；anchor 恒在。
-    pub projects: Vec<PlannerScopeProject>,
+    projects: Vec<PlannerScopeProject>,
 }
 
 impl PlannerProjectReadScope {
+    /// 解析租户（只读）。
+    pub fn tenant_id(&self) -> Uuid {
+        self.tenant_id
+    }
+
+    /// anchor Project ID（只读）。
+    pub fn anchor_project_id(&self) -> Uuid {
+        self.anchor_project_id
+    }
+
+    /// scope 内全部 Project（稳定序；只读）。
+    pub fn projects(&self) -> &[PlannerScopeProject] {
+        &self.projects
+    }
+
     /// 该 Project 是否在 scope 内（sibling 读取授权的唯一判据）。
     pub fn contains(&self, project_id: Uuid) -> bool {
         self.projects.iter().any(|p| p.project_id == project_id)
@@ -102,13 +206,23 @@ const SQL_ANCHOR: &str = "SELECT id, code, name, status \
     WHERE id = $1 AND tenant_id = $2 AND status <> 'deleted'";
 
 /// anchor 的有效 Product Links 直接触达的全部 Projects（含 anchor 自身的 Link 行，
-/// 作 anchor provenance）。双层租户约束：`l.tenant_id = $2` + `pr.tenant_id = l.tenant_id`
-/// ——伪造跨租户 Link 行（tenant 与 project 不同租户）由 join 双端校验排除。
+/// 作 anchor provenance）。**三端租户独立核对（FIX1-01）**——migration 0038 的
+/// FK 只约束行存在性，不保证 Product / Project / Link 三方同租户，因此全部
+/// 在读取路径显式校验、任一不符即整行排除（fail-closed）：
+///
+/// 1. `l.tenant_id = $2`：Link 行属于调用租户；
+/// 2. `pr.tenant_id = l.tenant_id`：Link 指向的 Project 与 Link 同租户；
+/// 3. `p.tenant_id = l.tenant_id`：Link 指向的 **Product** 与 Link 同租户
+///    （审查发现的原缺口——仅 `p.id = l.product_id` 存在性 join 时，伪造
+///    「跨租户 Product + 本租户 Link」可把本租户 Project 经他租户 Product
+///    纳入 scope）；
+/// 4. 子查询锚定 anchor（`project_id = $1 AND tenant_id = $2`）：anchor 自身
+///    的 Link 行同样受上述三道核对（单层展开集合不受伪造 Product 污染）。
 const SQL_SCOPE_LINKS: &str = "SELECT l.project_id, pr.code, pr.name, pr.status, \
         l.id AS link_id, l.product_id, p.key AS product_key, p.name AS product_name, \
         l.created_at AS linked_at \
    FROM core.product_project_link l \
-   JOIN core.product p ON p.id = l.product_id \
+   JOIN core.product p ON p.id = l.product_id AND p.tenant_id = l.tenant_id \
    JOIN core.project pr ON pr.id = l.project_id AND pr.tenant_id = l.tenant_id \
   WHERE l.tenant_id = $2 \
     AND l.withdrawn_at IS NULL \
@@ -137,7 +251,7 @@ pub async fn resolve_planner_project_read_scope(
         return Err(PlannerScopeError::NotFound);
     };
 
-    // ② 单层 Link 展开（含 anchor 自身 Link 行）。
+    // ② 单层 Link 展开（含 anchor 自身 Link 行；三端租户核对见 SQL 注释）。
     let rows: Vec<PlannerScopeLinkRow> = sqlx::query_as(SQL_SCOPE_LINKS)
         .bind(anchor_id)
         .bind(tenant_id)
@@ -206,7 +320,8 @@ mod tests {
     use super::*;
 
     /// provenance 合并语义的纯逻辑回归：同一 Project 的多条共同 Product Link
-    /// 不得拆成多个 entry（去重不丢 provenance）。
+    /// 不得拆成多个 entry（去重不丢 provenance）。模块内构造仅限本测试子模块
+    /// （父模块私有字段对子模块可见）——外部不可构造由 doc compile_fail 证明。
     #[test]
     fn scope_merges_links_per_project() {
         let mut by_project: BTreeMap<Uuid, PlannerScopeProject> = BTreeMap::new();
@@ -231,16 +346,17 @@ mod tests {
         }
         let projects: Vec<_> = by_project.into_values().collect();
         assert_eq!(projects.len(), 1);
-        assert_eq!(projects[0].links.len(), 2);
+        assert_eq!(projects[0].links().len(), 2);
     }
 
-    /// contains / provenance_of / project_ids 的只读判据。
+    /// 只读 getter 与判据（contains / provenance_of / project_ids / 排序稳定）。
     #[test]
     fn scope_predicates() {
         let pid = Uuid::new_v4();
         let other = Uuid::new_v4();
+        let tenant = Uuid::new_v4();
         let scope = PlannerProjectReadScope {
-            tenant_id: Uuid::new_v4(),
+            tenant_id: tenant,
             anchor_project_id: pid,
             projects: vec![PlannerScopeProject {
                 project_id: pid,
@@ -250,10 +366,17 @@ mod tests {
                 links: Vec::new(),
             }],
         };
+        assert_eq!(scope.tenant_id(), tenant);
+        assert_eq!(scope.anchor_project_id(), pid);
         assert!(scope.contains(pid));
         assert!(!scope.contains(other));
         assert_eq!(scope.project_ids(), vec![pid]);
         assert!(scope.provenance_of(pid).is_some());
         assert!(scope.provenance_of(other).is_none());
+        assert_eq!(scope.projects().len(), 1);
+        assert_eq!(scope.projects()[0].project_id(), pid);
+        assert_eq!(scope.projects()[0].code(), "A");
+        assert_eq!(scope.projects()[0].status(), "active");
+        assert!(scope.projects()[0].links().is_empty());
     }
 }

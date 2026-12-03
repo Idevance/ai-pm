@@ -115,8 +115,9 @@ pub async fn validate_for_planner_scope(
     caller: &RetrievalCaller,
     scope: &PlannerProjectReadScope,
 ) -> Result<ValidatedPlan, ValidationReport> {
-    // ① 可信 scope 成员资格（租户 + 项目双核对）。
-    let in_scope = caller.tenant_id == scope.tenant_id && scope.contains(caller.project_id);
+    // ① 可信 scope 成员资格（租户 + 项目双核对；scope 关键字段私有——
+    //    只能由数据库 resolver 产出，见 planner_scope 模块文档 FIX1-02）。
+    let in_scope = caller.tenant_id == scope.tenant_id() && scope.contains(caller.project_id);
     let inputs = collect_scope_independent_inputs(pool, &plan, in_scope)
         .await
         .map_err(|e| ValidationReport {

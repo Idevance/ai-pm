@@ -6,7 +6,7 @@
 | 分支 | `feat/pdo-03b-product-planner-read-scope`（自 master `38da0846` 切出） |
 | 任务书 | `docs/architecture/PDO-03B-PRODUCT-SCOPED-PLANNER-READ-RESOLVER-TASK.md` |
 | 上位设计 | PDO-03 §19（Planner read scope）、PDO-03A（修正后审计） |
-| 状态 | 实施完成，等待独立复审；PR 保持 Draft |
+| 状态 | 实施完成 + FIX1 安全边界修复完成，等待第二轮独立复审；PR 保持 Draft |
 | 性质 | 应用层只读能力；**无 Migration、无契约 crate 变更、无新 REST 端点、无写授权变化** |
 
 ---
@@ -224,3 +224,31 @@ flaky（与 Q10 类同类现象，AGENTS 规则 6 记录在案）；其余全部
 | PR 保持 Draft 等独立复审 | ✅（见 PR 描述） |
 
 **结论：READY FOR INDEPENDENT REVIEW（限本任务书范围）。**
+
+---
+
+## 附录 A — FIX1 安全边界修复附记（2026-12-03，第二轮复审前）
+
+第一轮独立审查的三个问题已修复，逐项记录见
+`PDO-03B-FIX1-REVIEW-REMEDIATION.md`。摘要：
+
+| 项 | 修复 | 测试证据 |
+|---|---|---|
+| FIX1-01 租户一致性 | `SQL_SCOPE_LINKS` 三端租户核对（新增 `p.tenant_id = l.tenant_id`）；不引入 Migration，DB 层残留限制如实声明 | 新增 4 用例组合矩阵（组合 B/C/D + 叠加）+ 既有 10 用例全绿 |
+| FIX1-02 Scope 封装 | `PlannerProjectReadScope` / `PlannerScopeProject` 关键字段私有 + 只读 getter；唯一构造点 = resolver | 3 个 compile_fail doctest + 1 正例（`cargo test --doc` 4/4）；E0451/E0616 错误码人工复核 |
+| FIX1-03 授权入口 | `assemble_planner_context` 装配前核验 anchor 成员资格（复用 `require_project_visible` 同一谓词，非成员 NotFound） | 新增未授权/跨租户/普通成员 3 断言用例；生产调用点接线未发生（如实保留） |
+
+FIX1 后验证：planner_scope 14/14、planner_context 8/8、doctest 4/4、pm-api
+边界 1/1、定向回归 15 目标 98 用例全绿；fmt 改动面干净（pm-ai 存量漂移未触碰）；
+clippy 新改代码 0 告警；四包全量回归逐包串行复跑（`-- --skip q10`），逐包结果
+见 FIX1 提交时的运行记录回填；若有并行失败目标，均已单独复跑并记录首次失败
+与复跑结果。
+
+### FIX1 附记：GitHub Actions `public-registry-build` 失败调查
+
+**与本 PR 变更无关（master 既有状态）。** 失败步骤校验 4 个 digua crate 从
+crates.io 解析，但基点 master `38da0846` 的 Cargo.lock 已将 digua_* 指向内网
+kellnr（`sparse+http://192.168.2.12:16444`，v1.9.0；引入链 0764df37 → 9018b816
+→ e0ae5007，全部先于本分支）；本分支未触碰 Cargo.lock，本地同逻辑 grep 独立
+复现同样失败。修复方向（PA-08 校验步骤按内网 registry 拓扑更新或 digua_*
+重发 crates.io）超出本任务范围，仅报告不实施。详见 FIX1 记录文档 §CI。

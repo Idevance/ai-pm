@@ -465,3 +465,106 @@ async fn malicious_llm_plan_rejected_in_scope_path(pool: PgPool) {
         "malicious plan must be rejected: {err}"
     );
 }
+
+// ───────────────────────── FIX1-03：Context Assembly 授权入口 ────────────────
+
+/// 非成员不能通过 Context Assembly 入口获得 anchor 的 Planner Scope
+/// （与 `require_project_visible` 同谓词、同 404 语义；不泄漏存在性）；
+/// 授权成员（含 role='member'）仍按既有规则读取 sibling。
+#[sqlx::test(migrations = "../../migrations")]
+async fn unauthorized_principal_cannot_assemble(pool: PgPool) {
+    let (a, human) = project(&pool, "AU-A").await;
+    let (b, _) = project(&pool, "AU-B").await;
+    let p = seed_product(&pool, "Auth1").await;
+    seed_link(&pool, p, a).await;
+    seed_link(&pool, p, b).await;
+    seed_pc_object(
+        &pool,
+        b,
+        human,
+        "secret-cognition",
+        "Secret Cognition",
+        "B 的内容",
+    )
+    .await;
+
+    // 陌生 principal（同租户、但非 anchor 成员）。
+    let outsider: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.principal (kind, display_name) VALUES ('human', 'outsider') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let err = assemble_planner_context(&pool, SYSTEM_TENANT, a, outsider, "secret", None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            pm_application::planner_context::PlannerContextError::NotFound
+        ),
+        "non-member must get NotFound (no existence leak): {err}"
+    );
+
+    // 跨租户 principal（他租户成员身份）同样拒绝。
+    let tenant2: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.tenant (provider, external_key, display_name) \
+         VALUES ('lmms', 'au-t2', 'au-t2') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let foreign: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.principal (kind, display_name) VALUES ('human', 'foreign') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.tenant_member (tenant_id, principal_id, role) VALUES ($1, $2, 'member')",
+    )
+    .bind(tenant2)
+    .bind(foreign)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let err = assemble_planner_context(&pool, SYSTEM_TENANT, a, foreign, "secret", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        pm_application::planner_context::PlannerContextError::NotFound
+    ));
+
+    // 授权成员（anchor 项目成员，role='member' 亦足）仍按既有规则读取 sibling。
+    let plain_member: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.principal (kind, display_name) VALUES ('human', 'member') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.project_member (tenant_id, project_id, principal_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(SYSTEM_TENANT)
+    .bind(a)
+    .bind(plain_member)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let bundle = assemble_planner_context(
+        &pool,
+        SYSTEM_TENANT,
+        a,
+        plain_member,
+        "secret cognition",
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(bundle.scope.contains(a) && bundle.scope.contains(b));
+    assert!(bundle.evidence.iter().any(|ev| ev.evidence.project_id == b));
+}
