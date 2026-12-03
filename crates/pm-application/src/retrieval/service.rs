@@ -15,10 +15,28 @@ use kb_pc_contracts::retrieval::{
     RetrievalPlanSource, RetrievalPort, TraversalResult, ValidatedPlan, ValidationReport,
 };
 use sqlx::PgPool;
+use uuid::Uuid;
 
 use super::channels;
 use super::validator;
 use super::RetrievalResponse;
+use crate::planner_scope::PlannerProjectReadScope;
+
+/// 单次聚合查询结果（scope 内多 Project 证据已融合去重；Evidence.project_id
+/// 保留各自来源 Project）。
+#[derive(Debug, Clone)]
+pub struct PlannerScopeQuery {
+    pub scope: PlannerProjectReadScope,
+    pub plan_source: String,
+    pub degraded: bool,
+    pub degradation_reason: Option<String>,
+    /// scope 内实际查询的 Project（顺序 = scope 稳定序）。
+    pub projects_queried: Vec<Uuid>,
+    /// 因校验失败被跳过的 Project 与原因（如 Link 并发撤回后 scope 竞态）。
+    pub projects_skipped: Vec<(Uuid, String)>,
+    /// 融合去重后的证据包（gaps/degradations/budget 汇总）。
+    pub evidence: EvidenceBundle,
+}
 
 /// 检索编排错误。
 #[derive(Debug, thiserror::Error)]
@@ -234,6 +252,141 @@ impl RetrievalServiceLive {
         Ok(ChannelHits {
             hits,
             unavailable_codes,
+        })
+    }
+
+    // ── PDO-03B：Planner 跨 Project 只读检索（可信 scope）────────────────
+
+    /// Planner 跨 Project 只读检索（PDO-03B）。
+    ///
+    /// - `scope` 必须由 [`crate::planner_scope::resolve_planner_project_read_scope`]
+    ///   解析（可信应用层）；`caller` 是 anchor 上下文（tenant/project 须与 scope
+    ///   一致，否则整体拒绝）。
+    /// - 计划只构建一次（LLM 或确定性降级）；对 scope 内每个 Project 用同一计划
+    ///   走 [`validator::validate_for_planner_scope`]（可信 scope 成员资格替代
+    ///   成员可见性，其余校验一致）→ 同一 [`Self::execute_channels`] 执行——
+    ///   未经校验的计划仍无法进入执行层。
+    /// - 全部通道命中合并后做一次 RRF 融合 + 组装（跨 Project 证据同池排序；
+    ///   去重键 = domain|object|revision|locator，同物多 Project 不可能碰撞，
+    ///   来源 `project_id` 不丢）。
+    /// - relationship 遍历（跨域扩展）V1 仅在 anchor 上执行：sibling 的结构化
+    ///   遍历边界随 PDO-03D 证据聚合一并设计；此处以缺口码显式记录，不静默丢弃。
+    pub async fn query_for_planner_scope(
+        &self,
+        query: &str,
+        caller: &RetrievalCaller,
+        scope: &PlannerProjectReadScope,
+    ) -> Result<PlannerScopeQuery, RetrievalError> {
+        // ① anchor 一致性：scope 必须就是 caller 的项目上下文。
+        if caller.tenant_id != scope.tenant_id || caller.project_id != scope.anchor_project_id {
+            return Err(RetrievalError::Forbidden(
+                "planner scope does not match caller context".into(),
+            ));
+        }
+
+        // ② 计划（一次；LLM 产物仍只含查询语义，无任何 project 维度）。
+        let (plan, source, degradation) = self.build_plan(caller.project_id, query).await;
+        let wants_traversal = validator::wants_cross_domain(&plan);
+
+        // ②b 计划级校验先在 anchor 上过一次：恶意/不合规计划在此整体拒绝
+        //    （与单 Project `query()` 同语义——校验拒绝不静默降级）。
+        let anchor_validated =
+            validator::validate_for_planner_scope(&self.pool, plan.clone(), caller, scope)
+                .await
+                .map_err(|report| {
+                    RetrievalError::Forbidden(format!(
+                        "retrieval plan rejected: {}",
+                        render_report(&report)
+                    ))
+                })?;
+        let _ = anchor_validated;
+
+        // ③ 逐 Project 校验 + 执行（同一执行路径；校验失败跳过并记录，不放大授权——
+        //    仅可能源于解析后的并发 Link 撤回等竞态）。
+        let mut all_hits: Vec<RetrievalEvidence> = Vec::new();
+        let mut merged_traversal = TraversalResult::default();
+        let mut unavailable_codes: Vec<String> = Vec::new();
+        let mut projects_queried: Vec<Uuid> = Vec::new();
+        let mut projects_skipped: Vec<(Uuid, String)> = Vec::new();
+
+        for entry in &scope.projects {
+            let sub_caller = RetrievalCaller {
+                principal_id: caller.principal_id,
+                tenant_id: caller.tenant_id,
+                project_id: entry.project_id,
+                auth_mode: caller.auth_mode.clone(),
+            };
+            let validated: ValidatedPlan = match validator::validate_for_planner_scope(
+                &self.pool,
+                plan.clone(),
+                &sub_caller,
+                scope,
+            )
+            .await
+            {
+                Ok(v) => v,
+                Err(report) => {
+                    projects_skipped.push((entry.project_id, render_report(&report)));
+                    continue;
+                }
+            };
+
+            let hits = self.execute_channels(&validated).await?;
+            all_hits.extend(hits.hits);
+            for code in hits.unavailable_codes {
+                if !unavailable_codes.contains(&code) {
+                    unavailable_codes.push(code);
+                }
+            }
+            projects_queried.push(entry.project_id);
+
+            // relationship 遍历只在 anchor 上执行（sibling 显式缺口，见方法注释）。
+            if wants_traversal && entry.project_id == scope.anchor_project_id {
+                let traversal = self.expand(&validated).await.unwrap_or_default();
+                merged_traversal.nodes.extend(traversal.nodes);
+                merged_traversal.edges.extend(traversal.edges);
+                merged_traversal.gaps.extend(traversal.gaps);
+                merged_traversal.truncated |= traversal.truncated;
+                if merged_traversal.truncation_reason.is_none() {
+                    merged_traversal.truncation_reason = traversal.truncation_reason;
+                }
+            }
+        }
+
+        // ④ 融合 + 组装（跨 Project 同池；budget 由组装器统一裁剪）。
+        let mut degradations: Vec<String> = degradation
+            .map(|r| r.as_str().to_string())
+            .into_iter()
+            .collect();
+        degradations.extend(unavailable_codes.clone());
+        if wants_traversal {
+            degradations.push("planner_scope_traversal_anchor_only".to_string());
+        }
+
+        let fused = super::fusion::fuse(all_hits);
+        let output = super::assembly::assemble(super::assembly::AssembleInput {
+            evidence: fused,
+            traversal: merged_traversal,
+            degradations,
+            as_of: chrono::Utc::now(),
+        });
+        let bundle_gaps = output.traversal.gaps.clone();
+        let evidence = EvidenceBundle {
+            evidence: output.evidence,
+            traversal: output.traversal,
+            gaps: bundle_gaps,
+            degradations: output.degradations,
+            budget_report: output.budget,
+        };
+
+        Ok(PlannerScopeQuery {
+            scope: scope.clone(),
+            plan_source: validator::plan_source_label(source),
+            degraded: degradation.is_some(),
+            degradation_reason: degradation.map(|r| r.as_str().to_string()),
+            projects_queried,
+            projects_skipped,
+            evidence,
         })
     }
 }

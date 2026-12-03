@@ -1,0 +1,222 @@
+# PDO-03B 实施报告 — Product-scoped Planner Read Resolver
+
+| 项目 | 内容 |
+|---|---|
+| 日期 | 2026-12-03 |
+| 分支 | `feat/pdo-03b-product-planner-read-scope`（自 master `38da0846` 切出） |
+| 任务书 | `docs/architecture/PDO-03B-PRODUCT-SCOPED-PLANNER-READ-RESOLVER-TASK.md` |
+| 上位设计 | PDO-03 §19（Planner read scope）、PDO-03A（修正后审计） |
+| 状态 | 实施完成，等待独立复审；PR 保持 Draft |
+| 性质 | 应用层只读能力；**无 Migration、无契约 crate 变更、无新 REST 端点、无写授权变化** |
+
+---
+
+## 1. 交付物总览
+
+### 1.1 Scope Resolver（新增 `crates/pm-application/src/planner_scope.rs`）
+
+- 入口：`resolve_planner_project_read_scope(pool, tenant_id, anchor_project_id) -> PlannerProjectReadScope`
+- 语义：
+  - 输入只接受可信应用上下文（tenant + anchor）；anchor 事实（存在 / 同租户 /
+    非 `deleted`）在 resolver 内核验，不成立一律 `NotFound`（不泄漏存在性）；
+  - 单层展开：anchor 的有效 Product Links（`withdrawn_at IS NULL`，migration
+    0047 语义）→ 这些 Product 下同租户的直接关联 Projects；**不从 sibling 的
+    其他 Product 继续扩张**（子查询锚定 anchor 的 project_id）；
+  - 排除 `status='deleted'`（0062 软删终态）；`closed` / Product `suspended /
+    resuming / archived` 不拦历史读取；
+  - 租户硬约束双层：`l.tenant_id = $2` + join 双端 `pr.tenant_id = l.tenant_id`
+    （伪造跨租户 Link 行被 join 排除）；
+  - 结果稳定排序 `(project code, project id)`；anchor 恒在（无 Product Link 时
+    仅返回自身、provenance 空集）；
+  - 每个成员保留 Link provenance（`link_id / product_id / product_key /
+    product_name / linked_at`）；多共同 Product 归并为单 entry 多 provenance；
+  - `PlannerProjectReadScope` 只能由数据库事实解析构造（外部不可手造），提供
+    `contains / project_ids / provenance_of` 只读判据。
+- 无缓存：每次实时查询，Link 撤回后下一次解析立即生效。
+
+### 1.2 检索层可信 scope 入口（修改 `retrieval/validator.rs`、`retrieval/service.rs`）
+
+- `validator::validate_for_planner_scope(pool, plan, caller, scope)`：与单
+  Project 校验共用同一契约纯函数 `kb_pc_contracts::retrieval::validate_plan`；
+  唯一差异是 ①（成员可见性）的 IO 事实改由**可信 scope 成员资格**供给，其余
+  ②~⑥（跨域、历史、关系白名单、预算、敏感钩子、查询安全）完全一致。
+  纵深防御：caller 租户/项目与 scope 不符 → ① 拒绝。
+- `RetrievalServiceLive::query_for_planner_scope(query, caller, scope)`：
+  - caller 上下文（tenant/project）必须与 scope 一致，否则整体 `Forbidden`；
+  - 计划只构建一次（LLM 或确定性降级）；**计划级校验先在 anchor 过一次**，
+    恶意/不合规计划整体拒绝（与单 Project `query()` 同语义，不静默降级）；
+  - scope 内逐 Project 用同一计划走 `validate_for_planner_scope` → 同一
+    `execute_channels` 执行（未经校验的计划仍无法进入执行层；单个 Project 校验
+    失败仅可能来自解析后并发撤回等竞态，跳过并记录 `projects_skipped`）；
+  - 全部通道命中合并后做一次 RRF 融合 + 组装（跨 Project 同池排序；去重键
+    `domain|source_id|revision|locator` 为对象级 UUID，跨 Project 不可能碰撞，
+    来源 `project_id` 不丢）；
+  - relationship 遍历 V1 仅在 anchor 执行，sibling 遍历以缺口码
+    `planner_scope_traversal_anchor_only` 显式记录（随 PDO-03D 设计）。
+
+### 1.3 Planner Context Assembly（新增 `crates/pm-application/src/planner_context.rs`）
+
+- 入口：`assemble_planner_context(pool, tenant_id, anchor_project_id, principal_id, query, planner)`
+- 产物 `PlannerContextBundle`：
+  - `scope`（可信范围）；`evidence`（跨 Project 检索证据，逐条附
+    `product_links` provenance；`RetrievalEvidence` 原生保留 `source_domain` /
+    `source_id` / `revision_id` / `authority_status` / `project_id`）；
+  - `formal_records`：scope 内各 Project 的需求/设计/ADR/任务**元数据快照**
+    （id/code/title/revision/原生治理状态，行数上限 20/10/10/10；不含正文——
+    正文权威在 Markdown+Git 与显式附加对象，与 pm-ai `project_records` 同一
+    知识边界）；
+  - `unavailable_domains`：显式披露未接入域（见 §3）；
+  - `secret_gate_status`：固定 `pending_pdo_03c`。
+- 模块内静态测试：全部 SQL 常量无凭据列 / Provider 表 / token 引用。
+
+### 1.4 修改文件清单
+
+| 文件 | 变更 |
+|---|---|
+| `crates/pm-application/src/planner_scope.rs` | **新增**（~250 行）：resolver + DTO |
+| `crates/pm-application/src/planner_context.rs` | **新增**（~380 行）：Assembly + formal records adapter + 敏感 SQL 静态测试 |
+| `crates/pm-application/src/retrieval/validator.rs` | 修改：抽出 `collect_scope_independent_inputs` 共用事实收集；新增 `validate_for_planner_scope` |
+| `crates/pm-application/src/retrieval/service.rs` | 修改：新增 `PlannerScopeQuery` 与 `query_for_planner_scope`（既有 `query` / `RetrievalPort` 实现未动） |
+| `crates/pm-application/src/lib.rs` | 修改：注册两个新模块 |
+| `crates/pm-application/tests/planner_scope.rs` | **新增**：scope 矩阵 10 用例 |
+| `crates/pm-application/tests/planner_context.rs` | **新增**：聚合/provenance/越界/敏感 7 用例 |
+| `apps/pm-api/tests/planner_scope_boundary.rs` | **新增**：REST 边界回归 1 用例（5 组断言） |
+| `docs/audit/pdo-2026-12-03/PDO-03B-IMPLEMENTATION-REPORT.md` | **新增**：本报告 |
+
+统计：修改 4 文件（+200 行），新增 6 文件。**Migration 变更：无**（复用
+0038/0040/0044/0047/0062 既有模型；未新增任何表/列/约束）。**契约 crate
+（kb-pc-contracts）零改动**——provenance 包裹在 Assembly 层 DTO，公开检索
+wire 形状不变。
+
+## 2. 测试结果
+
+环境：本机开发库 `postgres://aipm:aipm@127.0.0.1:16433/aipm`（127.0.0.1 直连，
+AGENTS 规则 3）；`cargo test`（nextest 混跑会触发重编，本批统一 cargo test）。
+
+### 2.1 新增测试（18 + 4 模块内 = 22，全绿）
+
+**`tests/planner_scope.rs`（10/10）**——任务书 §7 Scope 解析 1~11 全覆盖：
+
+| 用例 | 验收映射 |
+|---|---|
+| `real_crud_link_drives_scope` | 1/4/7：真实 `create_product_link`/`end_product_link` CRUD 与 resolver 联动；撤回即出 scope；provenance 记录 Link ID |
+| `scope_is_not_transitive_through_sibling_products` | 2：A→P、B→P+Q、C→Q ⇒ {A,B}，无 C |
+| `different_products_do_not_expand_scope` | 3：不同 Product 不纳入 |
+| `anchor_without_links_returns_only_itself` | 5：无 Link 仅自身 |
+| `lifecycle_filters_deleted_but_keeps_closed` | 6/9：deleted 排除、closed 纳入且保留原生状态 |
+| `cross_tenant_projects_and_forged_links_excluded` | 7：跨租户完整链 + 伪造同租户 ID Link（tenant 列与 project 租户不符）均排除 |
+| `multiple_shared_products_merge_provenance` | 8：不重复、provenance 双条不丢 |
+| `product_lifecycle_does_not_break_read_scope` | 10：suspended/resuming/archived 不破坏历史读取 |
+| `anchor_fact_failures_are_not_found` | 11：不存在/跨租户/deleted anchor → NotFound |
+| `scope_ordering_is_stable` | 稳定排序 |
+
+**`tests/planner_context.rs`（7/7）**——任务书 §7 读取与授权 9/10/13/14 + 敏感 18：
+
+| 用例 | 验证点 |
+|---|---|
+| `assembles_sibling_pc_and_formal_records_with_provenance` | sibling PC 证据带 `project_id=B` + Product provenance；B 与 A 的正式记录齐备；Conversation/ProjC 显式不可用披露 |
+| `out_of_scope_content_never_entered` | E（只共享 B 的另一 Product）内容绝不进入检索/记录 |
+| `forged_project_ids_are_rejected_by_scope_validation` | caller-scope 不一致整体拒绝；scope 外项目不被查询；**单 Project 公开 `query` 对非成员 sibling 仍拒绝**（15 不回归） |
+| `dedup_keeps_source_projects` | 同 key 对象跨 Project 不互相吞并 |
+| `deleted_sibling_content_excluded_from_bundle` | deleted sibling 内容零泄漏 |
+| `missing_anchor_is_not_found` | NotFound 语义 |
+| `malicious_llm_plan_rejected_in_scope_path` | LLM 注入 SQL 串 → 计划校验整体拒绝（与单 Project 同语义） |
+
+**`apps/pm-api/tests/planner_scope_boundary.rs`（1/1）**——REST 边界回归（任务书 11/12/15/16/21）：
+同 Product 不扩大公开 API：sibling 读 404 / sibling 写 404 / 公开检索 sibling
+404 / anchor 检索 200（deterministic fallback）/ anchor 写 201。
+
+**模块内单元测试（4/4）**：provenance 合并纯逻辑、scope 判据、formal-record
+SQL 常量凭据扫描、Conversation/Secret-Gate 不可用口径。
+
+### 2.2 回归测试（定向全绿）
+
+| 套件 | 结果 |
+|---|---|
+| `retrieval_service` / `retrieval_negative_matrix` / `retrieval_traversal`（6+9+9） | 24/24 绿 |
+| `retrieval_index` / `retrieval_corpus_smoke`（6+2） | 8/8 绿 |
+| `task_traceability` / `task_product_acceptance`（11+1，含 Link CRUD 复用） | 12/12 绿 |
+| pm-api `org_model_phase1` / `product_domain` / `visibility` / `project_archive` / `tenant_isolation`（7+12+8+1+3） | 31/31 绿 |
+
+全量回归（`pm-api + pm-application + pm-infrastructure + pm-mcp`，
+`-- --skip q10`，AGENTS 规则 6）在报告定稿时运行中；结果见 PR 描述补注。
+
+### 2.3 格式与 Lint
+
+- `rustfmt`：本次全部改动文件已格式化（`cargo fmt --check` 仅剩
+  `crates/pm-ai/src/lib.rs` 两处 **HEAD 存量漂移**，本分支未触碰该文件）。
+- `cargo clippy --profile clippy --all-targets`：新增/修改代码 **0 告警**
+  （复杂元组类型以 `FormalRecordRow` 别名修复）；`pc/proposal.rs:1880` 一处
+  needless_borrow 为存量告警。
+
+## 3. 接入范围与未覆盖项（如实披露）
+
+| 域 | 状态 | 说明 |
+|---|---|---|
+| PC / KB（RetrievalPort 通道） | **已接入** | scope 内逐 Project 复用既有通道，聚合 + provenance |
+| Requirement / Design / ADR / Task（正式记录） | **已接入（元数据级）** | code/title/revision/原生状态快照；不含正文 |
+| Conversation | **未接入（ blocker 归 PDO-03C）** | 现有读取路径 principal-owner 私有（`ai.conversation.principal_id` / `discussion_memory::resolve_refs` owner 检查），本任务**未触碰**任何 owner SQL 条件；bundle 显式 `pdo_03c_pending` |
+| ProjC | **未接入（归 PDO-03D）** | 现有 ProjC surface 是治理写链，无跨 Project 只读读面可复用；显式 `no_read_surface_pdo_03d` |
+| Repository facts | **未接入（归 PDO-03D）** | `repo_facts` 为 clone 型重读，接入方式待证据聚合设计 |
+| 通用 Secret Exclusion Gate | **未实施（归 PDO-03C）** | 本任务不声称解决；`secret_gate_status="pending_pdo_03c"`；formal-record 快照只投影元数据、模块 SQL 通过凭据扫描测试 |
+
+## 4. 权限与安全检查结论
+
+1. **不改变任何现有写授权**：`project_visible` / `require_project_visible`
+   未动（REST 边界测试证明 sibling 读写仍 404）；scope resolver 与聚合入口
+   均为只读 SELECT；无新增 REST 端点。
+2. **LLM 无法扩大范围**：`RetrievalPlan` 契约类型无 project 维度字段（结构性
+   保证）；执行前由 `validate_for_planner_scope` 按可信 scope 确定性裁决；
+   恶意计划整体拒绝。`PlannerProjectReadScope` 仅能由 resolver 构造。
+3. **Product Membership 未被用作内容 ACL**：resolver 不查 `core.product_member`
+   （governance 身份与内容读取资格未混淆）。
+4. **`delivery.task_product` 未被误用**：resolver 仅走 `core.product_project_link`。
+5. **敏感信息安全**：新 SQL 零凭据列/表引用（静态扫描测试）；快照仅元数据；
+   bundle 固定声明 `pending_pdo_03c`。**部署含义**：在 PDO-03C 完成通用
+   ingress/prompt secret-exclusion 前，不得在生产启用完整 Planner Context
+   扩展读取（本 PR 未接入任何生产调用点）。
+6. **P4-PA OPEN-6 未被重写**：本任务只建立 Planner 内部读 scope，公开用户
+   可见性模型原样。
+
+## 5. 实施期决策记录
+
+1. **计划级校验拒绝（不降级）**：恶意计划在 scope 路径与单 Project 路径同语义
+   整体拒绝（`retrieval plan rejected`），不做静默降级——与 RT-026 既有验收
+   口径一致。
+2. **scope 内单 Project 校验失败 → 跳过并记录**：正常情况下校验事实与 anchor
+   一次校验完全一致，失败仅可能来自解析后并发 Link 撤回；跳过不放大授权。
+3. **relationship 遍历仅 anchor**：跨 Project 结构化遍历边界属 PDO-03D 证据
+   聚合设计，以缺口码显式披露而非静默收缩。
+4. **正式记录投影元数据级**：正文不复制进 Planner bundle（知识边界同
+   pm-ai project_records）；正文获取沿 RetrievalPort（PC/KB）或后续
+   PDO-03D 显式 adapter。
+5. **fmt 存量漂移不修**：`crates/pm-ai/src/lib.rs` 两处漂移为 HEAD 存量
+   （master `38da0846` 即如此），与本分支无关，不顺手改动以保持 diff 面
+   最小（PA-08 记忆：fmt reorder_modules 有 catch-22 历史）。
+
+## 6. 未完成事项与风险
+
+- **PDO-03C**（Conversation 共享 + 通用 Secret Gate）未实施——Planner 完整
+  上线的前置阻断条件；本 bundle 已按口径显式声明。
+- **PDO-03D**（Evidence Envelope / Context Bundle 完整聚合、ProjC / Repository
+  adapter、sibling traversal）待后续任务。
+- **调用点未接线**：本 PR 只提供 resolver + assembly 能力层，未在任何
+  REST / MCP / Planner 编排处调用（生产启用需显式接线 + PDO-03C gate 完成）。
+- **性能**：scope 内逐 Project 串行查询（无缓存）；Product Link 规模大时需
+  PDO-03D 评估批量化/预算裁剪。
+- 存量问题（非本分支引入）：`crates/pm-ai/src/lib.rs` fmt 漂移；
+  `pc/proposal.rs:1880` clippy needless_borrow。
+
+## 7. 完成定义核对（任务书 §10）
+
+| 要求 | 状态 |
+|---|---|
+| Resolver scope 规则可审计测试 | ✅ 10 用例矩阵 |
+| Planner 只从可信 scope 读取 | ✅ 私有构造 + 校验层裁决 + 越界测试 |
+| Evidence 保留 source Project / domain / revision / Link provenance | ✅ 去重不丢（测试覆盖） |
+| 不改变写授权 | ✅ REST 边界回归 |
+| 无新增 Product 数据模型 / Migration | ✅ 零 Migration、零契约变更 |
+| 未接入 source / security gate 如实列为 blocker | ✅ §3 表 + bundle 字段 |
+| PR 保持 Draft 等独立复审 | ✅（见 PR 描述） |
+
+**结论：READY FOR INDEPENDENT REVIEW（限本任务书范围）。**

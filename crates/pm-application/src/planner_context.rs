@@ -1,0 +1,390 @@
+//! PDO-03B — Planner Context Assembly（可信 scope 上的只读上下文聚合）。
+//!
+//! 职责（任务书 §5/§6）：
+//! - 先用 [`crate::planner_scope::resolve_planner_project_read_scope`] 在**可信
+//!   应用层**解析允许读取的 Project 集合（LLM 不得扩大集合）；
+//! - 对该集合做跨 Project 检索聚合（复用现有 RetrievalPort 通道，见
+//!   [`crate::retrieval::service::RetrievalServiceLive::query_for_planner_scope`]）
+//!   与正式记录（需求/设计/ADR/任务）快照投影；
+//! - 每条 Evidence 保留 `source_project_id`、来源域、对象 ID / Revision、原生
+//!   状态与 **Product Link provenance**（同物多 Link 去重不丢来源）。
+//!
+//! 边界与未接入域（如实暴露，不伪造成功）：
+//! - **Conversation**：现有读取路径是 principal-owner 私有（`ai.conversation
+//!   .principal_id`），同 Product 普通会话共享与通用 secret-exclusion gate 由
+//!   **PDO-03C** 实施；本模块不读任何 `ai.conversation*` 表。
+//! - **ProjC / Repository facts**：无既有跨 Project 只读读面（ProjC 现有
+//!   surface 是治理写链；repo_facts 是 clone 型重读），随 PDO-03D 证据聚合
+//!   设计接入；此处显式列为不可用域。
+//! - **Secret Gate**：本模块不声称解决通用敏感信息排除（PDO-03C）；各域快照
+//!   仅投影元数据（code/title/状态/版本），不含正文与任何凭据列。
+//!
+//! 入口授权：调用方须先完成 anchor Project 的入口校验（REST 层
+/// `require_project_visible` 或可信 Task/Conversation 上下文）；本模块只做
+/// 数据库事实解析与只读聚合，不新增写路径。
+use std::sync::Arc;
+
+use serde::Serialize;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use kb_pc_contracts::retrieval::{PlannerModel, RetrievalCaller};
+
+use crate::planner_scope::{
+    resolve_planner_project_read_scope, PlannerProjectReadScope, PlannerScopeError,
+    PlannerScopeLinkProvenance,
+};
+use crate::retrieval::service::{RetrievalError, RetrievalServiceLive};
+
+// ─────────────────────────────────────────────────────────── 错误
+
+#[derive(Debug, thiserror::Error)]
+pub enum PlannerContextError {
+    /// anchor 事实不成立（不存在 / 跨租户 / deleted）。
+    #[error("project not found")]
+    NotFound,
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+}
+
+impl From<PlannerScopeError> for PlannerContextError {
+    fn from(e: PlannerScopeError) -> Self {
+        match e {
+            PlannerScopeError::NotFound => PlannerContextError::NotFound,
+            PlannerScopeError::Db(err) => PlannerContextError::Db(err),
+        }
+    }
+}
+
+impl From<RetrievalError> for PlannerContextError {
+    fn from(e: RetrievalError) -> Self {
+        match e {
+            RetrievalError::Forbidden(m) => PlannerContextError::Forbidden(m),
+            RetrievalError::Invalid(m) => PlannerContextError::Forbidden(m),
+            RetrievalError::NotFound(m) => PlannerContextError::Forbidden(m),
+            RetrievalError::Db(err) => PlannerContextError::Db(err),
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────── 载荷
+
+/// 聚合证据：现有 `RetrievalEvidence`（自带 `source_domain` / `source_id` /
+/// `revision_id` / `authority_status` / `project_id`）+ Product Link provenance。
+#[derive(Debug, Clone, Serialize)]
+pub struct PlannerContextEvidence {
+    pub evidence: kb_pc_contracts::retrieval::RetrievalEvidence,
+    /// 来源 Project 纳入 scope 的全部有效 Link（多共同 Product 时多条）。
+    pub product_links: Vec<PlannerScopeLinkProvenance>,
+}
+
+/// 正式记录快照证据（需求/设计/ADR/任务的**元数据行**：code/title/版本/原生
+/// 状态；不含正文——正文权威在 Markdown+Git 与显式附加对象，见 pm-ai
+/// `project_records` 同款知识边界）。
+#[derive(Debug, Clone, Serialize)]
+pub struct PlannerFormalRecordEvidence {
+    /// `requirement` / `design` / `adr` / `task`。
+    pub source_domain: &'static str,
+    pub source_project_id: Uuid,
+    pub source_id: Uuid,
+    pub code: String,
+    pub title: String,
+    /// 原生 Revision 号（ADR/Task 无版本机制 → None）。
+    pub revision_no: Option<i32>,
+    /// 原生治理状态（照抄不映射；draft/pending 一律保留原样，Planner 不得当正式事实）。
+    pub state: Option<String>,
+    pub product_links: Vec<PlannerScopeLinkProvenance>,
+}
+
+/// 显式不可用域（诚实降级：缺能力 ≠ 空成功，PDO-03 §16-10）。
+#[derive(Debug, Clone, Serialize)]
+pub struct PlannerUnavailableDomain {
+    pub domain: &'static str,
+    /// `pdo_03c_pending`（Conversation owner-private 未对齐）/
+    /// `no_read_surface_pdo_03d`（ProjC/Repository）。
+    pub reason_code: &'static str,
+}
+
+/// Conversation 域不可用原因码：读取路径仍是 principal-owner 私有，同 Product
+/// 普通会话共享须由 PDO-03C 显式调整（本任务不得绕过 SQL owner 条件）。
+pub const CONVERSATION_DOMAIN_REASON: &str = "pdo_03c_pending";
+
+/// 通用 secret-exclusion gate 状态：PDO-03C 未实施前，本聚合不得声称安全完整。
+pub const SECRET_GATE_STATUS: &str = "pending_pdo_03c";
+
+/// Planner Context Bundle（只读聚合产物）。
+#[derive(Debug, Clone, Serialize)]
+pub struct PlannerContextBundle {
+    pub scope: PlannerProjectReadScope,
+    pub retrieval_plan_source: String,
+    pub retrieval_degraded: bool,
+    pub retrieval_degradation_reason: Option<String>,
+    pub projects_queried: Vec<Uuid>,
+    pub projects_skipped: Vec<(Uuid, String)>,
+    /// 跨 Project 检索证据（PC/KB；已融合去重，provenance 逐条保留）。
+    pub evidence: Vec<PlannerContextEvidence>,
+    /// scope 内各 Project 的正式记录快照（元数据级）。
+    pub formal_records: Vec<PlannerFormalRecordEvidence>,
+    pub unavailable_domains: Vec<PlannerUnavailableDomain>,
+    /// 固定 `pending_pdo_03c`：通用敏感信息排除 gate 未实施。
+    pub secret_gate_status: &'static str,
+}
+
+// ─────────────────────────────────────────────────────────── 正式记录快照 SQL
+//
+// 单 SELECT / 双过滤（tenant_id + project_id）/ 行数上限 / 无凭据列——与
+// pm-ai project_records 同一知识边界（元数据投影，不复制正文）。
+
+const MAX_REQUIREMENT_ROWS: i64 = 20;
+const MAX_DESIGN_ROWS: i64 = 10;
+const MAX_ADR_ROWS: i64 = 10;
+const MAX_TASK_ROWS: i64 = 10;
+
+/// 正式记录快照行：(id, code, title, revision_no, state)。
+type FormalRecordRow = (Uuid, String, String, Option<i32>, Option<String>);
+
+const SQL_FORMAL_REQUIREMENTS: &str = "SELECT r.id, r.code, r.title, \
+        cur.version AS revision_no, cur.state \
+     FROM delivery.requirement r \
+     LEFT JOIN delivery.requirement_revision cur ON cur.id = r.current_revision_id \
+    WHERE r.tenant_id = $1 AND r.project_id = $2 AND r.lifecycle_status = 'active' \
+    ORDER BY r.updated_at DESC, r.code LIMIT $3";
+
+const SQL_FORMAL_DESIGNS: &str = "SELECT d.id, d.code, d.title, \
+        cur.version AS revision_no, cur.state \
+     FROM design.design d \
+     LEFT JOIN design.design_revision cur ON cur.id = d.current_revision_id \
+    WHERE d.tenant_id = $1 AND d.project_id = $2 AND d.lifecycle_status = 'active' \
+    ORDER BY d.updated_at DESC, d.code LIMIT $3";
+
+const SQL_FORMAL_ADRS: &str = "SELECT a.id, a.code, a.title, \
+        NULL::integer AS revision_no, a.status AS state \
+     FROM design.adr a \
+    WHERE a.tenant_id = $1 AND a.project_id = $2 \
+    ORDER BY a.updated_at DESC, a.code LIMIT $3";
+
+const SQL_FORMAL_TASKS: &str = "SELECT t.id, t.code, t.title, \
+        NULL::integer AS revision_no, t.status AS state \
+     FROM delivery.task t \
+    WHERE t.tenant_id = $1 AND t.project_id = $2 \
+    ORDER BY t.updated_at DESC, t.id LIMIT $3";
+
+// ─────────────────────────────────────────────────────────── 装配
+
+/// 装配 anchor Project 的 Planner Context Bundle。
+///
+/// - `principal_id` 用于构成检索 caller（审计与既有 caller 形状一致性）；
+///   scope 授权**不**依赖它——scope 由数据库事实解析（成员内容 ACL 不是本规则）。
+/// - `planner`：检索计划模型；None = 确定性降级（同 RetrievalPort 语义）。
+pub async fn assemble_planner_context(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    anchor_project_id: Uuid,
+    principal_id: Uuid,
+    query: &str,
+    planner: Option<Arc<dyn PlannerModel>>,
+) -> Result<PlannerContextBundle, PlannerContextError> {
+    // ① 可信 scope（唯一授权来源）。
+    let scope = resolve_planner_project_read_scope(pool, tenant_id, anchor_project_id).await?;
+
+    // ② 跨 Project 检索聚合（PC/KB；LLM 计划无 project 维度，无法扩集合）。
+    let service = RetrievalServiceLive::new(pool.clone(), planner);
+    let anchor_caller = RetrievalCaller {
+        principal_id,
+        tenant_id,
+        project_id: anchor_project_id,
+        auth_mode: "unknown".to_string(),
+    };
+    let retrieval = service
+        .query_for_planner_scope(query, &anchor_caller, &scope)
+        .await?;
+
+    // ③ Evidence 逐条附加 Link provenance（按来源 Project 查 scope；去重后的
+    //    同一条证据携带其来源 Project 的全部共同 Product Link）。
+    let evidence: Vec<PlannerContextEvidence> = retrieval
+        .evidence
+        .evidence
+        .into_iter()
+        .map(|e| PlannerContextEvidence {
+            product_links: scope.provenance_of(e.project_id).unwrap_or(&[]).to_vec(),
+            evidence: e,
+        })
+        .collect();
+
+    // ④ 正式记录快照（scope 内逐 Project；元数据级、行数上限）。
+    let mut formal_records: Vec<PlannerFormalRecordEvidence> = Vec::new();
+    for project in &scope.projects {
+        append_formal_records(
+            pool,
+            tenant_id,
+            project.project_id,
+            &scope,
+            &mut formal_records,
+        )
+        .await?;
+    }
+
+    Ok(PlannerContextBundle {
+        scope,
+        retrieval_plan_source: retrieval.plan_source,
+        retrieval_degraded: retrieval.degraded,
+        retrieval_degradation_reason: retrieval.degradation_reason,
+        projects_queried: retrieval.projects_queried,
+        projects_skipped: retrieval.projects_skipped,
+        evidence,
+        formal_records,
+        unavailable_domains: vec![
+            PlannerUnavailableDomain {
+                domain: "conversation",
+                reason_code: CONVERSATION_DOMAIN_REASON,
+            },
+            PlannerUnavailableDomain {
+                domain: "projc",
+                reason_code: "no_read_surface_pdo_03d",
+            },
+            PlannerUnavailableDomain {
+                domain: "repository",
+                reason_code: "no_read_surface_pdo_03d",
+            },
+        ],
+        secret_gate_status: SECRET_GATE_STATUS,
+    })
+}
+
+/// 单 Project 的四域正式记录快照（按 scope provenance 逐条附加）。
+async fn append_formal_records(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    scope: &PlannerProjectReadScope,
+    out: &mut Vec<PlannerFormalRecordEvidence>,
+) -> Result<(), sqlx::Error> {
+    let provenance: &[PlannerScopeLinkProvenance] = scope.provenance_of(project_id).unwrap_or(&[]);
+
+    let reqs: Vec<FormalRecordRow> = sqlx::query_as(SQL_FORMAL_REQUIREMENTS)
+        .bind(tenant_id)
+        .bind(project_id)
+        .bind(MAX_REQUIREMENT_ROWS)
+        .fetch_all(pool)
+        .await?;
+    for (id, code, title, revision_no, state) in reqs {
+        out.push(PlannerFormalRecordEvidence {
+            source_domain: "requirement",
+            source_project_id: project_id,
+            source_id: id,
+            code,
+            title,
+            revision_no,
+            state,
+            product_links: provenance.to_vec(),
+        });
+    }
+
+    let designs: Vec<FormalRecordRow> = sqlx::query_as(SQL_FORMAL_DESIGNS)
+        .bind(tenant_id)
+        .bind(project_id)
+        .bind(MAX_DESIGN_ROWS)
+        .fetch_all(pool)
+        .await?;
+    for (id, code, title, revision_no, state) in designs {
+        out.push(PlannerFormalRecordEvidence {
+            source_domain: "design",
+            source_project_id: project_id,
+            source_id: id,
+            code,
+            title,
+            revision_no,
+            state,
+            product_links: provenance.to_vec(),
+        });
+    }
+
+    let adrs: Vec<FormalRecordRow> = sqlx::query_as(SQL_FORMAL_ADRS)
+        .bind(tenant_id)
+        .bind(project_id)
+        .bind(MAX_ADR_ROWS)
+        .fetch_all(pool)
+        .await?;
+    for (id, code, title, revision_no, state) in adrs {
+        out.push(PlannerFormalRecordEvidence {
+            source_domain: "adr",
+            source_project_id: project_id,
+            source_id: id,
+            code,
+            title,
+            revision_no,
+            state,
+            product_links: provenance.to_vec(),
+        });
+    }
+
+    let tasks: Vec<FormalRecordRow> = sqlx::query_as(SQL_FORMAL_TASKS)
+        .bind(tenant_id)
+        .bind(project_id)
+        .bind(MAX_TASK_ROWS)
+        .fetch_all(pool)
+        .await?;
+    for (id, code, title, revision_no, state) in tasks {
+        out.push(PlannerFormalRecordEvidence {
+            source_domain: "task",
+            source_project_id: project_id,
+            source_id: id,
+            code,
+            title,
+            revision_no,
+            state,
+            product_links: provenance.to_vec(),
+        });
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    //! 敏感信息安全（任务书 §7）：本模块全部 SQL 常量不得引用凭据列 / Provider
+    //! 表 / 令牌列（与 pm-ai discovery_context 同款静态扫描测试）。
+
+    use super::{SQL_FORMAL_ADRS, SQL_FORMAL_DESIGNS, SQL_FORMAL_REQUIREMENTS, SQL_FORMAL_TASKS};
+
+    /// 禁止出现的凭据/敏感列或表名（大小写不敏感子串）。
+    const FORBIDDEN: &[&str] = &[
+        "team_llm_provider",
+        "api_key",
+        "secret",
+        "token",
+        "password",
+        "credential",
+        "private_key",
+        "jwt",
+        "refresh",
+        "access_token",
+    ];
+
+    #[test]
+    fn sql_constants_are_credential_free() {
+        for sql in [
+            SQL_FORMAL_REQUIREMENTS,
+            SQL_FORMAL_DESIGNS,
+            SQL_FORMAL_ADRS,
+            SQL_FORMAL_TASKS,
+        ] {
+            let lowered = sql.to_ascii_lowercase();
+            for needle in FORBIDDEN {
+                assert!(
+                    !lowered.contains(needle),
+                    "planner formal-record SQL must not reference {needle}: {sql}"
+                );
+            }
+        }
+    }
+
+    /// 不可用域口径：Conversation 必须显式列为 PDO-03C 待办（不得静默接入）。
+    #[test]
+    fn conversation_domain_stays_unavailable_until_pdo_03c() {
+        assert_eq!(super::CONVERSATION_DOMAIN_REASON, "pdo_03c_pending");
+        assert_eq!(super::SECRET_GATE_STATUS, "pending_pdo_03c");
+    }
+}
