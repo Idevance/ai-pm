@@ -1,25 +1,30 @@
 //! `POST /v1/pm/projects/{project_id}/close`、`POST .../reopen`（P4-ORG Phase 5，
-//! DR-PA-05）与 `POST /v1/pm/task-runs/{run_id}/cancel`（P2：cancel_run 外部入口）。
+//! DR-PA-05）、`DELETE /v1/pm/projects/{project_id}`（软删终态）与
+//! `POST /v1/pm/task-runs/{run_id}/cancel`（P2：cancel_run 外部入口）。
 //!
 //! 关闭：**关联 Products 的任意有效 Product Owner**（DR-PA-05②，2026-11-21
 //! 裁决——Project Owner 已废止，Product 生命周期 Owner 延伸至 Project 生命周期）；
 //! 单事务收口 queued Run（P1 条件取消）+ 在飞 Import 终态化（N-2）+ 名额释放（P4），
 //! 事务外按取消协议处理活跃 Run（P2，reason=project_closed）。
 //! 重开：同一守卫；closed → active，恢复原有写入与 AI 执行能力（基线 §10.3）。
+//! 删除：同一守卫；软删 `status → 'deleted'` 终态（复用关闭的收口事务），可见性
+//! 与列表全链排除，不可恢复；重复删除 409 ALREADY_DELETED。
 //! Run 取消：项目成员可见即可取消自己的项目 Run；reason 透传审计。
 
 use axum::{
     extract::{Extension, Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{delete, post},
     Json, Router,
 };
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use pm_application::archive::{close_project, is_project_lifecycle_manager, reopen_project};
+use pm_application::archive::{
+    close_project, delete_project, is_project_lifecycle_manager, reopen_project,
+};
 use pm_application::run_executor;
 
 use crate::auth::AuthedPrincipal;
@@ -32,6 +37,10 @@ pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/pm/projects/{project_id}/close", post(close_handler))
         .route("/v1/pm/projects/{project_id}/reopen", post(reopen_handler))
+        .route(
+            "/v1/pm/projects/{project_id}",
+            delete(delete_project_handler),
+        )
         .route("/v1/pm/task-runs/{run_id}/cancel", post(cancel_run_handler))
 }
 
@@ -93,9 +102,82 @@ async fn close_handler(
             Json(json!({ "code": "ALREADY_CLOSED", "message": "project is already closed" })),
         )
             .into_response(),
+        Err(pm_application::ArchiveError::AlreadyDeleted) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "code": "ALREADY_DELETED", "message": "project is already deleted" })),
+        )
+            .into_response(),
         Err(pm_application::ArchiveError::NotFound) => not_found(),
         Err(pm_application::ArchiveError::Db(err)) => {
             tracing::error!(error = %err, "close failed");
+            internal_error()
+        }
+    }
+}
+
+/// `DELETE /v1/pm/projects/{project_id}`：软删终态（同一守卫；复用关闭收口事务）。
+#[derive(Debug, Deserialize)]
+struct DeleteBody {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+async fn delete_project_handler(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(project_id): Path<Uuid>,
+    body: Option<Json<DeleteBody>>,
+) -> Response {
+    // 生命周期守卫：关联 Products 的任意有效 Product Owner；其余 404（不可见即不存在）。
+    match is_project_lifecycle_manager(
+        &state.pool,
+        caller.tenant_id,
+        project_id,
+        caller.principal_id,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return not_found(),
+        Err(err) => {
+            tracing::error!(error = %err, "delete manager check failed");
+            return internal_error();
+        }
+    }
+
+    let reason = body
+        .and_then(|Json(body)| body.reason)
+        .unwrap_or_else(|| "project_deleted".to_string());
+    let actor = caller.audit_actor();
+    // 执行侧释放归 Worker 的 SEM 通道（pm-api 与执行面不同机）；此处落终态 + 撤凭据。
+    match delete_project(
+        &state.pool,
+        None,
+        &actor,
+        caller.tenant_id,
+        project_id,
+        &reason,
+    )
+    .await
+    {
+        Ok(outcome) => Json(json!({
+            "project_id": project_id,
+            "status": "deleted",
+            "queued_runs_cancelled": outcome.queued_runs_cancelled,
+            "imports_finalized": outcome.imports_finalized,
+            "active_runs_cancelled": outcome.active_runs_cancelled,
+        }))
+        .into_response(),
+        Err(pm_application::ArchiveError::AlreadyDeleted) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "code": "ALREADY_DELETED", "message": "project is already deleted" })),
+        )
+            .into_response(),
+        Err(pm_application::ArchiveError::NotFound) => not_found(),
+        // delete_project 只返回 AlreadyDeleted / NotFound / Db；此分支不可达。
+        Err(pm_application::ArchiveError::AlreadyClosed) => internal_error(),
+        Err(pm_application::ArchiveError::Db(err)) => {
+            tracing::error!(error = %err, "delete failed");
             internal_error()
         }
     }
@@ -128,6 +210,12 @@ async fn reopen_handler(
         Err(pm_application::ArchiveError::AlreadyClosed) => (
             StatusCode::CONFLICT,
             Json(json!({ "code": "NOT_CLOSED", "message": "project is not closed" })),
+        )
+            .into_response(),
+        // 已删除项目不可重开（reopen 实际走 NOT_CLOSED 409；此臂仅补全匹配）。
+        Err(pm_application::ArchiveError::AlreadyDeleted) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "code": "ALREADY_DELETED", "message": "project is already deleted" })),
         )
             .into_response(),
         Err(pm_application::ArchiveError::NotFound) => not_found(),

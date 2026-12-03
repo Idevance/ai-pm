@@ -8,6 +8,8 @@ import ConfirmationDialog from "@/components/ui/confirmation-dialog/Confirmation
 import EmptyState from "@/components/ui/empty-state/EmptyState.vue";
 import Skeleton from "@/components/ui/skeleton/Skeleton.vue";
 import { PageFrame } from "@/components/shell";
+import { useToast } from "@/components/ui/toast";
+import { translateError } from "@/api/base";
 
 import {
   isRecentlyActive,
@@ -31,10 +33,14 @@ import ProjectGrid from "./components/ProjectGrid.vue";
  *   - 过滤只用域支持的生命周期（all / active / archived），placeholder 归入进行中；
  *   - 仓库只做摘要展示（多仓库 / 无主仓库 / 零仓库均可），不做仓库管理；
  *   - 删除为不可逆操作，必须经 ConfirmationDialog 显式确认；归档可逆、直接执行。
+ *   - 删除走真实 DELETE /v1/pm/projects/{id}（后端软删终态）；归档/恢复仍为
+ *     前端本地态（生命周期词表未接 close/reopen，属在途工作）。
  */
 interface Props {
   /** 数据加载器（测试注入；缺省按 VITE_USE_MOCK 选真实接口或 fixtures） */
   loader?: ProjectsLoader;
+  /** 删除执行器（测试注入；缺省 mock 纯本地移除、发布态调 DELETE API） */
+  deleter?: (projectId: string) => Promise<void>;
 }
 
 const props = defineProps<Props>();
@@ -54,6 +60,7 @@ async function defaultLoader(): Promise<ProjectEntry[]> {
 
 const { t } = useI18n();
 const router = useRouter();
+const toast = useToast();
 
 const phase = ref<"loading" | "ready" | "error">("loading");
 const projects = ref<ProjectEntry[]>([]);
@@ -165,12 +172,30 @@ const pendingDelete = computed(
   () => projects.value.find(entry => entry.id === pendingDeleteId.value) ?? null
 );
 
-function onConfirmDelete() {
+/** 删除进行中标记：确认后到接口返回前禁止重复提交。 */
+const deleting = ref(false);
+
+/** 缺省删除源：mock（本地 dev / 单测）纯本地移除；发布态调 DELETE API（软删终态）。 */
+async function defaultDeleter(projectId: string): Promise<void> {
+  if (import.meta.env.VITE_USE_MOCK === "1") return;
+  const { deleteProject } = await import("@/api/projects");
+  await deleteProject(projectId);
+}
+
+async function onConfirmDelete(): Promise<void> {
   const id = pendingDeleteId.value;
-  if (id) {
+  if (!id || deleting.value) return;
+  deleting.value = true;
+  try {
+    await (props.deleter ?? defaultDeleter)(id);
+    // 成功才本地移除；失败保留条目（服务端数据未变），弹错误 toast。
     projects.value = projects.value.filter(entry => entry.id !== id);
+  } catch (err) {
+    toast.toast({ title: translateError(String(err)), variant: "danger" });
+  } finally {
+    deleting.value = false;
+    pendingDeleteId.value = null;
   }
-  pendingDeleteId.value = null;
 }
 </script>
 

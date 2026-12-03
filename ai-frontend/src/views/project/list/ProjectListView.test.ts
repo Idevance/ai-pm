@@ -4,6 +4,7 @@ import { flushPromises } from "@vue/test-utils";
 import { nextTick } from "vue";
 
 import ConfirmationDialog from "@/components/ui/confirmation-dialog/ConfirmationDialog.vue";
+import { useToastState } from "@/components/ui/toast";
 import { mountShell, waitForRoute } from "@/components/shell/test-utils";
 import { i18n } from "@/lib/i18n";
 
@@ -20,10 +21,8 @@ async function flushMenu() {
   await nextTick();
 }
 
-async function mountList(loader?: () => Promise<unknown>) {
-  const mounted = mountShell(ProjectListView, {
-    props: loader ? { loader } : {}
-  });
+async function mountList(props: Record<string, unknown> = {}) {
+  const mounted = mountShell(ProjectListView, { props });
   await mounted.router.isReady();
   await mounted.router.push("/projects");
   await flushPromises();
@@ -140,7 +139,7 @@ describe("ProjectListView", () => {
         ? Promise.reject(new Error("network down"))
         : loadProjectEntries();
 
-    const mounted = await mountList(loader);
+    const mounted = await mountList({ loader });
 
     expect(mounted.wrapper.text()).toContain(t("pm.projects.errorTitle"));
 
@@ -170,5 +169,58 @@ describe("ProjectListView", () => {
       "/project/command-center"
     );
     expect(mounted.router.currentRoute.value.query.project_id).toBe("proj-001");
+  });
+
+  it("删除接真 API：确认后调注入的 deleter，成功才移除；失败保留条目", async () => {
+    const deletedIds: string[] = [];
+    const mounted = await mountList({
+      deleter: (id: string) => {
+        deletedIds.push(id);
+        return Promise.resolve();
+      }
+    });
+
+    // 打开第一行操作菜单 → 删除 → 确认
+    const trigger = mounted.wrapper.find('[aria-haspopup="menu"]');
+    await trigger.trigger("click");
+    await flushMenu();
+    const deleteItem = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    ).find(node => node.textContent?.includes(t("pm.projects.menuDelete")));
+    deleteItem?.click();
+    await flushMenu();
+    const dialog = mounted.wrapper.findComponent(ConfirmationDialog);
+    dialog.vm.$emit("confirm");
+    await flushPromises();
+
+    // deleter 被调且项目被移除
+    expect(deletedIds).toEqual(["proj-001"]);
+    expect(mounted.wrapper.text()).not.toContain("Atlas Platform");
+    expect(document.body.textContent).not.toContain(t("pm.projects.deleteTitle"));
+  });
+
+  it("删除失败：deleter reject 时条目保留并弹错误 toast（应用级单例）", async () => {
+    const mounted = await mountList({
+      deleter: () => Promise.reject(new Error("boom"))
+    });
+
+    const trigger = mounted.wrapper.find('[aria-haspopup="menu"]');
+    await trigger.trigger("click");
+    await flushMenu();
+    const deleteItem = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    ).find(node => node.textContent?.includes(t("pm.projects.menuDelete")));
+    deleteItem?.click();
+    await flushMenu();
+    const dialog = mounted.wrapper.findComponent(ConfirmationDialog);
+    dialog.vm.$emit("confirm");
+    await flushPromises();
+
+    // 失败：项目仍在列表，确认弹窗已关，错误经 toast 单例透出
+    expect(mounted.wrapper.text()).toContain("Atlas Platform");
+    expect(document.body.textContent).not.toContain(t("pm.projects.deleteTitle"));
+    const { current } = useToastState();
+    expect(current.value?.variant).toBe("danger");
+    expect(String(current.value?.title)).toContain("boom");
   });
 });

@@ -1,4 +1,4 @@
-//! Project 归档（S01 · I1-D，B-1 默认并入 P1~P4，2026-11-04）。
+//! Project 归档/删除（S01 · I1-D，B-1 默认并入 P1~P4，2026-11-04）。
 //!
 //! 关闭事务（单事务）：
 //!
@@ -18,17 +18,23 @@
 //!
 //! **P4** 事实：`initializing` 卡死已由 `fail_import` 释放名额修复（差异 G-12）；
 //! 归档路径同样释放名额，双保险。
+//!
+//! 删除（软删终态）：`delete_project` 复用同一收口（P1/N-2/P2），状态置
+//! `deleted`（schema 预留值；审计不可硬删），审计 `project.deleted`；可见性
+//! 与项目列表全链排除该状态，不可恢复。
 
 use uuid::Uuid;
 
 use crate::actor::AuditActor;
 use crate::run_executor;
 
-/// 关闭失败。
+/// 关闭/删除失败。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ArchiveError {
     #[error("project is already closed")]
     AlreadyClosed,
+    #[error("project is already deleted")]
+    AlreadyDeleted,
     #[error("project not found")]
     NotFound,
     #[error("database error: {0}")]
@@ -78,97 +84,21 @@ pub async fn close_project(
     if status == "closed" {
         return Err(ArchiveError::AlreadyClosed);
     }
+    if status == "deleted" {
+        // 已删除是终态：不可再关闭（避免 deleted → closed「复活」可见性）。
+        return Err(ArchiveError::AlreadyDeleted);
+    }
 
-    // 2) 状态 → archived。
+    // 2) 状态 → closed。
     sqlx::query("UPDATE core.project SET status = 'closed', updated_at = now() WHERE id = $1")
         .bind(project_id)
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
 
-    // 3) P1：queued Run 条件取消（只动 queued——claimed/running 交 P2 协议）。
-    // Lock and validate each row first so Delivery and Reviewer Runs use their own
-    // lifecycle matrices while retaining one atomic Project-close transaction.
-    let queued_runs: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT id, run_kind FROM delivery.task_run \
-          WHERE project_id = $1 AND status = 'queued' ORDER BY id FOR UPDATE",
-    )
-    .bind(project_id)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(db_err)?;
-    for (run_id, kind_text) in queued_runs {
-        let kind = crate::run_transition_guard::RunKind::parse(&kind_text)
-            .map_err(|e| ArchiveError::Db(e.to_string()))?;
-        crate::run_transition_guard::lock_and_validate_transition(
-            &mut tx,
-            project_id,
-            run_id,
-            kind,
-            crate::run_transition_guard::RunStatus::Cancelled,
-        )
-        .await
-        .map_err(|e| ArchiveError::Db(e.to_string()))?;
-    }
-    let cancelled_run_ids: Vec<Uuid> = sqlx::query_scalar(
-        "UPDATE delivery.task_run SET status = 'cancelled', termination_reason = $2, \
-         terminated_at = now() \
-         WHERE project_id = $1 AND status = 'queued' RETURNING id",
-    )
-    .bind(project_id)
-    .bind(reason)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(db_err)?;
-    let queued_runs_cancelled = cancelled_run_ids.len() as i64;
-    // S05 监控事件面（0013）：归档批量取消逐 Run 落账（同一事务）。
-    for run_id in &cancelled_run_ids {
-        crate::run_events::record_run_event(
-            &mut tx,
-            *run_id,
-            crate::run_events::RunEvent {
-                event_type: crate::run_events::event_type::RUN_FINISHED,
-                generation: None,
-                dedupe_tag: "",
-                detail: Some(serde_json::json!({
-                    "outcome": "cancelled",
-                    "reason": reason,
-                })),
-            },
-        )
-        .await
-        .map_err(db_err)?;
-    }
-
-    // 4) N-2：终态化在飞 Import + 释放初始化名额 + 取消在飞 Attempt。
-    let imports_finalized = sqlx::query(
-        "UPDATE integration.repo_import SET status = 'cancelled', updated_at = now() \
-         WHERE project_id = $1 AND status IN ('queued','cloning','reading','analyzing','draft_ready')",
-    )
-    .bind(project_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(db_err)?
-    .rows_affected() as i64;
-    sqlx::query(
-        "UPDATE core.project_initialization_operation \
-         SET status = 'released', released_at = now() \
-         WHERE project_id = $1 AND status = 'active'",
-    )
-    .bind(project_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(db_err)?;
-    sqlx::query(
-        "UPDATE integration.repo_import_source_attempt a \
-         SET status = 'cancelled', finished_at = now() \
-         FROM integration.repo_import i \
-         WHERE i.id = a.import_id AND i.project_id = $1 AND a.status = 'running'",
-    )
-    .bind(project_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(db_err)?;
+    // 3) P1：queued Run 条件取消；4) N-2：Import/名额/Attempt 收口。
+    let queued_runs_cancelled = cancel_queued_runs_tx(&mut tx, project_id, reason).await?;
+    let imports_finalized = finalize_imports_tx(&mut tx, project_id).await?;
 
     // 5) 审计（同事务）。
     crate::pm_write::append_audit_with_after(
@@ -190,25 +120,7 @@ pub async fn close_project(
     tx.commit().await.map_err(db_err)?;
 
     // 6) P2：活跃 Run 走取消协议（落终态 + 撤凭据 + SEM release；历史不覆盖）。
-    let active: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM delivery.task_run \
-         WHERE project_id = $1 AND status IN ('claimed','running')",
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-    let mut active_runs_cancelled = 0usize;
-    for run_id in active {
-        // P2 协议 reason 固定为 project_closed（record_termination 映射
-        // cancelled）；人工 reason 已在 project.archived 审计 after_data。
-        if run_executor::cancel_run(pool, sem, run_id, "project_closed")
-            .await
-            .unwrap_or(false)
-        {
-            active_runs_cancelled += 1;
-        }
-    }
+    let active_runs_cancelled = cancel_active_runs(pool, sem, project_id, "project_closed").await?;
 
     Ok(ArchiveOutcome {
         project_id,
@@ -217,6 +129,206 @@ pub async fn close_project(
         active_runs_cancelled,
         already_closed: false,
     })
+}
+
+/// 删除项目（软删：status → 'deleted' 终态；schema 预留值，全库审计不可硬删纪律）。
+///
+/// 复用关闭的收口语义（同事务）：queued Run 条件取消（P1）+ 在飞 Import
+/// 终态化/名额释放/Attempt 取消（N-2）+ 审计 `project.deleted`；事务外活跃
+/// Run 走取消协议（P2，reason=project_deleted）。不可恢复：可见性与列表
+/// 全链排除 `status='deleted'`（support.rs / repo_lists.rs）。
+pub async fn delete_project(
+    pool: &sqlx::PgPool,
+    sem: Option<&dyn crate::sem_execution::SemExecutionPort>,
+    actor: &AuditActor,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    reason: &str,
+) -> Result<ArchiveOutcome, ArchiveError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+
+    // 1) 锁项目行。
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM core.project WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+    )
+    .bind(project_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let Some(status) = status else {
+        return Err(ArchiveError::NotFound);
+    };
+    if status == "deleted" {
+        return Err(ArchiveError::AlreadyDeleted);
+    }
+
+    // 2) 状态 → deleted（终态；closed/active/planning 一律可达）。
+    sqlx::query("UPDATE core.project SET status = 'deleted', updated_at = now() WHERE id = $1")
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+
+    // 3) P1：queued Run 条件取消；4) N-2：Import/名额/Attempt 收口。
+    let queued_runs_cancelled = cancel_queued_runs_tx(&mut tx, project_id, reason).await?;
+    let imports_finalized = finalize_imports_tx(&mut tx, project_id).await?;
+
+    // 5) 审计（同事务）。
+    crate::pm_write::append_audit_with_after(
+        &mut tx,
+        project_id,
+        actor,
+        "project.deleted",
+        "project",
+        Some(project_id),
+        serde_json::json!({
+            "reason": reason,
+            "prior_status": status,
+            "queued_runs_cancelled": queued_runs_cancelled,
+            "imports_finalized": imports_finalized,
+        }),
+    )
+    .await
+    .map_err(db_err)?;
+
+    tx.commit().await.map_err(db_err)?;
+
+    // 6) P2：活跃 Run 走取消协议（落终态 + 撤凭据 + SEM release；历史不覆盖）。
+    let active_runs_cancelled =
+        cancel_active_runs(pool, sem, project_id, "project_deleted").await?;
+
+    Ok(ArchiveOutcome {
+        project_id,
+        queued_runs_cancelled,
+        imports_finalized,
+        active_runs_cancelled,
+        already_closed: false,
+    })
+}
+
+/// P1：queued Run 条件取消（只动 queued——claimed/running 交 P2 协议）。
+/// Lock and validate each row first so Delivery and Reviewer Runs use their own
+/// lifecycle matrices while retaining one atomic Project-close transaction.
+async fn cancel_queued_runs_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    reason: &str,
+) -> Result<i64, ArchiveError> {
+    let queued_runs: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, run_kind FROM delivery.task_run \
+          WHERE project_id = $1 AND status = 'queued' ORDER BY id FOR UPDATE",
+    )
+    .bind(project_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    for (run_id, kind_text) in queued_runs {
+        let kind = crate::run_transition_guard::RunKind::parse(&kind_text)
+            .map_err(|e| ArchiveError::Db(e.to_string()))?;
+        crate::run_transition_guard::lock_and_validate_transition(
+            &mut *tx,
+            project_id,
+            run_id,
+            kind,
+            crate::run_transition_guard::RunStatus::Cancelled,
+        )
+        .await
+        .map_err(|e| ArchiveError::Db(e.to_string()))?;
+    }
+    let cancelled_run_ids: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE delivery.task_run SET status = 'cancelled', termination_reason = $2, \
+         terminated_at = now() \
+         WHERE project_id = $1 AND status = 'queued' RETURNING id",
+    )
+    .bind(project_id)
+    .bind(reason)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    // S05 监控事件面（0013）：归档批量取消逐 Run 落账（同一事务）。
+    for run_id in &cancelled_run_ids {
+        crate::run_events::record_run_event(
+            &mut **tx,
+            *run_id,
+            crate::run_events::RunEvent {
+                event_type: crate::run_events::event_type::RUN_FINISHED,
+                generation: None,
+                dedupe_tag: "",
+                detail: Some(serde_json::json!({
+                    "outcome": "cancelled",
+                    "reason": reason,
+                })),
+            },
+        )
+        .await
+        .map_err(db_err)?;
+    }
+    Ok(cancelled_run_ids.len() as i64)
+}
+
+/// N-2：终态化在飞 Import + 释放初始化名额 + 取消在飞 Attempt。
+async fn finalize_imports_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+) -> Result<i64, ArchiveError> {
+    let imports_finalized = sqlx::query(
+        "UPDATE integration.repo_import SET status = 'cancelled', updated_at = now() \
+         WHERE project_id = $1 AND status IN ('queued','cloning','reading','analyzing','draft_ready')",
+    )
+    .bind(project_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?
+    .rows_affected() as i64;
+    sqlx::query(
+        "UPDATE core.project_initialization_operation \
+         SET status = 'released', released_at = now() \
+         WHERE project_id = $1 AND status = 'active'",
+    )
+    .bind(project_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    sqlx::query(
+        "UPDATE integration.repo_import_source_attempt a \
+         SET status = 'cancelled', finished_at = now() \
+         FROM integration.repo_import i \
+         WHERE i.id = a.import_id AND i.project_id = $1 AND a.status = 'running'",
+    )
+    .bind(project_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(imports_finalized)
+}
+
+/// P2：事务外逐条取消 claimed/running 活跃 Run（取消协议：落终态 + 撤凭据 +
+/// SEM release；历史不覆盖）。失败逐条吞掉（与既有 close 行为一致）。
+async fn cancel_active_runs(
+    pool: &sqlx::PgPool,
+    sem: Option<&dyn crate::sem_execution::SemExecutionPort>,
+    project_id: Uuid,
+    reason: &str,
+) -> Result<usize, ArchiveError> {
+    let active: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM delivery.task_run \
+         WHERE project_id = $1 AND status IN ('claimed','running')",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    let mut cancelled = 0usize;
+    for run_id in active {
+        if run_executor::cancel_run(pool, sem, run_id, reason)
+            .await
+            .unwrap_or(false)
+        {
+            cancelled += 1;
+        }
+    }
+    Ok(cancelled)
 }
 
 fn db_err(err: sqlx::Error) -> ArchiveError {

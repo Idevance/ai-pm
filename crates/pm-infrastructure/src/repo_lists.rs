@@ -60,7 +60,7 @@ impl PmListRepo for PgPmListRepo {
     ) -> Result<(Vec<ProjectRow>, i64), sqlx::Error> {
         // customer_id 是 NOT NULL 外键，INNER JOIN 不会丢行；COALESCE 只为让行结构
         // 保持 String（前端不需要区分「有客户但没名字」）。可见性（T-022）：只列
-        // 调用者在 `core.project_member` 里的项目。
+        // 调用者在 `core.project_member` 里的项目；软删（status='deleted'）不列。
         let items: Vec<ProjectRow> = sqlx::query_as(
             "SELECT p.id, p.customer_id, COALESCE(c.name, '') AS customer_name, \
                     COALESCE(c.status, 'active') AS customer_status, \
@@ -69,6 +69,7 @@ impl PmListRepo for PgPmListRepo {
              WHERE p.tenant_id = $5 \
                AND EXISTS (SELECT 1 FROM core.project_member m \
                             WHERE m.project_id = p.id AND m.principal_id = $4) \
+               AND p.status <> 'deleted' \
                AND ($1::uuid IS NULL OR p.customer_id = $1) \
              ORDER BY p.created_at DESC LIMIT $2 OFFSET $3",
         )
@@ -84,6 +85,7 @@ impl PmListRepo for PgPmListRepo {
               WHERE p.tenant_id = $3 \
                 AND EXISTS (SELECT 1 FROM core.project_member m \
                              WHERE m.project_id = p.id AND m.principal_id = $2) \
+                AND p.status <> 'deleted' \
                 AND ($1::uuid IS NULL OR p.customer_id = $1)",
         )
         .bind(customer_id)

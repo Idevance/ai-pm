@@ -545,3 +545,166 @@ async fn close_reopen_guard_matrix_product_owner(pool: PgPool) {
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["status"], json!("active"));
 }
+
+// ── 删除项目（软删终态）：DELETE /v1/pm/projects/{id} ─────────────────────
+// 守卫同 close（关联 Products 的 Product Owner）；复用关闭收口：queued Run
+// 条件取消 + 审计 project.deleted；删除后可见性/列表全链不可见（软删）；
+// 重复删除 409 ALREADY_DELETED；deleted 终态下 close/reopen 一律拒绝。
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn delete_project_soft_delete_terminal_state(pool: PgPool) {
+    let (project_id, _owner) = seed_world(&pool, "DEL-1").await;
+    seed_product_owner_link(&pool, project_id).await;
+    let task = seed_task(&pool, project_id, "删除收口任务").await;
+    let queued = seed_run(&pool, project_id, task, 1, "queued").await;
+    let app = router(pool.clone());
+
+    // Product Owner 删除 → 200 deleted；queued Run 收口计数透出。
+    let (status, body) = body_json(
+        app.clone()
+            .oneshot(request(
+                "DELETE",
+                &format!("/v1/pm/projects/{project_id}"),
+                Some(json!({ "reason": "DEL 验收" })),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["status"], json!("deleted"));
+    assert_eq!(body["queued_runs_cancelled"], json!(1));
+
+    // P1：queued Run 条件取消，人工 reason 透传 termination_reason。
+    let (run_status, reason): (String, Option<String>) =
+        sqlx::query_as("SELECT status, termination_reason FROM delivery.task_run WHERE id = $1")
+            .bind(queued)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(run_status, "cancelled");
+    assert_eq!(reason.as_deref(), Some("DEL 验收"));
+
+    // 状态落 deleted（软删终态）+ 审计 project.deleted 落账。
+    let db_status: String = sqlx::query_scalar("SELECT status FROM core.project WHERE id = $1")
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(db_status, "deleted");
+    let audits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance.audit_log \
+          WHERE project_id = $1 AND action = 'project.deleted'",
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audits, 1);
+
+    // 可见性全链排除：详情 404、列表不含、project_visible false。
+    let (status, _body) = body_json(
+        app.clone()
+            .oneshot(request(
+                "GET",
+                &format!("/v1/pm/projects/{project_id}"),
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, list) = body_json(
+        app.clone()
+            .oneshot(request("GET", "/v1/pm/projects", None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let codes = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["code"].as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        !codes.contains(&"DEL-1"),
+        "deleted project must not be listed"
+    );
+    assert_eq!(
+        pm_api::support::project_visible(
+            &pool,
+            project_id,
+            SYSTEM_TENANT,
+            pm_api::auth::DEV_OFF_PRINCIPAL
+        )
+        .await
+        .unwrap(),
+        false
+    );
+
+    // 终态：重复删除 409 ALREADY_DELETED；closed 守卫拒收已删项目；reopen 409。
+    let terminal_cases = [
+        (
+            "DELETE",
+            format!("/v1/pm/projects/{project_id}"),
+            "ALREADY_DELETED",
+        ),
+        (
+            "POST",
+            format!("/v1/pm/projects/{project_id}/close"),
+            "ALREADY_DELETED",
+        ),
+    ];
+    for (method, uri, expected_code) in terminal_cases {
+        let (st, body) = body_json(
+            app.clone()
+                .oneshot(request(method, &uri, Some(json!({}))))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT, "{method} {uri}: {body}");
+        assert_eq!(body["code"], json!(expected_code), "{method} {uri}");
+    }
+    let (st, body) = body_json(
+        app.clone()
+            .oneshot(request(
+                "POST",
+                &format!("/v1/pm/projects/{project_id}/reopen"),
+                Some(json!({})),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], json!("NOT_CLOSED"));
+}
+
+/// 无 Product Owner 身份者删除 → 404（存在性隐藏，与 close 同一守卫语义）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn delete_project_guard_hides_from_non_owner(pool: PgPool) {
+    let (project_id, _owner) = seed_world(&pool, "DEL-2").await;
+    // 不播种 Product Owner Link——调用者（dev-off）无生命周期管理身份。
+    let app = router(pool.clone());
+    let (status, body) = body_json(
+        app.clone()
+            .oneshot(request(
+                "DELETE",
+                &format!("/v1/pm/projects/{project_id}"),
+                Some(json!({})),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let db_status: String = sqlx::query_scalar("SELECT status FROM core.project WHERE id = $1")
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(db_status, "planning", "guard must not mutate project");
+}

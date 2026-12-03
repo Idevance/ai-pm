@@ -59,6 +59,17 @@ export function reopenProject(projectId: string) {
   );
 }
 
+/** `DELETE /v1/pm/projects/{id}`：删除项目（软删终态；同一守卫，不可恢复）。 */
+export function deleteProject(projectId: string) {
+  return http.delete<{
+    project_id: string;
+    status: string;
+    queued_runs_cancelled: number;
+    imports_finalized: number;
+    active_runs_cancelled: number;
+  }>(`/v1/pm/projects/${projectId}`);
+}
+
 /** 项目成员行（GET /v1/pm/projects/{id}/members）。role=core.project_member 原值。 */
 export interface ProjectMember {
   principal_id: string;
