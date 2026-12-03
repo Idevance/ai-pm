@@ -487,7 +487,7 @@ PDO-03 是架构设计，不直接批准运行时代码。后续建议按以下�
 - 确认同 Product 项目列表/范围解析的现有服务；
 - 对当前不存在的 PC-P / 完整 PC-J endpoint 标记待领域设计，不做假接口；
 - 确认敏感凭据在输入、检索、日志和 prompt 组装前的排除位置；
-- 明确同 Product 跨 Project 读取与现有 Conversation owner-private 约束之间的实际差异；如产品要求共享项目对话内容，按 Product 范围提供正式读取路径，不以绕过底层校验的方式实现。
+- 核验并调整 Conversation 等现有读取路径，使同 Product 下的 Project 内容（包括项目对话内容）按既定 Product 共享范围可读取；不要保留与该产品决策冲突的成员私有隔离。敏感凭据仍必须在进入 Chat / Planner Context 前排除。
 
 ### PDO-03B — Evidence Envelope / Context Bundle 原型
 
@@ -534,7 +534,7 @@ PDO-03 是架构设计，不直接批准运行时代码。后续建议按以下�
 
 - PC-P、完整 PC-J 的最终领域设计仍受 P4-03 DR 裁决影响；本设计只定义 Planner 消费时应保留的语义。
 - 当前 PC / ProjC / KB 的 API 是否能按 Product 范围发现同 Product 下所有 Project，需 PDO-03A 代码核验；本设计不假设现有 RetrievalPort 已支持。
-- 现有 Conversation Message 有 owner-private 校验；产品级跨 Project 共享策略若涵盖原始对话，需要单独核验正式读取路径，不能通过忽略现有校验来实现。
+- 现有 Conversation Message 存在 owner-private 校验，与同 Product 项目内容共享的产品决策可能不一致；实施前应将读取范围调整为 Product 级普通内容共享，而不是继续把成员私有隔离作为 Planner 的默认边界。秘密值仍不共享、不进入上下文。
 - Plan Revision JSONB 可选 manifest 尚未通过前后端 schema/hash/approval 兼容测试。
 - pm_submit_result.knowledge_proposals[] 的具体提案内容持久化缺口仍在 D4/D5 / Knowledge 工作线上处理。
 - 敏感页面的具体路由与 JWT claims 由既有敏感页面/身份系统定义；PDO-03 不发明新协议。
