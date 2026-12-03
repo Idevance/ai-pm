@@ -170,6 +170,20 @@ SEM ADR-SEM-26 则定义 Runner 资源准入和原子资源预留。职责边界
 
 **并发门禁归属建议**：AI-PM 决定哪些业务 Task/Run 可并行、优先级与项目配额；SEM 在实际选择 Computer/Runner 时，以稳定 Computer 身份原子预留唯一执行额度，拒绝同机第二个活动 Execution；Runner Supervisor 对本机进程执行单任务启动/清理约束。AI-PM 不应在未确定 SEM 所选 Computer 的情况下，假设自己的 Run 唯一索引已经完成 SEM 侧的 Computer 级防重。现有 `uq_task_run_device_active` 的实际适用路径、`lease_client_id` 语义，以及它是否覆盖 SEM dispatch，仍需结合 migration 0053、0060、当前协议实现和部署配置核验。
 
+#### 当前代码复核结果（2026-12-03，静态）
+
+**已确认：现有 per-device 唯一索引不能证明 SEM 执行通道满足单电脑单任务。**
+
+- AI-PM `migrations/0053_device_single_active_run.sql` 的唯一索引键是 `delivery.task_run.lease_client_id`，谓词为 `status IN ('claimed','running') AND lease_client_id IS NOT NULL`。
+- AI-PM `claim_task_run_as_client` 路径明确将稳定的 `devenv.device.id` 写入 `lease_client_id`；该约束可防止同一 Client Registry Device 经该领取路径同时持有多个 claimed/running Run。
+- AI-PM 的 SEM 派发路径（`run_dispatch/sem_dispatch.rs` + migration 0060）以 Run UUID 作为 SEM execution_id，提交后标记 `executor_kind='sem'`；状态同步只推进 Run 状态，没有把 SEM 选择的 Computer ID 写入 `lease_client_id`。因此 migration 0053 的索引不能被视为 SEM 路径的 Computer 级并发门禁。
+- SEM 当前 `sem-domain` 只有 `RunnerId`、`ConnectionId`、`DispatchOperationId` 等身份类型，没有 ComputerId。
+- SEM 当前唯一数据库迁移 `migrations/0001_sem_inbox.sql` 只有 `inbox`、`execution`、`release_log`；`execution` 记录 `runner_id`，没有稳定 Computer 身份或 Computer 级活动执行预留表/唯一约束。
+- SEM 当前服务入口仅挂载 `/health/live` 和 Platform↔SEM HTTP execution API。现有 `execution_api.rs` 只实现 request 幂等受理、读取 execution 快照、release 受理；快照状态只解析 `accepted` 与 `release_requested`。当前 main 分支没有 Runner WSS 注册/连接、Runner 选择/派发、资源预留或 Harness 进程监督实现。
+- Runner enrollment/cryptographic identity 文档仍标为 Revised proposal / user review required；它提出 Runner 注册身份，但没有证明一台 Computer 只能注册一个 Runner。详细 execution contract 也仍为 Draft。
+
+**当前判定：SEM 新执行通道尚未实现 Runner 执行引擎，因此“多电脑并行、单电脑单任务”尚未在 SEM 路径得到实现；不是已发现一个可直接修复的并发 bug。** 目前无需修改 AI-PM 的 0053 唯一索引；未来应在 SEM 引入稳定 Computer identity 和原子 Computer 级单任务预留，并在 Runner Supervisor 落实本机进程互斥。协议/数据库/代码方案需单独评审。
+
 #### 尚待验证
 
 - `lease_client_id` 是否代表稳定 Computer/Device，还是某种 Runner/客户端凭证身份；其生命周期是否跨 Runner 重启保持。
