@@ -199,11 +199,11 @@ Agent 内部步骤只在所属 Task 的执行过程中表达；除非满足 P2 �
 ### PDO-01A：现状与契约核验
 核对 master 当前 Task/Run/Role/Capability/Task Interaction/Continuation/SEM dispatch；确认 Agent Client 原生会话与 Task 执行记录的稳定关联/回传能力；核对 SEM 当前身份、Computer、Runner 注册和容量/占用接口（只消费，不重做）；形成字段级复用表、缺口清单和禁止新增对象清单。
 
-### PDO-01B：Task 级 Agent 会话与结果回流契约
-定义 Task 如何打开/回访 Agent Client 会话、Task/Run/Client/SEM execution 关联键、progress/final/blocked/change_request 版本化契约、幂等和来源认证。原始对话默认留在 Agent Client；平台保存管理必需活动/引用/摘要。
+### PDO-01B：成果驱动的渐进式 Planner 闭环
+先定义并实现“阶段 Task → 阶段成果 → 验收/知识更新 → 影响分析 → 下一版 Plan Revision”的确定性闭环；将 baseline-only `plan_decomposition` 演进为支持阶段成果、多上下文和多触发源的增量规划；实现阶段交付物、Task 粒度/合并规则、计划差异与理由。保留人工审批，不提前创建信息不足的实现 Task。
 
-### PDO-01C：持续 Planner 与增量拆解
-将 baseline-only `plan_decomposition` 扩展为多上下文、多触发源；建立项目现状快照和影响分析；生成 Plan Revision diff；实现 Task 粒度/合并规则；保留人工审批。
+### PDO-01C：Task 级 Agent 会话与结果回流契约
+定义 Task 如何打开/回访 Agent Client 会话、Task/Run/Client/SEM execution 关联键、progress/final/blocked/change_request 版本化契约、幂等和来源认证。原始对话默认留在 Agent Client；平台保存管理必需活动/引用/摘要。此阶段为 Planner 提供可靠的阶段成果与执行事实来源。
 
 ### PDO-01D：项目级 Scheduler
 基于现有 TaskReady、Run Dispatch、Role/Capability 和 SEM 资源观察形成候选排序；实现项目配额、公平性、冲突感知和可解释暂缓原因；遵守每台 Computer 同时最多一个 Agent Task；不复制 SEM 资源管理/状态机。
