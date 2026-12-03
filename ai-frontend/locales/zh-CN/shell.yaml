@@ -224,7 +224,7 @@ shell:
         devenv: 开发环境
         devenvDevices: 设备
         devenvExecutors: 执行器
-        devenvRunners: 执行器
+        devenvRunners: Runner
         commandCenter: 项目总览
         analysis: 分析
         productCognition: 产品认知
