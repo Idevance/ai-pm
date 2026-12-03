@@ -568,3 +568,262 @@ async fn unauthorized_principal_cannot_assemble(pool: PgPool) {
     assert!(bundle.scope.contains(a) && bundle.scope.contains(b));
     assert!(bundle.evidence.iter().any(|ev| ev.evidence.project_id == b));
 }
+
+// ─────────── FIX2-01/02：Retrieval 执行入口自身的授权闭环 ───────────
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// 计数 spy：证明授权拒绝发生在 Planner LLM `build_plan` **之前**（任务书
+/// FIX2-02 第 9 项——不能只凭错误类型推断顺序，必须证明 planner 未被调用）。
+struct SpyPlanner {
+    calls: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl PlannerModel for SpyPlanner {
+    async fn plan(&self, _project_id: Uuid, _query: &str) -> Result<String, PlannerModelError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Err(PlannerModelError::NoProvider) // 触发确定性降级，不阻塞授权成功路径
+    }
+}
+
+/// 非 anchor 成员直接调用执行入口 `query_for_planner_scope`：NotFound 拒绝，
+/// 且 **Planner LLM 从未被调用**（spy 计数 = 0）；授权成员则放行且 spy 被调用
+/// （正对照，证明 spy 有效、顺序断言有意义）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn execution_entry_rejects_non_member_before_planner(pool: PgPool) {
+    let (a, human) = project(&pool, "EA-A").await;
+    let (b, _) = project(&pool, "EA-B").await;
+    let p = seed_product(&pool, "Entry1").await;
+    seed_link(&pool, p, a).await;
+    seed_link(&pool, p, b).await;
+    seed_pc_object(
+        &pool,
+        b,
+        human,
+        "entry-sib",
+        "Entry Sibling",
+        "sibling 内容",
+    )
+    .await;
+
+    let scope = resolve_planner_project_read_scope(&pool, SYSTEM_TENANT, a)
+        .await
+        .unwrap();
+    let spy = Arc::new(SpyPlanner {
+        calls: AtomicUsize::new(0),
+    });
+    let service =
+        RetrievalServiceLive::new(pool.clone(), Some(spy.clone() as Arc<dyn PlannerModel>));
+
+    // ① 非 anchor 成员（同租户）→ NotFound，且 planner 未被调用。
+    let outsider: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.principal (kind, display_name) VALUES ('human', 'ea-outsider') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let caller = RetrievalCaller {
+        principal_id: outsider,
+        tenant_id: SYSTEM_TENANT,
+        project_id: a,
+        auth_mode: "interactive".into(),
+    };
+    let err = service
+        .query_for_planner_scope("entry sibling", &caller, &scope)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            pm_application::retrieval::service::RetrievalError::NotFound(_)
+        ),
+        "non-member must be NotFound at the execution entry: {err}"
+    );
+    assert_eq!(
+        spy.calls.load(Ordering::SeqCst),
+        0,
+        "authorization must fail BEFORE build_plan (planner LLM never invoked)"
+    );
+
+    // ② 正对照：授权成员同一入口 → 通过授权，planner 被调用（spy 计数 > 0）。
+    let member_caller = RetrievalCaller {
+        principal_id: human,
+        tenant_id: SYSTEM_TENANT,
+        project_id: a,
+        auth_mode: "interactive".into(),
+    };
+    let out = service
+        .query_for_planner_scope("entry sibling", &member_caller, &scope)
+        .await
+        .unwrap();
+    assert!(
+        spy.calls.load(Ordering::SeqCst) >= 1,
+        "positive control: planner IS invoked for authorized caller"
+    );
+    assert!(
+        out.projects_queried.contains(&b),
+        "authorized member reaches sibling scope"
+    );
+}
+
+/// 跨租户 caller（伪造 tenant/project 组合）在执行入口一律 NotFound；
+/// anchor 在 scope 解析后被删除的竞态也由入口重核验拦下（NotFound）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn execution_entry_rejects_cross_tenant_and_deleted_anchor(pool: PgPool) {
+    let (a, human) = project(&pool, "EB-A").await;
+    let (b, _) = project(&pool, "EB-B").await;
+    let p = seed_product(&pool, "Entry2").await;
+    seed_link(&pool, p, a).await;
+    seed_link(&pool, p, b).await;
+
+    let scope = resolve_planner_project_read_scope(&pool, SYSTEM_TENANT, a)
+        .await
+        .unwrap();
+    let service = RetrievalServiceLive::new(pool.clone(), None::<Arc<dyn PlannerModel>>);
+
+    // ① 跨租户 caller：伪造 caller.tenant_id（tenant2），principal 在 tenant2
+    //    有成员身份也不行——anchor membership 谓词要求同租户 + anchor 成员。
+    let tenant2: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.tenant (provider, external_key, display_name) \
+         VALUES ('lmms', 'eb-t2', 'eb-t2') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let foreign: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.principal (kind, display_name) VALUES ('human', 'eb-foreign') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.tenant_member (tenant_id, principal_id, role) VALUES ($1, $2, 'member')",
+    )
+    .bind(tenant2)
+    .bind(foreign)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let forged = RetrievalCaller {
+        principal_id: foreign,
+        tenant_id: tenant2,
+        project_id: a,
+        auth_mode: "interactive".into(),
+    };
+    let err = service
+        .query_for_planner_scope("q", &forged, &scope)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        pm_application::retrieval::service::RetrievalError::NotFound(_)
+    ));
+
+    // ② anchor 在解析后被删除：入口对 DB 事实重核验 → NotFound（竞态防御）。
+    sqlx::query("UPDATE core.project SET status = 'deleted' WHERE id = $1")
+        .bind(a)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let stale_caller = RetrievalCaller {
+        principal_id: human,
+        tenant_id: SYSTEM_TENANT,
+        project_id: a,
+        auth_mode: "interactive".into(),
+    };
+    let err = service
+        .query_for_planner_scope("q", &stale_caller, &scope)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        pm_application::retrieval::service::RetrievalError::NotFound(_)
+    ));
+}
+
+/// 授权语义三支柱（FIX2 §3.2）：anchor 成员即入口（6）；非 sibling 成员仍可读
+/// sibling 允许范围（7）；scope 外 Project 不可达（8，入口后的执行仍被 scope
+/// 校验兜底）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn entry_authorization_semantics(pool: PgPool) {
+    let (a, human_a) = project(&pool, "EC-A").await;
+    let (b, human_b) = project(&pool, "EC-B").await;
+    let (e, _) = project(&pool, "EC-E").await;
+    let p = seed_product(&pool, "Entry3").await;
+    let q = seed_product(&pool, "OnlyQ3").await;
+    seed_link(&pool, p, a).await;
+    seed_link(&pool, p, b).await;
+    seed_link(&pool, q, b).await;
+    seed_link(&pool, q, e).await;
+    seed_pc_object(
+        &pool,
+        b,
+        human_b,
+        "b-cognition",
+        "B Cognition",
+        "B 的普通内容",
+    )
+    .await;
+    seed_pc_object(
+        &pool,
+        e,
+        human_b,
+        "e-cognition",
+        "E Cognition",
+        "E 的普通内容",
+    )
+    .await;
+
+    // 请求者 human_a 不是 sibling B 的成员（bootstrap 只让他成为 A 成员）——
+    // 仍可经 anchor A 的入口读取 B 的允许范围（sibling membership 不要求）。
+    let caller = RetrievalCaller {
+        principal_id: human_a,
+        tenant_id: SYSTEM_TENANT,
+        project_id: a,
+        auth_mode: "interactive".into(),
+    };
+    let service = RetrievalServiceLive::new(pool.clone(), None::<Arc<dyn PlannerModel>>);
+    let scope = resolve_planner_project_read_scope(&pool, SYSTEM_TENANT, a)
+        .await
+        .unwrap();
+    let out = service
+        .query_for_planner_scope("b cognition", &caller, &scope)
+        .await
+        .unwrap();
+    assert_eq!(
+        out.projects_queried,
+        vec![a, b],
+        "only valid product scope queried"
+    );
+    assert!(out.evidence.evidence.iter().any(|ev| ev.project_id == b));
+    assert!(
+        out.evidence.evidence.iter().all(|ev| ev.project_id != e),
+        "out-of-scope project (other product) never accessed"
+    );
+
+    // 对称性对照：B 的成员经 B 自己的 Q Link 读 E 是**合法**行为（同一规则，
+    // 不是绕过）——scope_b = {A, B, E}；真正的否定断言（A 的 caller 触不到 E）
+    // 已在上方 `out` 完成。
+    let caller_b = RetrievalCaller {
+        principal_id: human_b,
+        tenant_id: SYSTEM_TENANT,
+        project_id: b,
+        auth_mode: "interactive".into(),
+    };
+    let scope_b = resolve_planner_project_read_scope(&pool, SYSTEM_TENANT, b)
+        .await
+        .unwrap();
+    assert!(
+        scope_b.contains(a) && scope_b.contains(e),
+        "B scope covers A and E by the same one-hop rule"
+    );
+    let out_b = service
+        .query_for_planner_scope("e cognition", &caller_b, &scope_b)
+        .await
+        .unwrap();
+    assert!(
+        out_b.evidence.evidence.iter().any(|ev| ev.project_id == e),
+        "B's member reads E through B's own Q link — symmetric rule, not a bypass"
+    );
+}

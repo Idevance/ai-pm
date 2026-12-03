@@ -257,11 +257,27 @@ impl RetrievalServiceLive {
 
     // ── PDO-03B：Planner 跨 Project 只读检索（可信 scope）────────────────
 
-    /// Planner 跨 Project 只读检索（PDO-03B）。
+    /// Planner 跨 Project 只读检索（PDO-03B；FIX2-01 后为**授权执行入口**）。
+    ///
+    /// **入口授权（FIX2-01，在任何 IO/LLM 之前）**：`caller.principal_id` 须经
+    /// [`crate::planner_scope::assert_anchor_project_entry`] 核验为
+    /// `scope.anchor_project_id()` 的可见成员（与公开 REST
+    /// `require_project_visible` / `assemble_planner_context` **同一谓词、同一
+    /// NotFound 口径**：非成员 / 跨租户 / 项目不存在或已 deleted →
+    /// `NotFound`，不泄漏存在性）。该检查发生在 `build_plan`（含 LLM Planner
+    /// 调用）、通道执行、证据读取等一切 sibling 数据访问之前——绕过
+    /// Assembly 直接持有 Scope+Caller 的调用方同样被拦（Scope 不是授权凭证）。
+    /// sibling 只读访问的依据是经验证的 Product 关联范围（单层有效 Link），
+    /// **不要求**请求者是 sibling Project 成员；本入口不授予任何跨 Project
+    /// 写权限。
     ///
     /// - `scope` 必须由 [`crate::planner_scope::resolve_planner_project_read_scope`]
-    ///   解析（可信应用层）；`caller` 是 anchor 上下文（tenant/project 须与 scope
-    ///   一致，否则整体拒绝）。
+    ///   解析（数据库事实，不可伪造——字段私有）；`caller` 是 anchor 上下文
+    ///   （tenant/project 须与 scope 一致，内部误用 → `Forbidden`）。
+    /// - **Caller 身份可信性（如实声明）**：`RetrievalCaller` 是契约层公开
+    ///   类型，模块边界无法阻止外部构造；本入口对 principal 核验的是数据库
+    ///   事实（伪造非成员身份必被拒）；身份**来源**可信性由 REST 认证层
+    ///   （JWT → `AuthedPrincipal`）保证——详见 planner_scope 模块文档。
     /// - 计划只构建一次（LLM 或确定性降级）；对 scope 内每个 Project 用同一计划
     ///   走 [`validator::validate_for_planner_scope`]（可信 scope 成员资格替代
     ///   成员可见性，其余校验一致）→ 同一 [`Self::execute_channels`] 执行——
@@ -277,7 +293,25 @@ impl RetrievalServiceLive {
         caller: &RetrievalCaller,
         scope: &PlannerProjectReadScope,
     ) -> Result<PlannerScopeQuery, RetrievalError> {
-        // ① anchor 一致性：scope 必须就是 caller 的项目上下文。
+        // ⓪ 执行入口自身授权（FIX2-01）：caller 的 principal 必须是 anchor
+        //    Project 的可见成员。先于 build_plan（含 LLM）/通道执行/证据读取
+        //    等一切数据访问；与 Assembly 同谓词同口径（单源
+        //    `planner_scope::assert_anchor_project_entry`）。
+        crate::planner_scope::assert_anchor_project_entry(
+            &self.pool,
+            caller.tenant_id,
+            scope.anchor_project_id(),
+            caller.principal_id,
+        )
+        .await
+        .map_err(|e| match e {
+            crate::planner_scope::PlannerScopeError::NotFound => {
+                RetrievalError::NotFound("project not found".into())
+            }
+            crate::planner_scope::PlannerScopeError::Db(err) => RetrievalError::Db(err),
+        })?;
+
+        // ① anchor 一致性：scope 必须就是 caller 的项目上下文（内部误用防御）。
         if caller.tenant_id != scope.tenant_id() || caller.project_id != scope.anchor_project_id() {
             return Err(RetrievalError::Forbidden(
                 "planner scope does not match caller context".into(),

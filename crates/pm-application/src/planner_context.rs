@@ -174,36 +174,25 @@ const SQL_FORMAL_TASKS: &str = "SELECT t.id, t.code, t.title, \
 
 // ─────────────────────────────────────────────────────────── 装配
 
-/// anchor 入口授权（FIX1-03）：**复用既有成员可见性判定**——与公开 REST
-/// `require_project_visible`（`apps/pm-api/src/support.rs`）和检索校验器
-/// （`retrieval/validator.rs` ①）完全同一谓词：`core.project_member` 成员 +
-/// 同租户 + 项目非 deleted。不新建角色 / ACL / 授权表。
-///
+/// anchor 入口授权（FIX1-03/FIX2-01）：委托
+/// [`crate::planner_scope::assert_anchor_project_entry`]——anchor 成员可见性
+/// 的**单源实现**（与公开 REST `require_project_visible` 同一谓词）。
 /// 未授权（非成员 / 跨租户 / 项目不存在或已 deleted）→
-/// [`PlannerContextError::NotFound`]——与 `require_project_visible` 同口径，
+/// [`PlannerContextError::NotFound`]，与 `require_project_visible` 同口径，
 /// 不泄漏项目存在性。
-const SQL_ANCHOR_ENTRY: &str = "SELECT EXISTS ( \
-     SELECT 1 FROM core.project_member m \
-     JOIN core.project p ON p.id = m.project_id AND p.tenant_id = m.tenant_id \
-     WHERE m.project_id = $1 AND m.principal_id = $2 AND m.tenant_id = $3 \
-       AND p.status <> 'deleted' \
- )";
-
 async fn assert_anchor_entry(
     pool: &PgPool,
     tenant_id: Uuid,
     anchor_project_id: Uuid,
     principal_id: Uuid,
 ) -> Result<(), PlannerContextError> {
-    let visible: bool = sqlx::query_scalar(SQL_ANCHOR_ENTRY)
-        .bind(anchor_project_id)
-        .bind(principal_id)
-        .bind(tenant_id)
-        .fetch_one(pool)
-        .await?;
-    if !visible {
-        return Err(PlannerContextError::NotFound);
-    }
+    crate::planner_scope::assert_anchor_project_entry(
+        pool,
+        tenant_id,
+        anchor_project_id,
+        principal_id,
+    )
+    .await?;
     Ok(())
 }
 

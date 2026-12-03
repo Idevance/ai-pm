@@ -261,3 +261,26 @@ kellnr（`sparse+http://192.168.2.12:16444`，v1.9.0；引入链 0764df37 → 90
 → e0ae5007，全部先于本分支）；本分支未触碰 Cargo.lock，本地同逻辑 grep 独立
 复现同样失败。修复方向（PA-08 校验步骤按内网 registry 拓扑更新或 digua_*
 重发 crates.io）超出本任务范围，仅报告不实施。详见 FIX1 记录文档 §CI。
+
+---
+
+## 附录 B — FIX2 附记：执行入口授权闭环与 PR 范围整理（2026-12-03，第三轮复审前）
+
+第二轮独立审查的修复逐项记录见
+`PDO-03B-FIX2-REVIEW-REMEDIATION.md`。摘要：
+
+| 项 | 修复 | 测试证据 | 状态 |
+|---|---|---|---|
+| FIX2-01 执行入口授权绕过 | `query_for_planner_scope` 第 ⓪ 步（先于 build_plan/LLM 与一切数据访问）经**单源** `planner_scope::assert_anchor_project_entry` 核验 anchor 成员资格（`require_project_visible` 同谓词）；Assembly 改为委托同一单源——两入口同谓词同口径；sibling 读取仍只凭 Product Link，不要求 sibling 成员 | 3 新用例：非成员 NotFound + **SpyPlanner 计数=0**（证明 LLM 未执行）、跨租户/deleted 竞态 NotFound、anchor 成员非 sibling 成员读 sibling + scope 外不可达 + 对称性对照 | 已解决；Caller 来源可信性为契约层公开类型的架构限制（已如实报告） |
+| FIX2-03 无关前端隔离 | 调查确认 4 前端文件 = 独立提交 `457fd673`（并行会话推送，与 PDO-03B 零依赖）；已建保留分支 `feat/frontend-repo-confirm-dialog` | **从 PR #24 移除需重写已发布历史 + force push**（并行会话活跃、FIX SHA 作废）——按任务书禁令停止，未执行；最终隔离留待所有者授权执行 rebase | **未完成隔离（如实记录）**：PR 含 4 前端 + 10 PDO-03B 文件 |
+| FIX2-04 错误码 | 实测外部读私有字段 = `E0616`（非 E0609）；`planner_scope.rs` 注释已统一 | 临时集成测试实取错误码（已删）；doctest 4/4 | 已解决 |
+
+### CI 重核验（本轮全证据重取，含基线比对）
+
+- base（`38da0846`）与 HEAD（`03b3ba43`）Cargo.lock 的 digua_* 均指内网
+  kellnr；`git log 38da0846..HEAD -- Cargo.lock` = 0 提交（PR 未触碰）。
+- **决定性新证据：master 自身 PA-08 run `47022787699`（base commit，早于本
+  PR 首个 run）4 job 全 failure，失败原因逐字相同**（`Failed to connect to
+  192.168.2.12:16444` + crates.io `transfer too slow`）——全部 CI 失败为
+  基线环境问题，与本 PR 代码无关。
+- 本轮在 FIX2 提交 HEAD 上重跑四包逐包全量（`--skip q10`），结果见 PR 评论。

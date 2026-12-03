@@ -41,7 +41,8 @@
 //! ```compile_fail
 //! use pm_application::planner_scope::PlannerProjectReadScope;
 //!
-//! // E0609：无任何公开途径读取/修改 Scope 的内部项目集合。
+//! // E0616：无任何公开途径读取/修改 Scope 的内部项目集合（实测错误码，
+//! // FIX2-04 统一口径）。
 //! fn tamper(scope: &PlannerProjectReadScope) {
 //!     let _ = scope.projects;
 //! }
@@ -78,6 +79,44 @@
 //! 承担。[`PlannerScopeLinkProvenance`] 是纯值类型（无 setter、只能经
 //! `links()` 以共享引用暴露），字段保持公开不影响 scope 不可伪造性。
 //!
+//! # Resolver 可见性与授权语义（FIX2-01）
+//!
+//! [`resolve_planner_project_read_scope`] 保持 `pub`（scope 矩阵集成测试与
+//! 跨域 Assembly 需要直接调用；`pub(crate)` 会切断 tests/ 的外部视角）。
+//! **必须明确**：
+//!
+//! - **解析 Scope ≠ 获得授权**——resolver 只回答「数据库里哪些 Project 与
+//!   anchor 共享有效 Product Link」这一事实问题；Scope **不是**可信授权凭证。
+//! - 持有 Scope 不能跳过任何授权检查：真正的检索执行入口
+//!   [`crate::retrieval::service::RetrievalServiceLive::query_for_planner_scope`]
+//!   会对 `caller.principal_id` **重新核验** anchor Project 成员资格
+//!   （[`assert_anchor_project_entry`]，FIX2-01），授权语义与
+//!   [`crate::planner_context::assemble_planner_context`] 完全一致（同一谓词、
+//!   同一 NotFound 口径）。
+//! - 不要求请求者是 sibling Project 成员：sibling 只读访问的依据是经过验证的
+//!   Product 关联范围（用户已确认的规则：只需有权访问起始 Project）。
+//!
+//! # 入口授权单源（FIX1-03 / FIX2-01）
+//!
+//! [`anchor_entry_visible`] / [`assert_anchor_project_entry`] 是 anchor
+//! Project 成员可见性的**唯一实现**：与公开 REST `require_project_visible`
+//! （`apps/pm-api/src/support.rs`）和检索校验器（`retrieval/validator.rs` ①）
+//! 同一谓词——`core.project_member` 成员 + 同租户 + 项目非 `deleted`。
+//! `planner_context` 与 `retrieval` 两个入口都调用它，不各自维护 SQL。
+//!
+//! # Caller 身份可信性（FIX2-01 如实声明）
+//!
+//! [`crate::retrieval::service::RetrievalServiceLive::query_for_planner_scope`]
+//! 接收的 `RetrievalCaller` 是契约层（kb-pc-contracts）公开类型，字段公开——
+//! **当前模块边界无法阻止外部构造伪造 Caller**（`RetrievalPort` 是公开 trait，
+//! 收紧构造会破坏契约与公开 REST 路径，超出本修复范围）。缓解与残留风险：
+//! - 执行入口对 `principal_id` 核验的是**数据库事实**（该 principal 是否真为
+//!   anchor 成员）——伪造非成员身份一律 NotFound；
+//! - 身份**来源**可信性仍由 REST 认证层保证（JWT → `AuthedPrincipal` →
+//!   Caller），内部调用链不得接受不可信方提供的 principal；
+//! - 在现有边界内无法更进一步（如私有 Caller 构造入口），此为已报告的架构
+//!   限制，不是已消除的风险。
+//!
 //! 复用边界：不新建 Product / Member / Link 表；`delivery.task_product` 是
 //! Task→Product 业务受益关联，与本项目范围无关。
 
@@ -92,12 +131,55 @@ use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PlannerScopeError {
-    /// anchor 不存在 / 租户不符 / 已 deleted——一律 NotFound（不泄漏存在性，
-    /// 与 `require_project_visible` 同口径）。
+    /// anchor 不存在 / 租户不符 / 已 deleted / 调用者非成员——一律 NotFound
+    /// （不泄漏存在性，与 `require_project_visible` 同口径）。
     #[error("project not found")]
     NotFound,
     #[error(transparent)]
     Db(#[from] sqlx::Error),
+}
+
+// ─────────────────────────────────────────────────────────── 入口授权（单源）
+
+/// anchor Project 成员可见性谓词（FIX1-03/FIX2-01 单源实现）。
+///
+/// 与公开 REST `project_visible`（`pm-api/support.rs`）同一判定：同租户 +
+/// `core.project_member` 有效成员 + 项目非 `deleted`。crate 内唯一出现点
+/// （`planner_context` 与 `retrieval` 均经 [`assert_anchor_project_entry`] 使用）。
+const SQL_ANCHOR_ENTRY: &str = "SELECT EXISTS ( \
+     SELECT 1 FROM core.project_member m \
+     JOIN core.project p ON p.id = m.project_id AND p.tenant_id = m.tenant_id \
+     WHERE m.project_id = $1 AND m.principal_id = $2 AND m.tenant_id = $3 \
+       AND p.status <> 'deleted' \
+ )";
+
+/// 查询 caller 是否为 anchor Project 的可见成员（只读事实查询）。
+pub(crate) async fn anchor_entry_visible(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    anchor_project_id: Uuid,
+    principal_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(SQL_ANCHOR_ENTRY)
+        .bind(anchor_project_id)
+        .bind(principal_id)
+        .bind(tenant_id)
+        .fetch_one(pool)
+        .await
+}
+
+/// 核验 caller 有权进入 anchor Project（授权入口；非成员 / 跨租户 / 不存在 /
+/// 已 deleted → [`PlannerScopeError::NotFound`]，不泄漏存在性）。
+pub(crate) async fn assert_anchor_project_entry(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    anchor_project_id: Uuid,
+    principal_id: Uuid,
+) -> Result<(), PlannerScopeError> {
+    if !anchor_entry_visible(pool, tenant_id, anchor_project_id, principal_id).await? {
+        return Err(PlannerScopeError::NotFound);
+    }
+    Ok(())
 }
 
 // ─────────────────────────────────────────────────────────── 行与载荷
