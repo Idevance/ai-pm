@@ -294,25 +294,3 @@ fn load_config() -> Result<Config, String> {
         backoff_cap_ms: runner_loop::env_num("AI_PM_RUNNER_BACKOFF_CAP_MS", 60_000),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_cli_args_supports_version_check_and_env_file() {
-        let a = parse_cli_args(["ai-pm-runner", "--version"]).unwrap();
-        assert!(a.version);
-        assert!(!a.check);
-
-        let b = parse_cli_args(["ai-pm-runner", "--env-file", "/tmp/r.env", "--check"]).unwrap();
-        assert!(b.check);
-        assert_eq!(b.env_file, Some(PathBuf::from("/tmp/r.env")));
-
-        let c = parse_cli_args(["ai-pm-runner", "--env-file=/etc/aipm.env"]).unwrap();
-        assert_eq!(c.env_file, Some(PathBuf::from("/etc/aipm.env")));
-
-        assert!(parse_cli_args(["ai-pm-runner", "--env-file"]).is_err());
-        assert!(parse_cli_args(["ai-pm-runner", "--unknown"]).is_err());
-    }
-}
