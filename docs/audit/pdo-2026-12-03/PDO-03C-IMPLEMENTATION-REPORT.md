@@ -557,3 +557,73 @@ CI 将按既有配置触发；届时上述两条基线签名预期复现（与�
 | CI 说明 | 本 PR 仍为 stacked PR（base ≠ `master`），按仓库工作流触发规则不产生 GitHub Actions runs（`gh pr checks 25` 无 runs）；以 §10.4 本地全量回归与静态检查作为实测证据（同 §8 / §9.7 说明）。 |
 
 **结论：PDO-03C-FIX2 完成，等待第三轮独立安全审查。**
+
+## 11. FIX3 — 第三轮独立安全审查 P1 缺口修复（2026-12-04）
+
+> 审计轨迹声明：上文 §1–§8（首轮实施）、§9（FIX1）与 §10（FIX2）完整保留，未删除或改写任何历史审查记录；本节记录针对第三轮独立安全审查发现 **P1-5（JSON 敏感键上下文在数组与嵌套对象递归中丢失）** 的定向闭环修复（**零数据库迁移、零键名扩大、零误报策略变更、不引入 PDO-03D/03E/03F**）。
+
+### 11.1 问题根因
+
+| 编号 | 问题 | 根因 |
+|---|---|---|
+| **P1-5** | `secret_gate::collect_json_findings()` 与 `redact_json_with_key()` 在递归遍历 JSON 数组、嵌套对象时丢失父级敏感键上下文 | 两函数均以 `parent_key: Option<&str>`（直接父键名）作为敏感上下文载体：**数组分支硬编码传 `None`**（`{"password": ["x"]}` 的数组元素丢上下文），**对象分支只传本节点键名**（`{"api_key": {"value": "x"}}` 中 `value` 节点收到的是 `Some("value")` 而非祖先 `api_key`）。敏感键下数组元素与更深层嵌套对象中的普通字符串（不符合令牌正则）因此绕过敏感字段拒绝/遮蔽。 |
+
+### 11.2 修复位置与敏感子树继承语义
+
+修复仅涉及 `crates/pm-application/src/secret_gate.rs` 单文件，**ingress 与 egress 继续共用同一套递归引擎**：
+
+| 项 | 修复内容 |
+|---|---|
+| 显式继承状态 | 以 `in_sensitive_subtree: bool` 显式表示"祖先路径已出现敏感键"的继承状态，替代 `parent_key: Option<&str>` 直接父键名传递；`collect_json_findings()` 与 `redact_json_value()` 同构改造，ingress（`scan_json`/`reject_json`）与 egress（`redact_json`）语义一致。 |
+| 对象分支 | 成员值继承状态 = `in_sensitive_subtree \|\| is_sensitive_json_key(k)`——敏感键直接后代与更深层嵌套后代均继承；对象键名仍仅做令牌扫描（既有行为不变）。 |
+| 数组分支 | 原样透传当前继承状态（不再硬编码 `None`），数组元素、元素内对象、多层混合结构全部继承。 |
+| 语义零变项 | 敏感键白名单正则、`is_placeholder_inner` 占位符/模板变量/环境引用/UUID 过滤、`[REDACTED:*]` 幂等占位符识别、分类码（`password_assignment` 等）、错误仅含分类码+安全偏移、Number/Boolean/Null 类型保持——全部不变，零误报策略变更。 |
+| 调用面核查 | §5 清单全链确认仍走同一套递归 Gate：ingress = `ai_interactions::gate_interaction_request()` → `secret_gate::scan_json()`；egress = `project_interaction_view()` → `redact_interaction_answer()` → `secret_gate::redact_json()`（新建 201 响应、`row_to_view()` 幂等重放、`ai_context_items::list_interactions()` 列表读取共用）。零新增调用点、零旁路。 |
+
+### 11.3 新增测试与验证证据
+
+**新增测试（6 项：5 项单元测试 + 1 项真实 REST API 集成测试）**：
+
+| 文件 | 测试用例 | 覆盖路径与断言 |
+|---|---|---|
+| `crates/pm-application/src/secret_gate.rs` | `json_sensitive_key_array_strings_are_inherited_sensitive`（A） | 敏感键 `password` 下数组两个普通字符串：`reject_json` 拒绝（`password_assignment`）且错误零 canary；`redact_json` 两元素均整串遮蔽、数组结构与元素数量不变、`scan_json` 输出干净 |
+| 同上 | `json_sensitive_key_nested_objects_are_inherited_sensitive`（B） | `api_key.value` 与 `api_key.metadata.description` 多层嵌套后代全部遮蔽、嵌套结构保留、`scan_json` 输出干净 |
+| 同上 | `json_sensitive_key_mixed_arrays_and_objects_inherit_deeply`（C） | ≥ 三层混合（对象→数组→对象→数组→字符串/嵌套对象），继承入口仅用白名单键 `password`（`credentials` 不在白名单、仅作普通容器）；敏感子树全部遮蔽；非敏感业务字段（`business_note` 文本 / `confirmed` 布尔 / `count` 数字 / `empty` null）原样保留 |
+| 同上 | `json_ordinary_arrays_and_placeholder_leaves_stay_clean`（D） | 普通数组（UUID / 普通文本 / `${模板变量}` / 占位词 / 数字 / 布尔 / null）零误报；敏感键下数组元素中的 `${DB_PASSWORD}` / `{{ secrets.* }}` 同样保持既有误报过滤规则（继承不放大误报） |
+| 同上 | `json_redact_is_idempotent_and_scan_clean_on_output`（E） | 整串叶遮蔽后二次执行结果不变、恰为单个占位符（无嵌套/重复标记）、`scan_json` 对输出不再报告命中；敏感键下长文本内嵌令牌场景：首轮部分遮蔽令牌、二轮整串收敛为单个 `password_assignment` 占位符后稳定，全程零原文残留、零嵌套标记 |
+| `apps/pm-api/tests/ai_interactions.rs` | `get_and_replay_redact_sensitive_subtree_arrays_and_nested_objects` | **真实 REST GET + 幂等重放**：直插历史污染终态 Interaction（`answer` 含敏感键 `password` 数组（含 `access_token` 嵌套对象与 `memo` 兄弟键）与 `api_key` 多层嵌套对象）；GET 列表与同 action 幂等重放（`200`、`replayed=true`、原 `reference`）响应均零原始 canary（ghp 令牌为运行期拼接假密钥）；数组/对象/数字（`42`/`0.5`）/布尔/null 结构全部保留 |
+
+**实际执行命令与结果（2026-12-04，`DATABASE_URL='postgres://aipm:aipm@127.0.0.1:16433/aipm'`，`CARGO_BUILD_RUSTC_WRAPPER=""`，`CARGO_BUILD_JOBS=4`）**：
+
+| 检查项 / 实际命令 | 结果 |
+|---|---|
+| `cargo fmt --check -p pm-application -p pm-api` | ✅ 0 漂移 |
+| `cargo check -p pm-application -p pm-api` | ✅ 0 error |
+| `cargo clippy -p pm-application --lib --tests` + `cargo clippy -p pm-api --tests` | ✅ 改动文件（`secret_gate.rs` / `ai_interactions.rs`）0 告警（存量告警仅位于未触碰目标 `identity_synthesis` / `pc_proposals`，同 §3.6 基线口径） |
+| 定向：`cargo test -p pm-application --lib secret_gate` | ✅ **18/18**（13 既有 + 5 新增 FIX3） |
+| 定向：`cargo test -p pm-application --test conversation_secret_gate` | ✅ **9/9** |
+| 定向：`cargo test -p pm-api --test ai_interactions` | ✅ **11/11**（10 既有 + 1 新增 FIX3） |
+| 全量（规则 6）：`cargo test -p pm-api -p pm-application -p pm-infrastructure -p pm-mcp --no-fail-fast -- --skip q10` | ⚠️→✅ 首轮出现 3 个 target 失败（首轮输出经管道过滤未保留失败明细，未能定位具体用例）；**按瞬态失败协议完整重跑同一命令：EXIT=0，211 个 target，1688 passed / 0 failed / 0 ignored**（与 FIX2 基线 1682 + 本次新增 6 用例精确吻合）。判定为环境性瞬态失败（同 §3.4 / PDO-03B 全量 flaky 历史口径），无失败用例残留 |
+| Q10（单独跑，规则 6）：`cargo test -p pm-application --test q10_race_closure --test q10_r3_snapshot_check --test q10_classify_matrix` | ✅ **18/18** |
+| `cargo test -p pm-ai --test '*'` | ✅ **9 targets, 62 passed / 0 failed**（注：`pm-ai` `--lib` test 既有基线存量 E0063（`discovery_writeback.rs:1376` `RawTask` 缺 `deliverables`/`goal`）无法编译，非本分支引入，同 §3.6 / §9.5 / §10.4） |
+
+### 11.4 更新后的剩余风险
+
+- **已在本轮（FIX3）关闭的既有风险**：
+  - ~~§2.1/§2.2 敏感键上下文在数组与嵌套对象递归中丢失~~ → **已关闭**（P1-5：显式 `in_sensitive_subtree` 继承状态，敏感键沿 JSON 子树全深度递归生效）。
+- **仍保留的剩余风险（超出本次修复范围，如实登记）**：
+  1. **敏感子树内混合长文本的两轮收敛形态**：敏感键下长字符串内嵌令牌时，egress 首轮仅部分替换令牌片段（保留周边业务文本），该输出若再被作为输入遮蔽，第二轮整串收敛为单个 `password_assignment` 占位符——首轮与二轮输出形态不同，但全程零原文泄漏、零嵌套标记、两轮后稳定；ingress 对此类"含遮蔽标记但非纯占位符"的字符串维持拒绝（fail-closed，无泄漏路径）。
+  2. 其余沿用 §10.5：低置信度秘密不检出、Discovery 结构化产物与 `interaction.rs` 未接 Gate、其他 LLM Prompt 链未统一接入、历史数据底层明文留存、`conversation_message.metadata` 不扫描、`pm-ai` lib-test E0063 基线存量等基线事项。
+
+### 11.5 FIX3 交付记录
+
+| 项 | 值 |
+|---|---|
+| 任务书参照原始 HEAD | `c2b0bb133eac86cb713d4b0380c6887fea401345`（执行前本地/远端一致，未发生偏移） |
+| FIX3 代码与测试提交 | `35a79d60`（`fix(secret-gate): PDO-03C-FIX3 inherit sensitive key context through JSON subtrees`） |
+| 分支 HEAD | 以 `git log --oneline -n 2` 最新文档提交为准（`github` = `origin` = 本地三端一致） |
+| PR #25 状态 | Open + Draft（base 仍为 `feat/pdo-03b-product-planner-read-scope`，未改 base、未转 Ready、未合并） |
+| PR #24 状态 | Open + Draft，零修改（HEAD 仍为 `9d550dbdcc04d84a817dc74048a43098d78aa31e`） |
+| CI 说明 | 本 PR 仍为 stacked PR（base ≠ `master`），按仓库工作流触发规则不产生 GitHub Actions runs（同 §8 / §9.7 / §10.6 说明）；以 §11.3 本地全量回归与静态检查作为实测证据。 |
+
+**结论：PDO-03C-FIX3 完成，等待第四轮独立安全审查。**
