@@ -878,3 +878,181 @@ CI 将按既有配置触发；届时上述两条基线签名预期复现（与�
 
 
 
+## 14. FIX6 — 第六轮独立安全审查 P1-8 缺口修复：敏感子树短字面值占位符豁免收紧（2026-12-04）
+
+### 14.1 P1-8 根因
+
+独立安全审查发现：`is_complete_placeholder()`（敏感子树完整占位符判定的基础谓词）保留了
+`if trimmed.len() < 6 { return true; }` 的**长度型豁免**——任何字节长度 < 6 的字符串在敏感
+JSON 子树内一律被视为「完整占位符」：
+
+- **Ingress**：`{"password": "abcde"}` 这类短字面值绕过 `reject_json()`，原样进入持久化；
+- **Egress**：同一字符串在 `redact_json()` 中被判定为豁免形态而**原样保留**。
+
+辅助绕过面（同根因族）：
+
+1. **短裸词赋值模板不可检出**：全局赋值正则 `RE_ASSIGNMENT` 的裸词值下限为 `{8,200}`，
+   `{{password=abc}}` / `${api_key=xyz}` 的赋值值（3 字符）根本匹配不到赋值模式，
+   `has_literal_credential_assignment()` 返回 false，伪模板按「完整模板」豁免；
+2. **带引号短值赋值模板豁免**：`{{password="abc"}}` 的引号值无长度下限、能匹配赋值模式，
+   但值 `"abc"` 走 `is_complete_placeholder()` 时被 `<6` 豁免——FIX5 §13.7 风险 1 明确登记的
+   形态；
+3. **占位词表误放凭据命名词**：敏感子树复用普通文本扫描的 `PLACEHOLDER_WORDS`（含
+   `password` / `secret`），`{"password": "secret"}` / `{"password": "password"}` 借
+   「整串全等占位词」豁免。
+
+核心原则（任务书）：**字符串长度短，不代表它是占位符。**
+
+### 14.2 修复前后判定规则
+
+| 判定 | 修复前 | 修复后 |
+|---|---|---|
+| 敏感子树完整占位符（`is_complete_placeholder`） | `trim().len() < 6` → 豁免（含 `"abc"`、`"12345"` 等任意短字面值） | **长度型豁免删除**；仅保留 `trim().is_empty()`（空串 / 纯空白沿用既有规则，FIX5 A' 断言不回退） |
+| 占位词豁免（敏感子树） | 复用 `PLACEHOLDER_WORDS`（24 词，含 `password` / `secret`） | 新增 `SENSITIVE_SUBTREE_PLACEHOLDER_WORDS`（22 词，**剔除 `password` / `secret`**）；普通文本扫描词表不变 |
+| 模板体内凭据赋值检查（`has_literal_credential_assignment`） | 复用 `assignment_regex()`（裸词 ≥8），短裸词赋值匹配不到 | 改用敏感子树专用 `RE_SENSITIVE_TEMPLATE_ASSIGNMENT`：同键名白名单、同值形态，**裸词 / 反引号值下限降到 1**；赋值值必须为完整占位符才豁免 |
+| 普通文本扫描（`is_placeholder_inner` / `scan`） | 不变 | **不变**（长度豁免与词表均保留，全局阈值与检测策略未动） |
+
+### 14.3 合法占位符语法及依据
+
+全部沿用现有实现与 FIX4/FIX5 历史测试（`fix5_complete_placeholders_under_sensitive_keys_still_pass` /
+`fix4_sensitive_subtree_complete_placeholders_kept_and_mixtures_redacted`），**未扩大语法**：
+
+| 形态 | 判定位置 | 依据 |
+|---|---|---|
+| 整串 `${ENV_NAME}` | `is_complete_placeholder` `${...}` 分支（内部无花括号） | FIX4 D / FIX5 A 既有断言 |
+| 整串 `{{...}}`（含 `{{ secrets.db_password }}`） | `{{...}}` 分支（内部无花括号） | 同上 |
+| 单 token 引用（`$VAR` / `<...>` / `%s` / `@ref`） | 单 token 分支（无空白、无花括号） | FIX5 B 混合串拒绝的反面 |
+| 代码取值表达式（`process.env.PASSWORD` / `os.environ["DB_PASSWORD"]`） | `CODE_PREFIXES` 前缀 + 关键词外无空白 | FIX4 / FIX5 既有断言 |
+| `[REDACTED:<classification>]` | `[REDACTED:...]` 分支（分类码小写字母+下划线） | FIX4 D / FIX5 A |
+| 命名占位词（`changeme` 等 22 词） | `SENSITIVE_SUBTREE_PLACEHOLDER_WORDS` 整串全等 | FIX5 A 断言 `changeme` 通过；FIX6 仅剔除 `password` / `secret` |
+| 纯 UUID | `uuid::Uuid::parse_str` 整串解析 | FIX4 / FIX5 既有断言 |
+| 空串 / 纯空白 | `trim().is_empty()` | FIX5 A' 断言 |
+
+约束兑现：不把任意 `{{...}}` 视为安全（模板体内赋值检查拒绝伪模板）；不因外层模板括号忽略
+内部凭据赋值；不因值较短跳过 `scan()`（每叶仍先 `scan`，可检测秘密材料先行拒绝）。
+
+### 14.4 短字面值与短模板赋值处理
+
+- **短字面值**（`abc` / `abcde` / `12345` / `admin` / `secret` / `abc123` / `password`）：
+  Ingress `reject_json()` 拒绝（单 finding：`password_assignment` + 字节偏移 0）；Egress
+  `redact_json()` 整串遮蔽为 `[REDACTED:password_assignment]`。
+- **短凭据赋值模板**（`{{password=abc}}` / `{{secret=123}}` / `${password=abc}` / `${api_key=xyz}`）：
+  由敏感子树专用低下限赋值检查（`RE_SENSITIVE_TEMPLATE_ASSIGNMENT`）拒绝——**不动全局扫描器
+  阈值**；Ingress 拒绝、Egress 整串遮蔽。
+- `{{password=$DB_PASSWORD}}`：赋值值仍是完整引用，不误判（既有语义保持，单元测试 C 钉住）。
+
+### 14.5 Ingress / Egress 一致性
+
+Ingress（`collect_json_findings`）与 Egress（`redact_json_value`）继续共用同一豁免判定
+`is_sensitive_subtree_placeholder_exempt()`（FIX5 引入的单一事实源），FIX6 只收紧该函数的
+基础谓词，两条路径自动一致：
+
+| 输入（敏感键下） | Ingress | Egress |
+|---|---|---|
+| 合法完整占位符（§14.3 全部形态） | 放行 | 原样保留 |
+| 短字面值 | 拒绝 | 整串遮蔽 |
+| 短凭据赋值模板 | 拒绝 | 整串遮蔽 |
+| FIX5 混合模板（`prefix ${X} 明文`） | 拒绝（不回退） | 整串遮蔽（不回退） |
+| 普通字段 | FIX4/FIX5 原有行为 | FIX4/FIX5 原有行为 |
+
+### 14.6 A–G 测试结果
+
+**单元测试（`crates/pm-application/src/secret_gate.rs` `#[cfg(test)]`，新增 7 条 `fix6_*`，
+套件 42/42 通过）**：
+
+| 任务项 | 用例 | 覆盖 |
+|---|---|---|
+| A | `fix6_short_literals_under_sensitive_key_are_rejected` | 7 个短字面值逐项：`reject_json()` 拒绝、错误恰等稳定文案（仅分类码 + 计数 + 偏移 0）、Display/Debug 零原文、Egress 整串遮蔽、幂等、输出扫描干净 |
+| B | `fix6_short_credential_assignment_templates_are_rejected` | `{{password=abc}}` / `{{secret=123}}` / `${password=abc}` / `${api_key=xyz}` 模板包装不获豁免 |
+| C | `fix6_legal_placeholders_still_pass` | §14.3 全部合法形态 + `{{password=$DB_PASSWORD}}` + UUID + 空串/纯空白：ingress 通过、egress 原样 |
+| D | `fix6_short_literal_rejected_in_every_sensitive_subtree_shape` | 直接字符串 / 数组 / 嵌套对象 / 数组→对象→数组 / 后代普通字段 / 嵌套敏感键，短字面值全部拒绝 |
+| E | `fix6_ordinary_fields_keep_existing_behavior` | 普通字段短文本不拒绝、不整串遮蔽；令牌仍局部遮蔽（不扩大全局误报策略） |
+| F | `fix6_egress_masking_guarantees` | 合法占位符保留 / 短字面值遮蔽 / 短赋值模板遮蔽 / FIX5 混合模板仍遮蔽 / 幂等 / 输出扫描干净 / 结构类型保持 |
+| G | `fix6_short_literal_error_carries_no_original_content` | findings 仅分类码 + 偏移（结构上无内容字段）；Display/Debug 零原文 |
+
+既有 FIX4/FIX5 全部断言（35 条单元 + 10 条应用层 + 13 条 REST）零改动通过，证明合法占位符
+语义未变。
+
+### 14.7 应用层 / REST 持久化证据
+
+**应用层（`crates/pm-application/tests/conversation_secret_gate.rs`，新增
+`interaction_short_literal_under_sensitive_key_is_rejected_before_persistence`，套件 11/11）**：
+
+| 断言 | 证据 |
+|---|---|
+| 短字面值 / 占位词值 / 短赋值模板（深层嵌套）被拒 | 三种 `answer` 经真实 `submit_interaction()` 全部 `SecretRejected`（`password_assignment` + `byte offset`） |
+| 错误零原文 | 响应不含 `abcde` / `abc` / `{{password` |
+| 拒绝先于持久化 | `count(*) FROM ai.conversation_interaction = 0` |
+| 信封不受扰 | `envelope.status = 'presented'`、`envelope.result IS NULL` |
+| 消息正文不变 | 提交前后 `ai.conversation_message.content` 逐字相等 |
+| 完整占位符正常提交 | `${ENV_SECRET}` → `resolved`，落库与返回均原样保留 |
+
+**REST（`apps/pm-api/tests/ai_interactions.rs`，新增
+`secret_gate_fix6_rejects_short_literal_under_sensitive_key`，套件 14/14）**：
+经真实 HTTP 入口 `POST /v1/pm/projects/{pid}/conversations/{cid}/messages/{mid}/interaction`
+（非 helper 模拟）：三种请求体各返回 **400**（`password_assignment` + 安全偏移，零 canary）；
+零 interaction 行且全表无 `abcde` / `{{password` 残留；消息正文 `content = '卡片消息'`、信封
+仍 presented；`GET .../interactions` → 200 列表为空且零 canary；完整占位符 `${ENV_SECRET}`
+→ **201** 落库、回读原样。
+
+### 14.8 回归结果
+
+环境：`DATABASE_URL='postgres://aipm:aipm@127.0.0.1:16433/aipm'`、`CARGO_BUILD_RUSTC_WRAPPER=""`、
+`CARGO_BUILD_JOBS=4`（2026-12-04）。完整日志：`C:/Users/Administrator/pdo03c-fix6-logs/`
+（全文保留不过滤）。
+
+| 检查项 / 实际命令 | 退出码 | 结果 |
+|---|---|---|
+| `rustfmt --edition 2021 --check --config skip_children=true,reorder_modules=false`（三个改动文件，CI 口径） | 0 | ✅ 0 漂移 |
+| `cargo fmt --all -- --check` | 1 | 唯一 diff 在 `crates/pm-ai/src/lib.rs` 模块顺序——**HEAD 存量**（`b444e853` 已存在，本次未触碰该文件；§3.6 / §11.3 / §13.6 同口径） |
+| `cargo check -p pm-application -p pm-api` | 0 | ✅ 0 error |
+| `cargo clippy -p pm-application -p pm-api --all-targets --locked` | 0 | ✅ 改动三文件 0 告警；存量告警均在未触碰文件 |
+| 定向：`cargo test -p pm-application --lib secret_gate` | 0 | ✅ **42/42**（35 既有 + 7 新增 FIX6） |
+| 定向：`cargo test -p pm-application --test conversation_secret_gate` | 0 | ✅ **11/11**（10 既有 + 1 新增 FIX6） |
+| 定向：`cargo test -p pm-api --test ai_interactions` | 0 | ✅ **14/14**（13 既有 + 1 新增 FIX6） |
+| 全量（规则 6）：`cargo test -p pm-api -p pm-application -p pm-infrastructure -p pm-mcp --no-fail-fast -- --skip q10` | 0 | ✅ **211 个 target，1717 passed / 0 failed / 0 ignored**（= FIX5 基线 1708 + 本次新增 9 精确吻合；权威日志 `regression_full_final3.log`） |
+| Q10（单独跑，规则 6）：`cargo test -p pm-application --test q10_race_closure --test q10_r3_snapshot_check --test q10_classify_matrix` | 0 | ✅ **18/18**（14 + 2 + 2） |
+| `cargo test -p pm-ai --test '*'` | 0 | ✅ **9 targets，62 passed / 0 failed**（与 FIX5 基线一致） |
+
+- **如实披露两次全量瞬态失败（均已定位为并行环境漂移，非代码问题）**：
+  ① `regression_full_final.log`：`proposals_validate_base_revision_and_decision_state` 失败，
+  panic 于 sqlx `testing/mod.rs` `AddrInUse (os error 10048)`——sqlx 测试库建连瞬时端口占用；
+  ② `regression_full_final2.log`：`flow_04_cold_start_import_from_real_repo` 失败（e2e 审批链），
+  单独重跑该 target **7/7 通过**。同一份最终代码的第三次全量（`regression_full_final3.log`）
+  211 target 全绿。首轮 `regression_full.log` 同为 1717/0 全绿（与最终代码仅差一行注释去重）。
+  未修改任何测试或断言来规避上述失败。
+- 以上均为**本地**测试结果，不构成 GitHub Actions CI 通过；本分支为 stacked PR（base ≠
+  `master`），按仓库工作流不产生 Actions runs。
+
+### 14.9 剩余风险
+
+1. **Human Response 旁路（既有，未在 FIX6 修复，任务书 §8 明确保留）**：
+   `POST /v1/pm/interactions/{id}/responses` → `submit_interaction_response()` 的
+   `response_payload` 未接入 Secret Gate，直接写入 `delivery.interaction_response` 并进入
+   continue command payload；读取面亦无统一遮蔽。§11.4 / §12.7 / §13.7 已登记，属 PDO-03D
+   候选。
+2. **普通文本 ingress 仍用宽松规则（既有）**：`reason` / `option_id` / 消息正文 /
+   Discovery 用户消息走 `secret_gate::reject()`，`is_placeholder_inner` 仍保留 `<6` 长度豁免
+   与 `password` / `secret` 占位词——任务书 §8 明确本次不改普通文本扫描策略。
+3. **敏感子树占位词表仍含其他凭据相邻词（如实登记）**：`apikey` / `api_key` / `access_token`
+   作为**值**出现在敏感键下仍按占位词豁免（`{"api_key": "apikey"}` 放行）。任务书拒绝清单仅
+   列 `password` / `secret`，本轮按最小范围执行；是否同法收紧留待后续裁决。
+4. **扫描器阈值以下的形态仍不检出（全局既有纪律）**：`{{password=ab}}`（2 字符裸词）已由
+   FIX6 低下限模式覆盖拒绝；但 `${Bearer xY12wx}`（令牌体 < `BearerToken` 分支 16 字符下限）
+   等强特征令牌阈值以下的形态仍不检出——全局阈值收紧属策略变更，超出本轮范围。
+5. **全量套件并行漂移基线**：本轮观测到 2 次不同用例的瞬态失败（sqlx `AddrInUse` / e2e
+   审批链），单独重跑均绿——与 §13.6 记录的 DB 资源竞争模式同源（AGENTS.md 规则 6 的已知
+   背景），非本轮引入。
+
+### 14.10 Git 提交与 PR 状态
+
+| 项 | 值 |
+|---|---|
+| 代码提交 | `65c445da` `fix(secret-gate): reject short literals in sensitive subtrees`（3 文件，+604/−11） |
+| 报告提交 | 本提交（`docs: record PDO-03C FIX6 results`） |
+| 分支 | `feat/pdo-03c-conversation-secret-gate`（PR #25） |
+| 基线 | FIX5 报告提交 `b444e853`；工作区在开工时干净、与 origin 一致 |
+| PR #25 | Open + Draft；base `feat/pdo-03b-product-planner-read-scope` 不变；未合并、未转 Ready |
+| PR #24 | 零改动 |
+
+**结论：PDO-03C-FIX6 完成，等待独立安全审查。**
