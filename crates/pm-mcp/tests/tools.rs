@@ -17,8 +17,9 @@ use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_domain::SYSTEM_TENANT;
 use pm_mcp::server::PmMcpServer;
 use pm_mcp::tools::{
-    get_submission_status, get_task_context, submit_technical_design, SubmissionStatusArgs,
-    SubmitTechnicalDesignArgs, TaskContextArgs, ToolError,
+    get_submission_status, get_task_context, propose_document, submit_technical_design,
+    ProposeDocumentArgs, SubmissionStatusArgs, SubmitTechnicalDesignArgs, TaskContextArgs,
+    ToolError,
 };
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -336,6 +337,67 @@ async fn task_context_returns_task_of_own_project(pool: PgPool) {
     assert_eq!(context["revision"], 1);
     assert!(context["requirement"].is_null());
     assert!(context["milestone"].is_null());
+}
+
+/// AUTH-01 T5 — Agent 执行主体边界：`pm_propose_document` 的提案创建者 =
+/// 服务端解析的项目 `ai_pm` 执行主体（`authorize` → `resolve_project_executor`），
+/// 与调用人（真人）不同；工具入参结构上没有 `created_by` 字段，客户端不可指定。
+#[sqlx::test(migrations = "../../migrations")]
+async fn propose_document_creates_as_the_project_executor(pool: PgPool) {
+    let boot = bootstrap_project(&pool, seed("MCP-AUTH01-T5"))
+        .await
+        .unwrap();
+    let ai_pm_id: Uuid = sqlx::query_scalar(
+        "SELECT p.id FROM core.principal p \
+           JOIN ai.project_agent_member m ON m.principal_id = p.id \
+          WHERE m.project_id = $1 AND p.kind = 'ai_pm' LIMIT 1",
+    )
+    .bind(boot.project_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let root = pm_application::knowledge::KnowledgeRoot::new(
+        std::env::temp_dir().join(format!("ai-pm-mcp-auth01-{}", Uuid::new_v4())),
+    );
+    let outcome = propose_document(
+        &pool,
+        &root,
+        ProposeDocumentArgs {
+            project_id: boot.project_id,
+            doc_key: "req-t5".to_string(),
+            doc_type: "requirement".to_string(),
+            markdown: "---\nsource_events:\n  - EVT-T5\n---\n\n# 需求T5\n\n## 正文\n\nAgent 执行主体归因。\n".to_string(),
+            change_summary: None,
+            source_event_id: Some(Uuid::new_v4()),
+            analysis_run_id: None,
+            source_ref: None,
+            redline_kind: None,
+            base_revision_id: None,
+            operation_id: format!("mcp-t5-{}", Uuid::new_v4().simple()),
+        },
+        &test_caller(boot.human_id),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome["outcome"], json!("committed"), "outcome: {outcome}");
+
+    let created_by: Uuid = sqlx::query_scalar(
+        "SELECT created_by FROM ai.document_proposal WHERE project_id = $1 AND doc_key = 'req-t5'",
+    )
+    .bind(boot.project_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        created_by, ai_pm_id,
+        "creator must be the server-resolved ai_pm executor"
+    );
+    assert_ne!(
+        created_by, boot.human_id,
+        "agent work must not be attributed to the human caller"
+    );
+    let _ = std::fs::remove_dir_all(root.path());
 }
 
 /// Step 1 test 3b: the same task read through another project's lens is a

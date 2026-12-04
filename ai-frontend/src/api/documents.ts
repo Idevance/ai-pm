@@ -119,7 +119,7 @@ export interface SubmitProposalPayload {
   base_revision_id?: string;
   /** T-060：写入幂等键——同一 (project_id, operation_id) 重放只产生一条修订。 */
   operation_id: string;
-  created_by: string;
+  // AUTH-01：created_by 由服务端取 JWT 认证主体，客户端不再提交（旧键被忽略）。
 }
 
 export function listProposals(projectId: string, documentId?: string) {
@@ -136,17 +136,17 @@ export function submitProposal(payload: SubmitProposalPayload) {
   );
 }
 
+// AUTH-01：确认/否决主体由服务端取 JWT 认证主体（T-088 §4.6 同一裁决），
+// 客户端不再提交 confirmed_by / vetoed_by。
 export function confirmProposal(
   proposalId: string,
   projectId: string,
-  confirmedBy: string,
   operationId: string
 ) {
   return http.post<Record<string, unknown>>(
     `/v1/pm/documents/proposals/${proposalId}/confirm`,
     {
       project_id: projectId,
-      confirmed_by: confirmedBy,
       operation_id: operationId
     }
   );
@@ -155,7 +155,6 @@ export function confirmProposal(
 export function vetoRevision(
   revisionId: string,
   projectId: string,
-  vetoedBy: string,
   reason: string,
   operationId: string
 ) {
@@ -163,7 +162,6 @@ export function vetoRevision(
     `/v1/pm/documents/revisions/${revisionId}/veto`,
     {
       project_id: projectId,
-      vetoed_by: vetoedBy,
       reason,
       operation_id: operationId
     }

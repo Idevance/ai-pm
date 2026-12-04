@@ -16,7 +16,6 @@ import {
   type KnowledgeDocumentSummary
 } from "@/api/documents";
 import { getDocument } from "@/api/documents";
-import { fetchTeamContext } from "@/api/team";
 import { useDesignProject } from "@/views/project/design/use-design-project";
 
 import CollaborationFrame from "./CollaborationFrame.vue";
@@ -119,19 +118,13 @@ function select(row: DocumentProposal): void {
   void loadBaseline(true);
 }
 
-/** 确认红线提案：confirmed_by=当前调用者；operation_id 幂等键 */
+/** 确认红线提案：主体由服务端取 JWT 认证者（AUTH-01）；operation_id 幂等键 */
 async function confirmBaseline(): Promise<void> {
   const row = selected.value;
   if (!row || acting.value) return;
   acting.value = true;
   try {
-    const me = await fetchTeamContext();
-    await confirmProposal(
-      row.id,
-      projectId.value,
-      me.principal_id,
-      crypto.randomUUID()
-    );
+    await confirmProposal(row.id, projectId.value, crypto.randomUUID());
     toast.toast({ title: t("pa06.knowledge.confirmedToast") });
     await load();
   } catch (err) {
@@ -148,11 +141,9 @@ async function vetoProposal(): Promise<void> {
   if (!row || !revisionId || acting.value) return;
   acting.value = true;
   try {
-    const me = await fetchTeamContext();
     await vetoRevision(
       revisionId,
       projectId.value,
-      me.principal_id,
       t("pa06.knowledge.vetoReason"),
       crypto.randomUUID()
     );

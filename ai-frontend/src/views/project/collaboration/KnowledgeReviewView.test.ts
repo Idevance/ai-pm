@@ -13,7 +13,8 @@ import KnowledgeReviewView from "./KnowledgeReviewView.vue";
  * PA-06 屏 D（Knowledge change review）契约：
  *   - 待决提案队列 + 已确认基线 vs AI 提案双列对照（提案列=change_summary，
  *     不伪造全文 diff）；
- *   - Confirm 基线走 confirmProposal（当前用户 principal + 幂等 operation_id）；
+ *   - Confirm 基线走 confirmProposal（主体由服务端取 JWT 认证者 AUTH-01，
+ *     幂等 operation_id）；
  *   - resulting_revision_id 存在才渲染 Veto（走 vetoRevision）；
  *   - 空态=「AI 自主维护草稿；仅改正式含义需确认」。
  */
@@ -24,7 +25,6 @@ const listDocuments = vi.fn();
 const getDocument = vi.fn();
 const confirmProposal = vi.fn();
 const vetoRevision = vi.fn();
-const fetchTeamContext = vi.fn();
 const fetchConsultations = vi.fn();
 const fetchPendingDecisions = vi.fn();
 
@@ -34,10 +34,6 @@ vi.mock("@/api/documents", () => ({
   getDocument: (...args: unknown[]) => getDocument(...args),
   confirmProposal: (...args: unknown[]) => confirmProposal(...args),
   vetoRevision: (...args: unknown[]) => vetoRevision(...args)
-}));
-
-vi.mock("@/api/team", () => ({
-  fetchTeamContext: (...args: unknown[]) => fetchTeamContext(...args)
 }));
 
 vi.mock("@/api/collaboration", () => ({
@@ -126,7 +122,6 @@ beforeEach(() => {
     canonical_path: "docs/req-18.md",
     doc_type: "requirement"
   });
-  fetchTeamContext.mockResolvedValue({ principal_id: "p-maya" });
   fetchConsultations.mockResolvedValue([]);
   fetchPendingDecisions.mockResolvedValue([]);
 });
@@ -163,7 +158,6 @@ describe("KnowledgeReviewView", () => {
     expect(confirmProposal).toHaveBeenCalledWith(
       "prop-1",
       "p-1",
-      "p-maya",
       expect.any(String)
     );
   });
