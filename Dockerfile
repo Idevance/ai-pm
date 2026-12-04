@@ -36,21 +36,6 @@ COPY skills skills
 # 只对本机有效，容器内无 sccache → 必须覆盖掉，否则 cargo 报 "sccache not found"。
 RUN cargo build --release --bins --config 'build.rustc-wrapper=""'
 
-# ── 预编译 Windows x86_64 ai-pm-runner.exe（供 /install/runners/* 同源分发）──
-# 仅 runtime-pm-api 依赖本阶段；reqwest native-tls 在 Windows 走 schannel，无需 OpenSSL。
-FROM build AS build-runner-win
-ARG RUSTUP_DIST_SERVER="https://rsproxy.cn"
-ARG RUSTUP_UPDATE_ROOT="https://rsproxy.cn/rustup"
-ENV RUSTUP_DIST_SERVER=${RUSTUP_DIST_SERVER} \
-    RUSTUP_UPDATE_ROOT=${RUSTUP_UPDATE_ROOT}
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 \
-    && rm -rf /var/lib/apt/lists/* \
-    && rustup target add x86_64-pc-windows-gnu
-RUN cargo build --release -p ai-pm-runner --target x86_64-pc-windows-gnu \
-    --config 'build.rustc-wrapper=""' \
-    --config 'target.x86_64-pc-windows-gnu.linker="x86_64-w64-mingw32-gcc"'
-
 # ⚠️ 运行时必须与构建镜像同 Debian 大版本：rust:1-slim 现在是 Debian 13 trixie
 #    （GLIBC 2.41），而 bookworm 只有 GLIBC 2.36 → 容器启动即报
 #    "weak version `GLIBC_2.39' not found"。
@@ -73,8 +58,9 @@ RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.li
     && apt-get install -y --no-install-recommends git openssh-client \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /build/target/release/pm-api /app/pm-api
-COPY --from=build /build/target/release/ai-pm-runner /app/dist/runners/ai-pm-runner-linux-x86_64
-COPY --from=build-runner-win /build/target/x86_64-pc-windows-gnu/release/ai-pm-runner.exe /app/dist/runners/ai-pm-runner-windows-x86_64.exe
+# 仓内 ai-pm-runner 已退役（Windows/Linux Runner 拆分为独立仓库）。分发端点
+# /install/runners/* 保留：AI_PM_RUNNER_DIST_DIR 缺省为空目录 → manifest 空清单、
+# 下载 404；部署方可挂载外部二进制（含拆分仓产物）恢复同源分发。
 ENV PM_API_PORT=8090 \
     AI_PM_RUNNER_DIST_DIR=/app/dist/runners
 EXPOSE 8090
