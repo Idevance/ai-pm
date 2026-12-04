@@ -307,6 +307,38 @@ const PLACEHOLDER_WORDS: [&str; 24] = [
     "local",
 ];
 
+/// 敏感子树完整占位符判定接受的命名占位词（PDO-03C-FIX6）。
+///
+/// 与普通文本扫描的 [`PLACEHOLDER_WORDS`] 的唯一差异：**移除 `password` /
+/// `secret` 两个凭据命名词**。它们在普通文本里作为赋值值（`password =
+/// password`）表示哑默认，故保留在宽松词表中；但在敏感 JSON 子树里作为
+/// **值本身**出现时就是待审字面值（`{"password": "secret"}` 正是 P1-8 的
+/// 绕过形态），不得借占位词豁免。其余词义与 FIX4/FIX5 历史行为一致。
+const SENSITIVE_SUBTREE_PLACEHOLDER_WORDS: [&str; 22] = [
+    "changeme",
+    "change_me",
+    "change-me",
+    "placeholder",
+    "example",
+    "sample",
+    "dummy",
+    "fake",
+    "todo",
+    "fixme",
+    "none",
+    "null",
+    "nil",
+    "true",
+    "false",
+    "undefined",
+    "apikey",
+    "api_key",
+    "access_token",
+    "test",
+    "dev",
+    "local",
+];
+
 /// 赋值值是否可按占位符放行（普通文本扫描的「宁可漏报」纪律）。
 ///
 /// 注意：`contains("${")` / `contains("{{")` 只作为**子串**判定，属宽松过滤，
@@ -356,14 +388,20 @@ fn is_placeholder_inner(value: &str, quoted: bool) -> bool {
 /// - 整串单 token 引用（`$VAR` / `<your-password-here>` / `%s` / `@ref`，
 ///   无空白且不含花括号，标记与明文无法共存）；
 /// - 整串代码取值表达式：代码前缀起头且关键词之外无空白；
-/// - 整串显式占位词 / 纯 UUID；
-/// - 超短串（<6 字节，维持既有高置信度纪律）。
+/// - 整串显式占位词（[`SENSITIVE_SUBTREE_PLACEHOLDER_WORDS`]，FIX6 起不含
+///   `password` / `secret` 凭据命名词）/ 纯 UUID；
+/// - 空串 / 纯空白（trim 后为空）——沿用既有规则。
+///
+/// PDO-03C-FIX6（P1-8）：**删除长度型豁免**（原 `trimmed.len() < 6`）。字符串
+/// 长度短不代表它是占位符——敏感子树中的短字面值（如 `"abcde"`）不得借此绕过
+/// Ingress Secret Gate 并在 Egress 原样保留。
 ///
 /// 调用约定：调用方须先确认 [`scan`] 对该字符串无命中——含可检测秘密材料
 /// （令牌 / PEM / 赋值 / DSN / query 凭据）的字符串不走本豁免。
 fn is_complete_placeholder(value: &str) -> bool {
     let trimmed = value.trim();
-    if trimmed.len() < 6 {
+    // 空串 / 纯空白沿用既有规则（FIX5 A' 断言不因收窄改为拒绝）。
+    if trimmed.is_empty() {
         return true;
     }
     // 完整 [REDACTED:<classification>] 占位符：分类码恰为小写字母+下划线，
@@ -403,9 +441,13 @@ fn is_complete_placeholder(value: &str) -> bool {
             return !rest.contains(char::is_whitespace);
         }
     }
-    // 显式占位词（整串全等）与纯 UUID（整串解析）。JSON 字符串叶视为已
-    // 引用形态（quoted=true 语义），不适用裸词短串规则。
-    if PLACEHOLDER_WORDS.iter().any(|p| lowered == *p) {
+    // 显式占位词（整串全等，FIX6 敏感子树词表不含 password/secret）与
+    // 纯 UUID（整串解析）。JSON 字符串叶视为已引用形态（quoted=true 语义），
+    // 不适用裸词短串规则。
+    if SENSITIVE_SUBTREE_PLACEHOLDER_WORDS
+        .iter()
+        .any(|p| lowered == *p)
+    {
         return true;
     }
     uuid::Uuid::parse_str(trimmed).is_ok()
@@ -518,13 +560,31 @@ fn template_inner(trimmed: &str) -> Option<&str> {
         .and_then(|rest| rest.strip_suffix("}}"))
 }
 
-/// 文本中是否存在「显式凭据赋值 + 非占位符字面值」（PDO-03C-FIX5）。
+/// 敏感子树模板体内的凭据赋值模式（PDO-03C-FIX6）：与 [`RE_ASSIGNMENT`]
+/// 同键名白名单、同值形态，但**裸词与反引号值下限降到 1**——全局扫描器的
+/// `{8,200}` 下限会让 `{{password=abc}}` 这类短字面值赋值根本匹配不到
+/// （P1-8 绕过面之一）。本模式只服务于 [`has_literal_credential_assignment`]
+/// 的敏感子树豁免判定，**不参与普通文本扫描**（全局阈值不变）。
+const RE_SENSITIVE_TEMPLATE_ASSIGNMENT: &str = concat!(
+    r#"(?i)\b(?:pass(?:word|wd)?|pwd|secret(?:_key)?|client_secret|api[_-]?key|api[_-]?secret|"#,
+    r#"access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key)\b[ \t]*["']?[ \t]*[:=][ \t]*"#,
+    r#"("((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`([^`\n]{1,200})`|([^\s"'`<>()\[\]{};]{1,200}))"#,
+);
+
+fn sensitive_template_assignment_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(RE_SENSITIVE_TEMPLATE_ASSIGNMENT).unwrap())
+}
+
+/// 文本中是否存在「显式凭据赋值 + 非占位符字面值」（PDO-03C-FIX5 / FIX6）。
 ///
-/// 复用扫描器赋值正则，但值必须收窄为完整占位符才豁免：`{{password=actual-secret}}`
+/// 使用敏感子树专用模式（[`RE_SENSITIVE_TEMPLATE_ASSIGNMENT`]）而非扫描器
+/// 赋值正则：值必须收窄为完整占位符才豁免——`{{password=actual-secret}}`
 /// 这类把赋值伪装成模板的形态不算引用；`{{password=$DB_PASSWORD}}` 的赋值值
-/// 仍是完整引用，不误判。
+/// 仍是完整引用，不误判；`{{password=abc}}` 的**短字面值**赋值（FIX6）不因
+/// 全局扫描器 ≥8 裸词下限而漏检。
 fn has_literal_credential_assignment(text: &str) -> bool {
-    for caps in assignment_regex().captures_iter(text) {
+    for caps in sensitive_template_assignment_regex().captures_iter(text) {
         let Some(value) = caps.get(1) else { continue };
         let raw = value.as_str().trim();
         let inner = raw.trim_matches(['"', '\'', '`']).trim();
@@ -544,7 +604,7 @@ fn has_literal_credential_assignment(text: &str) -> bool {
 ///
 /// FIX4 已验证的全部占位符形态（`${ENV_SECRET}` / `{{secret}}` /
 /// `{{ secrets.db_password }}` / `[REDACTED:x]` / 代码取值表达式 / 占位词 /
-/// UUID / 短串）判定结果不变。
+/// UUID）判定结果不变；PDO-03C-FIX6 起短字面值**不再**属于占位符形态。
 fn is_sensitive_subtree_placeholder_exempt(value: &str) -> bool {
     if !is_complete_placeholder(value) {
         return false;
@@ -1831,5 +1891,232 @@ mod tests {
         }
         // 错误文本长度固定，不含请求体 / 字段值回显。
         assert!(err.to_string().len() < 160, "error must stay compact");
+    }
+
+    // ── PDO-03C-FIX6（P1-8）：敏感子树短字面值不再豁免 ─────────────────────
+
+    /// A：短字面值在敏感键下一律拒绝——字符串长度短不代表它是占位符
+    /// （含恰好落在占位词表中的 `secret` / `password` 凭据命名词）。
+    /// Egress 整串遮蔽、幂等、输出扫描干净。
+    #[test]
+    fn fix6_short_literals_under_sensitive_key_are_rejected() {
+        let cases = [
+            "abc", "abcde", "12345", "admin", "secret", "abc123", "password",
+        ];
+        for value in cases {
+            let payload = serde_json::json!({ "password": value });
+            // `password` / `secret` 是稳定错误文案（"...secret gate..." /
+            // "...password_assignment..."）的子串，泄漏断言会与之碰撞；
+            // Display 恰等 SENSITIVE_LEAF_ERROR 已结构性保证零原文，
+            // 故这两个值不传子串 canary。
+            let canaries: &[&str] = if matches!(value, "password" | "secret") {
+                &[]
+            } else {
+                &[value]
+            };
+            assert_sensitive_leaf_rejected(
+                &format!("short_literal:{value}"),
+                payload.clone(),
+                canaries,
+            );
+
+            // Egress：整串遮蔽恰为单个占位符，此后幂等、扫描干净。
+            let once = redact_json(&payload);
+            assert_eq!(
+                once["password"],
+                serde_json::json!("[REDACTED:password_assignment]"),
+                "{value}"
+            );
+            assert_eq!(redact_json(&once), once, "{value}: must be idempotent");
+            assert!(scan_json(&once).is_empty(), "{value}");
+        }
+    }
+
+    /// B：模板包装的短字面值凭据赋值——模板形态不构成豁免。由敏感子树
+    /// 专用的低下限赋值解析拒绝，全局扫描器的裸词 ≥8 阈值不变。
+    #[test]
+    fn fix6_short_credential_assignment_templates_are_rejected() {
+        let cases = [
+            "{{password=abc}}",
+            "{{secret=123}}",
+            "${password=abc}",
+            "${api_key=xyz}",
+        ];
+        for value in cases {
+            let payload = serde_json::json!({ "password": value });
+            assert_sensitive_leaf_rejected(
+                &format!("template_assignment:{value}"),
+                payload.clone(),
+                &[value],
+            );
+            let once = redact_json(&payload);
+            assert_eq!(
+                once["password"],
+                serde_json::json!("[REDACTED:password_assignment]"),
+                "{value}"
+            );
+            assert_eq!(redact_json(&once), once, "{value}: must be idempotent");
+            assert!(scan_json(&once).is_empty(), "{value}");
+        }
+    }
+
+    /// C：合法占位符回归——FIX4/FIX5 已支持的完整占位符语法（以现有实现与
+    /// 历史测试为依据）继续通过 ingress 且 egress 原样保留；空串 / 纯空白
+    /// 沿用既有规则。语法未扩大。
+    #[test]
+    fn fix6_legal_placeholders_still_pass() {
+        let payload = serde_json::json!({
+            "password": [
+                "${ENV_SECRET}",
+                "{{secret}}",
+                "{{ secrets.db_password }}",
+                "[REDACTED:password_assignment]",
+                "process.env.PASSWORD",
+                "os.environ[\"DB_PASSWORD\"]",
+                "changeme",
+                "${DB_PASSWORD}",
+                "{{password=$DB_PASSWORD}}",
+                "550e8400-e29b-41d4-a716-446655440000",
+                "",
+                "   "
+            ]
+        });
+        assert!(
+            reject_json(&payload).is_ok(),
+            "legal placeholders must still pass"
+        );
+        assert_eq!(redact_json(&payload), payload);
+    }
+
+    /// D：递归回归——短字面值在敏感子树的所有结构位置（直接字符串 /
+    /// 数组 / 嵌套对象 / 数组→对象→数组 / 后代普通字段 / 嵌套敏感键）
+    /// 都被拒绝。
+    #[test]
+    fn fix6_short_literal_rejected_in_every_sensitive_subtree_shape() {
+        let short = "abcde";
+        let shapes: [(&str, serde_json::Value); 6] = [
+            ("direct_string", serde_json::json!({ "password": short })),
+            ("array_string", serde_json::json!({ "password": [short] })),
+            (
+                "object_string",
+                serde_json::json!({ "password": { "memo": short } }),
+            ),
+            (
+                "array_object_array",
+                serde_json::json!({ "password": [ { "level": [short] } ] }),
+            ),
+            (
+                "descendant_ordinary_field",
+                serde_json::json!({ "password": { "metadata": { "comment": short } } }),
+            ),
+            (
+                "nested_sensitive_key",
+                serde_json::json!({ "wrapper": { "password": [ { "note": short } ] } }),
+            ),
+        ];
+        for (label, payload) in shapes {
+            assert_sensitive_leaf_rejected(label, payload, &[short]);
+        }
+    }
+
+    /// E：普通字段回归——短字面值在普通字段不拒绝、不整串遮蔽（不扩大到
+    /// 全局误报策略）；普通字段既有局部令牌遮蔽行为不变。
+    #[test]
+    fn fix6_ordinary_fields_keep_existing_behavior() {
+        let gh = format!("{}{}", "ghp_", "Fix6OrdCanary0123456789abcdefghIJ");
+        let ordinary = serde_json::json!({
+            "note": "abc",
+            "title": "12345",
+            "business_note": "admin 用户手册，secret 章节待补",
+            "records": ["abcde", "changeme", "${ENV_SECRET}"]
+        });
+        assert!(reject_json(&ordinary).is_ok(), "ordinary short text passes");
+        assert_eq!(redact_json(&ordinary), ordinary);
+
+        // 普通字段的令牌仍走既有局部遮蔽。
+        let note = serde_json::json!({ "business_note": format!("before {gh} after") });
+        let err = reject_json(&note).expect_err("ordinary-field token still rejected");
+        assert!(err.to_string().contains("github_token"), "{err}");
+        let once = redact_json(&note);
+        assert_eq!(
+            once["business_note"],
+            serde_json::json!("before [REDACTED:github_token] after")
+        );
+        assert_eq!(redact_json(&once), once);
+    }
+
+    /// F：egress 回归——合法占位符原样保留、短字面值整串遮蔽、短凭据赋值
+    /// 模板整串遮蔽、FIX5 混合模板仍整串遮蔽；幂等、输出扫描干净、
+    /// JSON 结构与类型保持。
+    #[test]
+    fn fix6_egress_masking_guarantees() {
+        let payload = serde_json::json!({
+            "password": [
+                "${ENV_SECRET}",
+                "{{secret}}",
+                "[REDACTED:password_assignment]",
+                "abcde",
+                "{{password=abc}}",
+                "prefix ${ENV_SECRET} actual-secret-tail"
+            ],
+            "count": 6,
+            "flag": false,
+            "empty": null
+        });
+        let once = redact_json(&payload);
+        let items = once["password"].as_array().unwrap();
+        assert_eq!(items.len(), 6);
+        // 合法完整占位符 / 已遮蔽标记原样保留。
+        assert_eq!(items[0], serde_json::json!("${ENV_SECRET}"));
+        assert_eq!(items[1], serde_json::json!("{{secret}}"));
+        assert_eq!(
+            items[2],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        // 短字面值 / 短凭据赋值模板 / FIX5 混合模板：整串遮蔽。
+        for item in items.iter().skip(3) {
+            assert_eq!(
+                item,
+                &serde_json::json!("[REDACTED:password_assignment]"),
+                "{item}"
+            );
+        }
+        let once_text = once.to_string();
+        assert_canaries_absent(
+            &once_text,
+            &["abcde", "abc", "actual-secret-tail", "prefix "],
+        );
+        // 类型与结构保持；幂等；输出扫描干净。
+        assert_eq!(once["count"], serde_json::json!(6));
+        assert_eq!(once["flag"], serde_json::json!(false));
+        assert_eq!(once["empty"], serde_json::Value::Null);
+        assert_eq!(redact_json(&once), once, "redact_json must be idempotent");
+        assert!(scan_json(&once).is_empty());
+    }
+
+    /// G：错误安全——短字面值拒绝的错误通道（Display / Debug / findings）
+    /// 均零原文；findings 只含分类码与偏移（`SecretFinding` 无内容字段，
+    /// 结构性保证）；REST 文案由既有 `SecretRejected` 通道承载（集成测试）。
+    #[test]
+    fn fix6_short_literal_error_carries_no_original_content() {
+        for value in ["abcde", "secret", "abc123"] {
+            let payload = serde_json::json!({ "password": value });
+            let err = reject_json(&payload).expect_err("must be rejected");
+            assert_eq!(err.findings.len(), 1, "{value}");
+            assert_eq!(err.findings[0].kind, SecretKind::PasswordAssignment);
+            assert_eq!(err.findings[0].start, 0);
+            assert_eq!(err.findings[0].end, value.len());
+
+            let rendered = err.to_string();
+            assert_eq!(rendered, SENSITIVE_LEAF_ERROR, "{value}");
+            let debug = format!("{err:?}");
+            // `secret` 与固定文案 "secret gate" 碰撞，不作子串 canary
+            // （Display 恰等 SENSITIVE_LEAF_ERROR 已覆盖）。
+            for text in [&rendered, debug.as_str()] {
+                for needle in ["abcde", "abc123"] {
+                    assert!(!text.contains(needle), "{value}: error leaks `{needle}`");
+                }
+            }
+        }
     }
 }

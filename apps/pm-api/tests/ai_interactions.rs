@@ -1535,3 +1535,165 @@ async fn secret_gate_fix5_rejects_mixed_template_under_sensitive_key(pool: PgPoo
     assert_eq!(rows[0]["answer"]["password"], json!("${ENV_SECRET}"));
     assert_eq!(rows[0]["answer"]["note"], json!("完整占位符提交"));
 }
+
+/// PDO-03C-FIX6（P1-8）：REST 真链路——敏感键下的**短字面值**与**短凭据赋值
+/// 模板**不再借长度豁免绕过 Secret Gate；400 拒绝只含分类码与安全偏移，
+/// 零 interaction 行、信封保持 presented、消息正文不变；完整合法占位符
+/// 仍 201 落库并原样回读。
+#[sqlx::test(migrations = "../../migrations")]
+async fn secret_gate_fix6_rejects_short_literal_under_sensitive_key(pool: PgPool) {
+    let tenant = seed_tenant(&pool, "1").await;
+    let alice = seed_member(&pool, tenant, "alice").await;
+    let customer = seed_customer(&pool, tenant, "c-fix6").await;
+    let project = seed_project(&pool, tenant, customer, "p-fix6", alice).await;
+
+    let app = app(pool.clone());
+    let alice_token = token_for("alice", 1);
+
+    let conversation_id = create_conversation(app.clone(), &alice_token, project).await;
+    let message_id = seed_card_message(&pool, conversation_id, "presented").await;
+
+    let uri = format!(
+        "/v1/pm/projects/{project}/conversations/{conversation_id}/messages/{message_id}/interaction"
+    );
+
+    let rejected_payloads = [
+        (
+            "short_literal",
+            json!({
+                "action": "decision",
+                "option_id": "opt-fix6-1",
+                "answer": {
+                    "confirmed": true,
+                    "password": "abcde"
+                }
+            }),
+        ),
+        (
+            "short_literal_placeholder_word",
+            json!({
+                "action": "decision",
+                "option_id": "opt-fix6-2",
+                "answer": {
+                    "confirmed": true,
+                    "secret": "password"
+                }
+            }),
+        ),
+        (
+            "short_assignment_template",
+            json!({
+                "action": "decision",
+                "option_id": "opt-fix6-3",
+                "answer": {
+                    "confirmed": true,
+                    "wrapper": { "password": [ { "note": "{{password=abc}}" } ] }
+                }
+            }),
+        ),
+    ];
+
+    for (label, body) in rejected_payloads {
+        let (status, raw) =
+            send_raw(app.clone(), request("POST", &uri, &alice_token, Some(body))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {raw}");
+        assert!(
+            raw.contains("password_assignment"),
+            "{label}: missing classification in {raw}"
+        );
+        assert!(
+            raw.contains("byte offset"),
+            "{label}: missing safe offset in {raw}"
+        );
+        for needle in ["abcde", "{{password"] {
+            assert!(!raw.contains(needle), "{label}: leaked `{needle}` in {raw}");
+        }
+    }
+
+    // 1) 拒绝先于持久化：零 interaction 行，且全表无任何短字面值残留。
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ai.conversation_interaction WHERE conversation_id = $1",
+    )
+    .bind(conversation_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 0, "rejected requests must not insert rows");
+    let literal_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ai.conversation_interaction \
+         WHERE answer::text LIKE '%abcde%' OR answer::text LIKE '%{{password%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(literal_rows, 0, "no short literal may reach the table");
+
+    // 2) 消息正文与信封未被拒绝请求改动（仍 presented、无 result）。
+    let (content, env_status, env_result): (String, String, Option<Value>) = sqlx::query_as(
+        "SELECT content, metadata->'envelope'->>'status', metadata->'envelope'->'result' \
+         FROM ai.conversation_message WHERE id = $1",
+    )
+    .bind(message_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(content, "卡片消息");
+    assert_eq!(env_status, "presented");
+    assert!(env_result.is_none());
+
+    // 3) 后续读取不可能读出短字面值（GET interactions 真链路）。
+    let get_uri = format!("/v1/pm/projects/{project}/conversations/{conversation_id}/interactions");
+    let (get_status, get_raw) =
+        send_raw(app.clone(), request("GET", &get_uri, &alice_token, None)).await;
+    assert_eq!(get_status, StatusCode::OK, "{get_raw}");
+    let listed: Value = serde_json::from_str(&get_raw).unwrap();
+    assert_eq!(listed["interactions"].as_array().unwrap().len(), 0);
+    for needle in ["abcde", "{{password"] {
+        assert!(
+            !get_raw.contains(needle),
+            "GET leaked `{needle}`: {get_raw}"
+        );
+    }
+
+    // 4) 完整占位符不被 FIX6 误伤：201 落库、响应与回读均原样保留。
+    let (ok_status, ok_raw) = send_raw(
+        app.clone(),
+        request(
+            "POST",
+            &uri,
+            &alice_token,
+            Some(json!({
+                "action": "decision",
+                "option_id": "opt-fix6-safe",
+                "answer": {
+                    "confirmed": true,
+                    "password": "${ENV_SECRET}",
+                    "note": "完整占位符提交"
+                }
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(ok_status, StatusCode::CREATED, "{ok_raw}");
+    let stored_answer: Value = sqlx::query_scalar(
+        "SELECT answer FROM ai.conversation_interaction WHERE conversation_id = $1",
+    )
+    .bind(conversation_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored_answer["password"],
+        json!("${ENV_SECRET}"),
+        "complete placeholder must persist verbatim"
+    );
+
+    let (get2_status, get2_raw) =
+        send_raw(app.clone(), request("GET", &get_uri, &alice_token, None)).await;
+    assert_eq!(get2_status, StatusCode::OK, "{get2_raw}");
+    let listed2: Value = serde_json::from_str(&get2_raw).unwrap();
+    let rows = listed2["interactions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["answer"]["password"], json!("${ENV_SECRET}"));
+    assert_eq!(rows[0]["answer"]["note"], json!("完整占位符提交"));
+}

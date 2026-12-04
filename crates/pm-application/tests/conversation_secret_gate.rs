@@ -1027,3 +1027,147 @@ async fn interaction_mixed_template_under_sensitive_key_is_rejected_before_persi
             .unwrap();
     assert_eq!(stored["password"], serde_json::json!("${ENV_SECRET}"));
 }
+
+/// PDO-03C-FIX6（P1-8）：`submit_interaction` 真链路——敏感键下的**短字面值**
+/// 与**短凭据赋值模板**不再借长度豁免绕过 Secret Gate；拒绝先于事务与持久化，
+/// 信封保持 presented、消息正文不变；完整合法占位符仍可正常提交并原样落库。
+#[sqlx::test(migrations = "../../migrations")]
+async fn interaction_short_literal_under_sensitive_key_is_rejected_before_persistence(
+    pool: PgPool,
+) {
+    use pm_application::ai_interactions::{
+        submit_interaction, InteractionError, InteractionRequest,
+    };
+
+    let (project, owner) = seed_project_with_owner(&pool).await;
+    let conversation = seed_conversation(&pool, project, owner).await;
+    let message_id =
+        seed_card_message_with_content(&pool, conversation, "请确认发布策略", "presented").await;
+
+    let message_before: String =
+        sqlx::query_scalar("SELECT content FROM ai.conversation_message WHERE id = $1")
+            .bind(message_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // 短字面值 + 短凭据赋值模板：ingress 必须拒绝。
+    let cases = [
+        (
+            "short_literal",
+            serde_json::json!({
+                "confirmed": true,
+                "password": "abcde"
+            }),
+        ),
+        (
+            "short_literal_placeholder_word",
+            serde_json::json!({
+                "confirmed": true,
+                "secret": "password"
+            }),
+        ),
+        (
+            "short_assignment_template",
+            serde_json::json!({
+                "confirmed": true,
+                "wrapper": { "password": [ { "note": "{{password=abc}}" } ] }
+            }),
+        ),
+    ];
+
+    for (label, answer) in cases {
+        let err = submit_interaction(
+            &pool,
+            SYSTEM_TENANT,
+            project,
+            conversation,
+            message_id,
+            owner,
+            &InteractionRequest {
+                action: "decision".to_string(),
+                reason: None,
+                option_id: Some("opt-fix6".to_string()),
+                answer: Some(answer),
+            },
+        )
+        .await
+        .expect_err(&format!("{label}: must be rejected"));
+        let msg = match &err {
+            InteractionError::SecretRejected(m) => m.as_str(),
+            other => panic!("{label}: expected SecretRejected, got {other:?}"),
+        };
+        assert!(
+            msg.contains("password_assignment"),
+            "{label}: missing classification in {msg}"
+        );
+        assert!(msg.contains("byte offset"), "{label}: {msg}");
+        for needle in ["abcde", "abc", "{{password"] {
+            assert!(
+                !msg.contains(needle),
+                "{label}: error leaks `{needle}`: {msg}"
+            );
+        }
+    }
+
+    // 拒绝先于持久化：零 interaction 行、信封保持 presented、消息正文不变。
+    let interaction_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ai.conversation_interaction")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(interaction_count, 0, "rejected requests must not persist");
+    let (env_status, env_result): (String, Option<serde_json::Value>) = sqlx::query_as(
+        "SELECT metadata->'envelope'->>'status', metadata->'envelope'->'result' \
+         FROM ai.conversation_message WHERE id = $1",
+    )
+    .bind(message_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(env_status, "presented");
+    assert!(env_result.is_none());
+    let message_after: String =
+        sqlx::query_scalar("SELECT content FROM ai.conversation_message WHERE id = $1")
+            .bind(message_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        message_after, message_before,
+        "message body must not change"
+    );
+
+    // 完整合法占位符不因 FIX6 被误拒：正常落库并原样保留。
+    let ok = submit_interaction(
+        &pool,
+        SYSTEM_TENANT,
+        project,
+        conversation,
+        message_id,
+        owner,
+        &InteractionRequest {
+            action: "decision".to_string(),
+            reason: None,
+            option_id: Some("opt-fix6-safe".to_string()),
+            answer: Some(serde_json::json!({
+                "confirmed": true,
+                "password": "${ENV_SECRET}",
+                "note": "完整占位符提交"
+            })),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.status, "resolved");
+    assert_eq!(
+        ok.answer.as_ref().unwrap()["password"],
+        serde_json::json!("${ENV_SECRET}")
+    );
+    let stored: serde_json::Value =
+        sqlx::query_scalar("SELECT answer FROM ai.conversation_interaction")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored["password"], serde_json::json!("${ENV_SECRET}"));
+}
