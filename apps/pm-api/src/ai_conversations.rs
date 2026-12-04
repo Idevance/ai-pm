@@ -84,6 +84,8 @@ impl From<InteractionError> for ApiError {
                 ApiError::BadRequest("message has no interaction envelope")
             }
             InteractionError::Validation(m) => ApiError::Text(StatusCode::BAD_REQUEST, m),
+            // PDO-03C-FIX2 Secret Gate：400，错误文本只含分类码与安全偏移（无原文）。
+            InteractionError::SecretRejected(m) => ApiError::Text(StatusCode::BAD_REQUEST, m),
             InteractionError::Conflict(code) => ApiError::Conflict(code),
             InteractionError::Db(detail) => ApiError::Internal(sqlx::Error::Protocol(detail)),
         }

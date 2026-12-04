@@ -542,3 +542,355 @@ async fn legacy_discovery_messages_are_redacted_on_list_and_session_detail(pool:
     assert_eq!(detail.messages[1].created_at, listed[1].created_at);
     assert_eq!(detail.messages[2].content, clean_raw);
 }
+
+/// 播一条带交互信封的 assistant 消息（供 PDO-03C-FIX2 交互门禁测试用）。
+async fn seed_card_message_with_content(
+    pool: &PgPool,
+    conversation_id: Uuid,
+    content: &str,
+    envelope_status: &str,
+) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO ai.conversation_message \
+             (conversation_id, role, content, content_type, metadata) \
+         VALUES ($1, 'assistant', $2, 'markdown', \
+                 jsonb_build_object('envelope', jsonb_build_object( \
+                     'id', 'env-sg-1', 'type', 'recommendation', 'status', $3::text, \
+                     'identity', jsonb_build_object('name', 'AI-PM'), \
+                     'createdAt', '2026-12-04T00:00:00Z', 'title', '建议', \
+                     'payload', jsonb_build_object( \
+                         'summary', 's', 'explanationMarkdown', 'e', \
+                         'benefits', jsonb_build_array(), 'risks', jsonb_build_array())))) \
+         RETURNING id",
+    )
+    .bind(conversation_id)
+    .bind(content)
+    .bind(envelope_status)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// PDO-03C-FIX2（P1-4）：`submit_interaction` 在 DB 事务之前拒绝 `reason` / `option_id` /
+/// 递归 `answer` 中的凭据；不写入 interaction 行、不终态化消息信封、错误不含原始 canary。
+#[sqlx::test(migrations = "../../migrations")]
+async fn interaction_submit_rejects_secrets_before_persistence_and_preserves_envelope(
+    pool: PgPool,
+) {
+    use pm_application::ai_interactions::{
+        submit_interaction, InteractionError, InteractionRequest,
+    };
+
+    let (project, owner) = seed_project_with_owner(&pool).await;
+    let conversation = seed_conversation(&pool, project, owner).await;
+    let message_id =
+        seed_card_message_with_content(&pool, conversation, "请确认部署策略", "presented").await;
+
+    let api_key_canary = format!("{}{}", "ghp_", "IntGateCanary0123456789abcdefghIJ");
+    let cases = [
+        (
+            "reason_bearer",
+            InteractionRequest {
+                action: "reject".to_string(),
+                reason: Some(format!("拒绝原因含 {CANARY_BEARER}")),
+                option_id: None,
+                answer: None,
+            },
+            "bearer_token",
+        ),
+        (
+            "option_id_api_key",
+            InteractionRequest {
+                action: "decision".to_string(),
+                reason: None,
+                option_id: Some(api_key_canary.clone()),
+                answer: Some(serde_json::json!({"confirmed": true})),
+            },
+            "github_token",
+        ),
+        (
+            "answer_nested_dsn",
+            InteractionRequest {
+                action: "decision".to_string(),
+                reason: None,
+                option_id: Some("opt-1".to_string()),
+                answer: Some(serde_json::json!({
+                    "confirmed": true,
+                    "details": {
+                        "items": [
+                            {"note": format!("回滚脚本 {CANARY_DSN}")},
+                            42
+                        ]
+                    }
+                })),
+            },
+            "connection_string_credentials",
+        ),
+        (
+            "answer_sensitive_key",
+            InteractionRequest {
+                action: "submit".to_string(),
+                reason: None,
+                option_id: None,
+                answer: Some(serde_json::json!({
+                    "nested": {
+                        "password": "IntGateCanaryPassword99",
+                        "enabled": true
+                    }
+                })),
+            },
+            "password_assignment",
+        ),
+    ];
+
+    for (label, req, expected_kind) in cases {
+        let err = submit_interaction(
+            &pool,
+            SYSTEM_TENANT,
+            project,
+            conversation,
+            message_id,
+            owner,
+            &req,
+        )
+        .await
+        .expect_err(&format!("{label}: must be rejected"));
+        let msg = match &err {
+            InteractionError::SecretRejected(m) => m.as_str(),
+            other => panic!("{label}: expected SecretRejected, got {other:?}"),
+        };
+        assert!(
+            msg.contains(expected_kind),
+            "{label}: missing kind {expected_kind} in {msg}"
+        );
+        for needle in [
+            CANARY_MARK,
+            "IntGateCanary0123456789abcdefghIJ",
+            "IntGateCanaryPassword99",
+        ] {
+            assert!(!msg.contains(needle), "{label}: error leaks canary: {msg}");
+        }
+    }
+
+    // 零写入、信封保持 presented 未终态化。
+    let interaction_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ai.conversation_interaction")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(interaction_count, 0);
+    let (env_status, env_result): (String, Option<serde_json::Value>) = sqlx::query_as(
+        "SELECT metadata->'envelope'->>'status', metadata->'envelope'->'result' \
+         FROM ai.conversation_message WHERE id = $1",
+    )
+    .bind(message_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(env_status, "presented");
+    assert!(env_result.is_none());
+
+    // 正常业务交互仍可正常提交并保留 JSON 类型。
+    let ok = submit_interaction(
+        &pool,
+        SYSTEM_TENANT,
+        project,
+        conversation,
+        message_id,
+        owner,
+        &InteractionRequest {
+            action: "decision".to_string(),
+            reason: Some("按业务评审结论推进".to_string()),
+            option_id: Some("opt-a".to_string()),
+            answer: Some(serde_json::json!({
+                "confirmed": true,
+                "priority": 2,
+                "comment": "无敏感信息，保留 550e8400-e29b-41d4-a716-446655440000"
+            })),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.status, "resolved");
+    assert_eq!(
+        ok.answer.as_ref().unwrap()["confirmed"],
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        ok.answer.as_ref().unwrap()["priority"],
+        serde_json::json!(2)
+    );
+}
+
+/// PDO-03C-FIX2（P1-3 + P1-4）：`list_interactions` 与 `submit_interaction` 幂等重放
+/// 共享同一安全投影——历史污染的 `reason` / `option_id` / 嵌套 `answer` 与跨 160 字符
+/// 边界的 `message_excerpt` 全部先遮蔽再截断，保留业务文本、JSON 类型与属主隔离。
+#[sqlx::test(migrations = "../../migrations")]
+async fn interaction_list_and_replay_redact_legacy_records_and_boundary_excerpt(pool: PgPool) {
+    use pm_application::ai_context_items::{list_interactions, ContextItemError};
+    use pm_application::ai_interactions::{
+        submit_interaction, InteractionError, InteractionRequest,
+    };
+
+    let (project, owner) = seed_project_with_owner(&pool).await;
+    let conversation = seed_conversation(&pool, project, owner).await;
+
+    // 构造跨 160 字符边界的凭据（前 145 字符普通文本 + " Bearer "(8) = 153，
+    // 凭据本体从第 153 字符起跨越 160 边界，验证先遮蔽再截断且零碎片残留）。
+    let boundary_secret = "BoundaryCrossSecretToken9876543210XYZ";
+    let prefix = "A".repeat(145);
+    let boundary_content = format!("{prefix} Bearer {boundary_secret} 尾部业务说明");
+    let msg_boundary =
+        seed_card_message_with_content(&pool, conversation, &boundary_content, "resolved").await;
+
+    let legacy_reason_secret = "LegacyReasonBearer1234567890ABC";
+    let legacy_opt_secret = format!("{}{}", "ghp_", "LegacyOptCanary0123456789abcdefghI");
+    let legacy_dsn_pw = "LegacyAnsDsnPw77";
+    let legacy_pw = "LegacyAnsPass88";
+
+    sqlx::query(
+        "INSERT INTO ai.conversation_interaction \
+         (tenant_id, project_id, conversation_id, message_id, action, status, \
+          reason, option_id, answer, decided_by, reference) \
+         VALUES ($1, $2, $3, $4, 'decision', 'resolved', $5, $6, $7, $8, 'INT-LEG00001')",
+    )
+    .bind(SYSTEM_TENANT)
+    .bind(project)
+    .bind(conversation)
+    .bind(msg_boundary)
+    .bind(format!("历史原因 Bearer {legacy_reason_secret} 保留说明"))
+    .bind(&legacy_opt_secret)
+    .bind(serde_json::json!({
+        "confirmed": true,
+        "count": 7,
+        "flags": [true, false],
+        "nested": {
+            "dsn": format!("postgres://svc:{legacy_dsn_pw}@127.0.0.1:5432/prod"),
+            "password": legacy_pw,
+            "business": "保留业务字段"
+        }
+    }))
+    .bind(owner)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 1) list_interactions：全部遮蔽 + 跨 160 边界无任何凭据碎片残留。
+    let items = list_interactions(&pool, SYSTEM_TENANT, project, owner, conversation)
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    let serialized = serde_json::to_string(&items).unwrap();
+    for needle in [
+        boundary_secret,
+        "Boundar",
+        "BoundaryCross",
+        "9876543210XYZ",
+        legacy_reason_secret,
+        "LegacyOptCanary",
+        legacy_dsn_pw,
+        legacy_pw,
+    ] {
+        assert!(
+            !serialized.contains(needle),
+            "list_interactions leaked `{needle}`: {serialized}"
+        );
+    }
+    let excerpt = items[0].message_excerpt.as_deref().unwrap();
+    assert!(
+        excerpt.chars().count() <= 160,
+        "excerpt must be <= 160 chars, got {}",
+        excerpt.chars().count()
+    );
+    assert!(excerpt.starts_with(&prefix), "{excerpt}");
+    assert!(excerpt.contains("[REDACTED"), "{excerpt}");
+    assert!(items[0]
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("[REDACTED:bearer_token]"));
+    assert!(items[0].reason.as_deref().unwrap().contains("保留说明"));
+    assert_eq!(
+        items[0].option_id.as_deref(),
+        Some("[REDACTED:github_token]")
+    );
+    assert_eq!(items[0].answer["confirmed"], serde_json::json!(true));
+    assert_eq!(items[0].answer["count"], serde_json::json!(7));
+    assert_eq!(items[0].answer["flags"], serde_json::json!([true, false]));
+    assert_eq!(
+        items[0].answer["nested"]["dsn"],
+        serde_json::json!("[REDACTED:connection_string_credentials]")
+    );
+    assert_eq!(
+        items[0].answer["nested"]["password"],
+        serde_json::json!("[REDACTED:password_assignment]")
+    );
+    assert_eq!(
+        items[0].answer["nested"]["business"],
+        serde_json::json!("保留业务字段")
+    );
+
+    // 2) 同 action 幂等重放（row_to_view）：历史污染字段同样已遮蔽。
+    let replayed = submit_interaction(
+        &pool,
+        SYSTEM_TENANT,
+        project,
+        conversation,
+        msg_boundary,
+        owner,
+        &InteractionRequest {
+            action: "decision".to_string(),
+            reason: None,
+            option_id: Some("opt-clean".to_string()),
+            answer: Some(serde_json::json!({"confirmed": true})),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(replayed.replayed);
+    assert_eq!(replayed.reference, "INT-LEG00001");
+    let replayed_json = serde_json::to_string(&replayed).unwrap();
+    for needle in [
+        legacy_reason_secret,
+        "LegacyOptCanary",
+        legacy_dsn_pw,
+        legacy_pw,
+    ] {
+        assert!(
+            !replayed_json.contains(needle),
+            "replayed interaction leaked `{needle}`: {replayed_json}"
+        );
+    }
+    assert_eq!(
+        replayed.answer.as_ref().unwrap()["confirmed"],
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        replayed.answer.as_ref().unwrap()["nested"]["password"],
+        serde_json::json!("[REDACTED:password_assignment]")
+    );
+
+    // 3) 属主隔离不变：非属主读取与重放均 NotFound。
+    let outsider = Uuid::new_v4();
+    let list_err = list_interactions(&pool, SYSTEM_TENANT, project, outsider, conversation)
+        .await
+        .unwrap_err();
+    assert!(matches!(list_err, ContextItemError::NotFound));
+    let replay_err = submit_interaction(
+        &pool,
+        SYSTEM_TENANT,
+        project,
+        conversation,
+        msg_boundary,
+        outsider,
+        &InteractionRequest {
+            action: "decision".to_string(),
+            reason: None,
+            option_id: Some("opt-clean".to_string()),
+            answer: Some(serde_json::json!({"confirmed": true})),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(replay_err, InteractionError::NotFound));
+}

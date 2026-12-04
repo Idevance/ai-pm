@@ -224,18 +224,45 @@ fn query_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(RE_QUERY).unwrap())
 }
 
+/// 敏感 JSON 键名白名单（与 [`RE_ASSIGNMENT`] 键名白名单同源，全字匹配）。
+/// 用于递归遍历 JSON 对象时识别 `{"password": "<secret>"}` 这类键值分离形态，
+/// 避免把整棵 JSON 序列化成字符串破坏结构。
+fn sensitive_key_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)^(?:pass(?:word|wd)?|pwd|secret(?:_key)?|client_secret|api[_-]?key|api[_-]?secret|",
+            r"access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key)$",
+        ))
+        .unwrap()
+    })
+}
+
+fn is_sensitive_json_key(key: &str) -> bool {
+    sensitive_key_regex().is_match(key.trim())
+}
+
 // ─────────────────────────────────────────────────────────── 占位符 / 代码引用过滤
 
 /// 赋值值不可当作秘密的形态（高置信度纪律：宁可漏报不误报）。
 fn is_placeholder_value(raw_value: &str) -> bool {
-    let value = raw_value.trim();
+    let trimmed = raw_value.trim();
+    let quoted = trimmed.starts_with(['"', '\'', '`']);
     // 去掉包裹引号（引号形态的值捕获带引号）。
-    let value = value
+    let value = trimmed
         .strip_prefix(['"', '\'', '`'])
         .and_then(|v| v.strip_suffix(['"', '\'', '`']))
-        .unwrap_or(value)
+        .unwrap_or(trimmed)
         .trim();
+    is_placeholder_inner(value, quoted)
+}
+
+fn is_placeholder_inner(value: &str, quoted: bool) -> bool {
     if value.len() < 6 {
+        return true;
+    }
+    // 已遮蔽占位符（保证 redact / redact_json 二次扫描幂等干净）。
+    if value.starts_with("[REDACTED:") && value.ends_with(']') {
         return true;
     }
     let lowered = value.to_lowercase();
@@ -301,7 +328,6 @@ fn is_placeholder_value(raw_value: &str) -> bool {
         return true;
     }
     // 裸词形态（无引号）：要么含数字，要么 ≥16——否则更像代码标识符/业务词。
-    let quoted = raw_value.trim().starts_with(['"', '\'', '`']);
     !quoted && value.chars().all(|c| !c.is_ascii_digit()) && value.chars().count() < 16
 }
 
@@ -397,6 +423,104 @@ pub fn redact(content: &str) -> String {
     }
     out.push_str(&content[last..]);
     out
+}
+
+/// 递归扫描 JSON 值中的所有字符串节点（含敏感键名对应的字面值及对象键名），
+/// 返回命中清单（只含分类与节点内安全偏移，永不包含原文）。
+///
+/// 布尔值、数值、null 与 JSON 结构本身保持不变。
+pub fn scan_json(value: &serde_json::Value) -> Vec<SecretFinding> {
+    let mut findings = Vec::new();
+    collect_json_findings(value, None, &mut findings);
+    findings
+}
+
+fn collect_json_findings(
+    value: &serde_json::Value,
+    parent_key: Option<&str>,
+    out: &mut Vec<SecretFinding>,
+) {
+    match value {
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
+        serde_json::Value::String(s) => {
+            let direct = scan(s);
+            if !direct.is_empty() {
+                out.extend(direct);
+            } else if parent_key.is_some_and(is_sensitive_json_key)
+                && !is_placeholder_inner(s.trim(), true)
+            {
+                out.push(SecretFinding {
+                    kind: SecretKind::PasswordAssignment,
+                    start: 0,
+                    end: s.len(),
+                });
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_json_findings(item, None, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                out.extend(scan(k));
+                collect_json_findings(v, Some(k), out);
+            }
+        }
+    }
+}
+
+/// JSON ingress 拒绝判定：递归检查所有字符串值，命中即拒绝（只含分类码与安全偏移）。
+pub fn reject_json(value: &serde_json::Value) -> Result<(), SecretGateError> {
+    let findings = scan_json(value);
+    if findings.is_empty() {
+        Ok(())
+    } else {
+        Err(SecretGateError { findings })
+    }
+}
+
+/// JSON egress 安全投影：递归遮蔽所有字符串值，严格保留对象结构、数组结构、数值与布尔值。
+pub fn redact_json(value: &serde_json::Value) -> serde_json::Value {
+    redact_json_with_key(value, None)
+}
+
+fn redact_json_with_key(value: &serde_json::Value, parent_key: Option<&str>) -> serde_json::Value {
+    match value {
+        serde_json::Value::Null => serde_json::Value::Null,
+        serde_json::Value::Bool(b) => serde_json::Value::Bool(*b),
+        serde_json::Value::Number(n) => serde_json::Value::Number(n.clone()),
+        serde_json::Value::String(s) => {
+            let direct = scan(s);
+            if !direct.is_empty() {
+                serde_json::Value::String(redact(s))
+            } else if parent_key.is_some_and(is_sensitive_json_key)
+                && !is_placeholder_inner(s.trim(), true)
+            {
+                serde_json::Value::String(format!(
+                    "[REDACTED:{}]",
+                    SecretKind::PasswordAssignment.as_str()
+                ))
+            } else {
+                serde_json::Value::String(s.clone())
+            }
+        }
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items
+                .iter()
+                .map(|item| redact_json_with_key(item, None))
+                .collect(),
+        ),
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                let safe_key = redact(k);
+                let safe_val = redact_json_with_key(v, Some(k));
+                out.insert(safe_key, safe_val);
+            }
+            serde_json::Value::Object(out)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -579,5 +703,107 @@ mod tests {
         let found = kinds(&text);
         assert!(found.contains(&SecretKind::SlackToken));
         assert!(found.contains(&SecretKind::AwsAccessKeyId));
+    }
+
+    #[test]
+    fn json_recursive_reject_and_redact_preserve_structure_and_types() {
+        let gh_token = format!("{}{}", "ghp_", "JsonUnitCanary0123456789abcdefghIJ");
+        let payload = serde_json::json!({
+            "confirmed": true,
+            "count": 42,
+            "ratio": 3.5,
+            "empty": null,
+            "tags": [
+                "普通标签",
+                format!("prefix {CANARY_BEARER} suffix"),
+                99,
+                false
+            ],
+            "nested": {
+                "deep": {
+                    "note": format!("业务说明 {CANARY_JWT} 与 {gh_token} 与 {CANARY_DSN} 结束"),
+                    "password": "JsonUnitCanaryPass99",
+                    "flag": false
+                }
+            }
+        });
+
+        let err = reject_json(&payload).expect_err("contaminated JSON must be rejected");
+        let rendered = error_text(&err);
+        for needle in [
+            "AbCdEf12345678901234567890",
+            "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c",
+            "JsonUnitCanary0123456789abcdefghIJ",
+            "s3cret-pw",
+            "JsonUnitCanaryPass99",
+        ] {
+            assert!(!rendered.contains(needle), "error leaks secret: {rendered}");
+        }
+        assert!(rendered.contains("bearer_token"), "{rendered}");
+        assert!(rendered.contains("jwt"), "{rendered}");
+        assert!(rendered.contains("github_token"), "{rendered}");
+        assert!(
+            rendered.contains("connection_string_credentials"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("password_assignment"), "{rendered}");
+
+        let redacted = redact_json(&payload);
+        let serialized = redacted.to_string();
+        for needle in [
+            "AbCdEf12345678901234567890",
+            "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c",
+            "JsonUnitCanary0123456789abcdefghIJ",
+            "s3cret-pw",
+            "JsonUnitCanaryPass99",
+        ] {
+            assert!(
+                !serialized.contains(needle),
+                "redacted JSON leaks secret: {serialized}"
+            );
+        }
+        assert_eq!(redacted["confirmed"], serde_json::json!(true));
+        assert_eq!(redacted["count"], serde_json::json!(42));
+        assert_eq!(redacted["ratio"], serde_json::json!(3.5));
+        assert_eq!(redacted["empty"], serde_json::Value::Null);
+        assert_eq!(redacted["tags"][0], serde_json::json!("普通标签"));
+        assert_eq!(
+            redacted["tags"][1],
+            serde_json::json!("prefix [REDACTED:bearer_token] suffix")
+        );
+        assert_eq!(redacted["tags"][2], serde_json::json!(99));
+        assert_eq!(redacted["tags"][3], serde_json::json!(false));
+        assert_eq!(redacted["nested"]["deep"]["flag"], serde_json::json!(false));
+        assert_eq!(
+            redacted["nested"]["deep"]["password"],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        let note = redacted["nested"]["deep"]["note"].as_str().unwrap();
+        assert!(note.contains("业务说明"), "{note}");
+        assert!(note.contains("结束"), "{note}");
+        assert!(note.contains("[REDACTED:jwt]"), "{note}");
+        assert!(note.contains("[REDACTED:github_token]"), "{note}");
+        assert!(
+            note.contains("[REDACTED:connection_string_credentials]"),
+            "{note}"
+        );
+        assert!(
+            scan_json(&redacted).is_empty(),
+            "redacted JSON must be clean"
+        );
+    }
+
+    #[test]
+    fn json_ordinary_payload_does_not_false_positive() {
+        let clean = serde_json::json!({
+            "confirmed": true,
+            "comment": "按方案 A 执行，引用 550e8400-e29b-41d4-a716-446655440000",
+            "password": "changeme",
+            "api_key": "${API_KEY}",
+            "password_policy": "至少 12 位混合字符",
+            "items": ["safe", 1, false, null]
+        });
+        assert!(reject_json(&clean).is_ok());
+        assert_eq!(redact_json(&clean), clean);
     }
 }

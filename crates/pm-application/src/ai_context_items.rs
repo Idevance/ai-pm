@@ -1290,7 +1290,7 @@ pub async fn list_interactions(
         "SELECT r.id, r.conversation_id, r.message_id, r.action, r.status, r.reason, \
                 r.option_id, r.answer, r.decided_by, p.display_name AS decided_by_name, \
                 r.reference, r.created_at, \
-                LEFT(m.content, 160) AS message_excerpt \
+                m.content AS message_content \
            FROM ai.conversation_interaction r \
            JOIN ai.conversation c ON c.id = r.conversation_id \
            LEFT JOIN core.principal p ON p.id = r.decided_by \
@@ -1308,20 +1308,29 @@ pub async fn list_interactions(
     use sqlx::Row;
     Ok(rows
         .iter()
-        .map(|row| InteractionRecordView {
-            id: row.get("id"),
-            conversation_id: row.get("conversation_id"),
-            message_id: row.get("message_id"),
-            action: row.get("action"),
-            status: row.get("status"),
-            reason: row.get("reason"),
-            option_id: row.get("option_id"),
-            answer: row.get("answer"),
-            decided_by: row.get("decided_by"),
-            decided_by_name: row.get("decided_by_name"),
-            reference: row.get("reference"),
-            created_at: row.get("created_at"),
-            message_excerpt: row.get("message_excerpt"),
+        .map(|row| {
+            let reason: Option<String> = row.get("reason");
+            let option_id: Option<String> = row.get("option_id");
+            let answer: Option<serde_json::Value> = row.get("answer");
+            let message_content: Option<String> = row.get("message_content");
+            InteractionRecordView {
+                id: row.get("id"),
+                conversation_id: row.get("conversation_id"),
+                message_id: row.get("message_id"),
+                action: row.get("action"),
+                status: row.get("status"),
+                reason: crate::ai_interactions::redact_interaction_text(reason),
+                option_id: crate::ai_interactions::redact_interaction_text(option_id),
+                answer: crate::ai_interactions::redact_interaction_answer(answer)
+                    .unwrap_or(serde_json::Value::Null),
+                decided_by: row.get("decided_by"),
+                decided_by_name: row.get("decided_by_name"),
+                reference: row.get("reference"),
+                created_at: row.get("created_at"),
+                message_excerpt: crate::ai_interactions::redact_interaction_message_excerpt(
+                    message_content.as_deref(),
+                ),
+            }
         })
         .collect())
 }
