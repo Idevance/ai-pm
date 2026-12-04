@@ -8,7 +8,9 @@
 //!   等写入入口强制执行）；
 //! - **遮蔽**（[`redact`]）：egress / prompt 组装命中 → 命中片段替换为
 //!   `[REDACTED:<classification>]`，其余安全文本原样保留（历史存量污染行、
-//!   REST 读取、`conversation_reply` prompt 组装强制执行）；
+//!   REST 读取、`conversation_reply` prompt 组装强制执行）；JSON egress
+//!   （[`redact_json`]）对敏感键子树例外：单次调用内整串遮蔽（PDO-03C-FIX4），
+//!   仅完整占位符 / 模板引用原样保留；
 //! - **安全文本**：无命中 → 原样通过。
 //!
 //! 信息边界（硬规则）：检测结果**只含分类码与字符偏移**，任何错误、日志、
@@ -257,6 +259,54 @@ fn is_placeholder_value(raw_value: &str) -> bool {
     is_placeholder_inner(value, quoted)
 }
 
+/// 代码取值表达式前缀（变量 / 函数引用，不是字面凭据）。
+const CODE_PREFIXES: [&str; 16] = [
+    "process.env",
+    "os.environ",
+    "os.getenv",
+    "getenv",
+    "env[",
+    "env.",
+    "config.",
+    "settings.",
+    "variables.",
+    "secrets.",
+    "dotenv",
+    "self.",
+    "import ",
+    "require ",
+    "await ",
+    "function ",
+];
+
+/// 显式占位词（示例 / 待填 / 哑值）。
+const PLACEHOLDER_WORDS: [&str; 24] = [
+    "changeme",
+    "change_me",
+    "change-me",
+    "placeholder",
+    "example",
+    "sample",
+    "dummy",
+    "fake",
+    "todo",
+    "fixme",
+    "none",
+    "null",
+    "nil",
+    "true",
+    "false",
+    "undefined",
+    "password",
+    "secret",
+    "apikey",
+    "api_key",
+    "access_token",
+    "test",
+    "dev",
+    "local",
+];
+
 fn is_placeholder_inner(value: &str, quoted: bool) -> bool {
     if value.len() < 6 {
         return true;
@@ -272,55 +322,11 @@ fn is_placeholder_inner(value: &str, quoted: bool) -> bool {
         return true;
     }
     // 代码里的变量 / 函数引用（取值表达式，不是字面凭据）。
-    const CODE_PREFIXES: [&str; 16] = [
-        "process.env",
-        "os.environ",
-        "os.getenv",
-        "getenv",
-        "env[",
-        "env.",
-        "config.",
-        "settings.",
-        "variables.",
-        "secrets.",
-        "dotenv",
-        "self.",
-        "import ",
-        "require ",
-        "await ",
-        "function ",
-    ];
     if CODE_PREFIXES.iter().any(|p| lowered.starts_with(p)) {
         return true;
     }
-    // 显式占位词（示例 / 待填 / 哑值）。
-    const PLACEHOLDERS: [&str; 24] = [
-        "changeme",
-        "change_me",
-        "change-me",
-        "placeholder",
-        "example",
-        "sample",
-        "dummy",
-        "fake",
-        "todo",
-        "fixme",
-        "none",
-        "null",
-        "nil",
-        "true",
-        "false",
-        "undefined",
-        "password",
-        "secret",
-        "apikey",
-        "api_key",
-        "access_token",
-        "test",
-        "dev",
-        "local",
-    ];
-    if PLACEHOLDERS.iter().any(|p| lowered == *p) {
+    // 显式占位词（整串全等）。
+    if PLACEHOLDER_WORDS.iter().any(|p| lowered == *p) {
         return true;
     }
     // 纯 UUID（任务书明确不误报的对象）。
@@ -329,6 +335,74 @@ fn is_placeholder_inner(value: &str, quoted: bool) -> bool {
     }
     // 裸词形态（无引号）：要么含数字，要么 ≥16——否则更像代码标识符/业务词。
     !quoted && value.chars().all(|c| !c.is_ascii_digit()) && value.chars().count() < 16
+}
+
+/// 敏感子树 egress 的占位符例外（PDO-03C-FIX4）：整个字符串必须是**完整**
+/// 的已遮蔽占位符 / 模板 / 环境引用 / 代码取值表达式形态才可原样保留；
+/// 「占位符标记 + 其他明文」的混合串不构成例外（一律整串遮蔽）。
+///
+/// 与 [`is_placeholder_inner`] 的差异：后者服务于普通文本扫描的「宁可漏报」
+/// 纪律，允许 `${` / `{{` 作为**子串**出现即豁免——混合串会借此绕过遮蔽。
+/// 本函数只接受整串恰为一个引用形态：
+///
+/// - 整串 `[REDACTED:<classification>]`（分类码为小写字母+下划线）；
+/// - 整串 `${...}` / `{{...}}` 模板引用，内部不含花括号（排除拼接混合）；
+/// - 整串单 token 引用（`$VAR` / `<your-password-here>` / `%s` / `@ref`，
+///   无空白且不含花括号，标记与明文无法共存）；
+/// - 整串代码取值表达式：代码前缀起头且关键词之外无空白；
+/// - 整串显式占位词 / 纯 UUID；
+/// - 超短串（<6 字节，维持既有高置信度纪律）。
+///
+/// 调用约定：调用方须先确认 [`scan`] 对该字符串无命中——含可检测秘密材料
+/// （令牌 / PEM / 赋值 / DSN / query 凭据）的字符串不走本豁免。
+fn is_complete_placeholder(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.len() < 6 {
+        return true;
+    }
+    // 完整 [REDACTED:<classification>] 占位符：分类码恰为小写字母+下划线，
+    // 排除「占位符标记 + 其他内容」混合串（如 "[REDACTED:x] tail]"）。
+    if let Some(code) = trimmed
+        .strip_prefix("[REDACTED:")
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        return !code.is_empty() && code.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+    }
+    // 完整模板 / 环境引用：整个串恰为一个 ${...} / {{...}} 引用且内部不含
+    // 花括号；"${X} 明文" / "{{a}} {{b}}" 等拼接混合形态不豁免。
+    if let Some(inner) = trimmed
+        .strip_prefix("${")
+        .and_then(|rest| rest.strip_suffix('}'))
+    {
+        return !inner.is_empty() && !inner.contains(['{', '}']);
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix("{{")
+        .and_then(|rest| rest.strip_suffix("}}"))
+    {
+        return !inner.contains(['{', '}']);
+    }
+    // 单 token 引用形态：整串无空白且不含花括号。
+    if trimmed.starts_with(['$', '<', '%', '@'])
+        && !trimmed.contains(char::is_whitespace)
+        && !trimmed.contains(['{', '}'])
+    {
+        return true;
+    }
+    // 完整代码取值表达式：代码前缀起头且关键词之外无空白
+    // （"process.env.PASSWORD" 豁免，"process.env.X 明文" 不豁免）。
+    let lowered = trimmed.to_lowercase();
+    for prefix in CODE_PREFIXES {
+        if let Some(rest) = lowered.strip_prefix(prefix) {
+            return !rest.contains(char::is_whitespace);
+        }
+    }
+    // 显式占位词（整串全等）与纯 UUID（整串解析）。JSON 字符串叶视为已
+    // 引用形态（quoted=true 语义），不适用裸词短串规则。
+    if PLACEHOLDER_WORDS.iter().any(|p| lowered == *p) {
+        return true;
+    }
+    uuid::Uuid::parse_str(trimmed).is_ok()
 }
 
 // ─────────────────────────────────────────────────────────── 扫描 / 拒绝 / 遮蔽
@@ -487,7 +561,10 @@ pub fn reject_json(value: &serde_json::Value) -> Result<(), SecretGateError> {
 /// JSON egress 安全投影：递归遮蔽所有字符串值，严格保留对象结构、数组结构、数值与布尔值。
 ///
 /// 敏感键上下文沿 JSON 子树递归继承（与 ingress `scan_json` 同一套语义）：
-/// 祖先路径出现敏感键后，其下所有后代字符串叶均遮蔽，已遮蔽占位符保持幂等。
+/// 祖先路径出现敏感键后，其下所有后代字符串叶在**单次调用内**整串遮蔽
+/// （PDO-03C-FIX4）——含可检测令牌的混合串不再「只遮令牌、保留周边明文」，
+/// 也不需要二次调用收敛；仅完整占位符 / 模板 / 引用形态
+/// （[`is_complete_placeholder`]）原样保留。普通子树维持既有局部令牌遮蔽。
 pub fn redact_json(value: &serde_json::Value) -> serde_json::Value {
     redact_json_value(value, false)
 }
@@ -498,16 +575,26 @@ fn redact_json_value(value: &serde_json::Value, in_sensitive_subtree: bool) -> s
         serde_json::Value::Bool(b) => serde_json::Value::Bool(*b),
         serde_json::Value::Number(n) => serde_json::Value::Number(n.clone()),
         serde_json::Value::String(s) => {
-            let direct = scan(s);
-            if !direct.is_empty() {
-                serde_json::Value::String(redact(s))
-            } else if in_sensitive_subtree && !is_placeholder_inner(s.trim(), true) {
-                serde_json::Value::String(format!(
-                    "[REDACTED:{}]",
-                    SecretKind::PasswordAssignment.as_str()
-                ))
+            if in_sensitive_subtree {
+                // PDO-03C-FIX4：敏感子树优先、单次完成——除完整占位符 /
+                // 模板 / 引用形态外一律整串遮蔽（含 scan 命中的混合串，
+                // 分类码采用稳定通用的 password_assignment，不按片段推断）。
+                if scan(s).is_empty() && is_complete_placeholder(s) {
+                    serde_json::Value::String(s.clone())
+                } else {
+                    serde_json::Value::String(format!(
+                        "[REDACTED:{}]",
+                        SecretKind::PasswordAssignment.as_str()
+                    ))
+                }
             } else {
-                serde_json::Value::String(s.clone())
+                // 普通子树维持既有局部令牌遮蔽（不做全局整串遮蔽）。
+                let direct = scan(s);
+                if !direct.is_empty() {
+                    serde_json::Value::String(redact(s))
+                } else {
+                    serde_json::Value::String(s.clone())
+                }
             }
         }
         serde_json::Value::Array(items) => serde_json::Value::Array(
@@ -960,7 +1047,9 @@ mod tests {
     }
 
     /// E：幂等性——redact_json 输出再执行结果不变、无重复遮蔽标记、
-    /// scan_json 对已遮蔽结果不再报告命中；敏感键下混合文本两轮收敛为零原文。
+    /// scan_json 对已遮蔽结果不再报告命中；敏感键下混合文本首轮即整串收敛
+    /// 为零原文（PDO-03C-FIX4 重新定义，原「首轮局部遮蔽令牌、二轮收敛」
+    /// 行为废止，见报告 §12）。
     #[test]
     fn json_redact_is_idempotent_and_scan_clean_on_output() {
         // ghp 令牌为运行期拼接的假密钥（GitHub push protection 纪律）。
@@ -984,14 +1073,15 @@ mod tests {
                 && !once_text.contains(pass_two),
             "redacted JSON leaks canary: {once_text}"
         );
-        // 整串遮蔽恰为单个占位符（无嵌套/重复标记）。
+        // 整串遮蔽恰为单个占位符（无嵌套/重复标记）；敏感子树内纯令牌串
+        // 同样整串遮蔽为通用 password_assignment 占位符（FIX4）。
         assert_eq!(
             once["password"][0],
             serde_json::json!("[REDACTED:password_assignment]")
         );
         assert_eq!(
             once["password"][1]["access_token"],
-            serde_json::json!("[REDACTED:github_token]")
+            serde_json::json!("[REDACTED:password_assignment]")
         );
         assert_eq!(
             once["api_key"]["metadata"]["note"],
@@ -1007,23 +1097,344 @@ mod tests {
         );
         assert!(scan_json(&twice).is_empty());
 
-        // 敏感键下长字符串内嵌令牌：首轮部分遮蔽令牌，二轮整串收敛为单个
-        // 占位符，此后稳定——绝不残留原文、绝不产生嵌套标记。
+        // 敏感键下长字符串内嵌令牌（PDO-03C-FIX4）：首轮即整串遮蔽为单个
+        // password_assignment 占位符，不再保留周边业务文本，此后稳定——
+        // 绝不残留原文、绝不产生嵌套标记。
         let mixed = serde_json::json!({
             "password": format!("前缀 {token} 后缀")
         });
         let m1 = redact_json(&mixed);
         let m1_text = m1.to_string();
         assert!(!m1_text.contains(token_body), "{m1_text}");
-        assert!(m1_text.contains("[REDACTED:github_token]"), "{m1_text}");
-        let m2 = redact_json(&m1);
+        assert!(!m1_text.contains("前缀"), "{m1_text}");
+        assert!(!m1_text.contains("后缀"), "{m1_text}");
         assert_eq!(
-            m2["password"],
+            m1["password"],
             serde_json::json!("[REDACTED:password_assignment]")
         );
+        let m2 = redact_json(&m1);
+        assert_eq!(m2, m1, "second pass must be stable");
         let m3 = redact_json(&m2);
         assert_eq!(m3, m2, "second pass must be stable");
         assert!(!m3.to_string().contains(token_body));
         assert!(scan_json(&m3).is_empty());
+    }
+
+    // ── PDO-03C-FIX4（P1）：敏感子树单次 egress 完整遮蔽 ─────────────────────
+
+    /// canary 零残留断言助手：序列化文本中不得出现任何 canary 片段。
+    #[track_caller]
+    fn assert_canaries_absent(text: &str, canaries: &[&str]) {
+        for canary in canaries {
+            assert!(
+                !text.contains(canary),
+                "redacted output leaked `{canary}`: {text}"
+            );
+        }
+    }
+
+    /// A：敏感子树混合字符串——第一次 redact_json 后整串替换，任何原始
+    /// 片段（秘密 / 令牌 / 业务文本）都不残留。
+    #[test]
+    fn fix4_sensitive_subtree_mixed_string_fully_redacted_on_first_pass() {
+        let payload = serde_json::json!({
+            "password": "private-canary-A ghp_TOKEN business-note-canary-B"
+        });
+
+        let once = redact_json(&payload);
+        let once_text = once.to_string();
+        assert_canaries_absent(
+            &once_text,
+            &["private-canary-A", "ghp_TOKEN", "business-note-canary-B"],
+        );
+        assert_eq!(
+            once["password"],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+
+        // G（单次安全 + 幂等分别断言）：第一次调用本身已安全，二次结果不变。
+        let twice = redact_json(&once);
+        assert_eq!(once, twice, "redact_json must be idempotent");
+        assert!(scan_json(&once).is_empty());
+        assert!(scan_json(&twice).is_empty());
+    }
+
+    /// B：敏感子树多令牌混合——两种以上可识别令牌且前后均有普通文本，
+    /// 首轮后不留任何原始片段（令牌为运行期拼接的假密钥）。
+    #[test]
+    fn fix4_sensitive_subtree_multi_token_mixed_string_fully_redacted() {
+        let gh = format!("{}{}", "ghp_", "Fix4MultiCanary0123456789abcdefghIJ");
+        let payload = serde_json::json!({
+            "api_key": format!("前缀 {gh} 中段 {CANARY_AWS} 尾段 {CANARY_BEARER} 结束")
+        });
+
+        let once = redact_json(&payload);
+        let once_text = once.to_string();
+        assert_canaries_absent(
+            &once_text,
+            &[
+                "Fix4MultiCanary",
+                CANARY_AWS,
+                "AbCdEf12345678901234567890",
+                "ghp_",
+                "前缀",
+                "中段",
+                "尾段",
+                "结束",
+            ],
+        );
+        assert_eq!(
+            once["api_key"],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        let twice = redact_json(&once);
+        assert_eq!(once, twice);
+        assert!(scan_json(&once).is_empty());
+    }
+
+    /// C：敏感键下数组混合字符串——数组元素与嵌套对象后代的混合串首轮
+    /// 全部整串遮蔽，数组长度、元素类型与结构保留。
+    #[test]
+    fn fix4_sensitive_subtree_array_mixed_strings_fully_redacted() {
+        let payload = serde_json::json!({
+            "password": [
+                "private-canary-A ghp_TOKEN suffix-canary-B",
+                {"memo": "nested-canary-C Bearer TOKEN"}
+            ]
+        });
+
+        let once = redact_json(&payload);
+        let once_text = once.to_string();
+        assert_canaries_absent(
+            &once_text,
+            &[
+                "private-canary-A",
+                "ghp_TOKEN",
+                "suffix-canary-B",
+                "nested-canary-C",
+                "Bearer TOKEN",
+            ],
+        );
+        let items = once["password"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        assert_eq!(
+            items[1]["memo"],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        // H：结构保留——嵌套对象键名与键数不变。
+        assert!(items[1].is_object());
+        assert_eq!(items[1].as_object().unwrap().len(), 1);
+        let twice = redact_json(&once);
+        assert_eq!(once, twice);
+        assert!(scan_json(&once).is_empty());
+    }
+
+    /// D：敏感子树下的占位符——完整已遮蔽占位符 / `${...}` / `{{...}}`
+    /// 单独出现保持稳定；占位符标记与其他明文混合（含首尾混合与尾部
+    /// `]` 陷阱形态）不得绕过整串遮蔽。
+    #[test]
+    fn fix4_sensitive_subtree_complete_placeholders_kept_and_mixtures_redacted() {
+        let payload = serde_json::json!({
+            "password": [
+                "[REDACTED:password_assignment]",
+                "[REDACTED:github_token]",
+                "${ENV_SECRET}",
+                "{{secret}}",
+                "[REDACTED:password_assignment] mixed-canary-M1",
+                "${ENV_SECRET} mixed-canary-M2",
+                "{{secret}} mixed-canary-M3",
+                "mixed-canary-M4 [REDACTED:password_assignment]",
+                "[REDACTED:password_assignment] tail]"
+            ]
+        });
+
+        let once = redact_json(&payload);
+        let items = once["password"].as_array().unwrap();
+        assert_eq!(items.len(), 9);
+        // 完整占位符 / 模板引用按现有规则原样保留。
+        assert_eq!(
+            items[0],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        assert_eq!(items[1], serde_json::json!("[REDACTED:github_token]"));
+        assert_eq!(items[2], serde_json::json!("${ENV_SECRET}"));
+        assert_eq!(items[3], serde_json::json!("{{secret}}"));
+        // 混合串（标记 + 明文，含尾部 `]` 陷阱）全部整串遮蔽。
+        for item in items.iter().skip(4) {
+            assert_eq!(
+                item,
+                &serde_json::json!("[REDACTED:password_assignment]"),
+                "{item}"
+            );
+        }
+        let once_text = once.to_string();
+        assert_canaries_absent(
+            &once_text,
+            &[
+                "mixed-canary-M1",
+                "mixed-canary-M2",
+                "mixed-canary-M3",
+                "mixed-canary-M4",
+                "tail]",
+            ],
+        );
+        let twice = redact_json(&once);
+        assert_eq!(once, twice);
+        assert!(scan_json(&once).is_empty());
+    }
+
+    /// E：普通字段行为不回退——普通字段仍局部遮蔽令牌、普通文本保留；
+    /// 无可识别令牌的普通混合文本原样通过（不全局整串遮蔽）。
+    #[test]
+    fn fix4_ordinary_fields_keep_local_token_redaction() {
+        let gh = format!("{}{}", "ghp_", "Fix4OrdCanary0123456789abcdefghIJ");
+        let payload = serde_json::json!({
+            "business_note": format!("normal-before {gh} normal-after")
+        });
+
+        let once = redact_json(&payload);
+        assert_eq!(
+            once["business_note"],
+            serde_json::json!("normal-before [REDACTED:github_token] normal-after")
+        );
+        let twice = redact_json(&once);
+        assert_eq!(once, twice);
+
+        // 无可识别令牌的普通字段文本原样保留。
+        let plain = serde_json::json!({
+            "business_note": "normal text ghp_TOKEN normal suffix"
+        });
+        assert_eq!(redact_json(&plain), plain);
+    }
+
+    /// F：多层继承（对象→数组→对象→数组→字符串）——全部敏感后代混合串
+    /// 首轮整串遮蔽，深层结构与数字/布尔/null 类型保留。
+    #[test]
+    fn fix4_sensitive_subtree_deeply_nested_mixed_leaves_fully_redacted() {
+        let payload = serde_json::json!({
+            "password": {
+                "level1": [
+                    {
+                        "level2": [
+                            "leaf-canary-F1 ghp_TOKEN leaf-canary-F2",
+                            {"deep": ["leaf-canary-F3", 7, true, null]}
+                        ]
+                    }
+                ]
+            },
+            "business_note": "保留普通业务说明"
+        });
+
+        let once = redact_json(&payload);
+        let once_text = once.to_string();
+        assert_canaries_absent(
+            &once_text,
+            &[
+                "leaf-canary-F1",
+                "leaf-canary-F2",
+                "leaf-canary-F3",
+                "ghp_TOKEN",
+            ],
+        );
+        assert_eq!(once["business_note"], serde_json::json!("保留普通业务说明"));
+        let level2 = once["password"]["level1"][0]["level2"].as_array().unwrap();
+        assert_eq!(level2.len(), 2);
+        assert_eq!(
+            level2[0],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        assert_eq!(
+            level2[1]["deep"][0],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        assert_eq!(level2[1]["deep"][1], serde_json::json!(7));
+        assert_eq!(level2[1]["deep"][2], serde_json::json!(true));
+        assert_eq!(level2[1]["deep"][3], serde_json::Value::Null);
+        let twice = redact_json(&once);
+        assert_eq!(once, twice);
+        assert!(scan_json(&once).is_empty());
+    }
+
+    /// G：单次安全性与幂等性分别断言——第一次调用的输出本身必须零 canary
+    /// （不得依赖二次调用兜底），且 redact_json(&redact_json(v)) == redact_json(v)。
+    #[test]
+    fn fix4_single_pass_security_and_idempotence_are_separately_asserted() {
+        let gh = format!("{}{}", "ghp_", "Fix4OnceCanary0123456789abcdefghIJ");
+        let input = serde_json::json!({
+            "password": [
+                format!("once-canary {gh} twice-canary"),
+                {"api_key": {"nested": "deep-canary"}}
+            ]
+        });
+        let canaries = [
+            "once-canary",
+            "twice-canary",
+            "deep-canary",
+            "Fix4OnceCanary",
+        ];
+
+        // 第一次调用即安全（AC-1/AC-2）。
+        let once = redact_json(&input);
+        let once_text = once.to_string();
+        assert_canaries_absent(&once_text, &canaries);
+        assert_eq!(
+            once["password"][0],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        assert_eq!(
+            once["password"][1]["api_key"]["nested"],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+
+        // 幂等是独立断言（AC-6），不替代第一次调用的安全性。
+        let twice = redact_json(&once);
+        assert_eq!(once, twice, "redact_json must be idempotent");
+        assert!(scan_json(&once).is_empty());
+        assert!(scan_json(&twice).is_empty());
+    }
+
+    /// H：结构与类型保留——对象键名、数组长度与顺序、Number / Bool / Null
+    /// 全部不变；仅敏感子树内的字符串叶被整串替换。
+    #[test]
+    fn fix4_structure_and_types_preserved_under_sensitive_subtrees() {
+        let payload = serde_json::json!({
+            "password": [
+                {"keep-key": 1, "b": false},
+                [2.5, null, true, "sensitive-canary-H"]
+            ],
+            "count": 42,
+            "flag": true,
+            "empty": null
+        });
+
+        let once = redact_json(&payload);
+        let arr = once["password"].as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        let obj = arr[0].as_object().unwrap();
+        assert_eq!(obj.len(), 2);
+        assert!(obj.contains_key("keep-key") && obj.contains_key("b"));
+        assert_eq!(arr[0]["keep-key"], serde_json::json!(1));
+        assert_eq!(arr[0]["b"], serde_json::json!(false));
+        let inner = arr[1].as_array().unwrap();
+        assert_eq!(inner.len(), 4);
+        assert_eq!(inner[0], serde_json::json!(2.5));
+        assert_eq!(inner[1], serde_json::Value::Null);
+        assert_eq!(inner[2], serde_json::json!(true));
+        assert_eq!(
+            inner[3],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        assert_eq!(once["count"], serde_json::json!(42));
+        assert_eq!(once["flag"], serde_json::json!(true));
+        assert_eq!(once["empty"], serde_json::Value::Null);
+        let once_text = once.to_string();
+        assert_canaries_absent(&once_text, &["sensitive-canary-H"]);
+        let twice = redact_json(&once);
+        assert_eq!(once, twice);
+        assert!(scan_json(&once).is_empty());
     }
 }

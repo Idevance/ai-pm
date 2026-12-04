@@ -1140,9 +1140,11 @@ async fn get_and_replay_redact_sensitive_subtree_arrays_and_nested_objects(pool:
     let password_items = answer["legacy"]["password"].as_array().unwrap();
     assert_eq!(password_items.len(), 2);
     assert_eq!(password_items[0], json!("[REDACTED:password_assignment]"));
+    // PDO-03C-FIX4：敏感子树内纯令牌串同样单次整串遮蔽为通用
+    // password_assignment 占位符（原 github_token 局部遮蔽废止）。
     assert_eq!(
         password_items[1]["access_token"],
-        json!("[REDACTED:github_token]")
+        json!("[REDACTED:password_assignment]")
     );
     assert_eq!(
         password_items[1]["memo"],
@@ -1203,7 +1205,7 @@ async fn get_and_replay_redact_sensitive_subtree_arrays_and_nested_objects(pool:
     assert_eq!(replay_password[0], json!("[REDACTED:password_assignment]"));
     assert_eq!(
         replay_password[1]["access_token"],
-        json!("[REDACTED:github_token]")
+        json!("[REDACTED:password_assignment]")
     );
     assert_eq!(
         replay_password[1]["memo"],
@@ -1212,5 +1214,153 @@ async fn get_and_replay_redact_sensitive_subtree_arrays_and_nested_objects(pool:
     assert_eq!(
         replay_answer["legacy"]["api_key"]["metadata"]["description"],
         json!("[REDACTED:password_assignment]")
+    );
+}
+
+/// PDO-03C-FIX4 历史污染数据含敏感子树混合字符串：单次 egress 即完整遮蔽。
+/// - GET interactions：敏感键下混合文本（秘密 + 令牌 + 业务文本混排）、
+///   敏感键下数组混合文本、嵌套对象后代混合文本在**第一次服务端投影**即
+///   整串遮蔽（不得只遮令牌保留周边明文，也不依赖二次读取或客户端处理）；
+/// - 普通业务字段维持局部令牌遮蔽（普通文本保留，不全局整串遮蔽）；
+/// - 数字 / 布尔 / null 与 JSON 结构保留；
+/// - 同 action 幂等重放：200、replayed=true，第一次响应与重放响应的 answer
+///   安全语义一致，响应同样零原始 canary。
+/// 直接检查原始 HTTP 响应字符串中的 canary（不经反序列化）。
+/// ghp 令牌为运行期拼接的假密钥，避免 GitHub push protection 误判。
+#[sqlx::test(migrations = "../../migrations")]
+async fn get_and_replay_redact_mixed_strings_in_sensitive_subtrees_on_first_pass(pool: PgPool) {
+    let tenant = seed_tenant(&pool, "1").await;
+    let alice = seed_member(&pool, tenant, "alice").await;
+    let customer = seed_customer(&pool, tenant, "c-mix").await;
+    let project = seed_project(&pool, tenant, customer, "p-mix", alice).await;
+
+    let app = app(pool.clone());
+    let alice_token = token_for("alice", 1);
+
+    let conversation_id = create_conversation(app.clone(), &alice_token, project).await;
+    let message_id = seed_card_message(&pool, conversation_id, "resolved").await;
+
+    let mix_a = "Fix4MixCanaryA1";
+    let mix_b = "Fix4MixCanaryB2";
+    let mix_c = "Fix4MixCanaryC3";
+    let mix_d = "Fix4MixCanaryD4";
+    let mix_e = "Fix4MixCanaryE5";
+    let mix_f = "Fix4MixCanaryF6";
+    let gh_body = "Fix4MixGhCanary0123456789abcdefghIJ";
+    let gh_token = format!("{}{}", "ghp_", gh_body);
+
+    let legacy_answer = json!({
+        "confirmed": true,
+        "count": 42,
+        "ratio": 0.25,
+        "empty": null,
+        "password": format!("{mix_a} {gh_token} {mix_b}"),
+        "credentials": {
+            "password": [
+                format!("{mix_c} {gh_token} {mix_d}"),
+                {"memo": format!("{mix_e} Bearer {mix_f}")}
+            ]
+        },
+        "business_note": format!("普通业务说明 {gh_token} 继续保留")
+    });
+
+    sqlx::query(
+        "INSERT INTO ai.conversation_interaction \
+         (tenant_id, project_id, conversation_id, message_id, action, status, \
+          reason, option_id, answer, decided_by, reference) \
+         VALUES ($1, $2, $3, $4, 'decision', 'resolved', NULL, 'opt-1', $5, $6, 'INT-MIXSUB01')",
+    )
+    .bind(tenant)
+    .bind(project)
+    .bind(conversation_id)
+    .bind(message_id)
+    .bind(&legacy_answer)
+    .bind(alice)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let canaries = [
+        mix_a,
+        mix_b,
+        mix_c,
+        mix_d,
+        mix_e,
+        mix_f,
+        gh_body,
+        "Fix4MixGhCanary",
+    ];
+
+    let get_uri = format!("/v1/pm/projects/{project}/conversations/{conversation_id}/interactions");
+
+    // 1) 属主 GET → 200：原始响应字符串零 canary，敏感子树混合串首次投影
+    //    即整串遮蔽，普通字段局部遮蔽，结构/类型保留。
+    let (status, raw) = send_raw(app.clone(), request("GET", &get_uri, &alice_token, None)).await;
+    assert_eq!(status, StatusCode::OK, "{raw}");
+    for needle in canaries {
+        assert!(
+            !raw.contains(needle),
+            "GET interactions leaked `{needle}`: {raw}"
+        );
+    }
+    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    let list = parsed["interactions"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    let answer = &list[0]["answer"];
+
+    // 敏感子树混合字符串：单次投影后均为整串替换的通用占位符。
+    assert_eq!(answer["password"], json!("[REDACTED:password_assignment]"));
+    let cred_items = answer["credentials"]["password"].as_array().unwrap();
+    assert_eq!(cred_items.len(), 2);
+    assert_eq!(cred_items[0], json!("[REDACTED:password_assignment]"));
+    assert_eq!(
+        cred_items[1]["memo"],
+        json!("[REDACTED:password_assignment]")
+    );
+
+    // 普通业务字段：局部遮蔽令牌、普通文本保留（无行为回退）。
+    assert_eq!(
+        answer["business_note"],
+        json!("普通业务说明 [REDACTED:github_token] 继续保留")
+    );
+
+    // JSON 结构与类型保留：数字 / 布尔 / null / 数组 / 嵌套对象。
+    assert_eq!(answer["confirmed"], json!(true));
+    assert_eq!(answer["count"], json!(42));
+    assert_eq!(answer["ratio"], json!(0.25));
+    assert_eq!(answer["empty"], json!(null));
+
+    // 2) 同 action 幂等重放 → 200、replayed=true：原始响应同样零 canary，
+    //    answer 安全语义与 GET 第一次投影一致（不依赖第二次读取）。
+    let uri = format!(
+        "/v1/pm/projects/{project}/conversations/{conversation_id}/messages/{message_id}/interaction"
+    );
+    let (replay_status, replay_raw) = send_raw(
+        app.clone(),
+        request(
+            "POST",
+            &uri,
+            &alice_token,
+            Some(json!({
+                "action": "decision",
+                "option_id": "opt-clean",
+                "answer": {"confirmed": true}
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(replay_status, StatusCode::OK, "{replay_raw}");
+    for needle in canaries {
+        assert!(
+            !replay_raw.contains(needle),
+            "replay leaked `{needle}`: {replay_raw}"
+        );
+    }
+    let replayed: Value = serde_json::from_str(&replay_raw).unwrap();
+    assert_eq!(replayed["replayed"], json!(true));
+    assert_eq!(replayed["reference"], json!("INT-MIXSUB01"));
+    assert_eq!(
+        replayed["answer"], *answer,
+        "replay answer must agree with the first GET projection"
     );
 }
