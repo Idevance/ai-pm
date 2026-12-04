@@ -735,3 +735,146 @@ CI 将按既有配置触发；届时上述两条基线签名预期复现（与�
 | CI 说明 | 本 PR 仍为 stacked PR（base ≠ `master`），按仓库工作流触发规则不产生 GitHub Actions runs（同 §8 / §9.7 / §10.6 / §11.5 说明）；以 §12.5 本地全量回归与静态检查作为实测证据。 |
 
 **结论：PDO-03C-FIX4 完成，等待第五轮独立安全审查。**
+
+## 13. FIX5 — 第五轮独立安全审查 P1 缺口修复：Ingress 完整占位符校验（2026-12-04）
+
+> 审计轨迹声明：上文 §1–§8（首轮实施）、§9（FIX1）、§10（FIX2）、§11（FIX3）与 §12（FIX4）完整保留，未删除或改写任何历史审查记录；§11、§12 原文与结论不变。本节记录针对第五轮独立安全审查 **P1-7（敏感 JSON 子树 ingress 以 `contains("${")` / `contains("{{")` 判定占位符，混合模板串可豁免并持久化）** 的定向闭环修复：**零数据库迁移、零分类体系变更、零敏感键白名单变更、零新增调用点、零 REST 契约变更**。
+
+### 13.1 根因与风险
+
+| 编号 | 问题 | 根因 |
+|---|---|---|
+| **P1-7** | 敏感键子树内「模板标记 + 明文」混合串可绕过 ingress 拒绝并持久化 | `collect_json_findings()` 对敏感子树字符串叶调用 `is_placeholder_inner(s.trim(), true)`。该函数服务于普通文本扫描的「宁可漏报」纪律：`lowered.contains("${")` / `contains("{{")` 只要作为**子串**出现即返回 true；此外还有 `starts_with(['$','<','%','@'])` 与 `CODE_PREFIXES` 的 `starts_with(..)` 两条宽松前缀分支。因此 `{"password": "prefix ${ENV_SECRET} actual-secret-tail"}` 整串被视为占位符放行；而该串不含可识别令牌，`scan` 亦无命中，请求原样落库。 |
+| **风险面** | 所有经 `gate_interaction_request` 写入的结构化 JSON | 唯一生产 ingress 入口为 `ai_interactions::gate_interaction_request()`（`answer` 递归 `scan_json`）→ `POST /v1/pm/projects/{pid}/conversations/{cid}/messages/{mid}/interaction`。受影响形态：敏感键直接值、敏感键下数组元素、嵌套对象后代，以及 `$VAR 明文`、`process.env.X 明文`、`<placeholder> 明文` 等宽松前缀分支。 |
+| **与 FIX4 的关系** | §12.7 第 1 条已登记「ingress 维持 contains 型子串豁免、与 egress 刻意不对称，留待后续轮次裁决」 | 本轮即该裁决结果：ingress 同步收紧为与 egress 相同的整串判定，并额外否决「伪装成模板的明文赋值」。FIX4 的 egress 优先级（敏感子树 → 完整占位符 → 一律整串遮蔽）不变。 |
+
+### 13.2 完整占位符判定规则
+
+单一判定函数 `is_sensitive_subtree_placeholder_exempt()`（`crates/pm-application/src/secret_gate.rs`），**ingress 与 egress 共用**，以 FIX4 的 `is_complete_placeholder()` 为结构基础并额外否决模板体内的字面凭据赋值：
+
+| 类别 | 判定 | 示例（结果） |
+|---|---|---|
+| 完整已遮蔽占位符 | 整串恰为 `[REDACTED:<classification>]`，分类码为小写字母 + 下划线 | `[REDACTED:password_assignment]` ✅ 通过 / `[REDACTED:x] tail]` ❌ 拒绝 |
+| 完整模板 / 环境引用 | 整串恰为一个 `${...}` 或 `{{...}}`，内部不含花括号，**且模板体内不含「显式凭据赋值 + 非占位符字面值」** | `${ENV_SECRET}`、`{{secret}}`、`{{ secrets.db_password }}` ✅ / `{{password=actual-secret}}` ❌ |
+| 单 token 引用 | `$` / `<` / `%` / `@` 起头，整串无空白且无花括号 | `$VAR`、`<your-password-here>` ✅ / `$VAR 明文` ❌ |
+| 完整代码取值表达式 | 代码前缀起头（`process.env` / `os.environ` / `getenv` / `config.` …）且前缀之外无空白 | `process.env.PASSWORD` ✅ / `process.env.X 明文` ❌ |
+| 显式占位词 / 纯 UUID | 整串全等 / 整串解析 | `changeme`、`550e8400-…` ✅ |
+| 超短串 | `<6` 字节维持既有高置信度纪律 | 空串、`"   "`、`test` ✅（沿用既有规则，未改变） |
+| 混合内容 | 模板标记前后带任何额外文本、多个引用拼接、空白/换行/制表符分隔 | `prefix ${X} suffix`、`${X} 明文`、`${A}${B}`、`{{a}} {{b}}`、`[REDACTED:x] 明文` ❌ |
+| 模板内可检测秘密 | `scan()` 命中优先于占位符判定（顺序不变） | `${postgres://u:p@h}`、`${Bearer <≥16 位>}`、`{{ghp_…}}` ❌（按真实分类码拒绝） |
+
+- **既有语法未被扩大**：所有形态均以代码既有定义（FIX4 `is_complete_placeholder` + 既有赋值正则 `RE_ASSIGNMENT` + 既有 `PLACEHOLDER_WORDS` / `CODE_PREFIXES`）为准，未新增占位符语法、未改分类体系、未改敏感键白名单。
+- **egress 行为声明（如实）**：唯一行为收窄为「模板体内含字面凭据赋值」这一类字符串——FIX4 期间 egress 会将其视为完整模板原样保留，FIX5 起与 ingress 一致地整串遮蔽。该类字符串在 FIX5 后无法经 interaction ingress 入库（无历史数据，greenfield），且 FIX4 已断言的**全部合法占位符形态**（`${ENV_SECRET}` / `{{secret}}` / `{{ secrets.db_password }}` / `[REDACTED:x]` / 代码取值表达式 / 占位词 / UUID / 短串）判定结果逐项不变（§13.4 测试 A、F）。
+
+### 13.3 Ingress 修复
+
+| 项 | 修复内容 |
+|---|---|
+| 判定替换 | `collect_json_findings()` 敏感子树分支：`!is_placeholder_inner(s.trim(), true)` → `!is_sensitive_subtree_placeholder_exempt(s)`。`contains("${")` / `contains("{{")` 不再单独授予豁免。 |
+| 新增判定 | `template_inner()` 提取整串模板内部；`has_literal_credential_assignment()` 复用 `RE_ASSIGNMENT` 并以完整占位符过滤赋值值；`is_sensitive_subtree_placeholder_exempt()` = 完整占位符 ∧ 模板体无字面凭据赋值。 |
+| 顺序不变 | ① `scan(s)` 命中 → 按真实分类拒绝（可检测秘密优先）；② 无命中且敏感子树 → 完整占位符豁免；③ 其余非空字符串按既有敏感子树规则拒绝（`password_assignment`，偏移 `0..len`）。 |
+| 递归不变 | FIX3 的祖先敏感状态沿数组 / 嵌套对象 / 多层混合结构递归继承逻辑零修改。 |
+| 空值规则不变 | 空串 / 纯空白叶经 `trim()` 后 `<6` 字节，仍按既有规则放行（未改变行为，新增回归测试 A'）。 |
+| 普通字段不变 | 非敏感子树路径零修改：模板文本不禁用、令牌仍局部遮蔽、业务文本原样通过。 |
+| 宽松过滤保留处 | `is_placeholder_inner()` 本身未改语义，仍服务普通文本扫描的赋值过滤（`password = os.getenv("DB_PASSWORD")` 等正常代码），并新增文档警告禁止再用于敏感子树判定。 |
+| 持久化边界 | `gate_interaction_request()` 仍在**任何 DB 查询 / 事务 / 写入之前**执行（`submit_interaction()` 中位于幂等预判与事务之前），拒绝路径结构上不可能落库。 |
+
+**修复后安全自检（任务书 §8 十项）**：
+
+| # | 问题 | 结论 |
+|---|---|---|
+| 1 | `contains("${")` 是否还可能单独授予豁免？ | 否。敏感子树只剩整串 `template_inner` 判定；测试 B 覆盖 15 种混合形态全部拒绝。 |
+| 2 | `contains("{{")` 是否还可能单独授予豁免？ | 否。同上；`{{secret}} 明文`、`{{a}} {{b}}` 均拒绝。 |
+| 3 | `[REDACTED:...]` 与明文混合是否可能通过？ | 否。`strip_prefix("[REDACTED:") + strip_suffix(']')` 整串判定，前后缀混合均拒绝。 |
+| 4 | 完整模板内部含可检测秘密是否仍会被拒绝？ | 是。`scan` 先行，DSN / Bearer / ghp 三类测试 C 用例按真实分类码拒绝。 |
+| 5 | 数组和嵌套对象是否继承敏感上下文？ | 是。测试 D 六种结构（含数组→对象→数组与后代普通字段）全部拒绝。 |
+| 6 | 普通字段是否保持既有行为？ | 是。测试 E：模板文本 / 代码引用 / 业务文本通过，普通字段令牌仍局部遮蔽。 |
+| 7 | Ingress 拒绝是否发生在持久化之前？ | 是。`gate_interaction_request()` 先于事务；REST 与应用层测试均断言零行、信封仍 presented。 |
+| 8 | 错误信息、日志是否可能泄漏原文？ | 否。错误仅分类码 + 计数 + 首个偏移；REST/应用层测试断言 `Display`/`Debug` 与原始 HTTP 响应零 canary。 |
+| 9 | Egress FIX4 是否保持不变？ | 优先级与全部已断言保证不变（测试 F 逐项断言：首轮整串遮蔽、完整占位符保留、普通字段局部遮蔽、类型结构保持、幂等）。仅「模板内字面赋值」一类由保留改为遮蔽（§13.2 已声明）。 |
+| 10 | 是否存在其他调用入口绕过 `reject_json()`？ | 存在既有旁路，非本轮引入，不扩大范围：`interaction.rs::submit_interaction_response()`（`POST /v1/pm/interactions/{id}/responses`）把 `response_payload`（任意 JSON）原样写入 `delivery.interaction_response` 并克隆进 continue command payload，**全程未接 Secret Gate**；`conversation_message.metadata` 与 Discovery 结构化产物同样未接（§11.4 / §12.7 已登记）。调用路径与风险见 §13.7。 |
+
+### 13.4 测试矩阵
+
+**单元测试（`crates/pm-application/src/secret_gate.rs`，任务书 §5 A–G 全覆盖）**：
+
+| 用例 | 覆盖 |
+|---|---|
+| A `fix5_complete_placeholders_under_sensitive_keys_still_pass` | `${ENV_SECRET}` / `{{secret}}` / `${ DB_PASSWORD }` / `{{ secrets.db_password }}` / `[REDACTED:password_assignment]` / `[REDACTED:github_token]` / `process.env.PASSWORD` / `os.environ["DB_PASSWORD"]` / `changeme` / UUID / 空串 / 空白串在敏感键下 ingress 通过，且 `redact_json` 原样保留 |
+| A' `fix5_empty_and_whitespace_leaves_follow_existing_rules` | 空串 / 纯空白 / 换行制表符叶沿用既有规则（放行、egress 原样） |
+| B `fix5_mixed_template_and_plaintext_under_sensitive_key_rejected` | 15 种混合形态逐项拒绝：前后缀文本、`${X} 明文`、`{{X}} 明文`、`[REDACTED:…]` 前后缀混合、双引用拼接、两种模板混排、双空格、换行、制表符、`process.env.X 明文`、`$VAR 明文`、`<placeholder> 明文`、mustache 尾随文本；错误文案逐字断言只含 `password_assignment` + 计数 + `byte offset 0` |
+| C `fix5_templates_containing_detectable_secrets_are_rejected` | `${postgres://svc:<pw>@…}` → `connection_string_credentials`；`${Bearer <26 位>}` → `bearer_token`；`{{ghp_…}}` → `github_token`；`{{password=actual-secret}}` 与 `{{password=actual-secret-9f8e7d6c5b4a}}` → `password_assignment`；错误零原文 |
+| D `fix5_sensitive_context_inherits_through_arrays_and_objects` | 敏感键 → 字符串 / 数组 / 对象 / 数组→对象→数组 / 后代普通字段 / 深层再出现敏感键，六种结构全部拒绝（错误零原文） |
+| E `fix5_ordinary_fields_keep_existing_behavior` | 普通字段合法模板 / 代码引用 / 业务文本通过且 egress 原样；普通字段令牌仍 `github_token` 拒绝 + 局部遮蔽；不全局禁止模板引用 |
+| F `fix5_egress_fix4_guarantees_are_unchanged` | 混合模板串首轮整串遮蔽（零原文）、完整占位符保留、普通字段局部遮蔽、Number/Bool/Null 与结构保持、`redact_json` 幂等、输出 `scan_json` 干净 |
+| F' `fix5_egress_masks_disguised_assignment_template` | 伪模板 + 字面赋值（含带数字变体）egress 整串遮蔽且幂等（§13.2 声明的唯一 egress 收窄类） |
+| G `fix5_rejection_error_carries_no_original_content` | 拒绝错误 `Display` 与 `Debug` 均零原文（canary / 前后缀 / 模板变量 / `password=` 片段）；findings 仅分类与偏移；错误长度 <160 不含请求体回显 |
+
+**应用层集成测试（真实库，`crates/pm-application/tests/conversation_secret_gate.rs`）**：
+
+| 用例 | 覆盖 |
+|---|---|
+| `interaction_mixed_template_under_sensitive_key_is_rejected_before_persistence` | 经 `submit_interaction()` 生产调用链（`gate_interaction_request` → `scan_json`）：敏感键直接混合模板、数组+嵌套对象深层混合模板、`process.env.X 明文` 三种 `answer` 全部 `SecretRejected`（`password_assignment` + 偏移，零 canary）；零 interaction 行、信封仍 presented、无 result；完整占位符 `${ENV_SECRET}` 正常 resolved 并原样落库 |
+
+**REST 集成测试（`apps/pm-api/tests/ai_interactions.rs`）**：见 §13.5。
+
+### 13.5 REST / 持久化验证
+
+新增 `apps/pm-api/tests/ai_interactions.rs::secret_gate_fix5_rejects_mixed_template_under_sensitive_key`，经由真实 HTTP 服务入口 `POST /v1/pm/projects/{pid}/conversations/{cid}/messages/{mid}/interaction` 执行（非内部 helper 模拟），逐项断言：
+
+| 断言 | 证据 |
+|---|---|
+| 敏感字段混合模板被拒绝 | 三种请求体各返回 **400**：① `answer.password = "prefix ${ENV_SECRET} <canary>"`；② `answer.credentials.password[0].note = "{{secret}} <canary>"`（数组 + 嵌套对象）；③ `answer.api_key = "process.env.API_KEY <canary>"` |
+| 响应只含安全信息 | 每个响应含 `password_assignment` 与 `byte offset`；零 canary、零 `ENV_SECRET` 原文 |
+| 数据库零原文落库 | `count(*) FROM ai.conversation_interaction = 0`；另有 `answer::text / reason LIKE '%Fix5RestMixCanary%'` 全表计数 = 0 |
+| 消息与信封未被改动 | `content = '卡片消息'`、`envelope.status = 'presented'`、`envelope.result IS NULL` |
+| 后续 GET 不可能读出 | `GET /v1/pm/projects/{pid}/conversations/{cid}/interactions` → 200，列表为空，原始响应字符串零 canary |
+| 完整占位符既有行为不受影响 | 同端点提交 `answer.password = "${ENV_SECRET}"` → **201**；DB `answer->>'password'` 原样为 `${ENV_SECRET}`；再 GET → 该占位符原样返回，业务字段 `note` 保留 |
+| 拒绝先于持久化 | REST 与应用层两条链路的用例均先断言零行再断言读取，且 `gate_interaction_request()` 代码位置在事务之前（§13.3 持久化边界） |
+
+### 13.6 回归结果
+
+环境：`DATABASE_URL='postgres://aipm:aipm@127.0.0.1:16433/aipm'`，`CARGO_BUILD_RUSTC_WRAPPER=""`，`CARGO_BUILD_JOBS=4`（2026-12-04）。完整日志：`C:\Users\Administrator\pdo03c-fix5-logs\`（`fmt_check.log` / `check.log` / `clippy.log` / `regression.log`，均保留全文不过滤）。
+
+| 检查项 / 实际命令 | 退出码 | 结果 |
+|---|---|---|
+| `rustfmt --edition 2021 --check --config skip_children=true,reorder_modules=false`（改动三文件，CI 口径） | 0 | ✅ 0 漂移 |
+| `cargo fmt --all -- --check` | 1 | 唯一 diff 在 `crates/pm-ai/src/lib.rs` 模块顺序（`reorder_modules` 与 CI 配置相悖的 **HEAD 存量**，本次未触碰该文件；§3.6 / §11.3 同口径） |
+| `cargo check -p pm-application -p pm-api` | 0 | ✅ 0 error |
+| `cargo clippy -p pm-application -p pm-api --all-targets --locked` | 0 | ✅ 改动文件（`secret_gate.rs` / `conversation_secret_gate.rs` / `ai_interactions.rs`）0 告警；存量告警均在未触碰文件 |
+| 定向：`cargo test -p pm-application --lib secret_gate` | 0 | ✅ **35/35**（26 既有 + 9 新增 FIX5） |
+| 定向：`cargo test -p pm-application --test conversation_secret_gate` | 0 | ✅ **10/10**（9 既有 + 1 新增 FIX5） |
+| 定向：`cargo test -p pm-api --test ai_interactions` | 0 | ✅ **13/13**（12 既有 + 1 新增 FIX5） |
+| 全量（规则 6）：`cargo test -p pm-api -p pm-application -p pm-infrastructure -p pm-mcp --no-fail-fast -- --skip q10` | 0 | ✅ **211 targets，1708 passed / 0 failed / 0 ignored**（= FIX4 基线 1697 + 本次新增 11 精确吻合：9 单元 + 1 应用层 + 1 REST） |
+| Q10（单独跑，规则 6）：`cargo test -p pm-application --test q10_race_closure --test q10_r3_snapshot_check --test q10_classify_matrix` | 0 | ✅ **18/18**（14 + 2 + 2） |
+| `cargo test -p pm-ai --test '*'` | 0 | ✅ **9 targets，62 passed / 0 failed**（`pm-ai` `--lib` test 既有 E0063 存量不变，同 §3.6 / §12.5 口径） |
+
+- **零瞬态失败**：全量一次通过，`FAILED` / `failures:` 计数 = 0，无重跑。新增 FIX5 用例在报告中可见逐条 `ok`（`fix5_*` 9 条 + `secret_gate_fix5_rejects_mixed_template_under_sensitive_key` + `interaction_mixed_template_under_sensitive_key_is_rejected_before_persistence`）。
+- **如实披露一次中止**：全量首轮在**编译阶段**被主动中止——原因是在跑到一半时补入了应用层集成测试文件，为避免「产物不含新增用例」的无效全量证据，重启后重新编译执行；中止时无测试进入运行阶段，`_sqlx_test_%` 泄漏库计数为 0。上表为重启后的权威全量结果。
+- 以上均为**本地**测试结果，不构成 GitHub Actions CI 通过；本分支为 stacked PR（base ≠ `master`），按仓库工作流不产生 Actions runs。
+
+### 13.7 剩余风险
+
+1. **扫描器阈值以下的形态仍不检出（全局既有纪律，非本轮引入）**：`${Bearer actual-token}`（令牌体 12 字符 < `BearerToken` 分支 16 字符下限）、`{{password=abc}}` / `{{password="abc"}}`（赋值值低于裸词 ≥8 / 超短串 <6 过滤）不会被视为可检测秘密，因而按完整占位符放行。这是全仓「高置信度、宁可漏报」阈值的直接体现（普通文本同样不检出这些形态）；收紧阈值属全局策略变更，超出本轮范围，如实登记待后续裁决。
+2. **普通文本 ingress 仍用宽松过滤**：`reason` / `option_id` / 会话消息正文 / Discovery 用户消息走 `secret_gate::reject()`（`scan` + `is_placeholder_value` → `is_placeholder_inner`），无「敏感键子树」概念，`password = abcdefgh ${X}` 这类形态仍按既有宽松规则放行。FIX5 只收紧结构化 JSON 敏感子树；普通文本是否需要同步收紧留待后续轮次（改动会提高正常代码/配置误报风险）。
+3. **真实旁路（既有，未在 FIX5 修复）**：`POST /v1/pm/interactions/{interaction_id}/responses` → `pm_application::interaction::submit_interaction_response()` 将 `response_payload`（任意 JSON）**未经过任何 Secret Gate** 写入 `delivery.interaction_response.response_payload`，并 `clone()` 进 `worker_command` 的 continue payload（`issue_continue_command`）。同一入口读取面也无统一遮蔽。§11.4 / §12.7 已登记，属 PDO-03D 候选，本轮按任务书要求只记录调用路径与风险。
+4. **其余沿用既有基线**：低置信度秘密不检出、`conversation_message.metadata` 不扫描、Discovery 结构化产物未接 Gate、其他 LLM Prompt 链未统一接入、`pm-ai` lib-test E0063 基线存量等（§11.4 第 2 条 / §12.7 第 3 条原文保留）。
+
+### 13.8 Git 交付记录
+
+| 项 | 值 |
+|---|---|
+| 任务书参照原始 HEAD | `71abb70af8278094a0f65c7c2aa5d9f783ca0bad`（执行前本地 / `origin` / `github` 三端一致，工作区干净；FIX4 两个提交 `be86575b` / `71abb70a` 完整保留） |
+| FIX5 代码与测试提交 | `979f8e65`（`fix(secret-gate): PDO-03C-FIX5 require complete placeholders in sensitive subtree ingress`） |
+| FIX5 报告提交 | 本 §13 所在文档提交（`docs(pdo-03c): record FIX5 ingress complete-placeholder validation and evidence`） |
+| 分支 | `feat/pdo-03c-conversation-secret-gate`（继续原分支，未 rebase、未 force push、未改写共享历史） |
+| 三端 HEAD | 推送后核验 `本地` = `origin` = `github` 一致（见交付回执；历史提交 FIX1–FIX4 全部保留） |
+| PR #25 状态 | Open + Draft（base 仍为 `feat/pdo-03b-product-planner-read-scope`，未改 base、未转 Ready、未合并、未新建 PR） |
+| PR #24 状态 | Open + Draft，零修改（HEAD 仍为 `9d550dbdcc04d84a817dc74048a43098d78aa31e`） |
+| 迁移 / 契约 | 零 migration、零 REST 契约变更、零分类体系与敏感键白名单变更、零新增调用点 |
+| CI 说明 | 本 PR 仍为 stacked PR（base ≠ `master`），按仓库工作流触发规则不产生 GitHub Actions runs（同 §8 / §9.7 / §10.6 / §11.5 / §12.8 说明）；以 §13.6 本地全量回归与静态检查作为实测证据，不声称 GitHub CI 通过。 |
+
+**结论：PDO-03C-FIX5 完成，等待独立安全审查。**
+
+
+
