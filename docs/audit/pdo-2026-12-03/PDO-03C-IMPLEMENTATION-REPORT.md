@@ -464,3 +464,96 @@ CI 将按既有配置触发；届时上述两条基线签名预期复现（与�
 | CI 说明 | 本 PR 仍为 stacked PR（base ≠ `master`），按仓库工作流触发规则不产生 GitHub Actions runs；以本地全量回归与静态检查作为实测证据（同 §8 说明）。 |
 
 **结论：PDO-03C-FIX1 完成，等待第二轮独立安全审查。**
+
+---
+
+## 10. FIX2 — 第二轮独立安全审查 P1 缺口修复（2026-12-04）
+
+> 审计轨迹声明：上文 §1–§8（首轮实施）与 §9（FIX1）完整保留，未删除或改写任何首轮及第二轮审查历史记录；本节记录针对第二轮独立安全审查两个 P1 发现（P1-3 / P1-4）的定向闭环修复（**零数据库迁移、零权限扩大、不改 Product Scope Resolver、不引入 PDO-03D/03E/03F**）。
+
+### 10.1 问题根因
+
+| 编号 | 问题 | 根因 |
+|---|---|---|
+| **P1-3** | Interaction GET 的 `message_excerpt` 未遮蔽历史凭据 | `crates/pm-application/src/ai_context_items.rs` 的 `list_interactions()` 在 SQL 中执行 `LEFT(m.content, 160) AS message_excerpt`，直接返回未经过 `secret_gate::redact()` 的消息截断内容；若历史带交互信封的消息正文包含凭据（尤其是跨越第 160 字符边界的凭据），SQL 先截断不仅直接泄露原文，还会切碎凭据形态导致下游正则漏检。 |
+| **P1-4** | Interaction 写入、幂等响应及历史读取绕过 Secret Gate | ① `crates/pm-application/src/ai_interactions.rs` 的 `submit_interaction()` 未对 `reason`、`option_id` 与 `answer` JSON 执行 Secret Gate 检测即开启事务并持久化；② 新建响应、`row_to_view()` 幂等重放响应与 `ai_context_items::list_interactions()` 历史读取直接透出 `reason` / `option_id` / `answer`，未经过统一安全投影，导致历史污染记录可经 REST 读取或同 action 幂等重放原样泄露；③ `submit_interaction()` 的幂等预查 SQL 仅按 `(tenant_id, project_id, conversation_id, message_id)` 过滤而未 join `ai.conversation.principal_id`，在终态记录上存在与 `target` 查询不一致的属主边界风险。 |
+
+### 10.2 修复位置与统一 Interaction Ingress / Egress Gate 边界
+
+全部修复**严格复用既有 `pm_application::secret_gate` 单一检测与遮蔽内核**（零新规则体系、零 JSON 整体扁平化字符串替换）：
+
+| 层级 | 文件 | 统一 Gate 边界与实现 |
+|---|---|---|
+| 统一 JSON 引擎 | `crates/pm-application/src/secret_gate.rs` | 新增 `scan_json()` / `reject_json()` / `redact_json()`：递归遍历 JSON 值内全部字符串节点（含对象键名与匹配既有赋值键名白名单的敏感键值形态，如 `{"password": "..."}`），严格保留对象结构、数组结构、数值、布尔值（如 `answer.confirmed`）与 `null`；并在 `is_placeholder_inner()` 中识别 `[REDACTED:*]` 占位符，保证 `redact` / `redact_json` 二次扫描幂等干净。 |
+| Interaction Ingress（P1-4） | `crates/pm-application/src/ai_interactions.rs` | 新增 `InteractionError::SecretRejected(String)` 与 `gate_interaction_request()`：在 `submit_interaction()` 进入任何数据库查询/事务之前，统一检测 `reason`、`option_id` 及递归 `answer` JSON；命中即拒绝整个请求，错误仅携带稳定分类码、命中数与安全字节偏移（绝不含原始值），零日志原文打印、零 interaction 行写入、零消息 envelope 终态化。幂等预查补齐 `JOIN ai.conversation c ... AND c.principal_id = $5`，确保已终态记录的跨属主请求同样 404 同形。 |
+| REST 错误映射（P1-4） | `apps/pm-api/src/ai_conversations.rs` | `From<InteractionError> for ApiError` 将 `InteractionError::SecretRejected(m)` 映射为 HTTP `400 Bad Request`（与 `ConversationError::SecretRejected` / `RouterError::SecretRejected` 保持一致）。 |
+| Interaction Egress 统一安全投影（P1-3 + P1-4） | `crates/pm-application/src/ai_interactions.rs` | 抽出统一内部投影函数 `redact_interaction_text()`、`redact_interaction_answer()`、`redact_interaction_message_excerpt()` 与 `project_interaction_view()`：新建响应与 `row_to_view()` 幂等重放共用 `project_interaction_view()`；`redact_interaction_message_excerpt()` 对完整 `m.content` 先执行 `secret_gate::redact()` 再截取 `INTERACTION_MESSAGE_EXCERPT_CHARS`（160）字符。 |
+| Interaction GET 列表（P1-3 + P1-4） | `crates/pm-application/src/ai_context_items.rs` | `list_interactions()` SQL 改为读取完整 `m.content AS message_content`（移除 `LEFT(m.content, 160)`），并在行投影中复用 `ai_interactions::redact_interaction_text` / `redact_interaction_answer` / `redact_interaction_message_excerpt` 统一遮蔽 `reason`、`option_id`、`answer` 与 `message_excerpt`（同时兼容可空 `r.answer` 解码），原有属主隔离 404 规则与 API 字段语义完全不变。 |
+
+**Interaction Ingress / Egress 统一 Gate 边界汇总**：
+
+- **Ingress（写入门禁）**：`POST /v1/pm/projects/{pid}/conversations/{cid}/messages/{mid}/interaction` → `ai_interactions::submit_interaction()` 在 DB 查询/事务前对 `reason`、`option_id`、`answer`（递归 JSON）执行 `gate_interaction_request()` → 命中返回 `400`（仅分类码+偏移），零落库、零 envelope 变更。
+- **Egress（读取与响应统一投影）**：
+  1. 新建交互响应（`201 Created`）→ `project_interaction_view()`；
+  2. 幂等重放响应（`200 OK`, `replayed=true`）→ `row_to_view()` → `project_interaction_view()`；
+  3. 交互列表读取（`GET .../conversations/{cid}/interactions`）→ `ai_context_items::list_interactions()` → 同一套 `redact_interaction_text` / `redact_interaction_answer` / `redact_interaction_message_excerpt`。
+
+### 10.3 历史数据边界明确声明
+
+**重要声明：历史数据的读取遮蔽与幂等重放遮蔽不等于历史数据已被清除。**
+- 数据库中在 Secret Gate 上线前已落库的 `ai.conversation_interaction`（`reason` / `option_id` / `answer`）及关联 `ai.conversation_message`（`content`）仍保留原始存储内容（本次修复零数据库迁移、不做原地数据改写/清洗）。
+- 本次修复保证的是**新增写入拒绝 + 运行时出口防泄漏**：新提交含凭据的交互在落库前被拒绝；历史存量污染数据在经由 `GET .../interactions` 或同 action 幂等重放返回前统一被遮蔽，且 `message_excerpt` 先遮蔽再截断，不残留跨 160 字符边界的凭据碎片。
+- 如后续需要彻底擦除数据库底层历史明文，需另立专项数据清理任务评估与审批，不在本次范围。
+
+### 10.4 新增测试与验证证据
+
+**新增测试（7 项：2 项单元测试 + 2 项应用层真实 DB 测试 + 3 项真实 REST API 集成测试）**：
+
+| 文件 | 测试用例 | 覆盖路径与断言 |
+|---|---|---|
+| `crates/pm-application/src/secret_gate.rs` | `json_recursive_reject_and_redact_preserve_structure_and_types` | 递归 `reject_json` / `redact_json` 覆盖嵌套对象、数组、Bearer/JWT/GitHub API Key/DSN/敏感键名密码赋值；验证错误零 canary、JSON 布尔/整数/浮点/null/数组结构保留、`redact_json` 后 `scan_json` 幂等干净 |
+| `crates/pm-application/src/secret_gate.rs` | `json_ordinary_payload_does_not_false_positive` | 普通业务 JSON（含 `confirmed: true`、UUID、占位词 `changeme`/`${API_KEY}`、`password_policy`）零误报且原样保留 |
+| `crates/pm-application/tests/conversation_secret_gate.rs` | `interaction_submit_rejects_secrets_before_persistence_and_preserves_envelope` | 应用层 `submit_interaction` 对 `reason` / `option_id` / 深层嵌套 `answer` / 敏感键名拒绝并返 `SecretRejected`（零 canary）；DB 零行、envelope 保持 `presented`；随后干净提交成功并保留 JSON 类型 |
+| `crates/pm-application/tests/conversation_secret_gate.rs` | `interaction_list_and_replay_redact_legacy_records_and_boundary_excerpt` | 直插历史污染消息（跨 160 字符边界凭据）与交互记录，验证 `list_interactions` 与同 action `submit_interaction` 重放零 canary（含跨边界前缀/后缀碎片）、`<=160` 字符、JSON 类型/业务文本保留、非属主 404 |
+| `apps/pm-api/tests/ai_interactions.rs` | `secret_gate_rejects_interaction_write_over_rest_and_preserves_boundaries` | **真实 REST POST**：`reason` / 深层嵌套 `answer` / `option_id` 含 canary 均 400（含分类码+`byte offset`、零 canary）；DB 零新增行、envelope 保持 `presented`；同 Product sibling 跨 Project 写入（直连与借 sibling 路径）均 404（写权零扩大）；属主随后干净提交 201 |
+| `apps/pm-api/tests/ai_interactions.rs` | `get_interactions_redacts_legacy_secrets_and_160_char_boundary` | **真实 REST GET**：6 条历史污染记录覆盖 Bearer / JWT / API Key / password 赋值 / DSN 五类 + 跨 160 字符边界凭据 + 污染 `reason` / 嵌套 `answer`；验证 HTTP 响应零原始 canary（含跨边界 `"HistBou"` 碎片）、五类占位符齐全、JSON 类型/数组/业务文本保留、同项目非属主 404 隔离不变 |
+| `apps/pm-api/tests/ai_interactions.rs` | `idempotent_replay_redacts_legacy_contaminated_interaction_over_rest` | **真实 REST 幂等重放**：直插历史污染终态交互，属主同 action 重放返回 200（`replayed=true`、原 `reference`）、历史 `reason`/`answer` 已遮蔽且零原始 canary、JSON 类型与业务文本保留；同项目非属主重放 404 |
+
+**实际执行命令与结果（2026-12-04，`DATABASE_URL='postgres://aipm:aipm@127.0.0.1:16433/aipm'`，`CARGO_BUILD_RUSTC_WRAPPER=""`，`CARGO_BUILD_JOBS=4`）**：
+
+| 检查项 / 实际命令 | 结果 |
+|---|---|
+| `cargo fmt --check -p pm-application -p pm-api -p pm-mcp` | ✅ `FMT_CHECK_EXIT=0`（0 漂移；全仓仅 `crates/pm-ai/src/lib.rs` 保持既有基线漂移） |
+| `cargo check -p pm-api -p pm-application -p pm-infrastructure -p pm-mcp -p pm-ai` | ✅ `CHECK_EXIT=0`（0 error） |
+| `cargo clippy -p pm-application -p pm-api --lib --bins --test conversation_secret_gate --test ai_interactions --test context_reads --test conversation_sharing_boundary` | ✅ `CLIPPY_EXIT=0`（本次改动代码与测试路径 0 告警；存量告警均位于未触碰代码行） |
+| 定向测试：`cargo test -p pm-application --lib secret_gate && cargo test -p pm-application --test conversation_secret_gate && cargo test -p pm-api --test ai_interactions --test context_reads --test conversation_sharing_boundary --test ai_conversations --test conversation_router` | ✅ **65/65 全绿**（`secret_gate` 13/13、`conversation_secret_gate` 9/9、`ai_interactions` 10/10、`context_reads` 4/4、`conversation_sharing_boundary` 4/4、`ai_conversations` 10/10、`conversation_router` 15/15） |
+| `cargo test -p pm-api --no-fail-fast -- --skip q10` | ✅ **78 targets, 540 passed / 0 failed / 0 ignored** |
+| `cargo test -p pm-application --no-fail-fast -- --skip q10` | ✅ **97 targets, 976 passed / 0 failed / 0 ignored**（含 doctests 4/4） |
+| `cargo test -p pm-infrastructure -p pm-mcp --no-fail-fast -- --skip q10` | ✅ **36 targets, 166 passed / 0 failed / 0 ignored** |
+| `cargo test -p pm-application --test q10_race_closure --test q10_r3_snapshot_check --test q10_classify_matrix` | ✅ **3 targets, 18 passed / 0 failed / 0 ignored** |
+| `cargo test -p pm-ai --test '*'` | ✅ **9 targets, 62 passed / 0 failed / 0 ignored**（注：`cargo test -p pm-ai --tests` 因 `pm-ai` `--lib` 既有基线存量 E0063——`crates/pm-ai/src/discovery_writeback.rs:1376` `RawTask` 缺 `deliverables`/`goal`——无法编译，非本分支引入，同 §3.6 / §9.5） |
+
+### 10.5 更新后的剩余风险
+
+- **已在本轮（FIX2）关闭的既有风险**：
+  - ~~§9.6.1 `ai_context_items::list_interactions` 的 `message_excerpt` 未遮蔽~~ → **已关闭**（P1-3：完整读取 + 先遮蔽再截断 160 字符）。
+  - ~~§6 / §5.5 交互 `reason`（及 `option_id` / `answer`）未接 Gate~~ → **已关闭**（P1-4：写入 ingress 拒绝 + 新建/幂等重放/GET 列表统一 egress 遮蔽）。
+- **仍保留的剩余风险（超出本次修复范围，如实登记）**：
+  1. **低置信度秘密不可检出**：无强特征结构且无敏感键名上下文的自由文本秘密不检测（高置信度防误报取舍，同 §6）。
+  2. **Discovery 结构化产物（finding / question / answer / proposal）与 ACP 任务级交互（`crates/pm-application/src/interaction.rs`）未接 Gate**：本次仅收口对话卡片交互（`ai_interactions` / `ai_context_items::list_interactions`），不扩面至其他治理域。
+  3. **非 Chat / 非 Discovery 域的其他 LLM Prompt 链尚未统一接入 `secret_gate`**（`writeback_model` / `retrieval_planner` / `identity_synthesis` / `repo_model` / `snapshot_model` / `commit_model` / `openai_adapter`，同 §9.6.2）。
+  4. **历史数据底层明文留存**：数据库存量污染行仅做运行时出口遮蔽，未做原地数据清理（见 §10.3）。
+  5. **其他既有基线事项**：`conversation_message.metadata` 不扫描（系统生成观测面）、`CONVERSATION_LIST_LIMIT=100` 跨项目列表截断、Caller 身份依赖 REST 认证层、`pm-ai` lib-test E0063 基线存量断裂（均同 §6）。
+
+### 10.6 FIX2 交付记录
+
+| 项 | 值 |
+|---|---|
+| 任务书参照原始 HEAD | `1d2d54a55812e06e037aec76dfae3b8f08930fc6`（注：执行前远端/本地三端分支 HEAD 实际已在 `b987c2e2072ca75e56040f468c747bb6059a393f`，其间含 1 个不相关的 `fix(devenv)` 提交；遵守禁止改写历史/force push 约束，保留该提交并直接在其上追加 FIX2） |
+| FIX2 代码与测试提交 | `bf13b078b3fd2442ff91eff44e3f861c155cd7a5` |
+| 分支 HEAD | 以 `git log --oneline -n 2` 最新文档提交为准（`github` = `origin` = 本地三端一致） |
+| PR #25 状态 | Open + Draft（base 仍为 `feat/pdo-03b-product-planner-read-scope`，未改 base、未转 Ready、未合并） |
+| PR #24 状态 | Open + Draft，零修改（HEAD 仍为 `9d550dbdcc04d84a817dc74048a43098d78aa31e`） |
+| CI 说明 | 本 PR 仍为 stacked PR（base ≠ `master`），按仓库工作流触发规则不产生 GitHub Actions runs（`gh pr checks 25` 无 runs）；以 §10.4 本地全量回归与静态检查作为实测证据（同 §8 / §9.7 说明）。 |
+
+**结论：PDO-03C-FIX2 完成，等待第三轮独立安全审查。**
