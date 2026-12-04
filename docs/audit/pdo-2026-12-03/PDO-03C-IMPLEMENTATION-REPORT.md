@@ -627,3 +627,111 @@ CI 将按既有配置触发；届时上述两条基线签名预期复现（与�
 | CI 说明 | 本 PR 仍为 stacked PR（base ≠ `master`），按仓库工作流触发规则不产生 GitHub Actions runs（同 §8 / §9.7 / §10.6 说明）；以 §11.3 本地全量回归与静态检查作为实测证据。 |
 
 **结论：PDO-03C-FIX3 完成，等待第四轮独立安全审查。**
+
+## 12. FIX4 — 第四轮独立安全审查 P1 缺口修复（2026-12-04）
+
+> 审计轨迹声明：上文 §1–§8（首轮实施）、§9（FIX1）、§10（FIX2）与 §11（FIX3）完整保留，未删除或改写任何历史审查记录；本节记录针对第四轮独立安全审查发现 **P1-6（敏感子树 egress 单次遮蔽不完整：混合字符串只遮令牌、保留周边明文）** 的定向闭环修复（**零数据库迁移、零敏感键白名单变更、零 ingress 行为变更、不重新设计 Secret Gate**）。
+
+### 12.1 问题根因
+
+| 编号 | 问题 | 根因 |
+|---|---|---|
+| **P1-6** | `redact_json_value()` 字符串分支的判断顺序错误：敏感子树下的混合字符串可能仅遮蔽令牌，保留其他敏感明文 | 字符串分支先执行 `scan(s)`，命中令牌即执行局部 `redact(s)` 并返回结果；`in_sensitive_subtree` 整串遮蔽只在 `scan` **无命中**时才生效。祖先键已声明整棵子树承载敏感值，混合串（秘密明文 + 可识别令牌 + 业务文本混排）却只替换令牌片段，周边明文原样通过。§11.4 第 1 条登记的「两轮收敛形态」（首轮部分遮蔽令牌、二轮才整串收敛）即此问题的表象：首轮输出不满足单次出口安全，幂等性不能替代第一次调用的完整安全性。 |
+
+### 12.2 修复位置与字符串分支最终优先级
+
+修复仅涉及 `crates/pm-application/src/secret_gate.rs` 单文件（egress 路径）：
+
+| 项 | 修复内容 |
+|---|---|
+| 字符串分支重排 | 优先级明确为：① 是否位于敏感子树 → ② 是否为允许保留的**完整**占位符/模板引用（[`is_complete_placeholder`]，见 §12.3）→ ③ 敏感子树中其他字符串**一律整串遮蔽**（`[REDACTED:password_assignment]`，稳定通用分类码，不按命中片段推断整串真实分类）→ ④ 仅普通非敏感子树执行既有 `redact()` 局部令牌遮蔽。 |
+| scan 命中优先 | 敏感子树内 `scan(s)` 命中的字符串（含可检测秘密材料）**不再**走局部 `redact()`：一律整串替换，杜绝「只遮令牌、保留周边明文」的部分遮蔽路径。 |
+| 普通子树无行为变化 | 不在敏感子树内的字符串维持既有 `scan → redact()` 局部令牌遮蔽（普通文本保留），FIX4 不构成全局整串遮蔽（P4 / AC-4）。 |
+| 单次完成 | 任意合法 JSON 单次 `redact_json()` 即满足：敏感子树内全部非占位符字符串安全遮蔽、原始敏感串不再出现、不需要二次调用、不依赖 REST 层或调用方再处理（P2 / AC-1 / AC-2）。幂等性保持：`redact_json(&redact_json(&v)) == redact_json(&v)`。 |
+| 结构与类型 | 对象键名、数组长度与顺序、Number / Bool / Null、普通字段、现有分类码、错误格式、敏感键白名单全部不变（P5 / AC-5）；未采用「整棵 JSON 序列化为字符串统一遮蔽」的实现方式。 |
+| Ingress 零改动 | `collect_json_findings()` / `scan_json` / `reject_json` 及 REST 写入拒绝路径零修改（P6 / AC-7）：敏感子树下含真实秘密的字符串维持 fail-closed 拒绝、不持久化原文、错误不含原文；ingress 与 egress 职责边界不变。 |
+| 调用面 | egress 唯一入口仍为 `ai_interactions::redact_interaction_answer()` → `secret_gate::redact_json()`（新建 201 响应、`row_to_view()` 幂等重放、`list_interactions()` 列表读取共用），零新增调用点、零旁路。 |
+
+### 12.3 占位符处理规则（`is_complete_placeholder`）
+
+任务书 P3 要求「不得简单地对敏感子树内所有字符串无条件替换而忽略既有占位符与模板过滤规则」，同时「混合字符串包含占位符标记和其他内容时不能绕过整串遮蔽」。既有 `is_placeholder_inner`（服务于普通文本扫描的宁可漏报纪律）允许 `${` / `{{` 作为**子串**命中即豁免——混合串可借此绕过遮蔽。因此新增**整串形态**判定函数，专用于敏感子树 egress：
+
+| 形态 | 规则 | 示例（豁免 / 不豁免） |
+|---|---|---|
+| 完整已遮蔽占位符 | 整串恰为 `[REDACTED:<classification>]`，分类码为小写字母+下划线 | `[REDACTED:password_assignment]` ✅ / `[REDACTED:x] tail]` ❌ |
+| 完整模板/环境引用 | 整串恰为 `${...}` 或 `{{...}}`，内部不含花括号 | `${ENV_SECRET}`、`{{ secrets.db_password }}` ✅ / `${X} 明文`、`{{a}} {{b}}` ❌ |
+| 单 token 引用 | `$`/`<`/`%`/`@` 起头且整串无空白、无花括号 | `$VAR`、`<your-password-here>` ✅ / `$VAR 明文` ❌ |
+| 完整代码取值表达式 | 代码前缀起头且关键词之外无空白 | `process.env.PASSWORD` ✅ / `process.env.X 明文` ❌ |
+| 显式占位词 / UUID | 整串全等 / 整串解析 | `changeme`、`550e8400-…` ✅ |
+| 超短串 | <6 字节维持既有高置信度纪律 | `test` ✅ |
+
+- **调用约定**：`scan(s)` 无命中是占位符豁免的前置条件——含可检测秘密材料的字符串（如 `${postgres://u:p@h}`、`self.api_key=hunter2secret1`）不走豁免，整串遮蔽。
+- **既有行为保持**：完整 `[REDACTED:*]` 占位符稳定（幂等不破坏）；`${...}` / `{{...}}` 模板引用按现有规则保留（FIX3 §11.3 测试 D 不回归）；占位词 / UUID / 整串代码引用保留；普通字段（非敏感子树）的占位符过滤路径零改动。
+- **行为重新定义（如实声明）**：敏感子树内**纯令牌串**（如 `{"access_token": "ghp_…"}`）由 FIX3 的局部 `github_token` 占位符改为整串通用 `password_assignment` 占位符（任务书 §3「对敏感子树中的其他字符串直接整串遮蔽」）；§11.4 第 1 条登记的「首轮部分遮蔽、二轮整串收敛」行为就此废止——首轮即整串遮蔽且此后稳定。FIX3 报告原文与测试历史记录保留，对应测试断言同步更新（见 §12.4）。
+
+### 12.4 新增与更新的测试
+
+**新增单元测试 8 项（`crates/pm-application/src/secret_gate.rs`，任务书 §4 A–H 全覆盖）**：
+
+| 用例 | 覆盖 |
+|---|---|
+| `fix4_sensitive_subtree_mixed_string_fully_redacted_on_first_pass`（A） | 敏感子树混合串（`private-canary-A ghp_TOKEN business-note-canary-B`）首轮后三个 canary 全部消失、整串替换为单个占位符；单次安全与幂等分别断言 |
+| `fix4_sensitive_subtree_multi_token_mixed_string_fully_redacted`（B） | 两种以上可识别令牌（ghp_ / AKIA / Bearer）前后均有普通文本，首轮零原始片段（含中文文本片段） |
+| `fix4_sensitive_subtree_array_mixed_strings_fully_redacted`（C） | 敏感键下数组混合串与嵌套对象后代混合串首轮整串遮蔽；数组长度 / 元素类型 / 键数保留 |
+| `fix4_sensitive_subtree_complete_placeholders_kept_and_mixtures_redacted`（D） | 单独 `[REDACTED:*]` / `${ENV_SECRET}` / `{{secret}}` 保持稳定；标记+明文混合（含首部、尾部混合与 `]` 尾随陷阱形态）全部整串遮蔽 |
+| `fix4_ordinary_fields_keep_local_token_redaction`（E） | 普通字段仍局部遮蔽令牌、普通文本保留；无可识别令牌的普通混合文本原样通过 |
+| `fix4_sensitive_subtree_deeply_nested_mixed_leaves_fully_redacted`（F） | 对象→数组→对象→数组→字符串多层继承，全部敏感后代首轮整串遮蔽；数字 / 布尔 / null 保留 |
+| `fix4_single_pass_security_and_idempotence_are_separately_asserted`（G） | 第一次调用输出本身零 canary（AC-1/AC-2），`redact_json(&redact_json(&v)) == redact_json(&v)` 独立断言（AC-6） |
+| `fix4_structure_and_types_preserved_under_sensitive_subtrees`（H） | 对象键名 / 数组长度与顺序 / Number / Bool / Null 全部不变（AC-5） |
+
+**更新断言 2 处（行为重新定义的既有用例）**：`json_redact_is_idempotent_and_scan_clean_on_output`（测试 E）敏感子树纯令牌串改断言 `password_assignment`、混合文本段改为首轮整串遮蔽（不再断言两轮收敛）；`apps/pm-api/tests/ai_interactions.rs` `get_and_replay_redact_sensitive_subtree_arrays_and_nested_objects`（FIX3 REST 用例）`access_token` 两处断言同步改为 `password_assignment`。
+
+**新增 REST 集成测试 1 项**：
+
+| 用例 | 覆盖 |
+|---|---|
+| `apps/pm-api/tests/ai_interactions.rs` `get_and_replay_redact_mixed_strings_in_sensitive_subtrees_on_first_pass` | 直插历史污染终态 Interaction（`answer` 含：`password` 字段混合文本含运行期拼接 ghp 令牌、敏感键下数组混合文本、嵌套对象后代混合文本、普通业务字段令牌+普通文本、数字/布尔/null）。**GET（200）与同 action 幂等重放（200、`replayed=true`、原 `reference`）均对原始 HTTP 响应字符串（未反序列化）断言 8 组 canary 零出现**；敏感子树混合串首次服务端投影即整串遮蔽；普通字段局部遮蔽（`普通业务说明 [REDACTED:github_token] 继续保留`）；重放响应 `answer` 与 GET 首次投影逐值相等（安全语义一致，不依赖二次读取） |
+
+### 12.5 验证结果（实际执行记录）
+
+环境：`DATABASE_URL='postgres://aipm:aipm@127.0.0.1:16433/aipm'`，`CARGO_BUILD_RUSTC_WRAPPER=""`，`CARGO_BUILD_JOBS=4`（2026-12-04）。
+
+| 检查项 / 实际命令 | 结果 |
+|---|---|
+| `cargo fmt --check -p pm-application -p pm-api` | 首轮 4 处新代码漂移 → `cargo fmt` 修正后复检 ✅ 0 漂移 |
+| `cargo check -p pm-application -p pm-api` | ✅ 0 error |
+| `cargo clippy -p pm-application --lib --tests` + `cargo clippy -p pm-api --tests` | ✅ 改动文件（`secret_gate.rs` / `ai_interactions.rs`）0 告警；存量告警均位于未触碰文件（`identity_synthesis` / `pc_proposals` / `ssh_key` 等，非本次引入） |
+| 定向：`cargo test -p pm-application --lib secret_gate` | ✅ **26/26**（13 既有 + 5 FIX3 + 8 新增 FIX4） |
+| 定向：`cargo test -p pm-application --test conversation_secret_gate` | ✅ **9/9** |
+| 定向：`cargo test -p pm-api --test ai_interactions` | ✅ **12/12**（11 既有 + 1 新增 FIX4） |
+| 全量（规则 6）：`cargo test -p pm-api -p pm-application -p pm-infrastructure -p pm-mcp --no-fail-fast -- --skip q10` | ✅ **EXIT=0，211 个 target，1697 passed / 0 failed / 0 ignored**（= FIX3 基线 1688 + 本次新增 9 用例精确吻合；完整日志落盘，首轮一次通过，无瞬态失败、无重跑） |
+| Q10（单独跑，规则 6）：`cargo test -p pm-application --test q10_race_closure --test q10_r3_snapshot_check --test q10_classify_matrix` | ✅ **18/18**（14+2+2） |
+| `cargo test -p pm-ai --test '*'` | ✅ **9 targets, 62 passed / 0 failed**（`pm-ai` `--lib` test 既有基线存量 E0063 不变，同 §3.6 / §11.3 口径） |
+
+### 12.6 首次 egress 零 canary 直接证据
+
+- **REST 原始响应字符串断言**：`get_and_replay_redact_mixed_strings_in_sensitive_subtrees_on_first_pass` 对 `send_raw()` 返回的**原始 HTTP 响应字符串**（不经反序列化）断言 8 组 canary（6 个明文 canary + ghp 令牌体 + 令牌前缀片段）零出现——GET 与幂等重放双通道各自独立断言（AC-2）。
+- **单测序列化文本断言**：A / B / C / F / G 五项单测均对 `redact_json()` **首次输出**的序列化文本断言零 canary；G 将「单次安全」与「幂等」拆为两个独立断言段，不以二次调用兜底替代首次安全（AC-1）。
+- **断言整数验证**：全量 1697 = 1688 + 9，无测试丢失、无静默跳过。
+
+### 12.7 更新后的剩余风险
+
+- **已在本轮（FIX4）关闭的既有风险**：
+  - ~~§11.4 第 1 条：敏感子树内混合长文本首轮仅部分遮蔽令牌、二轮才整串收敛~~ → **已关闭**（P1-6：单次 egress 完整遮蔽，首轮即整串替换并稳定；§11.4 原文保留作历史记录）。
+- **仍保留的剩余风险（超出本次修复范围，如实登记）**：
+  1. **Ingress / egress 占位符判定刻意不对称**：ingress（`collect_json_findings`）维持既有 contains 型模板子串豁免——`${ENV} 明文` 类混合串在 ingress 被视为占位符放行并持久化，egress FIX4 起整串遮蔽。方向安全（egress 严于 ingress，无泄漏路径），副作用是此类串读回时原文被销毁为整串占位符；ingress 是否同步收紧留待后续轮次裁决（本次按任务书范围不动 ingress）。
+  2. **整串遮蔽的语义副作用**：敏感子树内嵌令牌的长文本首轮即整串替换，周边业务文本不再保留（本次修复的目标语义）；调用方若需保留周边文本，应在敏感键白名单之外组织数据结构。
+  3. 其余沿用 §11.4 第 2 条：低置信度秘密不检出、Discovery 结构化产物与 `interaction.rs` 未接 Gate、其他 LLM Prompt 链未统一接入、历史数据底层明文留存、`conversation_message.metadata` 不扫描、`pm-ai` lib-test E0063 基线存量等基线事项。
+
+### 12.8 FIX4 交付记录
+
+| 项 | 值 |
+|---|---|
+| 任务书参照原始 HEAD | `3639fb7ade09745852ff344a63d43c53524ce496`（执行前本地一致，FIX3 两个提交 `35a79d60` / `3639fb7a` 完整保留） |
+| FIX4 代码与测试提交 | `be86575b`（`fix(secret-gate): PDO-03C-FIX4 full single-pass egress redaction of sensitive subtrees`） |
+| 分支 HEAD | 以 `git log --oneline -n 2` 最新文档提交为准（`github` = `origin` = 本地三端一致） |
+| PR #25 状态 | Open + Draft（base 仍为 `feat/pdo-03b-product-planner-read-scope`，未改 base、未转 Ready、未合并） |
+| PR #24 状态 | Open + Draft，零修改（HEAD 仍为 `9d550dbdcc04d84a817dc74048a43098d78aa31e`） |
+| CI 说明 | 本 PR 仍为 stacked PR（base ≠ `master`），按仓库工作流触发规则不产生 GitHub Actions runs（同 §8 / §9.7 / §10.6 / §11.5 说明）；以 §12.5 本地全量回归与静态检查作为实测证据。 |
+
+**结论：PDO-03C-FIX4 完成，等待第五轮独立安全审查。**
