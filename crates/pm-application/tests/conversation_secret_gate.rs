@@ -894,3 +894,136 @@ async fn interaction_list_and_replay_redact_legacy_records_and_boundary_excerpt(
     .unwrap_err();
     assert!(matches!(replay_err, InteractionError::NotFound));
 }
+
+/// PDO-03C-FIX5（P1）：`submit_interaction` → `gate_interaction_request` →
+/// `scan_json` 真链路——敏感字段中的「模板标记 + 明文」混合串不再借
+/// `contains("${")` / `contains("{{")` 豁免；拒绝先于事务与持久化，
+/// 完整占位符仍按既有规则放行并原样落库。
+#[sqlx::test(migrations = "../../migrations")]
+async fn interaction_mixed_template_under_sensitive_key_is_rejected_before_persistence(
+    pool: PgPool,
+) {
+    use pm_application::ai_interactions::{
+        submit_interaction, InteractionError, InteractionRequest,
+    };
+
+    let (project, owner) = seed_project_with_owner(&pool).await;
+    let conversation = seed_conversation(&pool, project, owner).await;
+    let message_id =
+        seed_card_message_with_content(&pool, conversation, "请确认发布策略", "presented").await;
+
+    let canary_direct = "Fix5AppMixCanary01";
+    let canary_deep = "Fix5AppMixCanary02";
+    let canary_code = "Fix5AppMixCanary03";
+
+    let cases = [
+        (
+            "direct_mixed_template",
+            serde_json::json!({
+                "confirmed": true,
+                "password": format!("prefix ${{ENV_SECRET}} {canary_direct}")
+            }),
+        ),
+        (
+            "deep_array_object_mixed_template",
+            serde_json::json!({
+                "confirmed": true,
+                "wrapper": {
+                    "password": [ { "note": format!("{{{{secret}}}} {canary_deep}") } ]
+                }
+            }),
+        ),
+        (
+            "code_prefix_plus_text",
+            serde_json::json!({
+                "confirmed": true,
+                "api_key": format!("process.env.API_KEY {canary_code}")
+            }),
+        ),
+    ];
+
+    for (label, answer) in cases {
+        let err = submit_interaction(
+            &pool,
+            SYSTEM_TENANT,
+            project,
+            conversation,
+            message_id,
+            owner,
+            &InteractionRequest {
+                action: "decision".to_string(),
+                reason: None,
+                option_id: Some("opt-fix5".to_string()),
+                answer: Some(answer),
+            },
+        )
+        .await
+        .expect_err(&format!("{label}: must be rejected"));
+        let msg = match &err {
+            InteractionError::SecretRejected(m) => m.as_str(),
+            other => panic!("{label}: expected SecretRejected, got {other:?}"),
+        };
+        assert!(
+            msg.contains("password_assignment"),
+            "{label}: missing classification in {msg}"
+        );
+        assert!(msg.contains("byte offset"), "{label}: {msg}");
+        for needle in [canary_direct, canary_deep, canary_code, "ENV_SECRET"] {
+            assert!(
+                !msg.contains(needle),
+                "{label}: error leaks `{needle}`: {msg}"
+            );
+        }
+    }
+
+    // 拒绝先于持久化：零 interaction 行、信封保持 presented、消息正文不变。
+    let interaction_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ai.conversation_interaction")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(interaction_count, 0, "rejected requests must not persist");
+    let (env_status, env_result): (String, Option<serde_json::Value>) = sqlx::query_as(
+        "SELECT metadata->'envelope'->>'status', metadata->'envelope'->'result' \
+         FROM ai.conversation_message WHERE id = $1",
+    )
+    .bind(message_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(env_status, "presented");
+    assert!(env_result.is_none());
+
+    // 完整占位符不因 FIX5 被误拒：正常落库并原样保留。
+    let ok = submit_interaction(
+        &pool,
+        SYSTEM_TENANT,
+        project,
+        conversation,
+        message_id,
+        owner,
+        &InteractionRequest {
+            action: "decision".to_string(),
+            reason: None,
+            option_id: Some("opt-fix5-safe".to_string()),
+            answer: Some(serde_json::json!({
+                "confirmed": true,
+                "password": "${ENV_SECRET}",
+                "note": "完整占位符提交"
+            })),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.status, "resolved");
+    assert_eq!(
+        ok.answer.as_ref().unwrap()["password"],
+        serde_json::json!("${ENV_SECRET}")
+    );
+    let stored: serde_json::Value =
+        sqlx::query_scalar("SELECT answer FROM ai.conversation_interaction")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored["password"], serde_json::json!("${ENV_SECRET}"));
+}

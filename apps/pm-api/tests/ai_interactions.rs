@@ -1364,3 +1364,174 @@ async fn get_and_replay_redact_mixed_strings_in_sensitive_subtrees_on_first_pass
         "replay answer must agree with the first GET projection"
     );
 }
+
+/// PDO-03C-FIX5（P1）Ingress 完整占位符校验（真实 REST / 持久化链路）：
+/// 敏感字段中的「模板标记 + 明文」混合串在 `gate_interaction_request`
+/// → `scan_json` 处被拒绝，且拒绝先于任何 DB 查询 / 事务 / 持久化：
+/// - 400 只含分类码与安全偏移，响应零 canary；
+/// - 数据库零 interaction 行、消息信封保持 presented、消息正文不变；
+/// - 后续 GET interactions 不返回该 canary；
+/// - 完整占位符（`${ENV_SECRET}`）仍正常落库并原样回读（修复不越界）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn secret_gate_fix5_rejects_mixed_template_under_sensitive_key(pool: PgPool) {
+    let tenant = seed_tenant(&pool, "1").await;
+    let alice = seed_member(&pool, tenant, "alice").await;
+    let customer = seed_customer(&pool, tenant, "c-fix5").await;
+    let project = seed_project(&pool, tenant, customer, "p-fix5", alice).await;
+
+    let app = app(pool.clone());
+    let alice_token = token_for("alice", 1);
+
+    let conversation_id = create_conversation(app.clone(), &alice_token, project).await;
+    let message_id = seed_card_message(&pool, conversation_id, "presented").await;
+
+    let uri = format!(
+        "/v1/pm/projects/{project}/conversations/{conversation_id}/messages/{message_id}/interaction"
+    );
+
+    let canary_direct = "Fix5RestMixCanaryA1";
+    let canary_deep = "Fix5RestMixCanaryB2";
+    let canary_code = "Fix5RestMixCanaryC3";
+
+    let rejected_payloads = [
+        (
+            "direct_sensitive_key",
+            json!({
+                "action": "decision",
+                "option_id": "opt-fix5-1",
+                "answer": {
+                    "confirmed": true,
+                    "password": format!("prefix ${{ENV_SECRET}} {canary_direct}")
+                }
+            }),
+        ),
+        (
+            "deep_array_object",
+            json!({
+                "action": "decision",
+                "option_id": "opt-fix5-2",
+                "answer": {
+                    "confirmed": true,
+                    "credentials": {
+                        "password": [ { "note": format!("{{{{secret}}}} {canary_deep}") } ]
+                    }
+                }
+            }),
+        ),
+        (
+            "code_prefix_plus_text",
+            json!({
+                "action": "decision",
+                "option_id": "opt-fix5-3",
+                "answer": {
+                    "confirmed": true,
+                    "api_key": format!("process.env.API_KEY {canary_code}")
+                }
+            }),
+        ),
+    ];
+
+    for (label, body) in rejected_payloads {
+        let (status, raw) =
+            send_raw(app.clone(), request("POST", &uri, &alice_token, Some(body))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {raw}");
+        assert!(
+            raw.contains("password_assignment"),
+            "{label}: missing classification in {raw}"
+        );
+        assert!(
+            raw.contains("byte offset"),
+            "{label}: missing safe offset in {raw}"
+        );
+        for needle in [canary_direct, canary_deep, canary_code, "ENV_SECRET"] {
+            assert!(!raw.contains(needle), "{label}: leaked `{needle}` in {raw}");
+        }
+    }
+
+    // 1) 拒绝先于持久化：零 interaction 行，且全表无任何 canary 残留。
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ai.conversation_interaction WHERE conversation_id = $1",
+    )
+    .bind(conversation_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 0, "rejected requests must not insert rows");
+    let canary_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ai.conversation_interaction \
+         WHERE answer::text LIKE '%Fix5RestMixCanary%' OR reason LIKE '%Fix5RestMixCanary%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(canary_rows, 0, "no canary may reach the interaction table");
+
+    // 2) 消息正文与信封未被拒绝请求改动（仍 presented、无 result）。
+    let (content, env_status, env_result): (String, String, Option<Value>) = sqlx::query_as(
+        "SELECT content, metadata->'envelope'->>'status', metadata->'envelope'->'result' \
+         FROM ai.conversation_message WHERE id = $1",
+    )
+    .bind(message_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(content, "卡片消息");
+    assert_eq!(env_status, "presented");
+    assert!(env_result.is_none());
+
+    // 3) 后续读取不可能读出该 canary（GET interactions 真链路）。
+    let get_uri = format!("/v1/pm/projects/{project}/conversations/{conversation_id}/interactions");
+    let (get_status, get_raw) =
+        send_raw(app.clone(), request("GET", &get_uri, &alice_token, None)).await;
+    assert_eq!(get_status, StatusCode::OK, "{get_raw}");
+    let listed: Value = serde_json::from_str(&get_raw).unwrap();
+    assert_eq!(listed["interactions"].as_array().unwrap().len(), 0);
+    for needle in [canary_direct, canary_deep, canary_code] {
+        assert!(
+            !get_raw.contains(needle),
+            "GET leaked `{needle}`: {get_raw}"
+        );
+    }
+
+    // 4) 完整占位符不被 FIX5 误伤：正常落库、响应与回读均原样保留。
+    let (ok_status, ok_raw) = send_raw(
+        app.clone(),
+        request(
+            "POST",
+            &uri,
+            &alice_token,
+            Some(json!({
+                "action": "decision",
+                "option_id": "opt-fix5-safe",
+                "answer": {
+                    "confirmed": true,
+                    "password": "${ENV_SECRET}",
+                    "note": "完整占位符提交"
+                }
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(ok_status, StatusCode::CREATED, "{ok_raw}");
+    let stored_answer: Value = sqlx::query_scalar(
+        "SELECT answer FROM ai.conversation_interaction WHERE conversation_id = $1",
+    )
+    .bind(conversation_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored_answer["password"],
+        json!("${ENV_SECRET}"),
+        "complete placeholder must persist verbatim"
+    );
+
+    let (get2_status, get2_raw) =
+        send_raw(app.clone(), request("GET", &get_uri, &alice_token, None)).await;
+    assert_eq!(get2_status, StatusCode::OK, "{get2_raw}");
+    let listed2: Value = serde_json::from_str(&get2_raw).unwrap();
+    let rows = listed2["interactions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["answer"]["password"], json!("${ENV_SECRET}"));
+    assert_eq!(rows[0]["answer"]["note"], json!("完整占位符提交"));
+}
