@@ -428,16 +428,21 @@ pub fn redact(content: &str) -> String {
 /// 递归扫描 JSON 值中的所有字符串节点（含敏感键名对应的字面值及对象键名），
 /// 返回命中清单（只含分类与节点内安全偏移，永不包含原文）。
 ///
+/// 敏感键上下文沿 JSON 子树递归继承：祖先路径出现敏感键后，其下所有后代
+/// 字符串叶（无论隔着数组、嵌套对象还是多层混合结构）均按敏感值检查。
 /// 布尔值、数值、null 与 JSON 结构本身保持不变。
 pub fn scan_json(value: &serde_json::Value) -> Vec<SecretFinding> {
     let mut findings = Vec::new();
-    collect_json_findings(value, None, &mut findings);
+    collect_json_findings(value, false, &mut findings);
     findings
 }
 
+/// 递归遍历的继承状态：`in_sensitive_subtree` 表示当前节点的祖先路径中
+/// 已出现敏感键名（PDO-03C-FIX3）。显式状态而非直接父键名，
+/// 避免数组/嵌套对象穿层丢失上下文。
 fn collect_json_findings(
     value: &serde_json::Value,
-    parent_key: Option<&str>,
+    in_sensitive_subtree: bool,
     out: &mut Vec<SecretFinding>,
 ) {
     match value {
@@ -446,9 +451,7 @@ fn collect_json_findings(
             let direct = scan(s);
             if !direct.is_empty() {
                 out.extend(direct);
-            } else if parent_key.is_some_and(is_sensitive_json_key)
-                && !is_placeholder_inner(s.trim(), true)
-            {
+            } else if in_sensitive_subtree && !is_placeholder_inner(s.trim(), true) {
                 out.push(SecretFinding {
                     kind: SecretKind::PasswordAssignment,
                     start: 0,
@@ -458,13 +461,14 @@ fn collect_json_findings(
         }
         serde_json::Value::Array(items) => {
             for item in items {
-                collect_json_findings(item, None, out);
+                collect_json_findings(item, in_sensitive_subtree, out);
             }
         }
         serde_json::Value::Object(map) => {
             for (k, v) in map {
                 out.extend(scan(k));
-                collect_json_findings(v, Some(k), out);
+                let child_sensitive = in_sensitive_subtree || is_sensitive_json_key(k);
+                collect_json_findings(v, child_sensitive, out);
             }
         }
     }
@@ -481,11 +485,14 @@ pub fn reject_json(value: &serde_json::Value) -> Result<(), SecretGateError> {
 }
 
 /// JSON egress 安全投影：递归遮蔽所有字符串值，严格保留对象结构、数组结构、数值与布尔值。
+///
+/// 敏感键上下文沿 JSON 子树递归继承（与 ingress `scan_json` 同一套语义）：
+/// 祖先路径出现敏感键后，其下所有后代字符串叶均遮蔽，已遮蔽占位符保持幂等。
 pub fn redact_json(value: &serde_json::Value) -> serde_json::Value {
-    redact_json_with_key(value, None)
+    redact_json_value(value, false)
 }
 
-fn redact_json_with_key(value: &serde_json::Value, parent_key: Option<&str>) -> serde_json::Value {
+fn redact_json_value(value: &serde_json::Value, in_sensitive_subtree: bool) -> serde_json::Value {
     match value {
         serde_json::Value::Null => serde_json::Value::Null,
         serde_json::Value::Bool(b) => serde_json::Value::Bool(*b),
@@ -494,9 +501,7 @@ fn redact_json_with_key(value: &serde_json::Value, parent_key: Option<&str>) -> 
             let direct = scan(s);
             if !direct.is_empty() {
                 serde_json::Value::String(redact(s))
-            } else if parent_key.is_some_and(is_sensitive_json_key)
-                && !is_placeholder_inner(s.trim(), true)
-            {
+            } else if in_sensitive_subtree && !is_placeholder_inner(s.trim(), true) {
                 serde_json::Value::String(format!(
                     "[REDACTED:{}]",
                     SecretKind::PasswordAssignment.as_str()
@@ -508,15 +513,15 @@ fn redact_json_with_key(value: &serde_json::Value, parent_key: Option<&str>) -> 
         serde_json::Value::Array(items) => serde_json::Value::Array(
             items
                 .iter()
-                .map(|item| redact_json_with_key(item, None))
+                .map(|item| redact_json_value(item, in_sensitive_subtree))
                 .collect(),
         ),
         serde_json::Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
                 let safe_key = redact(k);
-                let safe_val = redact_json_with_key(v, Some(k));
-                out.insert(safe_key, safe_val);
+                let child_sensitive = in_sensitive_subtree || is_sensitive_json_key(k);
+                out.insert(safe_key, redact_json_value(v, child_sensitive));
             }
             serde_json::Value::Object(out)
         }
@@ -805,5 +810,220 @@ mod tests {
         });
         assert!(reject_json(&clean).is_ok());
         assert_eq!(redact_json(&clean), clean);
+    }
+
+    // ── PDO-03C-FIX3（P1-5）：敏感键上下文沿 JSON 子树递归继承 ─────────────────
+
+    /// A：敏感键下的数组——数组元素不得丢失敏感上下文。
+    #[test]
+    fn json_sensitive_key_array_strings_are_inherited_sensitive() {
+        let first = "OrdinarySubtreeValue01";
+        let second = "AnotherSubtreeValue02";
+        let payload = serde_json::json!({
+            "password": [first, second]
+        });
+
+        // ingress：数组元素继承敏感键上下文 → 整体拒绝，错误零原文。
+        let err = reject_json(&payload).expect_err("array under sensitive key must be rejected");
+        let rendered = error_text(&err);
+        assert!(rendered.contains("password_assignment"), "{rendered}");
+        assert!(!rendered.contains(first), "error leaks canary: {rendered}");
+        assert!(!rendered.contains(second), "error leaks canary: {rendered}");
+
+        // egress：两个字符串均整串遮蔽，数组结构与元素数量不变。
+        let redacted = redact_json(&payload);
+        let items = redacted["password"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        assert_eq!(
+            items[1],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        assert!(scan_json(&redacted).is_empty());
+    }
+
+    /// B：敏感键下的嵌套对象——多层后代字符串全部遮蔽，嵌套结构保留。
+    #[test]
+    fn json_sensitive_key_nested_objects_are_inherited_sensitive() {
+        let value_secret = "NestedSubtreeSecret03";
+        let deep_secret = "DeepSubtreeSecret004";
+        let payload = serde_json::json!({
+            "api_key": {
+                "value": value_secret,
+                "metadata": {
+                    "description": deep_secret
+                }
+            }
+        });
+
+        let err =
+            reject_json(&payload).expect_err("nested object under sensitive key must be rejected");
+        let rendered = error_text(&err);
+        assert!(
+            !rendered.contains(value_secret),
+            "error leaks canary: {rendered}"
+        );
+        assert!(
+            !rendered.contains(deep_secret),
+            "error leaks canary: {rendered}"
+        );
+
+        let redacted = redact_json(&payload);
+        assert_eq!(
+            redacted["api_key"]["value"],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        assert_eq!(
+            redacted["api_key"]["metadata"]["description"],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        // 嵌套结构保留。
+        assert!(redacted["api_key"]["metadata"].is_object());
+        assert!(scan_json(&redacted).is_empty());
+    }
+
+    /// C：混合数组与对象 ≥ 三层嵌套——继承入口只用白名单敏感键 `password`
+    /// （`credentials` 不在白名单，仅作普通容器）；非敏感业务字段与 JSON 类型不动。
+    #[test]
+    fn json_sensitive_key_mixed_arrays_and_objects_inherit_deeply() {
+        let secret_one = "MixedSubtreeSecret10";
+        let secret_two = "MixedSubtreeSecret20";
+        let payload = serde_json::json!({
+            "credentials": {
+                "password": [
+                    {
+                        "items": [
+                            secret_one,
+                            {"value": secret_two}
+                        ]
+                    }
+                ]
+            },
+            "business_note": "ordinary business text",
+            "confirmed": true,
+            "count": 42,
+            "empty": null
+        });
+
+        let err = reject_json(&payload).expect_err("deep mixed subtree must be rejected");
+        let rendered = error_text(&err);
+        assert!(
+            !rendered.contains(secret_one) && !rendered.contains(secret_two),
+            "error leaks canary: {rendered}"
+        );
+
+        let redacted = redact_json(&payload);
+        let items = redacted["credentials"]["password"][0]["items"]
+            .as_array()
+            .unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        assert_eq!(
+            items[1]["value"],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        // 非敏感业务字段与 JSON 类型原样保留。
+        assert_eq!(
+            redacted["business_note"],
+            serde_json::json!("ordinary business text")
+        );
+        assert_eq!(redacted["confirmed"], serde_json::json!(true));
+        assert_eq!(redacted["count"], serde_json::json!(42));
+        assert_eq!(redacted["empty"], serde_json::Value::Null);
+        assert!(scan_json(&redacted).is_empty());
+    }
+
+    /// D：普通非敏感数组不误报——UUID / 普通文本 / 占位符 / 模板变量保持现有行为；
+    /// 敏感键下的数组元素中占位符与模板变量同样保持既有误报过滤规则。
+    #[test]
+    fn json_ordinary_arrays_and_placeholder_leaves_stay_clean() {
+        let payload = serde_json::json!({
+            "records": [
+                "550e8400-e29b-41d4-a716-446655440000",
+                "ordinary business note with no secret",
+                "${ENV_TEMPLATE_VAR}",
+                "changeme",
+                7,
+                false,
+                null
+            ],
+            "password": ["${DB_PASSWORD}", "{{ secrets.db_password }}"]
+        });
+        assert!(reject_json(&payload).is_ok());
+        assert_eq!(redact_json(&payload), payload);
+    }
+
+    /// E：幂等性——redact_json 输出再执行结果不变、无重复遮蔽标记、
+    /// scan_json 对已遮蔽结果不再报告命中；敏感键下混合文本两轮收敛为零原文。
+    #[test]
+    fn json_redact_is_idempotent_and_scan_clean_on_output() {
+        // ghp 令牌为运行期拼接的假密钥（GitHub push protection 纪律）。
+        let token_body = "RedactE2eCanary0123456789abcdefghIJ";
+        let token = format!("{}{}", "ghp_", token_body);
+        let pass_one = "IdempotentSubtreePass01";
+        let pass_two = "IdempotentSubtreePass02";
+        let payload = serde_json::json!({
+            "password": [
+                pass_one,
+                {"access_token": token}
+            ],
+            "api_key": {"metadata": {"note": pass_two}}
+        });
+
+        let once = redact_json(&payload);
+        let once_text = once.to_string();
+        assert!(
+            !once_text.contains(token_body)
+                && !once_text.contains(pass_one)
+                && !once_text.contains(pass_two),
+            "redacted JSON leaks canary: {once_text}"
+        );
+        // 整串遮蔽恰为单个占位符（无嵌套/重复标记）。
+        assert_eq!(
+            once["password"][0],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        assert_eq!(
+            once["password"][1]["access_token"],
+            serde_json::json!("[REDACTED:github_token]")
+        );
+        assert_eq!(
+            once["api_key"]["metadata"]["note"],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+
+        // 二次执行结果不变，scan 对输出不再报告原有秘密。
+        let twice = redact_json(&once);
+        assert_eq!(twice, once, "redact_json must be idempotent");
+        assert!(
+            scan_json(&once).is_empty(),
+            "redacted output must scan clean"
+        );
+        assert!(scan_json(&twice).is_empty());
+
+        // 敏感键下长字符串内嵌令牌：首轮部分遮蔽令牌，二轮整串收敛为单个
+        // 占位符，此后稳定——绝不残留原文、绝不产生嵌套标记。
+        let mixed = serde_json::json!({
+            "password": format!("前缀 {token} 后缀")
+        });
+        let m1 = redact_json(&mixed);
+        let m1_text = m1.to_string();
+        assert!(!m1_text.contains(token_body), "{m1_text}");
+        assert!(m1_text.contains("[REDACTED:github_token]"), "{m1_text}");
+        let m2 = redact_json(&m1);
+        assert_eq!(
+            m2["password"],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        let m3 = redact_json(&m2);
+        assert_eq!(m3, m2, "second pass must be stable");
+        assert!(!m3.to_string().contains(token_body));
+        assert!(scan_json(&m3).is_empty());
     }
 }

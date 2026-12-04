@@ -1047,3 +1047,170 @@ async fn idempotent_replay_redacts_legacy_contaminated_interaction_over_rest(poo
     .await;
     assert_eq!(peer_status, StatusCode::NOT_FOUND, "{peer_raw}");
 }
+
+/// PDO-03C-FIX3（P1-5）历史污染数据含敏感键下的数组与嵌套对象结构：
+/// - GET interactions：`password` / `access_token` 等敏感键的数组元素、多层嵌套
+///   对象后代字符串全部遮蔽；数组/对象/数字/布尔/null 结构保留；
+/// - 同 action 幂等重放：响应同样零原始 canary 且结构一致。
+/// ghp 令牌为运行期拼接的假密钥，避免 GitHub push protection 误判。
+#[sqlx::test(migrations = "../../migrations")]
+async fn get_and_replay_redact_sensitive_subtree_arrays_and_nested_objects(pool: PgPool) {
+    let tenant = seed_tenant(&pool, "1").await;
+    let alice = seed_member(&pool, tenant, "alice").await;
+    let customer = seed_customer(&pool, tenant, "c-sub").await;
+    let project = seed_project(&pool, tenant, customer, "p-sub", alice).await;
+
+    let app = app(pool.clone());
+    let alice_token = token_for("alice", 1);
+
+    let conversation_id = create_conversation(app.clone(), &alice_token, project).await;
+    let message_id = seed_card_message(&pool, conversation_id, "resolved").await;
+
+    let subtree_a = "SubtreeRestCanary10";
+    let subtree_b = "SubtreeRestCanary20";
+    let subtree_c = "SubtreeRestCanary30";
+    let subtree_d = "SubtreeRestCanary40";
+    let gh_body = "SubtreeGhCanary0123456789abcdefghIJ";
+    let gh_token = format!("{}{}", "ghp_", gh_body);
+
+    let legacy_answer = json!({
+        "confirmed": true,
+        "count": 42,
+        "ratio": 0.5,
+        "empty": null,
+        "legacy": {
+            "password": [
+                subtree_a,
+                {"access_token": gh_token, "memo": subtree_b}
+            ],
+            "api_key": {
+                "value": subtree_c,
+                "metadata": {"description": subtree_d}
+            }
+        },
+        "business_note": "保留普通业务说明"
+    });
+
+    sqlx::query(
+        "INSERT INTO ai.conversation_interaction \
+         (tenant_id, project_id, conversation_id, message_id, action, status, \
+          reason, option_id, answer, decided_by, reference) \
+         VALUES ($1, $2, $3, $4, 'decision', 'resolved', NULL, 'opt-1', $5, $6, 'INT-SUBTREE01')",
+    )
+    .bind(tenant)
+    .bind(project)
+    .bind(conversation_id)
+    .bind(message_id)
+    .bind(&legacy_answer)
+    .bind(alice)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let get_uri = format!("/v1/pm/projects/{project}/conversations/{conversation_id}/interactions");
+
+    // 1) 属主 GET → 200，敏感子树（数组/嵌套对象）全部遮蔽，零原始 canary。
+    let (status, raw) = send_raw(app.clone(), request("GET", &get_uri, &alice_token, None)).await;
+    assert_eq!(status, StatusCode::OK, "{raw}");
+    for needle in [
+        subtree_a,
+        subtree_b,
+        subtree_c,
+        subtree_d,
+        gh_body,
+        "SubtreeGhCanary",
+    ] {
+        assert!(
+            !raw.contains(needle),
+            "GET interactions leaked `{needle}`: {raw}"
+        );
+    }
+    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    let list = parsed["interactions"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    let answer = &list[0]["answer"];
+
+    // JSON 类型与结构保留：数字 / 布尔 / null / 数组 / 嵌套对象。
+    assert_eq!(answer["confirmed"], json!(true));
+    assert_eq!(answer["count"], json!(42));
+    assert_eq!(answer["ratio"], json!(0.5));
+    assert_eq!(answer["empty"], json!(null));
+    assert_eq!(answer["business_note"], json!("保留普通业务说明"));
+
+    let password_items = answer["legacy"]["password"].as_array().unwrap();
+    assert_eq!(password_items.len(), 2);
+    assert_eq!(password_items[0], json!("[REDACTED:password_assignment]"));
+    assert_eq!(
+        password_items[1]["access_token"],
+        json!("[REDACTED:github_token]")
+    );
+    assert_eq!(
+        password_items[1]["memo"],
+        json!("[REDACTED:password_assignment]")
+    );
+    assert_eq!(
+        answer["legacy"]["api_key"]["value"],
+        json!("[REDACTED:password_assignment]")
+    );
+    assert_eq!(
+        answer["legacy"]["api_key"]["metadata"]["description"],
+        json!("[REDACTED:password_assignment]")
+    );
+
+    // 2) 同 action 幂等重放 → 200，replayed=true，响应同样零原始 canary、结构一致。
+    let uri = format!(
+        "/v1/pm/projects/{project}/conversations/{conversation_id}/messages/{message_id}/interaction"
+    );
+    let (replay_status, replay_raw) = send_raw(
+        app.clone(),
+        request(
+            "POST",
+            &uri,
+            &alice_token,
+            Some(json!({
+                "action": "decision",
+                "option_id": "opt-clean",
+                "answer": {"confirmed": true}
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(replay_status, StatusCode::OK, "{replay_raw}");
+    for needle in [
+        subtree_a,
+        subtree_b,
+        subtree_c,
+        subtree_d,
+        gh_body,
+        "SubtreeGhCanary",
+    ] {
+        assert!(
+            !replay_raw.contains(needle),
+            "replay leaked `{needle}`: {replay_raw}"
+        );
+    }
+    let replayed: Value = serde_json::from_str(&replay_raw).unwrap();
+    assert_eq!(replayed["replayed"], json!(true));
+    assert_eq!(replayed["reference"], json!("INT-SUBTREE01"));
+    let replay_answer = &replayed["answer"];
+    assert_eq!(replay_answer["confirmed"], json!(true));
+    assert_eq!(replay_answer["count"], json!(42));
+    assert_eq!(replay_answer["ratio"], json!(0.5));
+    assert_eq!(replay_answer["empty"], json!(null));
+    assert_eq!(replay_answer["business_note"], json!("保留普通业务说明"));
+    let replay_password = replay_answer["legacy"]["password"].as_array().unwrap();
+    assert_eq!(replay_password.len(), 2);
+    assert_eq!(replay_password[0], json!("[REDACTED:password_assignment]"));
+    assert_eq!(
+        replay_password[1]["access_token"],
+        json!("[REDACTED:github_token]")
+    );
+    assert_eq!(
+        replay_password[1]["memo"],
+        json!("[REDACTED:password_assignment]")
+    );
+    assert_eq!(
+        replay_answer["legacy"]["api_key"]["metadata"]["description"],
+        json!("[REDACTED:password_assignment]")
+    );
+}
