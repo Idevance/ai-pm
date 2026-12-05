@@ -118,3 +118,5 @@ ART-02 第一轮结论：独立服务与复用 file-service 的方向成立，�
 - [ART-02D（并入 ART-02 报告第 14 节）](ART-02-artifact-service-pre-implementation-verification-v1.0.md)：核验四张 viz 表的 DDL/约束、应用层读写方、render_output 与 slot_config 的生产接线，以及历史 full-dev 行数快照。
 
 **ART-02D 结论：** Artifact 与 Approval 的读写路径已定位；render_output 写入函数存在但未发现生产调用方，slot_config 未发现应用层消费者。2026-11-15 的 full-dev PostgreSQL 历史快照中四表均为 0 行，但当前生产/目标环境实时行数仍 NOT VERIFIED。不得据此批准生产迁移或旧表退役。
+
+| [外部 AI Agent 调度与成果治理统一架构审查 V1.0](../external-agent-orchestration/ai-pm-external-agent-orchestration-consolidated-architecture-v1.0.md) | 统一外部 Harness 调度、SEM/Runner/MCP 边界、Task Type、Delivery 与 KB/Project Cognition/Product Cognition 成果治理；审查稿，不替代 PA-06/PA-07/KB-PC 正式决策 |
