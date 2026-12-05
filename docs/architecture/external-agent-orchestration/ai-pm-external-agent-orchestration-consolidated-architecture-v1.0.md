@@ -325,3 +325,45 @@ AI-PM 可以提出归档建议、去重、关联和冲突分析；目标领域�
 4. **知识路由**：是否确认成果先经 Platform Intake 路由，Project Cognition 留在 Platform 域，KB 与 Product Cognition 分别由其领域规则治理？
 
 除上述事项外，本稿不重新打开 PA-06 人类授权、PA-07 Task/Run 状态机、KB-PC V1.1 领域自治等已批准决策。
+
+
+## 附录 A：跨仓库基线核对（2026-12-06）
+
+> 本附录只核对各仓库当前默认分支的 AGENTS.md / README.md 与 AI-PM 当前代码。它不是独立安全审查，也不代表跨仓执行 E2E 已通过。
+
+### A.1 仓库现状
+
+| 仓库 | 当前文档明确的职责/状态 | 对统一架构的影响 |
+|---|---|---|
+| `ai-pm` | Platform 维护业务 Task/Run；Worker 经 `SemExecutionPort` / SEM SDK adapter 做 dispatch/sync/release；内嵌 `pm-mcp` 提供业务工具 | Platform→SEM 适配已有代码接线，但不能据此宣称 SEM→Runner 生产闭环已验收 |
+| `smark-sem` | README 明确“Architecture migration in progress. No production SEM implementation is declared complete”；WSS 持久连接与 Runner 调度派发列为 SEM 2.0 Roadmap；SEM 不提供业务上下文 | SEM 是目标执行基础设施控制面；目前生产执行闭环尚未完成。AI-PM 代码中的 SEM adapter ≠ SEM 端到端已交付 |
+| `smark-window-runner` | REWRITE-01 的 Desktop Launcher / Process Supervisor 已实现；README 报告 232 测试绿；外部 CLI 自行通过 smark-mcp 获取/提交 Task；SEM enrollment/WSS 与 delegated-grant integration 仍受冻结契约门控 | Windows 本机进程监督已有较成熟实现，但与 SEM 身份/调度/委托授权的端到端接线仍未验收 |
+| `smark-linux-runner` | Linux Process Core 正在开发；README 明确 process core 单独不具备生产就绪条件，systemd scope/cgroup 为空与重启对账仍是准入要求；SEM enrollment/key rotation 和 dispatch integration 受协议门控 | 不得把 Windows 实现状态推定为 Linux 已具备；Linux 仍需独立完成并验收 |
+| `smark-mcp` | README 明确是 V1.0 架构设计集、proposal for independent review、无实现代码；迁移依赖 AI-PM upstream API 与安全模型 | 当前业务 MCP 的实际代码仍在 ai-pm `crates/pm-mcp`；独立 smark-mcp 是目标产品/迁移项目，不能描述为已替换现有 MCP |
+
+### A.2 必须显式登记的文档/协议张力
+
+1. **Runner WSS 与 SEM 2.0 时间线冲突**：Windows Runner README 写“Connects outbound to SEM over the approved authenticated WSS protocol”；SEM README 写“Persistent WSS ... deferred to SEM 2.0 roadmap”。SEM README 同时声明 WSS 不是 SEM 1.x 实施前置。该冲突必须由 SEM/Runner 联合协议决策文档明确：当前实际采用的 Runner 通道是什么、哪些只是未来目标。不得由 Runner 自行实现 WSS，也不得把 README 的目标描述当成已批准/已实现契约。
+2. **SEM 生产状态与 AI-PM 接线状态混淆**：AI-PM worker 已有 `SemExecutionPort` 适配器，但 SEM README 明确无生产 SEM 实现声明。需把“Platform SDK/Adapter 接线”“SEM 服务端能力”“Runner 客户端能力”“真实部署 E2E”拆成四个独立验收状态。
+3. **独立 smark-mcp 尚未实现**：smark-mcp README 明确无实现代码；当前 `pm-mcp` 仍在 ai-pm。不得把目标网关设计当成已部署网关，也不得在 MCP 仓库未获得上游 API/安全批准前迁移业务逻辑或数据库访问。
+4. **委托身份/凭据闭环未完成**：Windows Runner README 明确 delegated Harness grant integration 仍 gated；不能把 Runner 身份、Harness 访问 AI-PM 的业务身份、Run lease/generation、用户个人凭据混为同一凭据。此项需 Platform/SEM/Runner/MCP 联合安全契约和负向测试。
+5. **Task Claim 权威路径仍需核验**：ai-pm MCP 现有 Model A claim 工具与 SEM 标准调度模式共存；新架构必须明确 Harness MCP 会话如何绑定到预先授权 Run，而非在标准 SEM 模式再次创建独立 Claim。
+
+### A.3 跨仓责任确认
+
+- AI-PM：业务 Task / Run / Revision / Gate / Delivery / Review / Intake / 知识路由的权威。
+- SEM：Computer/Runner 身份、执行基础设施、调度/交付协调及 SEM 私有状态；不拥有业务 Task/Run。
+- Windows/Linux Runner：本机 Harness 启动、监督、进程身份、资源遥测和基础设施回执。
+- Harness：专业分析、架构设计、技术研究、编码、测试、审查和成果生成。
+- 当前 AI-PM `pm-mcp` / 未来独立 `smark-mcp`：业务上下文与成果交互；独立 smark-mcp 迁移前不得重复实现业务规则。
+
+### A.4 更新后的实施准入顺序
+
+1. 先由 SEM + Windows Runner + Linux Runner 对齐当前 V1 通道协议与 WSS 延期口径，产出单一协议权威文档和各仓 README 勘误。
+2. 由 AI-PM + SEM 完成 Platform Outbox/SDK/SEM Inbox/回执 API 的契约与真实端到端测试。
+3. 由 SEM + Runner 完成注册、身份、执行投递、启动、进程退出证据、取消、失联隔离与恢复的端到端测试。
+4. 由 AI-PM + Runner + Harness + MCP 完成委托业务身份、MCP 访问范围、Run/lease/generation 绑定、凭据撤销和负向授权测试。
+5. 在上述通路稳定后，再迁移/实现独立 smark-mcp；其服务契约只经 AI-PM 上游 API，不直接访问 Platform/KB/PC 数据库。
+6. 最后补齐非编码 Delivery 与 Intake→KB/Project Cognition/Product Cognition 的端到端成果治理。
+
+不得因 AI-PM 与 Windows Runner 单边已实现，就跳过 SEM 服务端、Linux Runner、委托授权或知识治理验收。
