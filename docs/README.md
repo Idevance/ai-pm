@@ -105,3 +105,5 @@
 4. 实施计划和验收记录应链接对应的正式架构基线。
 5. 文档冲突必须显式登记并裁决；不得通过简单改标题或移动文件制造“已解决”的假象。
 6. 文档状态、变更规则和冲突处理详见 [文档治理规范](governance/documentation-governance.md)。
+
+| 统一 Agent Management、Task Orchestration、SEM、Runner、MCP、Delivery 与知识治理关系 | [外部 AI Agent 调度与成果治理统一架构审查](architecture/external-agent-orchestration/ai-pm-external-agent-orchestration-consolidated-architecture-v1.0.md) |
