@@ -1,0 +1,327 @@
+# AI-PM 外部 AI Agent 调度与成果治理统一架构审查 V1.0
+
+- 状态：架构统一审查稿（供评审；不是代码已实现声明）
+- 日期：2026-12-06
+- 范围：Agent Management、Task Orchestration、SEM、Runner、MCP、Delivery、KB、Project Cognition、Product Cognition
+- 上位约束：仓库根目录 `AGENTS.md` 第 8 条；PA-06；PA-07 Task Execution；KB/PC 独立服务架构 V1.1
+- 本次基线：AI-PM master `f4c9aabca3563e59f3f21b1944eb507654c5184a`（本审查引用的代码/文档证据均应在实施前对最新 HEAD 再核对）
+
+> **核心红线：AI-PM 是项目管理、任务编排、外部 Agent 调度和成果治理平台，不是 AI Agent 编码工具。** AI-PM 不实现自己的代码生成、架构设计、技术研究或其他专业工程执行 Agent/Harness。实际专业工作由 Codex、Trae、Claude Code、DSH、OpenCode 等成熟外部工具完成。AI-PM 可以使用模型完成需求理解、任务拆解、项目级协调、门禁判断和知识治理；这属于平台管理能力，不得演变成替代外部工具的专业执行 Runtime。
+
+## 1. 本次审查结论
+
+### 1.1 目标架构
+
+平台采用一条业务权威链和一条执行基础设施链：
+
+- **业务权威链（AI-PM）**：Project / Product Context → Requirement → Task / Revision → Run 授权与门禁 → Delivery → Review / Acceptance → Knowledge Intake / Cognition Governance。
+- **执行基础设施链（SEM）**：AI-PM Outbox / Dispatch Intent → SEM → Runner → 外部 Harness / Agent 工具。
+- **业务工具链（MCP）**：外部 Harness 在获授权的 Run 上，通过 AI-PM MCP 读取任务上下文、检索允许的知识、报告进度、提交成果或提出知识变更。MCP 不是 Runner，也不是调度器。
+- **知识治理链**：已提交成果 → Platform Intake 路由 → KB / Project Cognition / Product Cognition 各自领域处理 → 对应治理和确认 → 发布为权威版本（如适用）。
+
+### 1.2 关键统一原则
+
+1. **一个业务权威源**：Task、Run 业务状态、授权、验收和业务审计由 AI-PM Platform 管理；SEM 不复制业务状态权威。
+2. **一个 Runner 调度权威**：SEM 是 Runner dispatch / handoff 协调者；AI-PM 是业务资格、Task 和 Run 的权威，SEM 不决定专业任务内容。
+3. **一个专业执行者**：实际专业执行来自外部 Harness；Runner 仅负责启动和监督，不执行专业工作。
+4. **一个稳定业务接口**：MCP 暴露 AI-PM 受授权的业务工具，不承担进程管理、资源调度或专业推理 Runtime。
+5. **一个交付入口，多种交付类型**：编码、架构设计、技术调查/比较/讨论、测试、审查、文档和实验均通过统一 Task / Run / Delivery 契约；不要求所有任务产生 Git Commit。
+6. **成果与权威分离**：提交成功不等于交付验收通过，更不等于 KB/Project Cognition/Product Cognition 正式发布。
+7. **角色不等于 Agent 实例**：Agent Role/Task Type/Skill/Tool Profile 是配置或分类，不意味着平台内部存在对应专业执行 Agent 进程。
+
+## 2. 统一组件关系
+
+```mermaid
+flowchart TB
+  H[Human] --> PM[AI-PM Platform]
+  PM --> RQ[Requirements / Project Context]
+  RQ --> TO[Task Orchestration]
+  TO --> T[Task + Revision + Dependency]
+  T --> G[Run Gate / Authorization / Snapshot]
+  G --> O[Platform Outbox / Dispatch Intent]
+  O --> S[SEM]
+  S --> R[Windows / Linux Runner]
+  R --> X[External Harness: Codex / Trae / Claude Code / DSH / OpenCode]
+  X <-->|MCP: task context / knowledge / progress / submission| M[AI-PM MCP]
+  M <--> PM
+  X --> D[Delivery Submission]
+  D --> V[Validation / Review / Acceptance]
+  V --> I[Platform Intake / Routing]
+  I --> KB[KB Service]
+  I --> PCG[Project Cognition]
+  I --> PC[Product Cognition Service]
+  KB --> GOV[Domain Governance / Approval]
+  PCG --> GOV
+  PC --> GOV
+  GOV --> AUTH[Published Authoritative Knowledge]
+```
+
+图中表达逻辑所有权与主要调用关系，不代表所有组件必须独立部署。KB / PC 的部署形态继续遵循已批准的 KB-PC V1.1：先领域独立、进程内端口协作；不得借本审查擅自提前拆分部署。
+
+## 3. 六个领域的职责边界
+
+| 领域 | 唯一负责 | 明确不负责 |
+|---|---|---|
+| Agent Management | 管理外部工具注册、版本、启动适配、能力声明/验证、可用性、授权绑定、工具选择策略、可复现的指令/Skill 引用 | 不运行自有编码/架构 Agent；不复制 Harness 内部子 Agent、Session、工具调用或推理循环 |
+| Task Orchestration | 需求分析、Task 创建/拆分/分类、依赖、优先级、资源意图、Run 资格与门禁、派发意图、进度协调、跨 Task 冲突处理 | 不启动 OS 进程；不取代 SEM 的 Runner dispatch；不把任务类型等同 Agent 类型 |
+| SEM | Runner/Computer 注册与身份、目标 Runner 选择、dispatch/handoff、执行基础设施状态、投递幂等与基础设施恢复协调 | 不拥有 Task/Run 业务状态；不解释 Task 正文；不做专业技术分析或知识归档 |
+| Runner | 主机资源与健康、接收 SEM 执行命令、启动已配置的外部 Harness、进程树监督、心跳/退出证据、取消/清理、基础设施回执 | 不做任务规划/专业执行/业务审批；不通过 Platform MCP 领取或控制 Run；不把 Task 正文变成 Runner 业务模型 |
+| MCP | 对外部 Harness 暴露受授权的任务上下文、知识检索、进度/阻塞报告、结果/证据/交付引用提交、知识变更提案等业务工具 | 不创建 OS 进程、不做 Runner 调度、不做业务资格的第二套裁决、不直接访问数据库绕过应用服务 |
+| Delivery & Knowledge Management | 接收、验证、分类、追踪、评审、验收、路由、沉淀和发布成果 | 不把原始提交直接提升为权威知识；不把不同知识域合并成一个共享写库 |
+
+### 3.1 AI-PM 可以使用模型做什么
+
+允许平台模型完成：需求理解与澄清、需求关系分析、Task 拆分建议、依赖与风险分析、项目级架构一致性检查、工具选择建议、执行结果汇总、知识候选分类与冲突检测。
+
+以下工作需要形成明确 Task 并委派外部 Harness：深入技术选型和比较、详细架构方案、领域技术问题研究（例如地图渲染方案、Bevy 像素级光影实现）、代码级调查、实验验证、编码、测试、代码/设计审查和交付物制作。
+
+边界判据：**AI-PM 的输出是管理决策、任务契约、路由与治理决定；外部 Harness 的输出是专业任务成果。** 不允许以“Architecture Agent”“Development Agent”“QA Agent”等名称在平台内部实现替代型专业执行循环。
+
+## 4. Agent Management：管理外部执行能力，不管理自研 Agent 组织
+
+Agent Management 的核心对象应按以下概念理解：
+
+| 概念 | 含义 | 是否代表运行进程 |
+|---|---|---|
+| External Tool / Harness | Codex、Trae、Claude Code、DSH、OpenCode 等产品/工具 | 否 |
+| Tool Installation / Runner Binding | 某 Runner 上安装并可调用的工具及版本 | 否 |
+| Capability | 经声明/验证的能力，如 headless、MCP transport、可恢复性、支持的交付类型 | 否 |
+| Tool Profile | 工具启动方式、参数映射、环境要求、超时/取消能力和适配器版本 | 否 |
+| Task Type | 编码、架构设计、技术调查、测试、审查、文档等工作类型 | 否 |
+| Skill / Instruction Package | 给外部 Harness 使用的专业工作方法/指令包及版本引用 | 否 |
+| Run | AI-PM 授权的一次业务执行 | 否（业务记录） |
+| Harness Process / Session | Runner 启动后实际发生的外部进程/会话 | 是（外部运行时事实） |
+
+V1 不需要建立九个常驻专业 Agent。多个相同工具实例可按 Run 并行启动；同一工具可以执行不同 Task Type；不同工具也可以执行相同 Task Type。执行者选择应基于任务要求、Runner 可用性、工具安装状态、能力验证、权限和资源，而不是固定角色与固定模型的一对一绑定。
+
+### 4.1 Prompt / Workflow / Skill 的更新边界
+
+- 平台 Prompt 只负责 AI-PM 管理分析、Task 生成、协调、分类和治理等平台行为。
+- 外部专业工作方法优先使用可版本化 Skill / Instruction Package，并由 Task Contract 引用；外部工具如何加载由 Runner Tool Profile / Adapter 处理。
+- Task / Workflow Template / Policy / Skill 每次执行应固定版本或内容哈希；更新不得改变已创建 Run 的历史上下文。
+- 更新平台分析 Prompt、Task 模板、策略和 Skill 引用不必发布软件版本（前提是已有能力和契约足够）。
+- 新增工具适配器、MCP 工具、权限语义、状态机、数据库结构或 Runner/SEM 协议能力才需要软件版本/代码发布。
+- 不把“DB Prompt”设计成可执行任意代码或绕过权限的动态脚本；数据库内容仍须 schema 校验、版本、审批、审计、回滚和生效范围。
+
+## 5. Task Orchestration：任务是统一的业务执行契约
+
+### 5.1 Task Type 不限于编码
+
+建议 V1 统一支持以下类型（类型字典可配置扩展，不按类型创建内部 Agent）：
+
+| Task Type | 典型交付 |
+|---|---|
+| `implementation` | Commit / PR / 文件变更 / 测试证据 |
+| `architecture_design` | 架构方案、设计文档、ADR 草案、决策问题 |
+| `technical_research` | 技术调查、选型比较、证据、建议 |
+| `experiment` | 原型、基准测试、实验数据、复现步骤 |
+| `testing_validation` | 测试报告、失败证据、覆盖结果 |
+| `review` | 独立审查结论、Findings、严重度、证据 |
+| `documentation` | 技术文档、指南、图表和说明 |
+
+Task Type 定义工作性质和交付契约，不直接决定执行工具。比如架构设计可以交给 Codex 或 Claude Code；技术研究可以由 Trae 执行；实际选择依据工具能力、可用性、授权与任务约束。
+
+### 5.2 Task Contract 最小内容
+
+每个 Task 至少明确：目标/背景、Task Type、范围、输入上下文引用、硬约束、依赖、风险、验收标准、预期交付物类型、允许工具/权限范围、建议 Skill/Instruction 版本、时间/资源约束及来源。
+
+非编码 Task 不应强制填写 repository write scope、branch 或 commit expectation；编码 Task 才按仓库权限和交付契约要求 Git 工作区。
+
+### 5.3 Task / Run / Workflow 分离
+
+- Task：长期业务目标与验收契约。
+- Task Revision：不可变的目标、约束、验收和上下文版本。
+- Run：一次有授权、有 generation/lease、有固定配置快照的执行。
+- Workflow Execution：Task 执行过程中的阶段进度，不另建 Task 状态机。
+- Harness Session / Job / Process：外部工具和 Runner 的运行时事实，不自动变成新的业务 Task 或 Run。
+
+Run 失败重试创建/恢复规则沿现有 PA-07 与代码契约，不得用 Harness Session 覆盖 Task/Run 历史。
+
+## 6. 两种领取/执行模式必须统一到同一业务模型
+
+现有代码保留 Model A（外部 MCP Client 显式领取指定 Task）与 Model B（Worker 通过 SEM 调度 Runner）的历史路径。它们不是两个业务状态体系，必须共享 Task / Run / Lease / Generation / Delivery / Review 权威。
+
+### 6.1 标准无人值守模式（目标主路径）
+
+1. AI-PM 分析需求并创建 Task / Revision。
+2. Task 满足 ready、依赖、授权、资源和策略门禁。
+3. Platform 在事务中创建/选定 Run 与执行意图并写 Outbox。
+4. SEM 消费/接收执行意图，选择并协调目标 Runner。
+5. Runner 启动指定外部 Harness；Runner 不调用 Platform MCP 领取或控制 Run。
+6. 外部 Harness 使用受限 MCP 身份读取该 Run 对应的 Task Contract、知识和允许资料。
+7. Harness 执行专业工作，通过 MCP 报告进度、阻塞、结果和交付引用。
+8. Runner 回传进程/退出/资源等基础设施事实；Platform 结合 MCP 业务成果和执行事实推进 Run。
+9. Delivery 校验提交、证据与契约；Review/Acceptance 决定业务交付是否通过。
+10. 完成的成果进入 Intake 路由和相应知识领域治理。
+
+**注意**：SEM/Runner 负责“在哪里运行、如何启动、如何监督”；AI-PM 负责“是否允许执行、执行什么任务、如何验收”；Harness 负责“如何完成专业工作”。
+
+### 6.2 人工启动/外部 Client 主动领取模式
+
+外部工具由用户手动启动时，可以保留 MCP Model A 显式领取机制，但它仍必须经过同一套资格检查、Run 授权、租约、generation、上下文和提交校验。此模式不允许绕开业务门禁，也不应与 SEM 模式重复创建并发 Run。
+
+Model A 是否继续作为 V1 正式支持模式、其与 SEM Run 生命周期如何做单一活动 Run 互斥，需要在实现审计中按当前配置和用户场景确认；不得未经裁决删除既有能力，也不得让两种模式同时争夺同一 Task。
+
+### 6.3 需要修订的术语
+
+“Runner 通过 MCP 获取任务”应改为精确表达：**Runner 经 SEM 获得执行意图并启动外部 Harness；外部 Harness 通过 AI-PM MCP 获取业务 Task 上下文并提交结果。** Runner 的 SEM 控制通道与 Harness 的业务 MCP 通道分离。
+
+## 7. MCP：业务工具面，不是调度与执行 Runtime
+
+MCP 工具应保持工具厂商中立、业务语义稳定、权限最小化。至少覆盖：
+
+- 查询当前 Run/Task 上下文和授权范围；
+- 读取 Task Revision、验收条件、依赖和必需知识引用；
+- 在授权范围内搜索 KB / Project Cognition / Product Cognition；
+- 报告进度、阻塞、需要人类决策；
+- 提交结构化结果、证据、附件/文件引用、Git 交付引用；
+- 提交知识变更候选，不提供绕过治理的通用知识写接口；
+- 查询 Review/Acceptance 结果与修改意见。
+
+MCP 的 claim 工具若保留，必须明确属于 Model A 外部 Client 主动领取路径；在 SEM 标准模式下，Harness 的 MCP 会话绑定既有 Run/lease，不能再另起一条独立领取路径。具体工具名继续遵循现有 `pm_*` 契约，不因旧讨论文档而另建 `task.*` 平行 API。
+
+MCP 成果提交的响应语义应区分“已接收/已登记”“验证通过”“Review 通过”“Task 完成”“知识已发布”，不得把这些状态合并成一个 success。
+
+## 8. Delivery：所有专业任务统一交付，但交付物类型不同
+
+### 8.1 通用 Delivery Envelope
+
+每次提交至少带有：project/task/revision/run 标识、执行者身份、lease/generation、幂等键、summary、完成/未完成范围、evidence、risk、unresolved_questions、deliverable_refs、建议后续动作。
+
+### 8.2 按交付类型校验
+
+- 编码：Commit/PR、仓库/分支、基线、变更文件、测试结果、构建证据。
+- 架构设计：设计文档、方案比较、约束追踪、ADR 草案、待决项；没有 Commit 不代表失败。
+- 技术调查：资料来源、版本/日期、证据与推断分离、比较维度、建议与不确定性。
+- 实验：原型/代码（如有）、环境、参数、结果数据、复现步骤。
+- 测试/审查：测试范围、环境、用例/Findings、严重度、证据、未覆盖部分。
+- 文档：文档路径/修订、读者、覆盖范围和引用来源。
+
+现有 `pm_submit_result` / `task_repository_commit` / delivery manifest 是编码交付链的重要实现，不应被误认为已经完整覆盖非编码交付。需要先检查现有通用附件、文件对象和提交载荷，再决定最小扩展；不得直接新增第二套 Task/Run/Delivery 状态机。
+
+## 9. Knowledge Management：按领域归属，不把成果直接写成知识
+
+### 9.1 成果路由目标
+
+| 结果归属 | 适用内容 | 目标领域/权威 |
+|---|---|---|
+| Attachment / Delivery Artifact | 原始报告、图表、补丁、日志、实验数据、截图、二进制等 | 附件/对象存储及 Delivery 引用；保留来源与哈希 |
+| KB | 可跨项目复用的技术资料、操作知识、经验、研究材料及其证据 | KB-Service；遵循 KB revision / proposal / publish 规则 |
+| Project Cognition | 当前项目目标、领域模型、架构、约束、项目约定、项目技术事实 | Platform 项目认知域（现有 S01-04 / S01-05 等边界）；不是 PC 正文 |
+| Product Cognition | 跨项目的产品定位、产品事实、产品约束、正式产品认知和关系 | 独立 PC-Service；遵循 PC L0-L3、PC Proposal/Conflict/Review/Publish 治理 |
+| Requirements / Design / ADR | 正式需求、设计基线、架构决策 | 对应业务域与人类确认/审批边界 |
+| Task / Delivery / Review | 执行状态、交付记录、验收和审查结论 | AI-PM Platform |
+
+### 9.2 统一 Intake，不统一知识所有权
+
+外部 Harness 的提交先作为 Delivery / Evidence / Artifact / Intake Candidate。Platform 依据内容类型和来源创建或关联 Intake，路由到目标领域；KB 与 PC 不直接互相调用，遵循 KB-PC V1.1 的“KB 信号 → Platform 路由 → PC 分析”协作方式。Project Cognition 仍属于 Platform 项目知识域，不得误路由为 Product Cognition。
+
+AI-PM 可以提出归档建议、去重、关联和冲突分析；目标领域服务执行自己的领域校验和版本治理。正式需求、重大架构决策、Product Cognition 权威版本以及其他受保护内容，必须经过既有人工确认/审批。Agent 提交成功不自动发布。
+
+### 9.3 来源追踪
+
+每个知识候选至少保留 source Task、Task Revision、Run、外部工具/版本、提交者、时间、原始交付物引用、证据引用、内容哈希、目标领域和审批/发布结果。知识修订必须能回溯到产生它的交付。
+
+## 10. 当前实现映射与审查发现
+
+以下是本次对现有文档与指定代码文件的只读核对结果。PA07-IMP-003 等历史审计有明确 HEAD/迁移范围；其 VERIFIED 不能自动视为 2026-12-06 当前 HEAD 的重新验收结果。
+
+| 领域 | 已有实现/证据 | 当前审查判断 |
+|---|---|---|
+| Platform 管理分析 | `pm-ai::Orchestrator`、`AnalysisModel`、PolicyEngine、Worker Analysis Job；`ai-pm-worker` 有分析、导入、Outbox、调度等循环 | 这是平台管理分析，不应被命名或扩展成替代编码 Agent；需在代码注释/模块边界持续明确 |
+| Agent 身份/Role | `ai.agent_definition`、`core.tenant_agent`、`core.project_member.role` 等 | 现有身份归因/职能值不能直接解释为外部工具注册目录或专业执行 Agent；旧 Project AI Team V2 文档中新增 Role Catalog 的提案不能自动视为已批准架构 |
+| Task / Run | `delivery.task`、Task 状态机、Task Revision、Task Dependency、Run、Run Gate Snapshot、Product Acceptance 等 | 核心业务执行模型已有；必须保持唯一状态机与单一 Run 授权权威 |
+| Dispatch | `run_dispatch::claim_once` / `claim_task_run`、七门资格评估、TaskReady Outbox Handler、SEM Execution Port | 当前存在 Model A MCP 主动领取与 Model B Worker/SEM 调度双路径；需明确标准模式和手动模式互斥/共用 Run 的规则 |
+| SEM | `SemExecutionPort` / `SemSdkAdapter`；Worker 调用 dispatch/sync/release terminal rounds | 与 SEM 作为唯一 Runner dispatch/handoff coordinator 的近期决策方向一致；不能把旧文档中 Runner 直接控制平台执行的描述当成现状 |
+| Runner | Windows/Linux Runner 仓库分别负责主机侧生命周期 | 当前审查仅确认 AI-PM 侧 SEM Port 接线；Runner 各仓库当前 HEAD 的真实工具启动能力、工具适配器、MCP 环境注入和退出回执仍需跨仓 Fresh-Clone 复核 |
+| MCP | `crates/pm-mcp` 有 task list/context/claim/progress/submit 等工具；读写权限与 Caller/Lease 校验 | 业务 MCP 已存在；需核对所有写工具权限粒度、标准 SEM Run 绑定模式下的身份/租约传递及非编码结果提交能力 |
+| Delivery | `pm_submit_result`、`delivery.task_repository_commit`、`delivery.v_task_delivery_manifest`、任务/项目交付读模型、Review/Acceptance | 编码/Git 交付已有具体实现；非编码成果、附件/对象存储和统一 Delivery Envelope 的覆盖度尚未由本审查证明 |
+| KB | `knowledge_proposal::submit_proposal`、质量门、红线、confirm/veto、KnowledgeWriteCoordinator、Markdown+Git | 已有受治理的知识提案与写入链；不能用通用 MCP 写接口绕过 |
+| Project Cognition | S01-04 技术认知、S01-05 项目基线等 Platform 域能力 | 与 PC-Service 分开；其确定性派生/现有审批规则不能因为引入外部 Agent 而自动改成 LLM 自治写入 |
+| Product Cognition | PC-01A/01B 设计、PC-Service V1.1 架构；当前独立服务化 Phase 4-7 未授权，PC 核心实现不等同于已完成 | 只能按既有 PC 设计和治理实施；本审查不授权提前拆服务或更改 PC 领域模型 |
+
+### 10.1 必须统一的文档张力
+
+1. PA-07 Agent Team 文档中的“专业 Agent”必须解释为**外部 Harness 承载的专业工作能力/逻辑角色**，不是平台自有执行 Agent。建议后续增量修订术语，不建立九个固定 Agent。
+2. PA-07 Task Execution 与 PA-07 Agent Team 对 Runner 控制链的描述，必须服从近期 SEM 基线：Platform 是 Run/Lease/Generation 权威；SEM 是 Runner dispatch/handoff 唯一协调者；Runner 不通过 Platform MCP Claim/renew/control；Harness 业务 MCP 保留。
+3. 旧 `ai-pm-mcp-executor-positioning-v1.md` 是讨论记录，不能覆盖现有 `pm_*` 工具契约或更新的 SEM 控制通道决策。
+4. 旧 Project AI Team V2 的 13 Role Catalog、Work Session、Agent Role Version 等提案不能仅因文档存在就新增为正式实体；须与已合并的 AGENTS.md 红线及现有实现重新裁决。
+5. 当前 MCP Model A 与 SEM Model B 并存，需正式说明使用场景、并发互斥、授权与 Run 唯一性；不得把两条领取路径各自发展成独立状态机。
+
+## 11. 需要实施前完成的代码级核验
+
+本审查不是完整 fresh-clone 实施审计。以下项目必须以最新 master HEAD、迁移和真实运行配置重新核对后才能进入代码修改：
+
+| ID | 核验项 | 证据要求 |
+|---|---|---|
+| AOR-01 | 外部工具注册/安装/版本/能力 | AI-PM、SEM、Windows/Linux Runner 三仓真实模型与配置映射；区分“已安装”“已验证”“可调度” |
+| AOR-02 | Model A / Model B 共存 | MCP Claim 与 Worker/SEM dispatch 的事务、唯一活跃 Run、lease/generation、互斥和竞态测试 |
+| AOR-03 | SEM 控制面唯一性 | Runner 不通过 Platform MCP Claim/renew/command/recovery；Harness 仅通过业务 MCP 访问 Task/Knowledge |
+| AOR-04 | Harness 启动契约 | Runner Tool Profile、CLI 参数/环境、工作目录、MCP server 注入、凭据最小化、取消与退出证据 |
+| AOR-05 | Task Type 与交付契约 | 非编码 Task 不要求仓库写权限；架构/研究/实验/审查可以提交非 Git 交付物并完成验收 |
+| AOR-06 | Delivery 统一性 | 通用提交 Envelope、附件/对象存储引用、哈希、来源、幂等、Review/Acceptance；避免第二套状态机 |
+| AOR-07 | MCP 权限 | 每个工具的读/写权限码、Caller 类型、项目成员、设备归因、Run/lease/generation 校验和负向测试 |
+| AOR-08 | 知识路由 | Intake 的目标域、父子任务状态、重试/幂等、KB/PC 事件契约、Project Cognition 与 Product Cognition 不混淆 |
+| AOR-09 | Prompt/Skill 版本快照 | Task/Run 固定 Platform Prompt、Workflow、Policy、Skill、Tool Profile 的版本/哈希；更新只影响新执行 |
+| AOR-10 | 审计与回放 | 从 Task → Run → Harness Invocation → MCP Submission → Delivery → Review → Intake → Knowledge Revision 的全链追踪 |
+
+## 12. 实施分批建议
+
+### Phase 0 — 架构和代码事实对齐（当前阶段）
+
+- 逐项完成 AOR-01~10。
+- 修订 PA-07 Agent Team 与 Runtime 文档，消除“平台自有专业 Agent”的歧义。
+- 将 SEM 近期架构决策同步为 PA-07 执行链的上位实现约束。
+- 复核旧 Project AI Team V2 提案的有效性，标记 Accepted / Superseded / Historical / Needs Decision。
+- 形成跨仓接口与所有权矩阵、代码路径矩阵、缺陷/冲突清单。
+- 本阶段只做文档与只读代码审查；未经单独批准不改业务代码、DB、迁移和协议。
+
+### Phase 1 — 外部工具管理与统一执行契约
+
+- 定义 Tool Profile / Installation / Capability / Runner Binding 的最小模型（先复用现有 device/runner 结构，不预设新表）。
+- 定义 Task Type 与 Delivery Contract 的最小扩展。
+- 冻结 Model A 手动模式与 Model B SEM 标准模式的关系。
+- 固定 Prompt/Workflow/Skill/Tool Profile 的 Run 快照策略。
+
+### Phase 2 — 非编码交付闭环
+
+- 支持架构设计、技术调查、实验、审查、文档等不产生 Git Commit 的交付。
+- 统一附件/报告/证据引用和验收记录。
+- 与 Delivery Review / Acceptance 现有流程集成，不新增平行状态机。
+
+### Phase 3 — 知识 Intake 与领域路由闭环
+
+- 将外部 Agent 提交的知识候选/资料/结论映射到 Intake。
+- 路由至 KB、Project Cognition、Product Cognition 或 Requirements/Design/ADR。
+- 完成来源追踪、冲突检测、人工确认、版本发布与回滚。
+- 遵循 KB-PC V1.1，PC Phase 4-7 仍需既定授权。
+
+### Phase 4 — 运行与治理质量验收
+
+- 多 Runner、多外部工具混合执行。
+- Run/lease/generation fencing、取消、崩溃恢复、重复提交、迟到回报和权限撤销测试。
+- 完成从任务创建到知识发布的端到端审计回放。
+
+## 13. 明确不做
+
+- 不创建 9 个固定专业 Agent 作为平台执行服务。
+- 不开发自有 Coding Agent、Architecture Agent、Research Agent、QA Agent 或替代 Harness。
+- 不在 AI-PM、SEM、Runner 或 MCP 仓库重复实现成熟外部工具的专业执行能力。
+- 不将 MCP 作为 Runner 调度/进程控制通道。
+- 不让 Runner 成为业务 Task/Run 权威。
+- 不为非编码任务强制创建 Git Commit。
+- 不让外部 Agent 直接写入正式需求、ADR、KB 或 Product Cognition 权威版本。
+- 不把 Project Cognition 与 Product Cognition 混为一域。
+- 不因本审查自动创建 DB 表、迁移、API 或新的 Agent Role Catalog。
+- 不将历史审计报告中的 VERIFIED 当作最新 HEAD 已重新验收的证据。
+
+## 14. 本审查请求确认的事项
+
+本稿优先统一已明确的架构约束，不擅自改变既有授权。以下仅列需要人类最终裁决的少数事项：
+
+1. **标准执行模式**：是否确认 Model B（AI-PM → SEM → Runner → Harness，Harness 业务 MCP）为无人值守标准主路径，Model A 保留为用户手动启动工具的可选路径？
+2. **外部工具管理范围**：是否确认 V1 先管理“工具安装/版本/能力/Runner 绑定/授权”，不建立平台自有专业 Agent Role Catalog？
+3. **非编码交付**：是否确认架构设计、技术研究、实验、审查和文档作为一等 Task Type，并支持无 Git Commit 的 Delivery？
+4. **知识路由**：是否确认成果先经 Platform Intake 路由，Project Cognition 留在 Platform 域，KB 与 Product Cognition 分别由其领域规则治理？
+
+除上述事项外，本稿不重新打开 PA-06 人类授权、PA-07 Task/Run 状态机、KB-PC V1.1 领域自治等已批准决策。
