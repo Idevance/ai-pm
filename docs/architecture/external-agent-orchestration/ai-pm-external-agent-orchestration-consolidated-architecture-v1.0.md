@@ -241,7 +241,53 @@ AOR-04 的核心不是“能否在主机上启动 Codex/Claude CLI”，而是**
 
 **实施前必须补齐：** 由 AI-PM 定义并签发 Run/Generation-bound grant；SEM 仅转运 Runner 可验证的 opaque/encrypted bootstrap material；Runner Supervisor/本地 Broker 持有 Runner 私钥并向 AI-PM redeem；Harness 只连接本地代理或等效安全通道；AI-PM MCP 每次调用重新校验 grant、generation、操作 allow-list 和撤销状态。不得把 Runner 身份、SEM service identity、用户凭据和 Harness delegated identity 合并，也不得让 Harness 获得 SEM service key 或 Runner private key。
 
-### 6.5 需要修订的术语
+### 6.5 AOR-05：Task Type 与非编码 Task Contract 核验（2026-12-06）
+
+本项核验重点是：现有 Task / Revision / Run 是否能够把架构设计、技术研究、实验、审查、文档、客户资料收集、业务流程共创和创意决策表达为可执行、可验收的业务契约；而不是只检查数据库是否有一个 `task_type` 字段。
+
+#### 已核验事实
+
+1. **Task Type 字段存在，但不是受控类型目录。** 当前 `delivery.task.task_type` 为可空 TEXT；D2 契约设计明确裁决“不引入枚举约束、原样透传 task_type，取值规范化留策略阶段”。现有 task-type policy scope 也是按文本键匹配，不等于平台已经有 Task Type Registry、版本、Schema 或能力声明。
+2. **Task Contract 已有可复用基础。** 当前 RunContract/TaskInfo 携带 `task_type`、goal、description、constraints JSON、deliverables、逐条 acceptance_criteria、knowledge_refs 和 policy。验收标准独立存储，包含文本与 verification_kind；现有类型包括 manual、automated_test、artifact_exists、review。Model A / Model B 读取同一 Run-bound 契约，不需要两套 Task Type。
+3. **交付物表达仍偏路径型。** 当前 `DeliverableView` 主要是 id/path；它没有完整表达 artifact kind、媒体类型、内容版本、交付项角色、作者/来源、证据强度或特定 Task Type 的必需字段。
+4. **目标类型目录尚未落地。** 本架构 §5.1 建议的 implementation / architecture_design / technical_research / experiment / testing_validation / review / documentation 是目标分类建议，不应被误读为现有受控枚举或已经完成的业务契约。业务流程共创、客户材料收集、创意方向决策也需要作为合法 Task 工作类型表达，不应强行映射为编码任务。
+5. **策略按 task_type 分层，不等于验收契约已类型化。** 当前四层 Policy Composition 可读取 task_type 层规则，但没有证据表明类型目录已绑定专属 Deliverable Schema、Acceptance Profile、必需证据和人工审批约束。
+
+#### AOR-05 初步裁决
+
+- **Task / Revision / Run 基础：PASS**——目标、约束、交付路径、逐条验收、知识引用和 Run 快照已有可复用载体；Model A / B 共用同一契约。
+- **Task Type Registry / 类型治理：NOT IMPLEMENTED / BLOCKED**——当前是可空自由文本，不存在已核验的正式类型注册、版本或生命周期。
+- **非编码 Task 的类型化交付与验收：PARTIAL / CHANGES REQUIRED**——可通过自由文本和 JSON 提供部分信息，但缺少可校验的类型化交付项、来源属性、类型专属验收 Profile 和完整证据映射。
+- **不能通过把 TEXT 改成封闭 ENUM 来解决。** 类型目录应可扩展、可版本化；历史 Task/Run 必须固定类型契约版本或内容哈希，类型更新不得改变已授权 Run 的既有契约。
+- **不得按 Task Type 创建内部专业 Agent。** Task Type 只描述工作契约与验收方式；实际专业工作仍由成熟外部 Harness 执行。
+
+**实施前要求：** 定义受控但可扩展的 Task Type Catalog / Contract Profile；为每类任务明确输入、输出类型、必需证据、验收方式、人工参与/确认要求和风险门禁；把契约版本固定进 Task Revision / Run 快照。先完成设计与代码级差异清单，不在本次架构审查中新增表或迁移。
+
+### 6.6 AOR-06：通用 Delivery Envelope 与非 Git 成果核验（2026-12-06）
+
+本项核验重点是：人类或外部 Harness 能否将文件、表格、报告、研究结论、流程说明、实验数据、设计稿和证据作为某个 Task/Run 的正式交付提交，并进入现有验收闭环；不能把“某个工具能写知识文档”误认为“通用 Task Delivery 已完成”。
+
+#### 已核验事实
+
+1. **现有 `pm_submit_result` 已实现，但交付契约是 Git-centric。** D4 的 SubmitResultArgs 包含 Run/lease/generation、repositories[]、integration_status、summary、knowledge_proposals；逐仓提交校验实际 Git 工作区 HEAD、基线后代关系、changed_files 与测试证据。落库主体是 `delivery.task_repository_commit` 与 `task_run.integration_status`，Manifest 按 Task × Repository 聚合。它不能提交一个没有 Repository/Commit 的独立报告或表格。
+2. **现有知识工具不等于 Task Delivery。** `pm_submit_document` 创建 Git-backed 知识文档和 revision；`pm_propose_document` 进入知识质量门/红线确认；两者的目标是知识文档权威与提案治理，不是绑定当前 Task/Run 的通用交付项。不能把它们当成非 Git Delivery 的替代入口。
+3. **技术设计提交也不是完整交付。** `pm_submit_technical_design` 当前只提交 task_ref、fixture、summary 等信息，写入幂等 inbound event 并排队分析；没有 Technical Design 实体/版本/正文/审批/需求关联，不能据此判定设计成果已作为 Task Delivery 验收。
+4. **Discovery Evidence 是领域内证据，不是通用 Delivery。** `pm_discovery_submit_findings` / `pm_submit_evidence` 支持 finding 收集、证据锚定和 observed / user_confirmed / speculation / contradicted 等来源语义，但它们绑定 Discovery Finding / 分析轮次，不是任意 Task 的交付项；collection-only 也不等于 Delivery Acceptance。
+5. **文件和 Artifact 基础设施存在，但与 Task Delivery 的业务接线未被证明。** AI-PM 已有 file-service / RustFS、Document Processing 的 Document/Version/Artifact 与 checksum/storage_key 模式；ART-00 审计指出当时没有已独立部署的通用 Artifact Web Service。ADR-ART-001 / ART-01 已定义通用 Artifact Service 目标模型（不可变 Version、Reference、内容 Hash、业务对象外部引用、独立授权），但设计文档不代表服务及 Task/Run 集成已经交付。
+6. **现有验收工作台依赖 Git Manifest。** T-070 交付验收工作台按 `v_task_delivery_manifest`、Run integration_status、Review Findings、criterion verdicts 计算验收资格；其验收流程可复用，但当前证据完整性判定并未证明能够校验非 Git Artifact/Delivery Item。
+7. **人类来源与 Harness 来源尚无统一归因封套。** 现有 Commit Author、MCP caller、Discovery finding 的来源分类各自服务于不同领域；未发现通用 Delivery 层统一记录 produced_by、submitted_by、source_kind、参与者、外部原始来源、收集者与平台验证者的完整模型。因此不能把用户粘贴进 Harness 的客户表格标成 Harness 自产。
+
+#### AOR-06 初步裁决
+
+- **Git Commit Delivery：PASS（现有范围内）**——D4 已有幂等、fencing、逐仓验证、Manifest、Review/Acceptance 接线。
+- **文件存储与 Artifact 基础：PARTIAL**——file-service / RustFS / docproc 已有基础；通用 Artifact Service 的目标架构已有，但独立服务、生产授权和业务集成不能仅凭设计稿判定完成。
+- **通用非 Git Delivery：NOT IMPLEMENTED / BLOCKED**——没有核验到能将非 Git 交付项与 Task Revision / Run / Lease / Generation 绑定，并纳入同一 Manifest/Review/Acceptance 的完整提交路径。
+- **人类与 Harness 来源归因：PARTIAL / CHANGES REQUIRED**——局部领域已有来源字段，但缺少通用交付层的统一来源/作者/参与者/验证者语义。
+- **现有 Review/Acceptance：可复用，不应复制状态机。** 扩展应以现有 Task/Run/Delivery/Review 为权威，不建立第二套 Delivery Task 或 Artifact Approval 状态机；Artifact 技术 READY 不能替代业务 Acceptance。
+
+**实施前要求：** 设计统一 Delivery Envelope 与可重复交付项列表。每个交付项至少应有稳定引用、类型/格式、版本、内容 Hash、大小/媒体类型（适用时）、Task/Revision/Run 归属、提交者、实际产出者、来源类型、创建时间、证据关系和幂等标识。文件字节和不可变 Artifact Version 复用 file-service / Artifact Service；业务归属、权限、验收与审计仍由 AI-PM 管理。Review 必须锚定提交时的不可变 Delivery Manifest Hash。对人类直接提供/完成的内容，必须明确标记为 human_provided / human_produced 等来源事实；Harness 仅可标记为 collected/transcribed/organized，不得伪报为独立生成或验证。精确枚举与字段仍待独立设计，不在本次审查中冻结。
+
+### 6.7 需要修订的术语
 
 “Runner 通过 MCP 获取任务”应改为精确表达：**Runner 经 SEM 获得执行意图并启动外部 Harness；外部 Harness 通过 AI-PM MCP 获取业务 Task 上下文并提交结果。** Runner 的 SEM 控制通道与 Harness 的业务 MCP 通道分离。
 
@@ -265,7 +311,7 @@ MCP 成果提交的响应语义应区分“已接收/已登记”“验证通过
 
 ### 8.1 通用 Delivery Envelope
 
-每次提交至少带有：project/task/revision/run 标识、执行者身份、lease/generation、幂等键、summary、完成/未完成范围、evidence、risk、unresolved_questions、deliverable_refs、建议后续动作。
+**目标契约（尚未由当前实现完整提供）**：每次提交至少带有 project/task/revision/run 标识、执行者身份、lease/generation、幂等键、summary、完成/未完成范围、evidence、risk、unresolved_questions、deliverable_refs、建议后续动作。当前 D4 `pm_submit_result` 是 Git Commit 专用实现，不是该通用 Envelope。
 
 ### 8.2 按交付类型校验
 
@@ -276,7 +322,7 @@ MCP 成果提交的响应语义应区分“已接收/已登记”“验证通过
 - 测试/审查：测试范围、环境、用例/Findings、严重度、证据、未覆盖部分。
 - 文档：文档路径/修订、读者、覆盖范围和引用来源。
 
-现有 `pm_submit_result` / `task_repository_commit` / delivery manifest 是编码交付链的重要实现，不应被误认为已经完整覆盖非编码交付。需要先检查现有通用附件、文件对象和提交载荷，再决定最小扩展；不得直接新增第二套 Task/Run/Delivery 状态机。
+现有 `pm_submit_result` / `task_repository_commit` / delivery manifest 是编码交付链的重要实现；`pm_submit_document`、`pm_submit_technical_design`、Discovery Findings/Evidence 和 docproc Artifact 各有独立语义，均不能单独替代通用非 Git Delivery。AOR-06 已核验：当前没有完整的 Task/Run 绑定非 Git 交付路径。应复用现有 file-service / Artifact Service 方向和 Task/Run/Review 权威，补齐通用 Delivery 引用、来源归因与 Manifest/Acceptance 接线；不得直接新增第二套 Task/Run/Delivery 状态机。
 
 ## 9. Knowledge Management：按领域归属，不把成果直接写成知识
 
@@ -309,12 +355,12 @@ AI-PM 可以提出归档建议、去重、关联和冲突分析；目标领域�
 |---|---|---|
 | Platform 管理分析 | `pm-ai::Orchestrator`、`AnalysisModel`、PolicyEngine、Worker Analysis Job；`ai-pm-worker` 有分析、导入、Outbox、调度等循环 | 这是平台管理分析，不应被命名或扩展成替代编码 Agent；需在代码注释/模块边界持续明确 |
 | Agent 身份/Role | `ai.agent_definition`、`core.tenant_agent`、`core.project_member.role` 等 | 现有身份归因/职能值不能直接解释为外部工具注册目录或专业执行 Agent；旧 Project AI Team V2 文档中新增 Role Catalog 的提案不能自动视为已批准架构 |
-| Task / Run | `delivery.task`、Task 状态机、Task Revision、Task Dependency、Run、Run Gate Snapshot、Product Acceptance 等 | 核心业务执行模型已有；必须保持唯一状态机与单一 Run 授权权威 |
+| Task / Run | `delivery.task`、Task 状态机、Task Revision、Task Dependency、Run、Run Gate Snapshot、Product Acceptance 等 | 核心业务执行模型已有；Task Type 仍为可空 TEXT，无受控 Catalog/Contract Profile；必须保持唯一状态机与单一 Run 授权权威 |
 | Dispatch | `run_dispatch::claim_once` / `claim_task_run` / `claim_task_run_as_client` 共用 `claim_core`；`run_context.rs::c16_dual_entry_concurrency_keeps_one_active_run` 覆盖双入口并发；七门资格评估、TaskReady Outbox Handler、SEM Execution Port | 同一 Task 的 Model A / Model B 活动 Run 原子互斥已有测试证据；Model A 用户交互等待/恢复语义仍需验收 |
 | SEM | `SemExecutionPort` / `SemSdkAdapter`；Worker 调用 dispatch/sync/release terminal rounds | 与 SEM 作为唯一 Runner dispatch/handoff coordinator 的近期决策方向一致；不能把旧文档中 Runner 直接控制平台执行的描述当成现状 |
 | Runner | Windows/Linux Runner 仓库分别负责主机侧生命周期 | 当前审查仅确认 AI-PM 侧 SEM Port 接线；Runner 各仓库当前 HEAD 的真实工具启动能力、工具适配器、MCP 环境注入和退出回执仍需跨仓 Fresh-Clone 复核 |
-| MCP | `crates/pm-mcp` 有 task list/context/claim/progress/submit 等工具；`pm_report_interaction` 是 `spawn` / Model B ACP 人工介入流程；Caller/Lease 校验已存在 | Model A 人类全程参与不等同于 Model B ACP `report_interaction`；`pm_submit_result` 当前以 Git 仓库 Commit 为核心，通用非 Git Delivery 尚未证明 |
-| Delivery | `pm_submit_result`、`delivery.task_repository_commit`、`delivery.v_task_delivery_manifest`、任务/项目交付读模型、Review/Acceptance | 编码/Git 交付已有具体实现；非编码成果、附件/对象存储和统一 Delivery Envelope 的覆盖度尚未由本审查证明 |
+| MCP | `crates/pm-mcp` 有 task list/context/claim/progress/submit 等工具；`pm_report_interaction` 是 `spawn` / Model B ACP 人工介入流程；Caller/Lease 校验已存在 | Model A 人类全程参与不等同于 Model B ACP `report_interaction`；`pm_submit_result` 是已实现的 Git 专用提交，通用非 Git Delivery 尚未实现 |
+| Delivery | `pm_submit_result`、`delivery.task_repository_commit`、`delivery.v_task_delivery_manifest`、任务/项目交付读模型、Review/Acceptance；file-service/RustFS、docproc、Artifact Service 设计 | Git 交付已有实现；非 Git Delivery 与 Task/Run/Review 的业务接线未实现/未证明；通用来源归因仍缺 |
 | KB | `knowledge_proposal::submit_proposal`、质量门、红线、confirm/veto、KnowledgeWriteCoordinator、Markdown+Git | 已有受治理的知识提案与写入链；不能用通用 MCP 写接口绕过 |
 | Project Cognition | S01-04 技术认知、S01-05 项目基线等 Platform 域能力 | 与 PC-Service 分开；其确定性派生/现有审批规则不能因为引入外部 Agent 而自动改成 LLM 自治写入 |
 | Product Cognition | PC-01A/01B 设计、PC-Service V1.1 架构；当前独立服务化 Phase 4-7 未授权，PC 核心实现不等同于已完成 | 只能按既有 PC 设计和治理实施；本审查不授权提前拆服务或更改 PC 领域模型 |
@@ -337,8 +383,8 @@ AI-PM 可以提出归档建议、去重、关联和冲突分析；目标领域�
 | AOR-02 | Model A / Model B 共存 | 双入口 `claim_core` 与 C16 并发测试已有证据；继续核验 Model A 长时交互等待/恢复、暂停期间 lease 语义、模式切换与迟到提交 fencing |
 | AOR-03 | SEM 控制面唯一性 | 已发现 SEM WSS/dispatch runtime 未实现、Windows/Linux 未接入、AI-PM 旧 apps/ai-pm-runner 仍可直接 MCP Claim/控制，以及 SEM submit→executor_kind='sem' 落账窗口的潜在 Claim 竞态；需停用旧路径、补唯一派发 fencing 和跨仓 E2E |
 | AOR-04 | Harness 启动契约 | 本机 Launcher/Supervisor 已有部分实现；但 Run-bound MCP bootstrap、SEM opaque grant delivery、Runner Credential Broker、AI-PM delegated caller/grant/ticket/token/revocation 均未实现；SEM-D-02 仍为 Proposed。禁止以长期 token 写入 env/argv/workspace 作为绕过 |
-| AOR-05 | Task Type 与交付契约 | 非编码 Task 不要求仓库写权限；架构/研究/实验/审查可以提交非 Git 交付物并完成验收 |
-| AOR-06 | Delivery 统一性 | 通用提交 Envelope、附件/对象存储引用、哈希、来源、幂等、Review/Acceptance；避免第二套状态机 |
+| AOR-05 | Task Type 与非编码 Task Contract | Task Type Catalog/Contract Profile、非编码任务输入/输出/证据/验收规则、Model A/B 共用契约及 Run 快照 |
+| AOR-06 | Delivery 统一性 | 通用非 Git Delivery Envelope、Artifact Reference、Manifest Hash、来源/作者/参与者归因、幂等提交及现有 Review/Acceptance 接线；复用现有 Task/Run 状态机 |
 | AOR-07 | MCP 权限 | 每个工具的读/写权限码、Caller 类型、项目成员、设备归因、Run/lease/generation 校验和负向测试 |
 | AOR-08 | 知识路由 | Intake 的目标域、父子任务状态、重试/幂等、KB/PC 事件契约、Project Cognition 与 Product Cognition 不混淆 |
 | AOR-09 | Prompt/Skill 版本快照 | Task/Run 固定 Platform Prompt、Workflow、Policy、Skill、Tool Profile 的版本/哈希；更新只影响新执行 |
