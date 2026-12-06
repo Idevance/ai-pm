@@ -2,7 +2,7 @@
 
 - Project key: `lmms`
 - Repository: [luqizheng/lmms](https://github.com/luqizheng/lmms)
-- Initial default branch: `main` (实时状态待核验)
+- Initial default branch: `main` (GitHub 元数据已核验)
 - Relationship: AI-PM 的 LMMS SDK / 服务集成项目
 
 ## Purpose
