@@ -24,9 +24,9 @@ Runner 是一个统一管理项目，Windows 与 Linux 是两个独立执行端�
 
 ## Current Status
 
-`Not yet assessed`. DEV-TASK-001 将分别核对两个仓库的默认分支、协议客户端、Supervisor、进程管理、CI 与 SEM 联调证据。
+`Discovery in progress`. Windows README 报告 REWRITE-01 已完成且 232 项测试通过，但 SEM enrollment/transport 与 AI-PM delegated-grant 仍 gated；其 plan 仍按 WSS 描述，与 SEM 当前 HTTP/HTTPS 方向不一致。Linux README 明确 process core 单独尚非 production-ready；plan 中 cgroup containment、daemon 恢复和 dispatch 接入仍有阻断。两个 Runner 仓库当前无 Open PR。详见 DEV-TASK-003。
 
 ## Evidence / Follow-up
 
-- DEV-GOAL-001 / DEV-TASK-001
-- 待补充：Windows/Linux 能力矩阵、SEM 协议兼容性、进程退出上报、互斥/恢复与端到端测试。
+- DEV-GOAL-001 / DEV-TASK-003
+- 关键待核验：HTTP Data Channel / identity 双边兼容、Windows 文档更新、Linux cgroup v2 执行隔离、AI-PM legacy Runner 共存/退役、Run 授权绑定和故障注入 E2E。
