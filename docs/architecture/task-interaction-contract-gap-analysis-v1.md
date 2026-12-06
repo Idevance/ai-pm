@@ -23,7 +23,7 @@
 | Harness Interaction Context | **逻辑缺口 / 需要定义映射** | 当前 Session Manager 聚焦 Attempt 生命周期和 Native Session 采集，没有证据证明已有跨 Task 的逻辑 Context 关联 |
 | Harness Native Session | **部分已有设计，采集/恢复受限** | Session Manager 已定义 Native Session ID；Resume 默认关闭，且不能假设跨主机或跨 Attempt 可恢复 |
 | Delivery / Acceptance | **已有基础，需映射** | 已有 Delivery Manifest、结果提交和验收工作台；新 Envelope 需复用，不应另造一套 |
-| MCP | **已有工具面，需逐项盘点** | 不应根据旧文档的工具清单推断缺失；需以当前 MCP 路由、权限和测试为准 |
+| MCP | **核心执行工具已有实现，需核实模式覆盖** | `pm_claim_task`、`pm_get_run_context`、`pm_report_progress`、`pm_submit_result` 均有实现；不应新增重复工具。重点核实 A/B 模式凭据、B 模式自动派发与 Harness 用户值守流程 |
 | SEM | **职责高度一致，协议/实现仍在演进** | SEM 只运送不透明执行消息，不解释 Task；当前活跃协议仍有 Draft / Review Pending 项 |
 | Linux Runner | **职责一致，执行监督实现进行中** | Runner 只管理本地 Harness 进程；进程树/containment 终止证据仍有明确硬化项 |
 | Windows Runner | **职责一致，SEM 端到端集成有门禁** | 本地 Supervisor 与桌面监督模式已有设计/实现；WSS 与最终协议必须等待 SEM 双边契约冻结 |
@@ -58,9 +58,9 @@
 
 ### 2.2 八种 Task Type
 
-**已发现：** 代码中存在 `task_type` 字段，但被多个不同业务域使用，例如 Task Revision Execution Contract、Intake、AI Team Policy 和策略组合层。Task Revision 读取模型中的类型是可空字符串；策略层按类型字符串查找对应策略。
+**已发现：** `delivery.task.task_type` 是 TEXT（迁移 0013 引入），没有八类业务枚举 CHECK；Task Revision Execution Contract 与 Run Context 读取该字段，策略层按该字符串应用 `organization → project → task_type → task` 四层策略。另有独立的 `integration.intake_task.task_type`，其值为 `kb_analyze`、`pc_analyze` 等知识处理阶段类型，不能与业务 Task Type 混用。
 
-**结论：待核实，不能直接复用或替换。** 八种一级分类是本次确定的业务分类目标；当前代码中的 `task_type` 可能混合了执行任务类别、Intake 工作类型或策略维度。必须建立映射表，不能批量重命名字符串。
+**结论：待核实，不能直接复用或替换。** 八种一级分类是本次确定的业务分类目标；当前 `delivery.task.task_type` 是可扩展文本，可能已有历史值（例如 `architecture`），而 Intake 的 `task_type` 是另一套处理类型。必须建立兼容映射表，不能批量重命名字符串，也不能将 Intake 阶段类型映射成用户可见的 Task Type。
 
 建议 Gap Analysis 下一步从以下位置追踪完整读写链路：
 - `crates/pm-application/src/pm_write/task_revision.rs`
@@ -132,6 +132,21 @@
 3. 仅保留关联投影，不新增独立 Session 实体。
 
 评审前不得直接新增 `ai_work_session` 表，也不得把旧评审稿当成用户已批准决策。
+
+### 2.7 MCP 执行工具初步核查
+
+**已发现：** 
+- `crates/pm-mcp/src/tools.rs` 定义了 `pm_claim_task`、`pm_get_run_context`、`pm_report_progress` 与 `pm_submit_result` 的参数和处理函数。
+- `pm_submit_result` 调用 `pm_application::delivery::submit_delivery` 所在的正式 Delivery 管线，并校验 Run 凭据、generation、仓库 Commit 与测试证据；业务驳回与传输异常有区分。
+- `docs/slice-d/ai-pm-slice-d2-mcp-context-v1.md` 与 `docs/slice-d/ai-pm-slice-d4-delivery-v1.md` 已记录工具与服务层实现关系。
+
+**结论：** 本次 Task Contract 不应以“补齐 MCP 工具”为目标。核心执行工具已经存在；后续只需核实它们对 Human Interactive 与 Agent Execution 两种模式的身份/凭据/授权路径是否都符合本次语义，并以测试证据确认，而不是重建工具面。
+
+证据：
+- `crates/pm-mcp/src/tools.rs`
+- `docs/slice-d/ai-pm-slice-d2-mcp-context-v1.md`
+- `docs/slice-d/ai-pm-slice-d4-delivery-v1.md`
+- `docs/product/mcp-tool-face-channel-division-v1.md`
 
 ## 3. SEM 核对
 
@@ -212,7 +227,7 @@
 | GAP-05 | P1 | Task Plan 延迟创建与依赖能力需对照 | 前端已有 Task Plan | 核查现有 API/状态机；缺口只补行为，不新增 Plan |
 | GAP-06 | P1 | Delivery Envelope / Acceptance 与现有 Manifest / Review 模型需字段映射 | 已有 Delivery / Acceptance 工作台与记录 | 建立字段映射与证据模型差异表，不新增平行 Delivery 表 |
 | GAP-07 | P1 | Web Conversation 与 Task 多对多关联需核实 | Context Item 模型已有 | 核查现有关联与 API；必要时仅增加关系语义 |
-| GAP-08 | P1 | MCP 当前工具覆盖需逐项核对 | 已有 MCP 路由与既有工具；不能推断缺失 | 以代码/测试盘点，不根据旧文档新增工具 |
+| GAP-08 | P1 | MCP 对 A/B 两种模式的身份与授权路径需核实 | Claim / Context / Progress / Submit 核心工具已实现 | 只核对凭据与权限路径、B 模式派发闭环；不新增重复工具 |
 | GAP-09 | P1 | SEM / Runner 端到端协议尚有 Draft / Review Pending 门禁 | 职责已清晰，具体协议未全部冻结 | 继续按 SEM 双边协议工作，不由 AI-PM Task 文档定义 Runner wire schema |
 | GAP-10 | P2 | Knowledge Workers 与四类知识域的 Task/Delivery 治理映射未审 | 本轮未读相关仓库代码 | 后续独立核查，保持人工确认与发布门禁 |
 
@@ -225,11 +240,12 @@
 3. 不在 SEM 或 Runner 中新增 Task / Acceptance 状态机。
 4. 不把 Runner 的 Unattended / User-supervised 直接用作 Task Type 或 A/B 模式。
 5. 不把一个 Harness Native Session ID 直接绑定成多个 Task Run 的唯一执行身份。
-6. 不新增与现有 Task Plan、Task Revision、Task Run、Delivery Manifest、Conversation Context 重复的表。
-7. 不因本次逻辑契约而新增 MCP 工具；先核对现有工具和服务端能力。
-8. 不因 Harness Session 共享而继承权限、Scope、仓库写权限或知识发布权限。
-9. 不将 Runner 进程退出、SEM 资源释放或 Harness 文本声明解释为业务 Task 完成。
-10. 不在 SEM/Runner 协议尚未冻结时自行猜测 wire 字段或提前实现生产客户端。
+6. 不新增 `ai_work_session` / `ai_work_session_task` 平行表；Project AI Team V1.0 评审稿中的该模型已在 V2 对齐比较中判定为“先调和再立”，不能照稿建表。
+7. 不新增与现有 Task Plan、Task Revision、Task Run、Delivery Manifest、Conversation Context 重复的表。
+8. 不因本次逻辑契约而新增 MCP 工具；现有核心执行工具已实现，先核对凭据和模式覆盖。
+9. 不因 Harness Session 共享而继承权限、Scope、仓库写权限或知识发布权限。
+10. 不将 Runner 进程退出、SEM 资源释放或 Harness 文本声明解释为业务 Task 完成。
+11. 不在 SEM/Runner 协议尚未冻结时自行猜测 wire 字段或提前实现生产客户端。
 
 ## 7. 建议下一步核查顺序
 
