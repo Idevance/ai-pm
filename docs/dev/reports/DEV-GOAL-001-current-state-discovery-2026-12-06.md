@@ -202,3 +202,17 @@ Do not use this report to claim production readiness, release readiness, securit
 ## Change history
 
 - 2026-12-06: Initial GitHub / documentation / selected PR and CI discovery. Added DEV-TASK-001. No business code, schema, migration, runtime, deployment or existing PR state changed.
+
+
+## 13. Associated project registration
+
+At the user's direction, DEV-GOAL-001 now registers four managed projects under `docs/dev/projects/`:
+
+- SEM → `luqizheng/smark-sem`
+- Runner → `luqizheng/smark-window-runner` and `luqizheng/smark-linux-runner` (one managed project, two platform repositories)
+- Artifact → `luqizheng/smark-artifact-service`
+- LMMS → `luqizheng/lmms`
+
+The shared integration dependency `luqizheng/smark-mcp` is also listed in the repository registry, but is not silently promoted to a fifth managed project. GitHub repository metadata was queried on 2026-12-07: all six repositories exist and use `main` as default branch. Visibility observed: SEM, Artifact Service and LMMS are public; both Runner repositories and smark-mcp are private. This verifies repository identity/default branch/visibility only, not code compatibility, CI health, release version or deployed integration.
+
+Files added: `docs/dev/projects/README.md`, `sem.md`, `runner.md`, `artifact.md`, `lmms.md`. The DEV-TASK-001 scope now explicitly includes these associated projects. No external project repository was modified.
