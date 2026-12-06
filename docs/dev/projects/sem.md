@@ -18,9 +18,9 @@
 
 ## Current Status
 
-`Discovery in progress`. SEM README 当前称架构迁移中，未声明生产实现完成；Platform↔SEM 使用版本化 HTTP/HTTPS，SEM↔Runner WSS 延后到 SEM 2.0 评估。当前有多个 Open Draft PR，涵盖 Runner Data Channel、Identity 和单机单执行。AI-PM manifest 声明 sem-sdk/protocol 0.1（kellnr）。这些是初步默认分支/manifest 证据，不代表 E2E 已完成。详见 DEV-TASK-002。
+`Discovery in progress`. SEM main @ 4c4bce7 描述架构迁移中，身份 HTTP 通道已实现/测试但不构成生产安全声明。Runner Data Channel V1 已批准 HTTP 方向，但 PR #23/#24/#28 仍为 Open/Draft；PR #28 R2 CI 通过，尚无独立 R3 review，且未 wire-freeze。R2 联合报告明确 Windows/Linux Data Channel 客户端不存在。TLS/mTLS 不在 V1 范围；内部 HTTP 风险需按协议记录。详见 DEV-TASK-002。
 
 ## Evidence / Follow-up
 
 - DEV-GOAL-001 / DEV-TASK-002
-- 关键待核验：PR 冻结/批准状态、SDK 实际解析与发布版本、Runner 双边协议、进程退出回调、唯一执行权与 fencing、取消/恢复 E2E。
+- 当前 gates：PR #28 R3 独立复审；Data Channel §14 Owner items；PR #9 单机槽位语义；PR #33 revoke/re-enrollment R6 与 IDL-OD-08；Windows/Linux 客户端和真实 E2E；AI-PM submit/claim 并发竞态复现。
