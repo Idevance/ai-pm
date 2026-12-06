@@ -84,3 +84,8 @@
 ## Completion
 
 Do not mark complete until Owner decisions, R3 review status, Data Channel wire-freeze conditions and bilateral Runner E2E requirements are fully reconciled.
+
+## Dependencies
+
+- DEV-TASK-003 — Runner bilateral compatibility and host integration.
+- DEV-TASK-006 — MCP delegated Harness identity and AI-PM business authorization boundary.
