@@ -2,7 +2,7 @@
 
 - Project key: `artifact`
 - Repository: [luqizheng/smark-artifact-service](https://github.com/luqizheng/smark-artifact-service)
-- Initial default branch: `main` (实时状态待核验)
+- Initial default branch: `main` (GitHub 元数据已核验)
 - Relationship: AI-PM 的通用 Artifact 服务集成项目
 
 ## Purpose
