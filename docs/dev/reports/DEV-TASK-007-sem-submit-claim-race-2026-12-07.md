@@ -69,7 +69,7 @@ No sleep or probabilistic scheduling is required. The mock never calls a real SE
 
 Human authorization for the bounded test-only scope was received on 2026-12-07. The implementation changes only `crates/pm-application/tests/sem_dispatch.rs`; no production code, SQL, migration, protocol, runtime configuration, external repository or deployment has been changed.
 
-Commit: `3e0e7fb6d55a4f42c5ed8424d6984959a46b9594`.
+Test implementation commit: `fe12f6737cefabb588a36a17e88ff015d8706c2b`.
 
 GitHub Actions runs and commit statuses were not yet visible at report update time. Runtime test results remain pending.
 
