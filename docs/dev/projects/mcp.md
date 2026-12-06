@@ -20,9 +20,10 @@ Provide the MCP server and integration surface through which external Harnesses 
 
 ## Current Status
 
-`Not yet assessed`. DEV-TASK-001 will inspect the current default branch, open PRs, tool inventory, permission mapping, authentication paths, audit attribution, tests and AI-PM integration compatibility.
+`Discovery in progress`. MCP README states that no implementation code exists yet and the repository currently contains a V1.0 architecture design set. Its roadmap explicitly says phases are proposals and not authorized to start; Phase 3 depends on AI-PM G-1 REST faces and G-2 auth pass-through, while Phase 4 depends on G-4 authority-status API. The roadmap keeps AI-PM /mcp serving desktop agents and Runner during coexistence. Several Open Draft PRs remain under review. See DEV-TASK-006.
 
 ## Evidence / Follow-up
 
-- DEV-GOAL-001 / DEV-TASK-001
-- Prior MCP security review and follow-up findings must be revalidated against current code; previous review outcomes are not a substitute for current evidence.
+- DEV-GOAL-001 / DEV-TASK-006
+- Critical blockers: upstream REST contracts G-1/G-2/G-4, approved security design, human-only approval isolation, authenticated principal attribution, and no-gap coexistence/migration plan.
+- Prior MCP security review and follow-up findings must be revalidated; the design repository currently has no implementation code to certify.
