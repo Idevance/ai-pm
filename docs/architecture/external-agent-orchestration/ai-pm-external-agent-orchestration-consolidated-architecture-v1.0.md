@@ -377,7 +377,61 @@ AOR-04 的核心不是“能否在主机上启动 Codex/Claude CLI”，而是**
 **初步总判定：** 现有知识域和 Intake 并非空白，且多条正式治理链已实现；真正缺口是通用 Task Delivery 与既有 Intake/领域路由的统一接线，以及跨 Model A/B 的人类/Harness 参与者归因。不得把这一缺口误写成“重建 MCP”或“重建 KB/PC”。
 
 
-### 6.9 需要修订的术语
+
+
+### 6.9 AOR-09：Prompt / Skill / Workflow / Tool Profile 版本快照核验（2026-12-06）
+
+> 核验目标不是要求 AI-PM 自研 Agent、Prompt Engine 或 Skill Runtime，而是确认平台如何固定并追溯「本次 Run 实际交给哪个成熟 Harness 的执行指令、能力配置和工具环境」。Harness 仍由外部成熟产品执行专业工作；AI-PM 负责管理契约、授权、版本引用和审计。
+
+#### 已核实的现有能力
+
+1. **Run Policy Snapshot 已实现，且不是空壳。** D2.1 已实现四层策略合成（organization → project → task_type → task），能力类 AND、约束类累加；`policy_snapshot` 保存 `policy_schema=composed-v1`、内容寻址 `policy_hash` / `policy_version`、`captured_at`、审批状态、`execution_enabled`、仓库基线及完整 `effective_policy`。SHA-256 哈希针对 canonical 有效策略，不含时间字段；同内容同 hash，任一策略字段变化则 hash/version 变化。该能力有合成单测、真实 PostgreSQL 集成测试和迁移测试记录。
+2. **RunContract 已实现结构化业务上下文，但明确不承载工具与 Prompt。** 当前 `RunContract` 包含 Task/Run、Goal、验收标准、仓库范围、知识引用、可选 Discussion Memory / Knowledge Sections、Policy；代码注释和 D2 契约明确禁止 tool 名、prompt 模板、model 名进入该契约。Policy 读面只暴露审批要求/状态、执行开关和 snapshot scope；没有暴露完整策略 hash/version/effective policy。
+3. **上下文可复现性本身存在已知非冻结部分。** `knowledge_refs[]` 默认 live resolve 最新 published revision，只有设置 `pinned_revision_no` 才能钉版；`discussion_memory` 与 `knowledge_sections` 由环境开关控制（默认 off），内容不是完整 Run 固化快照。因此，即使 Policy Snapshot 不可变，也不能据此推断完整业务上下文逐字节可复现。
+4. **AI-PM 旧 Runner 已有 Adapter Profile 和 Prompt 物化。** `apps/ai-pm-runner/src/profiles.rs` 提供 zcode/codex/dsh/custom 四种启动模板；`build_prompt` 生成任务提示，`write_prompt_file` 将提示写入 Run workspace 的 `.aipm/task-prompt.md`（DSH 走 stdin）。D3 的 `CodexLaunchProfile` 已把 executable/args/workdir/environment/MCP bootstrap/instruction/approval/sandbox/timeout 结构化，并将每 Run profile 序列化到 Run 目录，执行事件留脱敏摘要。这是已有执行启动配置能力，不应误判为完全没有 Profile。
+5. **但启动 Profile 尚未成为平台可验证的不可变版本对象。** 当前 `SemExecutionRequest` 只有 opaque prompt、`harness_profile`、Runner capabilities、supervision mode；`sem_dispatch` 固定 `harness_profile=codex`、capabilities 为空、unattended，prompt 只拼 Task title/description。请求未携带 Task Revision / Run Contract hash、Launch Profile version/hash、Harness 安装版本、Prompt/Instruction bundle ref、Skill/Workflow refs 或授权快照引用。SEM 对 prompt 按 opaque bytes 传输，不能替 Platform 生成这些权威记录。
+6. **Client/Adapter Registry 与 Capability/Role/Skill Registry 不是一回事。** 现有 Client Registry、Runner readiness 和 zcode/codex/dsh/custom adapter 模板是真实能力；但 S05 / V2 代码对齐材料仍把 Capability Registry、Project Role、自动 Role-Capability 匹配列为未实现/后续项。AI Team Role 对接文档状态为「已裁决未实现」，其中 Instructions + Skills 随 Task 下发是目标设计，不是当前已完成能力。仓库 `.agents/skills` 是本仓库开发工作流资产，不能当成外部 Harness 的运行时 Skill Catalog。
+7. **Model A 与 Model B 的证据采集能力不同。** Model B 由平台/Runner 生成启动参数和 workspace 文件，具备采集结构化 Launch Profile 与进程事件的基础；Model A 是用户自行交互的外部 Harness，AI-PM 不控制其本机安装、模型、扩展、指令文件和工具版本。当前没有统一声明/签名/采集机制把 Model A 的实际环境与 Model B 的启动快照归一为 Run 级证据。
+
+#### AOR-09 初步裁决
+
+| 核验项 | 结论 |
+|---|---|
+| 四层 Policy Snapshot 内容寻址与 Run 固化 | PASS |
+| RunContract 业务上下文结构化 | PASS |
+| RunContract 完整上下文逐字节冻结 | PARTIAL（知识引用可 live resolve，注入受开关控制） |
+| 旧 Runner Adapter Profile / Prompt 物化 | PASS（当前实现范围） |
+| D3 Codex Launch Profile 每 Run 结构化生成 | PASS（本机 Run workspace 与脱敏事件范围） |
+| Launch Profile / Harness / Prompt / Skill / Workflow 的平台权威版本与 hash | NOT IMPLEMENTED / NOT PROVEN |
+| SEM 派发绑定具体 Task Revision / Run Contract / Profile 快照 | NOT IMPLEMENTED / BLOCKED |
+| Capability / Project Role / Skill Catalog 与自动匹配 | NOT IMPLEMENTED（目标设计已登记，不应称现有功能） |
+| Model A / Model B 统一执行环境归因与可复现性 | PARTIAL / CHANGES REQUIRED |
+
+#### 设计边界与实施要求
+
+1. **不建设自有专业 Agent 或编码 Harness。** Prompt/Skill/Workflow 是平台给成熟外部 Harness 的任务契约与执行材料；Harness 负责专业执行，AI-PM 不复制 Codex/Claude Code/OpenCode 等产品能力。
+2. 在现有 Task Revision / Run / Policy Snapshot 上增加版本引用，不新建第二套 Task/Run 状态机。建议形成不可变 `ExecutionBundle`（名称待裁决），最少引用：
+   - Task Revision 与 Run Contract canonical hash；
+   - Policy schema/version/hash；
+   - Prompt/Instruction bundle id、version、content hash；
+   - Skill bundle refs（每个 skill 的 id/version/hash；不将本仓开发 Skills 自动纳入）；
+   - Workflow id/version/hash（若本次任务使用）；
+   - Harness Adapter/Profile id/version/hash；
+   - Harness 产品与实际安装版本、启动参数规范化摘要；
+   - MCP bootstrap/schema 版本与授权 grant 引用（不含明文 token）；
+   - Runner OS/架构、必要 Runtime/依赖版本和能力声明；
+   - 知识引用的具体 revision/content hash，及实际注入的 memory/section refs。
+3. `ExecutionBundle` 在授权/Run 启动前形成并不可变；更新 Prompt、Skill、Workflow、Policy、Adapter 或 Harness Profile 只影响后续 Run。任何重试新 Run 必须明确选择继承原 bundle 或重新解析新 bundle，并记录选择理由；禁止悄悄漂移。
+4. Bundle 同时保存可审计的内容引用和 hash。Hash 只能校验内容，不能替代可取回的版本正文；正文应存放在现有 Git/Artifact/配置权威存储中，Run 只保存不可变引用与校验值。不得将密钥、长期 token 或私有凭据写入 Prompt、Profile 文件、事件或 bundle。
+5. Model B：由 AI-PM 固定 bundle，SEM 只传递 opaque 引用/材料，Runner 按批准的 Profile 启动外部 Harness 并回报实际安装版本、启动事实和进程证据；不能只靠 SEM 受理 202 认定已启动。
+6. Model A：不要求 AI-PM 控制用户本机 Harness，但用户启动/首次提交时应允许记录 Harness 名称/版本、Profile/Skill/Instruction 声明、Run Contract hash 与来源归因；无法验证的字段标记为 self-reported/unknown，不伪装成平台验证。用户可继续在 Harness 中讨论、补材料和人工完成工作。
+7. 将 Policy Snapshot、业务上下文快照、执行环境 Bundle 分成三个明确层次；不得把 `policy_hash` 误用为完整执行环境哈希，也不得把 RunContract 的 `contract_version` 当作 Prompt/Skill/Tool Profile 版本。
+8. 后续实施必须提供负向与回放测试：版本更新不改变活动 Run；同一 Bundle hash 稳定；内容变化必改 hash；缺失/无法取回版本 fail-closed 或明确人工介入；重试继承/升级选择可审计；Model A 未验证声明不被标成 verified；Model B 真实 Harness 启动版本与授权 Profile 一致；凭据从所有审计和快照内容中脱敏。
+
+**初步总判定：** Policy Snapshot 与旧 Runner 启动 Profile 均有真实实现，但它们不是统一的 Run 执行环境版本快照。完整缺口是将业务上下文、策略、Prompt/Skill/Workflow、Harness Profile/安装版本和 MCP 委托授权统一固定为 Run-bound Execution Bundle，并让 Model A 能诚实记录其外部环境声明、Model B 能验证实际启动环境。该工作应复用现有 Platform/Runner/SEM/MCP 能力，不新建专业 Agent。
+
+
+### 6.10 需要修订的术语
 
 “Runner 通过 MCP 获取任务”应改为精确表达：**Runner 经 SEM 获得执行意图并启动外部 Harness；外部 Harness 通过 AI-PM MCP 获取业务 Task 上下文并提交结果。** Runner 的 SEM 控制通道与 Harness 的业务 MCP 通道分离。
 
@@ -477,7 +531,7 @@ AI-PM 可以提出归档建议、去重、关联和冲突分析；目标领域�
 | AOR-06 | Delivery 统一性 | 通用非 Git Delivery Envelope、Artifact Reference、Manifest Hash、来源/作者/参与者归因、幂等提交及现有 Review/Acceptance 接线；复用现有 Task/Run 状态机 |
 | AOR-07 | MCP 身份/权限与 Run 绑定 | 26 个工具穷尽权限分类且未知默认拒绝；修复 8 个未映射写工具；按 A* 禁止 MCP 正式确认/否决；建立 Model A/B Run-bound delegated caller/grant、allow-list、generation fencing 与撤销；补全负向集成测试 |
 | AOR-08 | 知识路由 | Intake 的目标域、父子任务状态、重试/幂等、KB/PC 事件契约、Project Cognition 与 Product Cognition 不混淆 |
-| AOR-09 | Prompt/Skill 版本快照 | Task/Run 固定 Platform Prompt、Workflow、Policy、Skill、Tool Profile 的版本/哈希；更新只影响新执行 |
+| AOR-09 | Prompt/Skill/Workflow/Tool Profile 版本快照 | Policy Snapshot 已实现；Adapter/Prompt 物化已有基础；完整 Run-bound Execution Bundle 与 Model A/B 统一归因未实现 |
 | AOR-10 | 审计与回放 | 从 Task → Run → Harness Invocation → MCP Submission → Delivery → Review → Intake → Knowledge Revision 的全链追踪 |
 
 ## 12. 实施分批建议
