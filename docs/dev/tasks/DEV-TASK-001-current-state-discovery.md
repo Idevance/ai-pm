@@ -31,7 +31,7 @@
 
 ## Inputs
 
-- `docs/dev/projects/` 中登记的关联项目：SEM、Runner（Windows/Linux）、Artifact、LMMS；`smark-mcp` 作为集成依赖单独核验。
+- `docs/dev/projects/` 中登记的五个关联 Project：SEM、Runner（Windows/Linux 两仓）、Artifact、LMMS、MCP（共六个 GitHub 仓库）。
 
 - `master` 当前基线及正式文档索引、AGENTS.md、plan.md。
 - 当前 Open PR 元数据、PR 描述、CI workflow run 和 commit status。
@@ -80,9 +80,17 @@
 - Read DEV-GOAL-001 operating records from the PR #37 branch.
 - Inspected PR descriptions for #21–#37, with deeper review of #29, #24–#27 and #32–#34.
 - Queried workflow runs and commit statuses for a subset of PR heads; detailed results are in the evidence report.
-- Registered associated projects: SEM, Runner (Windows/Linux), Artifact and LMMS; `smark-mcp` is tracked as a shared integration dependency.
+- Registered five managed Projects across six repositories: SEM, Runner (Windows/Linux), Artifact, LMMS and MCP.
 - Verified GitHub repository metadata for all six repositories: all default branches are `main`; Windows Runner, Linux Runner and smark-mcp are private, while SEM, Artifact Service and LMMS are public.
 - Cross-repository runtime, code-level test reproduction, fresh-clone build and deployed environment inspection remain outstanding.
+
+### 2026-12-07 — SEM + Runner deep discovery
+- Created DEV-TASK-002 and DEV-TASK-003 with bounded read-only authorization and evidence reports.
+- Confirmed SEM HTTP Data Channel PR #28 remains Draft; R2 CI passed but independent R3 review is still required.
+- Confirmed Windows/Linux identity R2 branches are not merged and neither Runner has a Data Channel client; host/daemon wiring remains incomplete.
+- Identified a P1 risk candidate in AI-PM: sem_request_id is persisted before SEM submit, but ordinary/MCP claim filters only executor_kind and do not exclude non-NULL sem_request_id. Requires deterministic concurrency reproduction; no source change made.
+- Created read-only task contracts DEV-TASK-004..006 so every linked-project task index entry resolves to an actual file.
+- See DEV-TASK-002 and DEV-TASK-003 reports plus linked-projects-integration-landscape-2026-12-07.md.
 
 ## Completion
 
