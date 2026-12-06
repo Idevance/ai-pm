@@ -143,7 +143,7 @@ A 模式用户可能在 Harness 中完成多轮讨论，也可能亲自联系客
 - `task_run.harness_session_id` / `harness_kind`：记录具体 Attempt 的 Harness 原生 Session 事实。
 - `delivery.task_interaction` / `continuation` / HIR：继续表达执行期阻塞、人工介入和恢复；它们不自动成为通用 Work Session。
 - `plan.task_plan_revision`：继续表达规划版本与依赖，不与交互上下文合并。
-- MCP 现有 `pm_claim_task`、`pm_get_run_context`、`pm_report_progress`、`pm_submit_result` 是执行交互的既有业务工具；本契约不新增重复工具。
+- MCP 现有 `pm_claim_task`、`pm_get_run_context`、`pm_report_progress`、`pm_submit_result` 是执行交互的既有业务工具；本契约不新增重复工具。但 PR #29 AOR-07 已记录 MCP 工具权限映射和“正式人工确认不得通过 MCP”边界的 P1 安全缺口；这些问题必须先修复/验收，不能因为工具存在就推断授权安全。
 - SEM / Runner 只处理执行基础设施事实，不保存第二份 Task 或 Acceptance 状态。
 
 ## 10. 现状差距与实施前置核验
@@ -157,6 +157,7 @@ A 模式用户可能在 Harness 中完成多轮讨论，也可能亲自联系客
 | IC-05 | B 模式 Harness Session | SEM/Runner 职责已分开；Platform 保持 Task/Run 权威 | SEM/Runner 的真实 E2E 与 Run-bound Harness delegated grant 仍按 PR #29 AOR-10 门禁 |
 | IC-06 | Task Type | `delivery.task.task_type` TEXT 可存储，四层策略使用字符串键 | 八类业务分类与现有历史值、策略键、Intake 类型映射未完成 |
 | IC-07 | Generic Delivery | Git Delivery 主链已有；非 Git 交付仍是 PR #29 AOR-06 核心缺口 | 客户表格、流程文档、创意/业务设计等需要统一非 Git Delivery 与来源归因 |
+| IC-08 | MCP 安全 | Claim / Run Context / Progress / Submit 核心工具已存在 | PR #29 AOR-07 记录工具最小权限映射与人工确认隔离 P1 缺口；需 fail-closed 工具分类和 Run-bound 委托凭据验收 |
 
 ## 11. 禁止的过度建设
 
