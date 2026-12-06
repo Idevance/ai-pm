@@ -38,7 +38,7 @@ const TEMPLATES: &[PcTemplateSpec] = &[
     },
 ];
 
-pub fn template_for_key(key: &str) -> Option<&'static PcTemplateSpec> {
+pub(super) fn template_for_key(key: &str) -> Option<&'static PcTemplateSpec> {
     TEMPLATES.iter().find(|template| template.key == key)
 }
 
@@ -46,18 +46,26 @@ pub fn template_for_key(key: &str) -> Option<&'static PcTemplateSpec> {
 pub fn validate_markdown_template(key: &str, markdown: &str) -> Result<(), String> {
     let template = template_for_key(key)
         .ok_or_else(|| format!("unknown PC Markdown template key `{key}`"))?;
-    let headings: Vec<String> = markdown
-        .lines()
-        .filter_map(|line| {
-            let trimmed = line.trim();
-            let hashes = trimmed.chars().take_while(|ch| *ch == '#').count();
-            if hashes == 0 || hashes > 6 {
-                return None;
-            }
-            let heading = trimmed[hashes..].trim();
-            (!heading.is_empty()).then(|| heading.to_string())
-        })
-        .collect();
+    let mut in_fence = false;
+    let mut headings = Vec::new();
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let hashes = trimmed.chars().take_while(|ch| *ch == '#').count();
+        if hashes == 0 || hashes > 6 {
+            continue;
+        }
+        let heading = trimmed[hashes..].trim();
+        if !heading.is_empty() {
+            headings.push(heading.to_string());
+        }
+    }
 
     let missing: Vec<&str> = template
         .required_headings
@@ -103,6 +111,12 @@ mod tests {
         assert!(error.contains("背景与问题"));
         assert!(error.contains("方案评估"));
         assert!(error.contains("决策理由"));
+    }
+
+    #[test]
+    fn headings_inside_fenced_code_blocks_do_not_satisfy_requirements() {
+        let markdown = "```markdown\n## 规则陈述\n## 适用范围\n```";
+        assert!(validate_markdown_template("business-rule", markdown).is_err());
     }
 
     #[test]
