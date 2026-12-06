@@ -377,7 +377,7 @@ AOR-04 的核心不是“能否在主机上启动 Codex/Claude CLI”，而是**
 **初步总判定：** 现有知识域和 Intake 并非空白，且多条正式治理链已实现；真正缺口是通用 Task Delivery 与既有 Intake/领域路由的统一接线，以及跨 Model A/B 的人类/Harness 参与者归因。不得把这一缺口误写成“重建 MCP”或“重建 KB/PC”。
 
 
-### 6.8 需要修订的术语
+### 6.9 需要修订的术语
 
 “Runner 通过 MCP 获取任务”应改为精确表达：**Runner 经 SEM 获得执行意图并启动外部 Harness；外部 Harness 通过 AI-PM MCP 获取业务 Task 上下文并提交结果。** Runner 的 SEM 控制通道与 Harness 的业务 MCP 通道分离。
 
