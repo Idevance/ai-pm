@@ -18,9 +18,9 @@
 
 ## Current Status
 
-`Not yet assessed`. DEV-TASK-001 将核对当前 API/SDK、AI-PM adapter、鉴权授权、版本语义、CI 和端到端交付链。
+`Discovery in progress`. Artifact README 描述独立元数据/不可变版本服务，文件正文由 LMMS File Service / RustFS 管理；AI-PM manifest 声明 cognivance-artifact-client 0.1（kellnr）。当前有两个 Open Draft PR（worker heartbeat 生命周期修复、复杂度边界文档）。Artifact plan 记录内网发布路径，并提示 v* tag workflow 存在公网镜像/latest 发布风险。详见 DEV-TASK-004。
 
 ## Evidence / Follow-up
 
-- DEV-GOAL-001 / DEV-TASK-001
-- 待补充：AI-PM 对接版本、Artifact→Delivery→Review/Acceptance 证据、非 Git 交付验收。
+- DEV-GOAL-001 / DEV-TASK-004
+- 关键待核验：SDK 实际包名/版本、委托 claims/JWKS、File Service 上传下载、Artifact→Delivery→Review→Acceptance、公开 release workflow 风险。
