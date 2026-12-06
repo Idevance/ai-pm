@@ -43,3 +43,14 @@
 ## Authorization
 
 仅授权跨仓只读调查、分析和文档化；不授权升级、发布、密钥操作或部署。
+
+## Initial evidence
+
+- AI-PM Cargo.toml declares digua_common_jwt, digua_common_consul and digua_file_sdk at 1.9.0 from Kellnr; Cargo.lock resolution has been confirmed in the linked-project landscape report.
+- AI-PM plan.md records LMMS 1.9.0 integration, with some SDK/deployment steps still pending.
+- LMMS ai-context snapshot is dated 2026-10-30, earlier than the AI-PM 1.9.0 integration record.
+- Earlier 1.8.6 discussion is historical context and must not override current manifest/lockfile/registry/deployed evidence.
+
+## Dependencies
+
+- DEV-TASK-004 — Artifact File Service integration and delivery chain.
