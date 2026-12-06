@@ -34,6 +34,7 @@ mod object;
 mod proposal;
 mod publish;
 mod relationship;
+mod templates;
 
 pub use evidence::{
     register_evidence, register_source, EvidenceInput, EvidenceSubject, SourceInput,
@@ -53,6 +54,7 @@ pub use proposal::{
 };
 pub use publish::{publish_version, ProposalMemberPin, PublishReceipt, PublishVersionInput};
 pub use relationship::{create_relationship_draft, PcEndpoint, RelationshipDraftInput};
+pub use templates::{validate_markdown_template, PcTemplateSpec};
 
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -208,23 +210,25 @@ pub struct ObjectTypeSpec {
     pub type_key: String,
     pub governance_level: String,
     pub singleton: bool,
+    pub doc_template_key: Option<String>,
 }
 
 pub(crate) async fn load_object_type(
     exec: impl sqlx::PgExecutor<'_>,
     type_key: &str,
 ) -> Result<ObjectTypeSpec, PcError> {
-    let row: Option<(String, bool)> = sqlx::query_as(
-        "SELECT governance_level, singleton FROM pc.object_type \
+    let row: Option<(String, bool, Option<String>)> = sqlx::query_as(
+        "SELECT governance_level, singleton, doc_template_key FROM pc.object_type \
           WHERE type_key = $1 AND status = 'active'",
     )
     .bind(type_key)
     .fetch_optional(exec)
     .await?;
-    row.map(|(governance_level, singleton)| ObjectTypeSpec {
+    row.map(|(governance_level, singleton, doc_template_key)| ObjectTypeSpec {
         type_key: type_key.to_string(),
         governance_level,
         singleton,
+        doc_template_key,
     })
     .ok_or_else(|| PcError::Invalid(format!("unknown object type `{type_key}`")))
 }
