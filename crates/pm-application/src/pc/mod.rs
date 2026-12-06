@@ -254,6 +254,14 @@ pub async fn validate_object_markdown_template(
 ) -> Result<(), PcError> {
     let spec = load_object_type(pool, object_type).await?;
     if let Some(key) = spec.doc_template_key.as_deref() {
+        let template = templates::template_for_key(key)
+            .ok_or_else(|| PcError::Invalid(format!("unknown PC Markdown template key `{key}`")))?;
+        if template.object_type != object_type {
+            return Err(PcError::Invalid(format!(
+                "PC Markdown template `{key}` is registered for `{}`, not `{object_type}`",
+                template.object_type
+            )));
+        }
         validate_markdown_template(key, markdown).map_err(PcError::Invalid)?;
     }
     Ok(())
