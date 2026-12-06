@@ -18,7 +18,7 @@
 
 ## Current Status
 
-`Discovery in progress`. LMMS 当前 README 提供 Rust SDK 和 File Service / token-service 等服务入口；其 ai-context 快照最后核验日期为 2026-10-30，可能落后于 1.9.0 集成记录。AI-PM manifest 已声明 1.9.0，但 lockfile、内部 registry 和部署镜像仍待交叉验证。当前无 Open PR。详见 DEV-TASK-005。
+`Discovery in progress`. LMMS 当前 README 提供 Rust SDK 和 File Service / token-service 等服务入口；其 ai-context 快照最后核验日期为 2026-10-30，可能落后于 1.9.0 集成记录。AI-PM manifest 与 Cargo.lock 均已核实为 1.9.0，且 lockfile 来源为内部 Kellnr；cognivance-sem-sdk/protocol 与 cognivance-artifact-client 也已锁定 0.1.0。实际 registry 可用性和部署镜像/服务版本仍待核验。当前无 Open PR。详见 DEV-TASK-005。
 
 ## Evidence / Follow-up
 
