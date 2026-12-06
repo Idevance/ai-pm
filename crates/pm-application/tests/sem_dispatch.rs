@@ -595,6 +595,16 @@ async fn assert_claim_during_blocked_sem_submit(pool: PgPool, model_b: bool) {
     .await
     .unwrap();
     assert_eq!(claim_audit, 1, "the competing claim must be audited");
+
+    let claim_event: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM delivery.task_run_event \
+          WHERE run_id = $1 AND event_type = 'run_claimed' AND generation = 1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(claim_event, 1, "the competing claim must emit its lease event");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
