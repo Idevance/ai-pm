@@ -15,11 +15,11 @@ ProjC 与 PC（Product Cognition）是不同领域：
 - ProjC 不因名称中包含 Cognition 而成为 PC 的子功能。
 - ProjC 是 Platform 进程内的项目技术认知领域，不是与 KB-Service、PC-Service 并列的第三个独立一级服务。
 
-本规范不改变 ProjC 既有对象、来源、证据、Proposal、Revision、Version、确认和发布模型。
+本规范不改变 ProjC 既有对象、来源、证据、Proposal、Revision、Version、确认和发布模型；文档格式规范也不意味着这些模型的所有能力均已完成接线或启用。
 
 ## 2. 文档类型与模板
 
-ProjC 文档应对应 ProjC 受控对象类型及其领域模板。不得把 PC 的 `doc_template_key` 或 PC 对象类型字典直接当作 ProjC 的模板注册表。
+ProjC 文档应对应 ProjC 自身的受控对象类型。不得把 PC 的 `doc_template_key` 或 PC 对象类型字典直接当作 ProjC 的模板注册表。当前初始 ProjC 对象类型种子并未配置专属 `doc_template_key`；本规范中的章节结构是写作建议，不表示这些模板已经在系统中注册或由运行时代码强制执行。
 
 不同对象类型可采用不同结构，例如：
 
