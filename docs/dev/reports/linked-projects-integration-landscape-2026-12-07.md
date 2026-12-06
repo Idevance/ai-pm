@@ -99,3 +99,46 @@ AI-PM manifest declares cognivance-artifact-client 0.1 and digua_common_jwt / di
 - No release/tag, package publish, image publish or deployment was triggered.
 - README/plan/roadmap claims remain attributed to their source; reported test counts are not independently reproduced.
 - This report does not certify security, production readiness, E2E completion or release readiness.
+
+
+## 7. SEM + Runner deep discovery (2026-12-07)
+
+### 7.1 SEM status
+
+- SEM main HEAD: 4c4bce7038d1d67b49fdea13e74bf94ce85810a9. README says architecture migration is in progress and does not declare production implementation complete; identity HTTP channel is described as implemented/tested.
+- Runner Data Channel V1 is an owner-approved HTTP direction, but PR #23 (protocol), #24 (implementation) and #28 (R2 hardening) remain Open/Draft and not wire-frozen.
+- PR #28 HEAD: a62e728b2a810165597a652b5e84898d04159b14. R2 code fix commit: dc3d94b4f38572e6824af274d584396508597ea0. CI runs 47538727335 and 47538727340 passed; no submitted PR reviews were present at query time. Final acceptance requires independent R3 review before merge.
+- R2 cross-repository report explicitly says the Windows/Linux Runner Data Channel clients do not exist. SEM server-side live-socket tests are not real Runner-to-Harness E2E.
+- PR #33 revoke/re-enrollment R6 remains Draft and awaits independent review; IDL-OD-08 is still an Owner decision. PR #9 single execution per Computer remains Draft and must be reconciled with the Data Channel contract.
+- HTTP internal transport risk is explicit. TLS/mTLS is outside this V1 scope; do not infer transport security.
+
+### 7.2 Runner status
+
+| Platform | Default branch | Identity R2 branch | Host/daemon wiring | Data Channel client |
+|---|---|---|---|---|
+| Windows | main @ 1203a07472177485f56e3d086225e2fc8f06b460 | feat/windows-sem-identity-r2 @ da5e49b4f38572e6824af274d584396508597ea0 | Identity library not wired to Desktop/Core/Windows host | Absent |
+| Linux | main @ 0e135683adf4744a845b8d80a33857c07287e264 | feat/linux-sem-identity-r2 @ 7d90146a6a59dfe15725462db3d51c875b648891 | No daemon; identity library not wired | Absent |
+
+- Windows main has local Supervisor/Job Object/journal foundations and README-reported 232 tests, but no WindowRunner.Sem project; its connection placeholder remains WSS-not-implemented and its main integration document is stale.
+- Linux main's process core is explicitly not production-ready; LNX-07 launch-before-exec/cgroup v2/systemd recovery remains incomplete and LNX-06 Data Channel dispatch is blocked.
+- Runner R2 branches are pushed but have no PRs; SEM final acceptance records token permission prevented PR creation. Branch code is not merged or independently accepted.
+- Linux R2 workflow run 47535796118 succeeded for Linux process core. No workflow run was returned for the exact Windows R2 HEAD in the queried event.
+
+### 7.3 AI-PM submit/claim race candidate
+
+AI-PM master contains a SEM submit/sync/release adapter and worker loop. In sem_dispatch, the request id is persisted and its transaction committed before the SEM network request; executor_kind='sem' is only set after SEM acceptance. The ordinary/MCP claim SQL excludes executor_kind='sem' but does not exclude a queued row whose sem_request_id is already non-NULL.
+
+This creates a possible window where an ordinary or explicit MCP claim can select a Run while its SEM submission is in flight. If SEM accepts the same request, execution ownership may become ambiguous. This is a P1 risk candidate, not yet reproduced. A deterministic concurrency test is required before calling it a confirmed defect or designing a fix.
+
+### 7.4 Updated priority
+
+1. Obtain independent R3 review for SEM Data Channel R2 and close Owner items.
+2. Resolve the AI-PM submit/claim race candidate with concurrency tests.
+3. Open/review the Windows/Linux identity R2 branches and address host/daemon integration.
+4. Build both Data Channel clients from the frozen SEM contract.
+5. Complete Linux launch-before-exec/cgroup v2 recovery and bilateral real E2E.
+6. Only then authorize bounded implementation Tasks for production dispatch integration.
+
+## 8. Authorization boundary
+
+DEV-TASK-002 through DEV-TASK-006 are read-only discovery tasks. No linked repository code, migration, workflow, branch, PR, release or deployment was changed.
