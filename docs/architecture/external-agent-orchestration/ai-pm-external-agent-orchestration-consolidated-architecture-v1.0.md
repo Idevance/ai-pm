@@ -178,6 +178,16 @@ Model A 的核心约束：
 
 Model A 的交互工具可以是 Codex、Trae、Claude Code、DSH、OpenCode 等成熟 Harness；也可以由用户在 Harness 中手动粘贴资料或结果。平台不开发自己的交互式专业 Agent Runtime。
 
+#### 6.2.1 当前代码核对（master，AOR-02 初步结果）
+
+- `claim_task_run` / `claim_task_run_as_client` 与 Worker 的 `claim_once` 共用 `claim_core`；同一 Task 的活动 Run 检查、Project→Run→Task 锁序和唯一活动执行权由同一事务模板维护。
+- `crates/pm-application/tests/run_context.rs::c16_dual_entry_concurrency_keeps_one_active_run` 已有 `tokio::join!` 双入口并发测试：同时运行 MCP Model A 指定 Task 领取与 Worker Model B 领取，断言恰有一个入口成功且活动 Run 不超过一个。**AOR-02 的双入口原子互斥有代码与测试证据，不是待从零设计。**
+- 现有 `scheduling_shield` / `task_interaction` / `task_waiting` 机制可保护等待人工回复的执行，不让被屏蔽的 Run 被普通调度器重领；但 `pm_report_interaction` 的实现明确限定 `execution_mode='spawn'`（Model B ACP），会创建人工介入记录、转 `awaiting_decision` 并终止原执行进程。这是“Agent 执行中请求人类介入”的专用流程，**不能直接等同于 Model A 的用户全程参与/共创模式**。
+- 当前 `pm_claim_task`、`pm_get_run_context`、`pm_report_progress` 已提供领取、上下文和带租约续期的进度接口；但长时间等待客户、等待用户下次讨论或用户离开会话时，Model A 的暂停/恢复/租约持有语义仍需专门验收。不能要求用户为了保住 Run 而伪造持续进度。
+- 当前 `pm_submit_result` 的契约以 `repositories[]`、Commit、测试事实和 Git 校验为核心；它不是通用非 Git Delivery Envelope。`pm_submit_document` / 知识提案接口也不等于通用任务交付入口，不能把用户贴入的表格、流程说明或创意方案直接冒充为已完成的通用 Delivery。
+
+**AOR-02 初步结论：** 双模式“同一 Task 唯一活动 Run”的原子互斥已有实现和并发测试；Model A 的用户交互语义、长时间等待/恢复及非 Git 成果提交仍是需要后续核验/补齐的能力缺口。此结论不授权立即改数据库或协议。
+
 ### 6.3 需要修订的术语
 
 “Runner 通过 MCP 获取任务”应改为精确表达：**Runner 经 SEM 获得执行意图并启动外部 Harness；外部 Harness 通过 AI-PM MCP 获取业务 Task 上下文并提交结果。** Runner 的 SEM 控制通道与 Harness 的业务 MCP 通道分离。
@@ -247,10 +257,10 @@ AI-PM 可以提出归档建议、去重、关联和冲突分析；目标领域�
 | Platform 管理分析 | `pm-ai::Orchestrator`、`AnalysisModel`、PolicyEngine、Worker Analysis Job；`ai-pm-worker` 有分析、导入、Outbox、调度等循环 | 这是平台管理分析，不应被命名或扩展成替代编码 Agent；需在代码注释/模块边界持续明确 |
 | Agent 身份/Role | `ai.agent_definition`、`core.tenant_agent`、`core.project_member.role` 等 | 现有身份归因/职能值不能直接解释为外部工具注册目录或专业执行 Agent；旧 Project AI Team V2 文档中新增 Role Catalog 的提案不能自动视为已批准架构 |
 | Task / Run | `delivery.task`、Task 状态机、Task Revision、Task Dependency、Run、Run Gate Snapshot、Product Acceptance 等 | 核心业务执行模型已有；必须保持唯一状态机与单一 Run 授权权威 |
-| Dispatch | `run_dispatch::claim_once` / `claim_task_run`、七门资格评估、TaskReady Outbox Handler、SEM Execution Port | 当前存在 Model A MCP 主动领取与 Model B Worker/SEM 调度双路径；需明确标准模式和手动模式互斥/共用 Run 的规则 |
+| Dispatch | `run_dispatch::claim_once` / `claim_task_run` / `claim_task_run_as_client` 共用 `claim_core`；`run_context.rs::c16_dual_entry_concurrency_keeps_one_active_run` 覆盖双入口并发；七门资格评估、TaskReady Outbox Handler、SEM Execution Port | 同一 Task 的 Model A / Model B 活动 Run 原子互斥已有测试证据；Model A 用户交互等待/恢复语义仍需验收 |
 | SEM | `SemExecutionPort` / `SemSdkAdapter`；Worker 调用 dispatch/sync/release terminal rounds | 与 SEM 作为唯一 Runner dispatch/handoff coordinator 的近期决策方向一致；不能把旧文档中 Runner 直接控制平台执行的描述当成现状 |
 | Runner | Windows/Linux Runner 仓库分别负责主机侧生命周期 | 当前审查仅确认 AI-PM 侧 SEM Port 接线；Runner 各仓库当前 HEAD 的真实工具启动能力、工具适配器、MCP 环境注入和退出回执仍需跨仓 Fresh-Clone 复核 |
-| MCP | `crates/pm-mcp` 有 task list/context/claim/progress/submit 等工具；读写权限与 Caller/Lease 校验 | 业务 MCP 已存在；需核对所有写工具权限粒度、标准 SEM Run 绑定模式下的身份/租约传递及非编码结果提交能力 |
+| MCP | `crates/pm-mcp` 有 task list/context/claim/progress/submit 等工具；`pm_report_interaction` 是 `spawn` / Model B ACP 人工介入流程；Caller/Lease 校验已存在 | Model A 人类全程参与不等同于 Model B ACP `report_interaction`；`pm_submit_result` 当前以 Git 仓库 Commit 为核心，通用非 Git Delivery 尚未证明 |
 | Delivery | `pm_submit_result`、`delivery.task_repository_commit`、`delivery.v_task_delivery_manifest`、任务/项目交付读模型、Review/Acceptance | 编码/Git 交付已有具体实现；非编码成果、附件/对象存储和统一 Delivery Envelope 的覆盖度尚未由本审查证明 |
 | KB | `knowledge_proposal::submit_proposal`、质量门、红线、confirm/veto、KnowledgeWriteCoordinator、Markdown+Git | 已有受治理的知识提案与写入链；不能用通用 MCP 写接口绕过 |
 | Project Cognition | S01-04 技术认知、S01-05 项目基线等 Platform 域能力 | 与 PC-Service 分开；其确定性派生/现有审批规则不能因为引入外部 Agent 而自动改成 LLM 自治写入 |
@@ -271,7 +281,7 @@ AI-PM 可以提出归档建议、去重、关联和冲突分析；目标领域�
 | ID | 核验项 | 证据要求 |
 |---|---|---|
 | AOR-01 | 外部工具注册/安装/版本/能力 | AI-PM、SEM、Windows/Linux Runner 三仓真实模型与配置映射；区分“已安装”“已验证”“可调度” |
-| AOR-02 | Model A / Model B 共存 | MCP Claim 与 Worker/SEM dispatch 的事务、唯一活跃 Run、lease/generation、互斥和竞态测试 |
+| AOR-02 | Model A / Model B 共存 | 双入口 `claim_core` 与 C16 并发测试已有证据；继续核验 Model A 长时交互等待/恢复、暂停期间 lease 语义、模式切换与迟到提交 fencing |
 | AOR-03 | SEM 控制面唯一性 | Runner 不通过 Platform MCP Claim/renew/command/recovery；Harness 仅通过业务 MCP 访问 Task/Knowledge |
 | AOR-04 | Harness 启动契约 | Runner Tool Profile、CLI 参数/环境、工作目录、MCP server 注入、凭据最小化、取消与退出证据 |
 | AOR-05 | Task Type 与交付契约 | 非编码 Task 不要求仓库写权限；架构/研究/实验/审查可以提交非 Git 交付物并完成验收 |
