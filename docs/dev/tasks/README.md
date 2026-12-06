@@ -8,6 +8,8 @@ Task 一级类型：DISCOVERY、ANALYSIS、DESIGN、IMPLEMENTATION、VALIDATION�
 
 ## Active Tasks
 
+- [DEV-TASK-008 — 建立 Harness Task 派发契约标准](DEV-TASK-008-harness-task-dispatch-contract.md) — DOCUMENTATION；标准文档已提交 PR，待独立审查。
+
 - [DEV-TASK-001 — AI-PM 当前状态与差距调查](DEV-TASK-001-current-state-discovery.md) — DISCOVERY；当前进行中。
 - [DEV-TASK-002 — SEM 集成现状调查](DEV-TASK-002-sem-integration-discovery.md) — DISCOVERY；初步调查报告已完成，R3/Owner gates 待处理。
 - [DEV-TASK-003 — Windows / Linux Runner 集成现状调查](DEV-TASK-003-runner-integration-discovery.md) — DISCOVERY；初步调查报告已完成，Runner host/Data Channel E2E 待处理。
