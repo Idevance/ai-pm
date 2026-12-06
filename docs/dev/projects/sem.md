@@ -2,7 +2,7 @@
 
 - Project key: `sem`
 - Repository: [luqizheng/smark-sem](https://github.com/luqizheng/smark-sem)
-- Initial default branch: `main` (实时状态待核验)
+- Initial default branch: `main` (GitHub 元数据已核验)
 - Relationship: AI-PM 的执行管理与基础设施集成项目
 
 ## Purpose
