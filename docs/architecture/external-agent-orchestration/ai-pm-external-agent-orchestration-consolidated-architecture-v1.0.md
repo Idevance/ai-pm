@@ -287,7 +287,40 @@ AOR-04 的核心不是“能否在主机上启动 Codex/Claude CLI”，而是**
 
 **实施前要求：** 设计统一 Delivery Envelope 与可重复交付项列表。每个交付项至少应有稳定引用、类型/格式、版本、内容 Hash、大小/媒体类型（适用时）、Task/Revision/Run 归属、提交者、实际产出者、来源类型、创建时间、证据关系和幂等标识。文件字节和不可变 Artifact Version 复用 file-service / Artifact Service；业务归属、权限、验收与审计仍由 AI-PM 管理。Review 必须锚定提交时的不可变 Delivery Manifest Hash。对人类直接提供/完成的内容，必须明确标记为 human_provided / human_produced 等来源事实；Harness 仅可标记为 collected/transcribed/organized，不得伪报为独立生成或验证。精确枚举与字段仍待独立设计，不在本次审查中冻结。
 
-### 6.7 需要修订的术语
+### 6.7 AOR-07：MCP 身份、权限与 Run 绑定核验（2026-12-06）
+
+本项核验区分四种不能混同的身份/权限事实：真人 JWT 身份、Client Registry 凭据身份、Project 成员资格、Run/Lease 执行权。设备归因、成员资格或有效 JWT 均不能单独推导出对所有 MCP 工具的写权限；Model A 的用户交互身份也不能被当作 Model B 的 SEM/Runner 身份。
+
+#### 已核验事实
+
+1. **HTTP 身份认证基础较完整。** `require_bearer` 验证 JWT/JWKS；拒绝 service token 与 cross-tenant token；`require_active` 对未激活主体 fail-closed。未知主体按 inactive 建档。Client Registry 的 `cpk_` 凭据只允许用于 `/mcp`，每次请求实时查库，验证 hash、设备 active、owner/tenant 与撤销状态；失败不回退 JWT。该部分符合凭据撤销即时生效的方向。
+2. **设备声明与授权分离是正确的。** 真人 JWT 的 `X-AI-PM-Device-Id` 只用于归因，缺席或无效不会授予项目权限；设备绑定 Project 不会代替真人项目成员校验。Client Credential 以 owner 真人作为授权锚点，工具层仍调用 `require_project_member`，非成员按 404 隐藏项目存在性。这一边界应保留。
+3. **两类 MCP 调用的权限策略不同。** `require_mcp_permission` 只对 `provider=client-registry` 的 cpk 通道检查 `PM_MCP_READ` 与 per-tool 权限；LMMS JWT（包括 interactive / api_key purpose）直接通过该层，后续主要依赖项目成员门和具体工具业务校验。该分流是 2026-12-03 方案 A 的现行实现，不应误报为 JWT 签名验证缺失；但它意味着人类 JWT 的 MCP 操作面远宽于 Client Credential，不能代表已完成的最小权限委托。
+4. **工具权限映射存在 fail-open 缺口。** 当前 `server.rs` 注册 26 个工具，`MCP_TOOL_PERMISSIONS` 仅列 12 个；`required_tool_permission` 对未列出的工具返回 `None`，即 cpk 只要拥有 `PM_MCP_READ` 就能调用这些工具。未映射的写工具至少包括 `pm_discovery_submit_findings`、`pm_submit_evidence`、`pm_discovery_submit_answers`、`pm_discovery_submit_proposal`、`pm_discovery_complete`、`pm_claim_task`、`pm_report_progress`、`pm_submit_result`。其中 `pm_discovery_submit_proposal` 的工具描述声称需要 `PM_MCP_DOCUMENT_WRITE`，但权限表没有对应行；`PM_MCP_TASK_UPDATE` 仍未分配。现有测试只验证部分映射样例，未证明所有已注册工具均被分类，也未证明未知/新增写工具默认拒绝。
+5. **权限表与正式人工确认红线直接矛盾。** `auth.rs` 注释明确写“人类正式确认永不入任何 MCP 权限码（A*：仅可信 REST/UI）”，但表中却把 `pm_confirm_document_proposal` 与 `pm_veto_document_revision` 映射为 `PM_MCP_DOCUMENT_WRITE`，且 `server.rs` 仍注册这两个 MCP 工具。S03-00 API/MCP Inventory V1.1 已明确把它们标为现存实现缺陷，目标是 MCP 不提供正式确认入口。
+6. **应用层 `require_human` 不能替代通道/来源授权。** 知识提案 Application Service 只检查 `core.principal.kind='human'`。MCP 工具将认证调用人的 `caller.human.principal_id` 传入确认/否决；cpk 通道的 `AuthedPrincipal` 正是设备 owner 的真人 principal。因此，只要该 Client Credential 获得 `PM_MCP_DOCUMENT_WRITE`，它就能以 owner 真人身份通过当前 `require_human`，与 A* “仅可信 REST/UI”冲突。现有 `non_human_cannot_confirm_a_redline_proposal` 测试验证的是非 human principal，不能覆盖 human owner 的 cpk 通道或 JWT purpose 为 api_key 的通道。另有 S03 审计指出 principal provisioning 的 kind 与 auth_mode/purpose 未形成可靠的人工确认双门；不能只依赖 kind 字段。
+7. **Run 级 fencing 已在部分执行工具落地。** `pm_get_run_context` 校验 project membership + lease token + generation；`pm_report_progress` 与 `pm_submit_result` 进入 Run/Delivery 服务，校验 lease/generation；Client Credential claim 使用稳定 device id 作为 lease owner，命令/恢复工具限制 client channel。该基础值得复用。
+8. **但不是所有写操作都绑定 Run。** Discovery 写入、技术设计事件提交、知识文档提案等是项目级工具；它们依赖项目成员或执行主体校验，并非全部受 Run lease/generation 约束。Model A 用户交互可以需要项目级资料收集，但应有明确的交互 Task/Run 关联、委托范围或显式的人类输入来源，不能把项目成员身份视作任意项目写权限。
+9. **当前没有统一的“外部 Harness 委托授权”模型。** CallerContext 目前表达 human、device 与 ClientChannel；没有已核验的 Run-bound delegated subject / grant、允许的工具集合、Task/Run/Generation 绑定和撤销快照。AOR-04 的 SEM-D-02 也是 Proposed。Model B 的 Harness 不应继承 Runner 身份或真人长期 JWT；Model A 的 Harness 也不应因为用户手动启动就自动获得用户的全部项目权限。
+
+#### AOR-07 初步裁决
+
+- **JWT/Client Credential 认证与即时撤销：PASS（现有范围内）**——认证与凭据生命周期有明确边界；仍需结合真实生产配置核验。
+- **设备归因与 Project 成员授权分离：PASS**——设备声明不是权限；owner 成员资格是 Client Credential 的项目授权锚点。
+- **Run/Lease/Generation 校验：PARTIAL / PASS（仅 Run-bound 工具）**——执行上下文、进展和 Git Delivery 有 fencing；项目级写工具并不自动获得 Run 级限制。
+- **Client Credential per-tool least privilege：CHANGES REQUIRED（P1）**——26 个注册工具仅 12 个映射；未映射写工具回落到只读基线，属于权限分类 fail-open。
+- **人工确认隔离：CHANGES REQUIRED（P1）**——确认/否决 MCP 工具违反 A*；仅检查 principal.kind 无法识别 cpk/API-key 委托通道。
+- **Model A / Model B Harness 委托身份：NOT IMPLEMENTED / BLOCKED**——没有 Run-bound delegated grant / tool allow-list / generation fencing / revoke 机制可供 Harness 使用。
+
+**实施前要求：**
+
+1. 对全部 MCP 工具建立唯一、穷尽、机器可验证的权限分类。未知工具、未分类写工具必须默认拒绝；测试应自动比较 `server.rs` 注册集合与权限矩阵集合，防止新增工具漏登记。
+2. 把读、项目级资料/提案写、Run 级执行上报、命令通道、管理操作分开；逐工具写明 Caller 类型、Project/Task/Run 范围、是否必须 lease/generation、是否允许 Model A/Model B、审计身份和负向测试。不要把 `PM_MCP_READ` 当成通用写权限。
+3. 按 A* 从 MCP 正式工具面移除/禁用 `pm_confirm_document_proposal` 与 `pm_veto_document_revision`；正式人工确认/否决只保留可信 REST/UI，并由认证主体与真实 human / interactive purpose 双重校验。Client Credential、API Key、service、Harness 委托身份均不得确认。
+4. 为 Harness 定义独立 delegated caller / grant：绑定 tenant、project、task、task revision、run、attempt、generation、授权人、Harness identity/profile、允许工具集合、有效期与撤销状态。Model A 的人类协作也必须显式声明 Harness 是代办、转录、收集还是人类产出提交者；不能共享真人 bearer token。
+5. 以负向集成测试验证：READ-only Client 不能执行任一写工具；缺少 per-tool grant 被拒；已撤销 Client 下一请求全工具拒绝；非成员不能跨项目读取/写入；过期/旧 generation 不能读写 Run；cpk 与 api_key 不能调用正式确认入口；Runner/SEM service identity 不能调用业务工具；新注册工具未分类时 fail-closed。
+
+### 6.8 需要修订的术语
 
 “Runner 通过 MCP 获取任务”应改为精确表达：**Runner 经 SEM 获得执行意图并启动外部 Harness；外部 Harness 通过 AI-PM MCP 获取业务 Task 上下文并提交结果。** Runner 的 SEM 控制通道与 Harness 的业务 MCP 通道分离。
 
@@ -385,7 +418,7 @@ AI-PM 可以提出归档建议、去重、关联和冲突分析；目标领域�
 | AOR-04 | Harness 启动契约 | 本机 Launcher/Supervisor 已有部分实现；但 Run-bound MCP bootstrap、SEM opaque grant delivery、Runner Credential Broker、AI-PM delegated caller/grant/ticket/token/revocation 均未实现；SEM-D-02 仍为 Proposed。禁止以长期 token 写入 env/argv/workspace 作为绕过 |
 | AOR-05 | Task Type 与非编码 Task Contract | Task Type Catalog/Contract Profile、非编码任务输入/输出/证据/验收规则、Model A/B 共用契约及 Run 快照 |
 | AOR-06 | Delivery 统一性 | 通用非 Git Delivery Envelope、Artifact Reference、Manifest Hash、来源/作者/参与者归因、幂等提交及现有 Review/Acceptance 接线；复用现有 Task/Run 状态机 |
-| AOR-07 | MCP 权限 | 每个工具的读/写权限码、Caller 类型、项目成员、设备归因、Run/lease/generation 校验和负向测试 |
+| AOR-07 | MCP 身份/权限与 Run 绑定 | 26 个工具穷尽权限分类且未知默认拒绝；修复 8 个未映射写工具；按 A* 禁止 MCP 正式确认/否决；建立 Model A/B Run-bound delegated caller/grant、allow-list、generation fencing 与撤销；补全负向集成测试 |
 | AOR-08 | 知识路由 | Intake 的目标域、父子任务状态、重试/幂等、KB/PC 事件契约、Project Cognition 与 Product Cognition 不混淆 |
 | AOR-09 | Prompt/Skill 版本快照 | Task/Run 固定 Platform Prompt、Workflow、Policy、Skill、Tool Profile 的版本/哈希；更新只影响新执行 |
 | AOR-10 | 审计与回放 | 从 Task → Run → Harness Invocation → MCP Submission → Delivery → Review → Intake → Knowledge Revision 的全链追踪 |
