@@ -79,3 +79,13 @@
      - Requirements、Design/ADR、Task/Delivery/Review 等各自的正式业务对象与流程。
      AI-PM 负责来源追踪、去重、关联、冲突检查和归档建议；正式需求、架构决策、Product/Project Cognition 等权威内容必须遵循各自的确认与发布规则，不得因外部 Agent 提交成功而自动成为正式事实或决策。
    - **保持统一执行契约。** 外部工具可以不同，平台仍统一管理 Task / Run / Delivery / Review；通过 Runner Adapter 适配工具差异，通过 MCP 暴露授权的任务上下文和提交接口。不得把某一家厂商的内部 Agent 组织、Session 或私有协议固化为 AI-PM 的核心领域模型。
+
+9. **AI-PM 自身开发必须遵循项目级 AI 管理工作方式。**
+   - 开始工作前阅读 docs/dev/README.md 和 docs/dev/operating-model.md。
+   - 人类负责 Goal、目标与授权边界、必要专业判断、关键审批和最终验收；AI 负责理解现状、调查、分析、规划、组织、协调、跟踪风险和评估结果。
+   - 在授权范围内，AI 主动形成 Requirements、Work Items、Tasks、依赖和计划；不得要求人类手工拆分普通工作。Task 可含多个步骤；仅在步骤可独立分派/负责/验收或有独立生命周期时拆分。
+   - AI 可处理原 Goal 范围内发现的问题，不得擅自启动新 Goal、扩大范围、提高权限或将建议当成批准决定。置信度不构成授权。
+   - 架构变更、外部承诺、不可逆/高影响操作、权限/安全边界变化、发布和最终验收遵循审批门槛。权限不得从 Goal 或 Agent Role 名称推断。
+   - docs/dev/ 保存开发管理记录；docs/architecture/ 保存正式架构决策；代码和测试保存实现与验证事实。不得将计划、Agent 输出或推断写成正式架构事实。
+   - Agent Role 是职责契约，不等于独立 Agent 服务或内部专业执行引擎。专业执行仍由第 8 条规定的外部成熟 Agent 工具承担。
+   - 当前完整管理运行时尚未全部实现；现阶段通过 Git、Markdown、外部 Agent、MCP 和人类授权模拟，不得宣称未实现能力已可用。

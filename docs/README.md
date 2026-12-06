@@ -105,3 +105,7 @@
 4. 实施计划和验收记录应链接对应的正式架构基线。
 5. 文档冲突必须显式登记并裁决；不得通过简单改标题或移动文件制造“已解决”的假象。
 6. 文档状态、变更规则和冲突处理详见 [文档治理规范](governance/documentation-governance.md)。
+
+## 6. AI-PM 自身开发管理
+
+项目自身采用 Goal-driven、Human-triggered / AI-driven 管理方式。开发管理入口见 docs/dev/README.md；该目录记录 Goal、Requirements、Plans、Work Items、Tasks、Agent Roles、审查、证据和状态报告，不取代 docs/architecture/ 中的正式架构决策。
