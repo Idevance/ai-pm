@@ -2,13 +2,13 @@
 
 - Goal: DEV-GOAL-001
 - Type: VALIDATION
-- Status: Proposed — awaiting explicit authorization for test-source changes
+- Status: In Progress — test-only implementation committed; CI/runtime evidence pending
 - Priority: P1
 - Created: 2026-12-07
 - Base: `master @ 1efa1822ed5d886ec256ebcc72da36d712efa2e7`
 - Execution mode: AI-led, test-only
 - Agent Role: AI Project Manager / Validator
-- Evidence report: pending
+- Evidence report: `docs/dev/reports/DEV-TASK-007-sem-submit-claim-race-2026-12-07.md`
 
 ## Objective
 
@@ -60,9 +60,9 @@
 
 ## Authorization
 
-DEV-GOAL-001 已授权现状调查、分析和规划，但明确要求后续实现按 bounded Task 授权。本 Task 当前为 Proposed；新增或修改测试源文件前，需人类明确批准本 Task 的 test-only scope。批准不包含生产代码修复、合并、部署或发布。
+人类已明确批准本 Task 的 test-only scope（2026-12-07）。批准仅覆盖 `crates/pm-application/tests/sem_dispatch.rs` 中的确定性集成测试，不包含生产代码修复、SQL/Migration、协议、其他仓库、PR 合并、部署或发布。
 
-## Proposed test sequence
+## Implemented test sequence
 
 1. Seed 一个满足 SEM dispatch 与 claimability 的 ready Task + queued delivery Run。
 2. 启动 `dispatch_round`，mock 在 `submit_execution` 入口发出 started 信号后阻塞。
@@ -74,3 +74,12 @@ DEV-GOAL-001 已授权现状调查、分析和规划，但明确要求后续实�
 ## Completion
 
 只有测试结果、证据和后续风险处置建议全部记录后才能完成。
+
+## Execution log
+
+### 2026-12-07 — Test-only implementation
+- Added a blocking `SemExecutionPort` mock controlled by Tokio oneshot channels; the mock signals only after the dispatch transaction has committed and submit has begun.
+- Added independent Model A (`claim_task_run`) and Model B (`claim_once`) integration cases.
+- Each case checks persisted `sem_request_id`, queued/unmarked state before claim, claim lease acquisition while submit is blocked, SEM acceptance after release, zero-row Platform acceptance bookkeeping, final Run state, and absence of SEM submitted audit/event.
+- Commit: `3e0e7fb6d55a4f42c5ed8424d6984959a46b9594`.
+- GitHub Actions workflow runs and commit statuses were not yet visible at the time of this update; runtime test outcome remains pending.
