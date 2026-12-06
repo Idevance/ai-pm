@@ -17,7 +17,7 @@
 1. **不创建独立 Knowledge Worker 仓库，也不创建统一 Knowledge Processing Runtime。** 继续使用 ai-pm 现有 Platform / Worker / Outbox / Runner / MCP 执行机制；当前没有证据要求新增一层通用运行时。
 2. **KB、PC、ProjC 保持各自领域边界和自治责任。** 对象身份、来源证据、Proposal、人工确认、Revision、正式发布和权限规则均归所属领域，不因都产生 Markdown 而合并。
 3. **Platform 负责流程接收、路由、任务调度、状态聚合和人工交互；不接管 KB/PC 的领域处理与发布。** KB-Service 与 PC-Service 是独立一级业务服务，各自拥有领域处理、业务写入和发布责任；ProjC 是 Platform 进程内的项目技术认知领域，不是 PC-Service 子功能，也不是与 KB-Service / PC-Service 并列的独立服务。
-4. **领域分析逻辑留在现有领域执行链中。** 当前代码中，PcAnalyzeRequestedHandler 的仓库分析路径实际调用 derive_projc_cognition 和 projc::propose_from_analysis，产出 ProjC 提案；不能将其误称为已经实现的 Product Cognition Processor。
+4. **领域处理归属按领域服务边界确定，而不是按共享 Worker 或 Handler 所在 crate 确定。** KB 与 PC 分别由各自自治服务负责；ProjC 是 Platform 进程内的独立项目技术认知领域。当前代码中，PcAnalyzeRequestedHandler 的仓库分析路径实际调用 derive_projc_cognition 和 projc::propose_from_analysis，产出 ProjC 提案；不能将其误称为已经实现的 Product Cognition Processor。
 5. Git/Markdown 的底层工具可以在代码层复用，但**不预设抽取独立 Adapter crate 或跨领域写入服务**。每个领域必须自己决定写入、权限、版本、确认和发布。
 6. KB、PC、ProjC 正文目前仍以 PostgreSQL Markdown content 为权威；旧 Knowledge / Goal / Requirement 已有 Git 正文写入链。各领域 Git 权威迁移服从各自已批准路线，不由本文另立统一迁移顺序。
 7. Document Processing 是文件解析、转换和产物生成能力，不是知识发布者；Indexer 只消费正式发布结果并维护可重建索引。
