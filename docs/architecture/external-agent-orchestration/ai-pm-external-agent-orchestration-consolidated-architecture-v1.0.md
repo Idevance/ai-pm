@@ -431,7 +431,84 @@ AOR-04 的核心不是“能否在主机上启动 Codex/Claude CLI”，而是**
 **初步总判定：** Policy Snapshot 与旧 Runner 启动 Profile 均有真实实现，但它们不是统一的 Run 执行环境版本快照。完整缺口是将业务上下文、策略、Prompt/Skill/Workflow、Harness Profile/安装版本和 MCP 委托授权统一固定为 Run-bound Execution Bundle，并让 Model A 能诚实记录其外部环境声明、Model B 能验证实际启动环境。该工作应复用现有 Platform/Runner/SEM/MCP 能力，不新建专业 Agent。
 
 
-### 6.10 需要修订的术语
+
+### 6.10 AOR-10：跨仓端到端权威链与运行事实核验（2026-12-06）
+
+> 本轮按各仓库当前默认分支读取 README、架构基线、协议草案与验收材料。跨仓结论区分「目标职责」「文档草案」「代码已实现」「双边验收通过」，不能以单仓 README 或旧审计结论自动覆盖另一仓当前契约。
+
+#### A. 跨仓核验基线
+
+| 仓库 | 当前核验基线 | 关键事实 |
+|---|---|---|
+| `ai-pm` | `master` 与本 PR 分支 | Task/Run/Lease/Generation、Policy Snapshot、原有 MCP、Git Delivery、KB/PC/Intake 已有实现；旧 `apps/ai-pm-runner` 仍可构建并持有直接 Platform MCP 控制路径 |
+| `smark-sem` | `main` README + 新 Authority Boundary / SDK / Protocol Draft | 已有 Platform↔SEM HTTP Inbox/snapshot/release 与 Runner identity 基础；WSS 持久连接明确延期至 SEM 2.0；新执行消息协议/SDK仍在 Draft / review pending |
+| `smark-window-runner` | `main` README + `SEM-INTEGRATION.md` | REWRITE-01 本机 Desktop Launcher/Supervisor 已完成并有测试；SEM WSS client/双边派发验收未完成；MCP bootstrap 只有连接事实，不含凭据 |
+| `smark-linux-runner` | `main` README + `CLI-AGENT-EXECUTION.md` | 本机进程核心开发中；systemd scope/cgroup 与重启对账仍是生产门禁；SEM 集成等待正式协议/SDK |
+| `smark-mcp` | `main` README | 独立远程 MCP Gateway 的 V1.0 架构设计仓，明确无实现代码；迁移 AI-PM MCP 需上游 API 和安全模型批准 |
+| `smark-engineering-skills` | `main` README | 可移植工程 Skill 内容源仓；不等于 AI-PM 已实现运行时 Skill Catalog / Execution Bundle |
+
+#### B. 全链权威边界裁决
+
+1. **业务权威留在 AI-PM。** Task/Revision/Run/Lease/Generation、授权、Task 状态、业务命令、Interaction/HIR/Barrier、Delivery 验证、Review/Acceptance、Task retry/successor 和业务审计均由 AI-PM 负责。SEM 的 execution/binding/delivery ledger 是基础设施事实，不得复制成第二套业务 Run 状态。
+2. **SEM 负责基础设施执行消息和资源。** SEM 新 Authority Boundary 明确：Platform 发送不透明 execution message；SEM 负责受理、Runner 路由/投递、基础设施状态、资源预留/释放和 Runner 观察回报；Runner 负责本机 Harness 进程启动/停止和 OS 证据。SEM 不解析 Prompt 推断业务意图，也不决定业务成功/失败/重试。
+3. **重要架构漂移：旧 WSS 目标设计已被新 SEM V1 方向取代。** SEM 当前 README 明确 WSS 持久连接与 Runner 调度派发延期到 SEM 2.0 Roadmap；新权威边界和替代协议草案正在定义 Platform↔SEM HTTP、Runner↔SEM 传输和独立执行生命周期。因此 AOR-03 早期「WSS 是唯一控制路径」已过时，不能作为当前冻结决策。应统一为「SEM 是唯一 Runner 基础设施协调/派发权威」，具体传输以 SEM 新协议双边批准后的规范为准。不得在 AI-PM/Runner 侧继续实现旧 WSS 草案，也不得把 HTTP Inbox 受理误认为 Runner 已收到或启动 Harness。
+4. **SEM 当前实现不等于生产 Runner 执行闭环。** SEM README 声明 `/internal/sem/v1` Inbox/snapshot/release 与 `/internal/runner/v1` identity 有真实 PostgreSQL 集成测试；但 WSS 持久连接/Runner 调度派发未实现，Runner 客户端也不在 SEM 仓库。新协议、SDK、双边生命周期/身份/fencing/delivery 契约仍为 Draft / review pending。HTTP 受理、身份 enrollment、Runner 派发、进程观察和释放回执必须分别验收。
+5. **Runner 仓库只负责本机进程事实。** Windows REWRITE-01 的本机 Supervisor 测试完成，不等于 SEM 端到端接入。Windows README 声称已连接 approved WSS，与自身 `SEM-INTEGRATION.md`（WSS 客户端未实现）及 SEM README（WSS 延期）矛盾，必须修正。Linux README/CLI 架构仍把 SEM 集成列为协议门禁，systemd containment/restart reconciliation 未完成，不能宣称生产 Runner 就绪。
+6. **旧 AI-PM Runner 是 Model B 迁移阻断。** `apps/ai-pm-runner` 通过 Platform MCP Claim/Lease/command polling/ACK 并启动 Harness；它不是 Model A。SEM/Runner 新链路未通过 E2E 前不能简单关闭旧 Runner；正式 Model B 上线前也不能允许旧路径与 SEM 对同一 Run 同时调度。必须定义 fencing 切换/灰度策略、单一 active executor 路径、回滚条件和生产配置验证。
+7. **AI-PM 原有 MCP 仍是现行业务 MCP。** `smark-mcp` 仅有 V1.0 设计集、无实现代码。它是未来独立 Gateway 候选，不是已经替代 ai-pm MCP 的现役服务。迁移需上游 API、安全模型、工具权限映射、兼容与双边验收；在此之前 Model A/B Harness 均以现有 AI-PM MCP 为业务接口基线。
+8. **身份信任域必须独立。** SEM Runner enrollment 只证明基础设施设备身份，不授予 Task/Project 业务权限；Harness 使用 AI-PM Run-bound delegated identity/grant；Model A 用户身份/参与者归因与 Harness 代办身份不能混同。SEM SDK service identity、Runner key、AI-PM human JWT、Client Credential 和 delegated Harness grant 不是可互换凭据。
+9. **交付阶段不可合并。** Harness MCP 提交是业务 Delivery；Runner/SEM process exit 是基础设施观察；AI-PM Review/Acceptance 是业务验收；KB/PC/ProjC 等领域审批与发布是知识权威变更。任一前置成功不能自动替代后续门禁。
+10. **Skills 仓库是内容来源，不是运行时执行器。** `smark-engineering-skills` 提供可移植 Skill 内容；AI-PM 选用时仍需版本/Hash 引用、适用范围、来源与审批，并由外部 Harness 加载。不得把 Skill 源仓误认为 Agent Runtime 或 AI-PM Capability Registry。
+
+#### C. 跨仓冲突与风险
+
+| ID | 严重度 | 冲突/风险 | 处理要求 |
+|---|---|---|---|
+| X-01 | P0 | AI-PM 旧 Runner MCP 控制路径与目标 SEM 唯一 Runner 控制面并存 | 定义单一派发开关、互斥、fencing、观测与回滚；不得双发 |
+| X-02 | P0 | SEM 新执行消息协议/HTTP 生命周期与 PR #29 旧 WSS 目标措辞不一致 | 以 SEM 新 Authority Boundary + 双边批准的规范协议更新 PR #29；旧 WSS 仅作为历史方案 |
+| X-03 | P1 | Windows README 声称已连接 WSS，但集成文档和 SEM README 证明尚未实现 | 修正 README 为本机 Supervisor 已实现、SEM transport/client 未实现/待双边合同 |
+| X-04 | P1 | AI-PM 现有 MCP 与独立 `smark-mcp` Gateway 设计易被误读为两套现役 MCP | 明确原有 MCP 现役；Gateway 仅设计候选，迁移需单独批准 |
+| X-05 | P1 | SEM HTTP Inbox 受理、Runner enrollment 与真实 Runner delivery/process lifecycle 易混淆 | 分别验收 durable accept、Runner authenticated delivery、process start/exit、release/reconciliation |
+| X-06 | P1 | Runner 本机测试绿不代表 SEM 双边/独立主机/重启/故障注入通过 | 必须有 shared fixtures、真实 Windows/Linux Runner 与 SEM bilateral E2E |
+| X-07 | P1 | Runner、SEM service、Harness delegated、Human 身份信任域不同 | 独立密钥/受众/授权/撤销和负向测试证明不可混用 |
+| X-08 | P1 | Task Delivery、SEM process observation、Review、Knowledge publication 分属不同权威 | 保持事件/状态分离，不把某一层成功映射为下一层成功 |
+| X-09 | P2 | Skills 内容仓已存在，但运行时 Skill Registry/版本 Bundle 未实现 | Execution Bundle 引用不可变内容，不建设自有专业 Agent |
+
+#### D. AOR-01～10 全链综合判定
+
+| 链路阶段 | 当前判定 | 主要未闭合点 |
+|---|---|---|
+| Task / Revision / Run / Lease / Generation | PARTIAL | Platform 业务权威与 A/B 互斥基础存在；旧 Runner 回收及新 SEM 执行链切换仍需验证 |
+| Authorization / Policy Snapshot | PARTIAL | Policy Snapshot 已实现；AOR-07 工具权限 fail-open、正式人工确认 MCP 冲突、Harness grant 未实现 |
+| Execution Bundle | NOT IMPLEMENTED | Policy 与本机 Launch Profile 已有；Run-bound Prompt/Skill/Workflow/Harness/Context bundle 缺失 |
+| Platform Outbox → SEM | PARTIAL | HTTP Inbox 与 SDK 方向存在；新协议/SDK仍 Draft，双边签名/幂等/回调/重试验收未闭合 |
+| SEM → Runner → Harness | BLOCKED | SEM Runner transport/dispatch 未完成；Windows 文档冲突；Linux containment/恢复门禁未过 |
+| Harness → AI-PM MCP | PARTIAL | 原有 MCP 业务能力已实现；least privilege、正式确认隔离、delegated identity P1 未闭合 |
+| Delivery → Review/Acceptance | PARTIAL | Git Delivery 与验收已有；通用非 Git Delivery 和完整 provenance 缺失 |
+| Delivery/Acceptance → Intake | PARTIAL | Intake 已实现；任意 Task Delivery 的统一接线未证明 |
+| Intake → KB/ProjC/PC/Requirements/Design/ADR | PARTIAL | 多个领域治理路径已实现；各自权威与审批发布门必须保持独立 |
+| 全链审计/故障回放 | NOT PROVEN | 各层有局部审计/幂等/测试；缺少跨 Model A/B 统一 correlation、chronology replay 和完整 fault matrix |
+
+#### E. 端到端验收场景
+
+1. **Model A**：用户自行启动成熟 Harness；建立唯一 Task-bound Run；人类多轮讨论/客户资料输入/人工成果粘贴；Harness 经现有 AI-PM MCP 读取和提交；Human/Harness/Mixed 来源分别记录；长时间 waiting 不误判为 Runner timeout；Delivery、Review、Intake 和领域发布门独立。
+2. **Model B**：AI-PM 固定 Revision/Authorization/Execution Bundle 并写 Outbox；SEM 幂等受理、授权目标 Runner、容量预留并完成真实 delivery；Runner 启动准确 Profile/Harness；Harness 使用短时 Run-bound MCP grant；业务 Delivery 与进程观察分别回传；Platform Review/Acceptance 后发 release；Runner/SEM 提供进程终止和资源释放证据。
+3. **双入口并发**：Model A 与 Model B 同时尝试同 Task，只能有一个活动 Run/执行权；跨模式切换必须经过明确释放/终止/重新授权，不能只靠 UI 隐藏入口。
+4. **故障恢复**：Platform/SEM/Runner 重启、Outbox/Inbox 重复、HTTP 超时结果未知、Runner 断网但 Harness 仍存活、workspace/volume 丢失、旧 generation 回报、取消 ACK 丢失、进程退出证据迟到；不确定状态不得被误判为终止或安全重派。
+5. **交付与知识治理**：重复 Delivery 幂等；manifest hash 固定；Review 只针对不可变 Delivery；Intake 重试不重复派生；KB/PC/ProjC 发布失败可恢复；Human 来源不被 Harness 覆盖。
+6. **身份权限**：Human、Model A Harness、Model B Harness、Runner、SEM service、AI-PM Platform service、MCP Client Credential 互相不能冒充；未知 MCP 工具 fail-closed；撤销按规定时限生效；正式人类确认只允许可信交互入口。
+7. **迁移回滚**：旧 AI-PM Runner → SEM 新路径切换时，证明某一 Run 只有一个派发者；切回旧路径前确认 SEM 执行已释放/终止或被 Barrier 隔离，不能因 feature flag 回滚而启动第二份 Harness。
+
+#### F. AOR-10 裁决与下一步
+
+- **AOR-10：CHANGES REQUIRED / 全链尚未具备生产准入证据。**
+- 本轮不要求重写现有 MCP、Task/Run、KB/PC 或 Runner 本机 Supervisor；要求收敛权威、补齐跨服务合同、修正过时文档并完成真实双边测试。
+- PR #29 中 AOR-03 的旧 WSS 目标描述必须按 SEM 新权威边界修订：SEM 唯一负责 Runner 基础设施派发/协调，但当前 V1 transport 是待双边审查的 HTTP/执行消息方向；WSS 持久连接延期至 SEM 2.0，不能继续作为当前 V1 冻结前提。
+- 建议实施顺序：P0-1 MCP 权限 fail-closed + 人工确认隔离；P0-2 唯一派发路径/旧 Runner 迁移 fencing；P0-3 SEM↔Runner 正式协议与双边验收；P1-1 Run-bound Harness grant/bootstrap；P1-2 通用 Delivery/provenance；P1-3 Execution Bundle；P1-4 Delivery→Intake 接线与端到端回放。依赖关系需由独立实施计划细化，本审查不授权代码修改。
+
+**最终结论：** AI-PM 的业务权威基础和原有 MCP 能力不应重建；SEM 与两个 Runner 仓库已形成新的职责方向，但跨仓协议与实现状态尚未闭合。当前最大系统风险不是缺少新的 Agent，而是旧 Runner 与目标 SEM 控制面迁移、MCP 授权/委托、Runner 实际派发、交付归因和知识治理之间尚未形成一条可端到端验证的唯一链路。
+
+### 6.11 需要修订的术语
 
 “Runner 通过 MCP 获取任务”应改为精确表达：**Runner 经 SEM 获得执行意图并启动外部 Harness；外部 Harness 通过 AI-PM MCP 获取业务 Task 上下文并提交结果。** Runner 的 SEM 控制通道与 Harness 的业务 MCP 通道分离。
 
