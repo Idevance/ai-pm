@@ -20,6 +20,21 @@ PC 是独立业务领域。其对象类型、模板、Proposal、Revision、Vers
 4. 不同对象类型不强求使用同一套章节；例如产品愿景、业务规则和产品决策的正文结构应允许不同。
 5. 模板变更属于 PC 领域变更，应单独评审，不由通用 Markdown 规范隐式改变。
 
+## 3. V1 首批模板资产
+
+首批启用模板的对象类型及模板键如下：
+
+| PC 对象类型 | `doc_template_key` | 模板文件 |
+|---|---|---|
+| `product_profile` | `product-profile` | [product-profile.md](./templates/pc/product-profile.md) |
+| `product_vision` | `product-vision` | [product-vision.md](./templates/pc/product-vision.md) |
+| `business_rule` | `business-rule` | [business-rule.md](./templates/pc/business-rule.md) |
+| `product_decision` | `product-decision` | [product-decision.md](./templates/pc/product-decision.md) |
+
+`business_process` 暂不配置模板，作为后续批次评估。其他未配置 `doc_template_key` 的对象继续使用自由 Markdown；已废弃的 snapshot 类型不纳入模板注册。
+
+PC 应用层提供显式模板结构校验能力：按对象类型读取字典中的 `doc_template_key`，并检查模板必需章节。**V1 不在通用草稿写入入口强制执行该校验**；调用方可在模板适配完成后显式调用。模板结构校验不判断内容真实性、证据有效性或审批状态，也不改变人工确认与发布门禁。
+
 ## 3. 推荐章节内容
 
 以下仅作为模板设计的内容参考，不替代现有对象类型模板，也不要求每个 PC 对象都包含全部章节：
