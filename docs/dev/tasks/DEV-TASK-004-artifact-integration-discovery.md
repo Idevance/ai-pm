@@ -55,3 +55,11 @@
 
 - DEV-TASK-005 — LMMS File Service / SDK contracts.
 - DEV-TASK-006 — MCP result submission and delegated authorization boundary.
+
+
+## Source evidence
+
+- Artifact Service default-branch source and documentation: [luqizheng/smark-artifact-service](https://github.com/luqizheng/smark-artifact-service).
+- AI-PM declared Artifact SDK and integration plan: [Cargo.toml](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/Cargo.toml), [Cargo.lock](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/Cargo.lock), [plan.md](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/plan.md).
+- AI-PM Artifact adapter call sites: [artifact_gateway.rs](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/crates/pm-infrastructure/src/artifact_gateway.rs), [artifact_publisher.rs](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/crates/pm-infrastructure/src/artifact_publisher.rs).
+- Artifact PR inventory and release-workflow risk remain to be revalidated directly against the current repository before implementation or release authorization.
