@@ -6,7 +6,7 @@
 
 ## 1. 目标与边界
 
-KB 文档用于沉淀可复用、可检索、可追溯的知识内容。重点是知识陈述本身、适用范围、证据来源、限制条件及与其他知识的关系。
+本规范仅适用于 KB Document 的 Markdown 正文（当前正文承载为 `kb.document_revision.content`）。它不把 KB 的所有业务对象都定义为 Markdown 文档，也不规定 `kb.memory_revision.body` 等结构化知识对象的序列化格式。KB 文档用于沉淀可复用、可检索、可追溯的知识内容，重点是知识陈述本身、适用范围、证据来源、限制条件及与其他知识的关系。
 
 KB 不负责承载 PC 的产品对象正式决定，也不负责承载 ProjC 的项目代码与架构事实权威。
 
@@ -80,6 +80,7 @@ Agent 生成的知识内容遵循 KB 现有提案、草稿和人工确认流程�
 ## 7. 不在本规范范围内
 
 - KB 数据库 Schema、Revision 状态机及发布协议。
+- KB Memory / Memory Revision 的结构化正文格式及审核语义。
 - Git 与 PostgreSQL 的正文权威迁移。
 - 文档解析、索引、PageIndex 或检索算法。
 - 新增 Worker、Adapter 或跨领域写入服务。
