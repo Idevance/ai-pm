@@ -15,4 +15,8 @@ Task 一级类型：DISCOVERY、ANALYSIS、DESIGN、IMPLEMENTATION、VALIDATION�
 - [DEV-TASK-005 — LMMS SDK / 服务集成调查](DEV-TASK-005-lmms-integration-discovery.md) — DISCOVERY；进行中。
 - [DEV-TASK-006 — MCP 接入、安全与结果交付调查](DEV-TASK-006-mcp-integration-discovery.md) — DISCOVERY；进行中。
 
-以上均为只读调查任务，不授权任何项目仓库的代码变更、PR 合并、发布或部署。
+## Proposed Tasks
+
+- [DEV-TASK-007 — SEM submit / Run claim 并发竞态确定性复现](DEV-TASK-007-sem-submit-claim-race-validation.md) — VALIDATION；待人类批准 test-only 源码变更。
+
+DEV-TASK-001..006 为调查/规划任务，不授权关联仓库实现。DEV-TASK-007 当前仅为提案；未获批准前不得修改测试源文件。
