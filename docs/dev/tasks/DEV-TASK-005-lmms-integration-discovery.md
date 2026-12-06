@@ -54,3 +54,12 @@
 ## Dependencies
 
 - DEV-TASK-004 — Artifact File Service integration and delivery chain.
+
+
+## Source evidence
+
+- LMMS repository and service/SDK source: [luqizheng/lmms](https://github.com/luqizheng/lmms).
+- AI-PM SDK package declarations: [Cargo.toml at observed master baseline](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/Cargo.toml).
+- Resolved package versions and registry source: [Cargo.lock at observed master baseline](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/Cargo.lock).
+- AI-PM File Service / JWT integration call sites: [apps/pm-api/src/files.rs](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/apps/pm-api/src/files.rs), [apps/pm-api/src/auth.rs](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/apps/pm-api/src/auth.rs).
+- These source links establish code and lockfile declarations only; they do not establish registry availability or deployed service/image versions.
