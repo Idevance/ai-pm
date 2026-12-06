@@ -18,9 +18,9 @@
 
 ## Current Status
 
-`Not yet assessed`. 本登记不代表 SEM 与 AI-PM 已完成端到端集成。当前协议、默认分支 HEAD、PR、CI、部署版本及实际执行链由 DEV-TASK-001 继续调查。
+`Discovery in progress`. SEM README 当前称架构迁移中，未声明生产实现完成；Platform↔SEM 使用版本化 HTTP/HTTPS，SEM↔Runner WSS 延后到 SEM 2.0 评估。当前有多个 Open Draft PR，涵盖 Runner Data Channel、Identity 和单机单执行。AI-PM manifest 声明 sem-sdk/protocol 0.1（kellnr）。这些是初步默认分支/manifest 证据，不代表 E2E 已完成。详见 DEV-TASK-002。
 
 ## Evidence / Follow-up
 
-- DEV-GOAL-001 / DEV-TASK-001
-- 待补充：当前正式协议与版本、AI-PM adapter 兼容性、端到端执行证据、故障恢复测试。
+- DEV-GOAL-001 / DEV-TASK-002
+- 关键待核验：PR 冻结/批准状态、SDK 实际解析与发布版本、Runner 双边协议、进程退出回调、唯一执行权与 fencing、取消/恢复 E2E。
