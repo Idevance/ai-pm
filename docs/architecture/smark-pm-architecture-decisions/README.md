@@ -17,7 +17,7 @@
 | [PA-07-Agent Team 与执行 Runtime V1.0](PA-07-agent-team-and-execution-runtime-v1.0.md) | 单一逻辑 Project AI-PM、按需专业 Agent、多 Agent 并行、Workstream / Agent Work Unit、Runner / Harness / Session / Job / Process、MCP 通信边界和知识写入协调 |
 | [PA-07 开发实施规范 V1.0](PA-07-developer-implementation-specification-v1.0.md) | PA-07 的目标实施契约（schema 映射、数据模型、事务/API/事件契约、实施任务 IMP-001~019 与测试矩阵）；不代表对应功能已实现 |
 | [PA-07 实施产物索引](../pa-07-implementation/README.md) | IMP-001~003 核对/审计/当前状态与最终验收报告（2026-11-22 终验） |
-| [DM-01-Product Function 作为独立领域对象](DM-01-product-function-domain-object.md) | Product Function 的领域定位、与 Goal / Requirement / Work Item / Task 的边界、多对多关联及 AI 维护原则 |
+| [DM-01-Product Function 作为独立领域对象](DM-01-product-function-domain-object.md) | Product Function 的领域定位、Grouping 目录分组、DAG Decomposition 业务分解、与 Goal / Requirement / Work Item / Task 的边界及 AI 维护原则 |
 
 | [PA-07 开发实施规范 V1.0](PA-07-developer-implementation-specification-v1.0.md) | PA-07 的目标实施契约；不代表对应功能已实现 |
 
@@ -128,5 +128,6 @@ ART-02 第一轮结论：独立服务与复用 file-service 的方向成立，�
 - Product Function 作为独立 Domain Object：已确认。
 - Product Function 与 Product、Goal、Requirement、Milestone、Work Item、Task 的语义边界：已确认。
 - 功能与工作之间采用多对多关联：已确认原则，具体关系类型和约束待设计。
-- 功能目录的层级结构、数据模型、API、UI、权限和 AI 自动识别实现：待后续设计。
+- Grouping 与 Decomposition 的语义边界、允许多分类分组、允许共享子 Function 的 DAG 分解：已确认原则。
+- 分组/分解的具体数据模型、API、UI、权限、状态汇总规则和 AI 自动识别实现：待后续设计。
 - 不修改既有 Product–Project 多对多关系和 PA-05 Work Item 注册表模型。
