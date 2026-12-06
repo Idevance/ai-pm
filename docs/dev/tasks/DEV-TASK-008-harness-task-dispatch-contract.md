@@ -103,4 +103,4 @@
 
 - 2026-12-07: Created branch from master `1efa1822ed5d886ec256ebcc72da36d712efa2e7`.
 - 2026-12-07: Added the Harness Task Dispatch Contract and reusable template; updated docs/dev and Task indexes.
-- Validation and independent review: pending PR creation/review.
+- 2026-12-07: Opened Draft PR [#40](https://github.com/luqizheng/ai-pm/pull/40); independent review pending.
