@@ -55,7 +55,6 @@ pub use proposal::{
 pub use publish::{publish_version, ProposalMemberPin, PublishReceipt, PublishVersionInput};
 pub use relationship::{create_relationship_draft, PcEndpoint, RelationshipDraftInput};
 pub use templates::{validate_markdown_template, PcTemplateSpec};
-pub use self::validate_object_markdown_template;
 
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
