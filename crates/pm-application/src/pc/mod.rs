@@ -55,6 +55,7 @@ pub use proposal::{
 pub use publish::{publish_version, ProposalMemberPin, PublishReceipt, PublishVersionInput};
 pub use relationship::{create_relationship_draft, PcEndpoint, RelationshipDraftInput};
 pub use templates::{validate_markdown_template, PcTemplateSpec};
+pub use self::validate_object_markdown_template;
 
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -244,6 +245,20 @@ pub struct RelationshipTypeSpec {
 
 /// 关系类型行投影（directionality, source 集合, target 集合, self_ref, gov level）。
 type RelationshipTypeRow = (String, Vec<String>, Vec<String>, bool, String);
+
+/// 按 PC 对象类型字典中的 doc_template_key 显式验证 Markdown 结构。
+/// 未配置模板的对象类型保持自由 Markdown；此函数不执行审批或发布。
+pub async fn validate_object_markdown_template(
+    pool: &PgPool,
+    object_type: &str,
+    markdown: &str,
+) -> Result<(), PcError> {
+    let spec = load_object_type(pool, object_type).await?;
+    if let Some(key) = spec.doc_template_key.as_deref() {
+        validate_markdown_template(key, markdown).map_err(PcError::Invalid)?;
+    }
+    Ok(())
+}
 
 pub(crate) async fn load_relationship_type(
     exec: impl sqlx::PgExecutor<'_>,
