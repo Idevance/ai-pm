@@ -142,3 +142,21 @@ This creates a possible window where an ordinary or explicit MCP claim can selec
 ## 8. Authorization boundary
 
 DEV-TASK-002 through DEV-TASK-006 are read-only discovery tasks. No linked repository code, migration, workflow, branch, PR, release or deployment was changed.
+
+
+## 9. Evidence index
+
+The following links identify the exact repositories, source baselines, pull requests, commits and workflow runs used for the material claims above. A repository or branch link establishes where to inspect; it does not itself prove runtime deployment or acceptance.
+
+| Area / claim | Primary evidence |
+|---|---|
+| AI-PM SEM dispatch and submit/claim race candidate | [SEM dispatch implementation at observed master baseline](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/crates/pm-application/src/run_dispatch/sem_dispatch.rs), [migration 0060](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/migrations/0060_sem_dispatch.sql), [dispatch tests](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/crates/pm-application/tests/sem_dispatch.rs) |
+| AI-PM Artifact integration and LMMS SDK declarations | [AI-PM plan](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/plan.md), [Cargo.toml](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/Cargo.toml), [Cargo.lock](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/Cargo.lock), [Artifact gateway](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/crates/pm-infrastructure/src/artifact_gateway.rs), [Artifact publisher](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/crates/pm-infrastructure/src/artifact_publisher.rs) |
+| SEM HTTP Data Channel direction and review gates | [SEM repository](https://github.com/luqizheng/smark-sem), [PR #23 protocol](https://github.com/luqizheng/smark-sem/pull/23), [PR #24 implementation](https://github.com/luqizheng/smark-sem/pull/24), [PR #28 R2 hardening](https://github.com/luqizheng/smark-sem/pull/28), [R2 HEAD](https://github.com/luqizheng/smark-sem/commit/a62e728b2a810165597a652b5e84898d04159b14), [R2 fix commit](https://github.com/luqizheng/smark-sem/commit/dc3d94b4f38572e6824af274d584396508597ea0) |
+| SEM CI evidence | [CI run 47538727335](https://github.com/luqizheng/smark-sem/actions/runs/47538727335), [Protocol Contract Validation run 47538727340](https://github.com/luqizheng/smark-sem/actions/runs/47538727340) |
+| Windows / Linux Runner branch evidence | [Windows Runner main](https://github.com/luqizheng/smark-window-runner/tree/main), [Windows identity R2 commit](https://github.com/luqizheng/smark-window-runner/commit/da5e49b4f38572e6824af274d584396508597ea0), [Linux Runner main](https://github.com/luqizheng/smark-linux-runner/tree/main), [Linux identity R2 commit](https://github.com/luqizheng/smark-linux-runner/commit/7d90146a6a59dfe15725462db3d51c875b648891), [Linux R2 workflow run 47535796118](https://github.com/luqizheng/smark-linux-runner/actions/runs/47535796118) |
+| Artifact Service implementation and PR inventory | [Artifact Service repository](https://github.com/luqizheng/smark-artifact-service) |
+| LMMS SDK and service source | [LMMS repository](https://github.com/luqizheng/lmms) |
+| MCP V1 design and roadmap | [smark-mcp repository](https://github.com/luqizheng/smark-mcp) |
+
+The AI-PM submit/claim race remains a **candidate**, not a confirmed defect: the implementation and tests are linked above, but a deterministic concurrent reproduction has not yet been produced. Likewise, passing SEM/Runner workflow runs apply only to the named workflows and commits; they are not bilateral Runner-to-Harness E2E evidence.
