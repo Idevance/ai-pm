@@ -60,3 +60,11 @@
 - DEV-TASK-002 — SEM infrastructure boundary and identity separation.
 - DEV-TASK-003 — Runner execution and bootstrap boundary.
 - DEV-TASK-004 — Artifact result and delivery chain.
+
+
+## Source evidence
+
+- MCP V1 architecture, API contracts and roadmap: [luqizheng/smark-mcp](https://github.com/luqizheng/smark-mcp).
+- AI-PM authentication and principal verification: [apps/pm-api/src/auth.rs](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/apps/pm-api/src/auth.rs), [apps/pm-api/src/routes.rs](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/apps/pm-api/src/routes.rs).
+- AI-PM MCP route integration is visible in the [routes module](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/apps/pm-api/src/routes.rs); current tool-by-tool authorization and human-only approval isolation still require the planned dedicated audit.
+- Repository design documents and PR proposals must not be treated as implementation or security certification.
