@@ -139,7 +139,7 @@ Run 失败重试创建/恢复规则沿现有 PA-07 与代码契约，不得用 H
 
 ## 6. 两种领取/执行模式必须统一到同一业务模型
 
-现有代码保留 Model A（外部 MCP Client 显式领取指定 Task）与 Model B（Worker 通过 SEM 调度 Runner）的历史路径。它们不是两个业务状态体系，必须共享 Task / Run / Lease / Generation / Delivery / Review 权威。
+现有代码保留 Model A（用户主导的交互式执行）与 Model B（Worker 通过 SEM 调度 Runner）的两种执行模式。**Model B 是正式标准模式；Model A 是正式支持的用户交互模式，不是待淘汰的旧路径。** 两者不是两个业务状态体系，必须共享 Task / Run / Lease / Generation / Delivery / Review 权威。
 
 ### 6.1 标准无人值守模式（目标主路径）
 
@@ -156,11 +156,27 @@ Run 失败重试创建/恢复规则沿现有 PA-07 与代码契约，不得用 H
 
 **注意**：SEM/Runner 负责“在哪里运行、如何启动、如何监督”；AI-PM 负责“是否允许执行、执行什么任务、如何验收”；Harness 负责“如何完成专业工作”。
 
-### 6.2 人工启动/外部 Client 主动领取模式
+### 6.2 用户交互模式（Model A，正式支持）
 
-外部工具由用户手动启动时，可以保留 MCP Model A 显式领取机制，但它仍必须经过同一套资格检查、Run 授权、租约、generation、上下文和提交校验。此模式不允许绕开业务门禁，也不应与 SEM 模式重复创建并发 Run。
+Model A 用于**必须由用户持续参与、由用户主导决策或由用户亲自完成部分工作的任务**。它不是简单的“手动启动 Runner”，也不要求经过 SEM/Runner。典型过程是：用户在自己选择的成熟 Harness 中启动或继续会话；Harness 通过 AI-PM MCP 获取已授权的 Task/Run 上下文；用户与 Harness 多轮讨论、补充资料、确认方案、执行现实世界操作；必要时用户可以亲自完成某项工作，再把成功结果、客户材料或证据贴入 Harness，由 Harness 通过 MCP 提交。平台不要求这类工作必须由 Agent 自动完成。
 
-Model A 是否继续作为 V1 正式支持模式、其与 SEM Run 生命周期如何做单一活动 Run 互斥，需要在实现审计中按当前配置和用户场景确认；不得未经裁决删除既有能力，也不得让两种模式同时争夺同一 Task。
+典型场景：
+
+- **客户资料收集**：要求客户提供指定格式的表格和相关样例。人负责联系客户、解释格式、跟进收集并确认资料完整；Harness 可协助拟定要求、检查资料和整理结果。
+- **业务流程共创**：例如全程讨论发票录入流程。人提供实际业务知识、解释例外情况并逐步确认流程；Harness 协助结构化、追问、整理流程和形成文档。
+- **创意与方向决策**：例如游戏总体风格。人持续参与审美判断、比较方向和最终决策；Harness 协助探索、归纳和记录，但不得把主观决策伪装成自动验收。
+
+Model A 的核心约束：
+
+1. Task / Revision / 验收标准仍由 AI-PM 管理；需要时可在交互过程中修订 Task，但必须创建新 Revision，不能静默改变已授权 Run 的上下文。
+2. Model A 同样创建/绑定唯一业务 Run，并执行相同的资格、权限、项目范围、Lease/Generation、审计和交付校验；不得因为用户参与就绕过门禁。
+3. Model A 可以不分配 Runner、不调用 SEM；Harness 由用户自行启动和操作。执行事实应如实区分 Harness 报告、用户提供的事实和平台可验证证据。
+4. 用户直接提供的结果/附件可以通过 Harness MCP 提交。MCP 必须保留提交者、来源、时间和证据归因；不能把“用户贴入成功结果”错误记录为 Harness 独立执行成功。
+5. 允许多轮讨论、等待客户/用户输入、人工确认和长时间暂停；暂停/等待不能被误判为 Runner 故障或无人值守执行超时。
+6. Model A 与 Model B 对同一 Task 的活动 Run 必须互斥。切换模式必须走明确的 Run 终止/释放/重新授权或既定恢复规则，不能让两条路径并行争夺同一业务目标。
+7. 人类参与不改变成果治理：提交、验证、Review/Acceptance、知识 Intake 和正式发布仍是不同阶段。
+
+Model A 的交互工具可以是 Codex、Trae、Claude Code、DSH、OpenCode 等成熟 Harness；也可以由用户在 Harness 中手动粘贴资料或结果。平台不开发自己的交互式专业 Agent Runtime。
 
 ### 6.3 需要修订的术语
 
@@ -246,7 +262,7 @@ AI-PM 可以提出归档建议、去重、关联和冲突分析；目标领域�
 2. PA-07 Task Execution 与 PA-07 Agent Team 对 Runner 控制链的描述，必须服从近期 SEM 基线：Platform 是 Run/Lease/Generation 权威；SEM 是 Runner dispatch/handoff 唯一协调者；Runner 不通过 Platform MCP Claim/renew/control；Harness 业务 MCP 保留。
 3. 旧 `ai-pm-mcp-executor-positioning-v1.md` 是讨论记录，不能覆盖现有 `pm_*` 工具契约或更新的 SEM 控制通道决策。
 4. 旧 Project AI Team V2 的 13 Role Catalog、Work Session、Agent Role Version 等提案不能仅因文档存在就新增为正式实体；须与已合并的 AGENTS.md 红线及现有实现重新裁决。
-5. 当前 MCP Model A 与 SEM Model B 并存，需正式说明使用场景、并发互斥、授权与 Run 唯一性；不得把两条领取路径各自发展成独立状态机。
+5. Model A 是用户主导的交互模式，Model B 是 SEM 调度的标准执行模式；两者必须明确区分入口、执行事实和暂停语义，同时共用授权与 Run 唯一性，不得发展成独立状态机。
 
 ## 11. 需要实施前完成的代码级核验
 
@@ -280,7 +296,7 @@ AI-PM 可以提出归档建议、去重、关联和冲突分析；目标领域�
 
 - 定义 Tool Profile / Installation / Capability / Runner Binding 的最小模型（先复用现有 device/runner 结构，不预设新表）。
 - 定义 Task Type 与 Delivery Contract 的最小扩展。
-- 冻结 Model A 手动模式与 Model B SEM 标准模式的关系。
+- 固化 Model B 标准执行与 Model A 用户交互模式的关系、模式标识、唯一活动 Run 互斥和切换规则。
 - 固定 Prompt/Workflow/Skill/Tool Profile 的 Run 快照策略。
 
 ### Phase 2 — 非编码交付闭环
@@ -319,7 +335,7 @@ AI-PM 可以提出归档建议、去重、关联和冲突分析；目标领域�
 
 本稿优先统一已明确的架构约束，不擅自改变既有授权。以下仅列需要人类最终裁决的少数事项：
 
-1. **标准执行模式**：是否确认 Model B（AI-PM → SEM → Runner → Harness，Harness 业务 MCP）为无人值守标准主路径，Model A 保留为用户手动启动工具的可选路径？
+1. **执行模式（已由用户确认）**：Model B 是正式标准的无人值守/可调度执行模式；Model A 是正式支持的用户交互模式，用于需要用户全程参与、提供资料、持续讨论、亲自操作或亲自完成后经 Harness/MCP 提交结果的工作。两者共用同一 Task/Run/权限/审计/Delivery/Review 权威，并保证同一 Task 唯一活动 Run。
 2. **外部工具管理范围**：是否确认 V1 先管理“工具安装/版本/能力/Runner 绑定/授权”，不建立平台自有专业 Agent Role Catalog？
 3. **非编码交付**：是否确认架构设计、技术研究、实验、审查和文档作为一等 Task Type，并支持无 Git Commit 的 Delivery？
 4. **知识路由**：是否确认成果先经 Platform Intake 路由，Project Cognition 留在 Platform 域，KB 与 Product Cognition 分别由其领域规则治理？
