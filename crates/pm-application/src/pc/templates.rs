@@ -22,13 +22,25 @@ const TEMPLATES: &[PcTemplateSpec] = &[
         key: "product-vision",
         object_type: "product_vision",
         required_headings: &["愿景陈述", "目标与价值"],
-        optional_headings: &["目标用户与场景", "战略方向", "非目标", "衡量方式", "假设与待确认事项"],
+        optional_headings: &[
+            "目标用户与场景",
+            "战略方向",
+            "非目标",
+            "衡量方式",
+            "假设与待确认事项",
+        ],
     },
     PcTemplateSpec {
         key: "business-rule",
         object_type: "business_rule",
         required_headings: &["规则陈述", "适用范围"],
-        optional_headings: &["触发条件", "约束与例外", "执行结果", "依据与来源", "待确认事项"],
+        optional_headings: &[
+            "触发条件",
+            "约束与例外",
+            "执行结果",
+            "依据与来源",
+            "待确认事项",
+        ],
     },
     PcTemplateSpec {
         key: "product-decision",
@@ -91,10 +103,22 @@ mod tests {
     #[test]
     fn registry_contains_only_the_four_approved_object_types() {
         assert_eq!(TEMPLATES.len(), 4);
-        assert_eq!(template_for_key("product-profile").unwrap().object_type, "product_profile");
-        assert_eq!(template_for_key("product-vision").unwrap().object_type, "product_vision");
-        assert_eq!(template_for_key("business-rule").unwrap().object_type, "business_rule");
-        assert_eq!(template_for_key("product-decision").unwrap().object_type, "product_decision");
+        assert_eq!(
+            template_for_key("product-profile").unwrap().object_type,
+            "product_profile"
+        );
+        assert_eq!(
+            template_for_key("product-vision").unwrap().object_type,
+            "product_vision"
+        );
+        assert_eq!(
+            template_for_key("business-rule").unwrap().object_type,
+            "business_rule"
+        );
+        assert_eq!(
+            template_for_key("product-decision").unwrap().object_type,
+            "product_decision"
+        );
         assert!(template_for_key("business-process").is_none());
     }
 
