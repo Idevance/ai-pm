@@ -101,3 +101,9 @@
 ## Completion
 
 Do not mark complete until the deliverables and acceptance criteria above are met and the report identifies residual unknowns explicitly.
+
+
+### 2026-12-07 — DEV-TASK-007 authorized test implementation
+- Human approved the bounded test-only scope. Added deterministic PostgreSQL integration cases for Model A and Model B using oneshot-gated SEM submit mock in `crates/pm-application/tests/sem_dispatch.rs`.
+- Tests inspect request-id persistence, competing claim lease ownership/generation/expiry, Task/Run state, claim audit/event, and missing SEM acceptance audit/event after the mock returns acceptance.
+- Test implementation commit: `fe12f6737cefabb588a36a17e88ff015d8706c2b`. Runtime/CI result is still pending; no production logic was changed.
