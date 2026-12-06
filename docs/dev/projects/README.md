@@ -15,11 +15,11 @@
 
 | Repository | Role | Default branch |
 |---|---|---|
-| [smark-sem](https://github.com/luqizheng/smark-sem) | SEM 服务与协议 | `main` (待实时核验) |
-| [smark-window-runner](https://github.com/luqizheng/smark-window-runner) | Windows Runner | `main` (待实时核验) |
-| [smark-linux-runner](https://github.com/luqizheng/smark-linux-runner) | Linux Runner | `main` (待实时核验) |
-| [smark-artifact-service](https://github.com/luqizheng/smark-artifact-service) | Artifact Service | `main` (待实时核验) |
-| [lmms](https://github.com/luqizheng/lmms) | LMMS SDK / service | `main` (待实时核验) |
+| [smark-sem](https://github.com/luqizheng/smark-sem) | SEM 服务与协议 | `main` (GitHub 元数据已核验) |
+| [smark-window-runner](https://github.com/luqizheng/smark-window-runner) | Windows Runner | `main` (private，已核验) |
+| [smark-linux-runner](https://github.com/luqizheng/smark-linux-runner) | Linux Runner | `main` (private，已核验) |
+| [smark-artifact-service](https://github.com/luqizheng/smark-artifact-service) | Artifact Service | `main` (public，已核验) |
+| [lmms](https://github.com/luqizheng/lmms) | LMMS SDK / service | `main` (public，已核验) |
 | [smark-mcp](https://github.com/luqizheng/smark-mcp) | AI-PM 外部 Harness / Agent 接入的 MCP 集成依赖 | 待核验 |
 
 AI-PM 本仓库为主项目，见 [DEV-GOAL-001](../goals/DEV-GOAL-001-ai-pm-self-development.md)。
