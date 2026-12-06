@@ -508,12 +508,16 @@ async fn assert_claim_during_blocked_sem_submit(pool: PgPool, model_b: bool) {
         assert!(!claimed.lease_token.is_empty());
     }
 
-    let (claimed_status, claimed_executor, claimed_request_id): (
+    let (claimed_status, claimed_executor, claimed_request_id, lease_owner, lease_generation, has_lease_expiry): (
         String,
         Option<String>,
         Option<Uuid>,
+        Option<String>,
+        i32,
+        bool,
     ) = sqlx::query_as(
-        "SELECT status, executor_kind, sem_request_id \
+        "SELECT status, executor_kind, sem_request_id, lease_owner, lease_generation, \
+                lease_expires_at IS NOT NULL \
            FROM delivery.task_run WHERE id = $1",
     )
     .bind(run_id)
@@ -523,6 +527,22 @@ async fn assert_claim_during_blocked_sem_submit(pool: PgPool, model_b: bool) {
     assert_eq!(claimed_status, "claimed");
     assert_eq!(claimed_executor, None);
     assert_eq!(claimed_request_id, Some(request_id));
+    assert_eq!(lease_generation, 1);
+    assert!(has_lease_expiry);
+    let lease_owner = lease_owner.expect("claim must persist lease owner");
+    if model_b {
+        assert_eq!(lease_owner, "race-worker");
+    } else {
+        assert!(lease_owner.starts_with("mcp:race-mcp-client:"));
+    }
+
+    let task_status: String =
+        sqlx::query_scalar("SELECT status FROM delivery.task WHERE id = $1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(task_status, "claimed", "claim also advances the Task state");
 
     // Only now allow SEM to accept. The Platform post-acceptance UPDATE is conditional on
     // status='queued', so it affects zero rows after the competing claim.
@@ -566,14 +586,15 @@ async fn assert_claim_during_blocked_sem_submit(pool: PgPool, model_b: bool) {
     .unwrap();
     assert_eq!(sem_event, 0, "accepted SEM execution has no submitted event");
 
-    let audit_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM governance.audit_log WHERE target_id = $1",
+    let claim_audit: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance.audit_log \
+          WHERE action = 'claim_task_run' AND target_id = $1",
     )
     .bind(run_id)
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(audit_count > 0, "claim path should leave an audit record");
+    assert_eq!(claim_audit, 1, "the competing claim must be audited");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
