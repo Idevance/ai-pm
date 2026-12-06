@@ -2,11 +2,11 @@
 
 - Goal: DEV-GOAL-001
 - Task: DEV-TASK-007
-- Status: Source-level mechanism confirmed; deterministic reproduction pending
+- Status: Deterministic test implementation committed; CI/runtime outcome pending
 - Repository: luqizheng/ai-pm
 - Base: master @ 1efa1822ed5d886ec256ebcc72da36d712efa2e7
 - Branch for follow-up: test/sem-submit-claim-race-2026-12-07
-- Scope: source inspection only; no production or test source changed
+- Scope: source inspection plus test-only integration coverage; no production source changed
 
 ## 1. Executive finding
 
@@ -16,7 +16,7 @@ During the interval after SEM dispatch commits `sem_request_id` but before the S
 
 If a claim wins in that interval, the Run transitions from queued to claimed and receives a lease. If SEM subsequently accepts the same execution, the post-acceptance Platform UPDATE requires `status='queued' AND executor_kind IS NULL`; it updates zero rows. SEM may therefore hold an accepted execution while AI-PM records the Run as claimed by a different executor path and does not mark it as SEM-owned. This can create an execution ownership split / orphaned SEM execution.
 
-This is a confirmed source-level race window and consequence path, not yet a reproduced concurrent integration-test result.
+The deterministic integration cases have now been added to exercise this interleaving independently for Model A and Model B. The test source is committed; do not report runtime reproduction as complete until the PostgreSQL integration tests actually run and pass.
 
 ## 2. Evidence from master
 
@@ -51,7 +51,7 @@ Existing tests verify:
 
 They do not currently pause the SEM submit call after the request ID transaction commits and concurrently invoke Model A / Model B claim.
 
-## 3. Deterministic reproduction design
+## 3. Deterministic integration tests added
 
 Use a blocking mock SemExecutionPort with oneshot synchronization:
 
@@ -67,10 +67,12 @@ No sleep or probabilistic scheduling is required. The mock never calls a real SE
 
 ## 4. Scope and authorization
 
-DEV-TASK-007 is Proposed and currently authorized only as a plan. The Goal's initial authorization explicitly requires bounded Task authorization for subsequent implementation. Adding or modifying test source requires human approval of the test-only scope.
+Human authorization for the bounded test-only scope was received on 2026-12-07. The implementation changes only `crates/pm-application/tests/sem_dispatch.rs`; no production code, SQL, migration, protocol, runtime configuration, external repository or deployment has been changed.
 
-No production code, SQL, migration, protocol, runtime configuration, external repository or deployment has been changed.
+Commit: `3e0e7fb6d55a4f42c5ed8424d6984959a46b9594`.
 
-## 5. Recommended next step
+GitHub Actions runs and commit statuses were not yet visible at report update time. Runtime test results remain pending.
 
-Authorize DEV-TASK-007 to add deterministic integration tests only. After reproduction, create a separate bounded IMPLEMENTATION Task to address the execution-ownership invariant; do not mix a speculative production fix into the validation task.
+## 5. Next step
+
+Obtain CI/PostgreSQL integration test evidence for both cases. If both reproduce the interleaving, create a separate bounded IMPLEMENTATION Task to address the execution-ownership invariant; do not mix a speculative production fix into this validation task.
