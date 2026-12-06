@@ -262,3 +262,35 @@ See [linked-projects-integration-landscape-2026-12-07](linked-projects-integrati
 ### 14.3 Authorization boundary
 
 All five project Tasks are DISCOVERY and read-only. No source code, migrations, deployment configuration or credentials were changed; no PR was merged or closed; no release/tag, package publish, image publish or deployment was triggered. The linked repositories remain unmodified.
+
+
+## 14. Evidence index
+
+The following links provide direct access to the GitHub objects underlying the PR inventory and the most important code-level observations. PR state and workflow results are point-in-time observations from the report date; re-query before acting.
+
+### PR inventory
+
+| PR | Topic | Direct evidence |
+|---:|---|---|
+| #37 | Self-managed development workflow | [PR #37](https://github.com/luqizheng/ai-pm/pull/37) |
+| #36 | Product Function domain object | [PR #36](https://github.com/luqizheng/ai-pm/pull/36) |
+| #29 | External Agent orchestration consolidation | [PR #29](https://github.com/luqizheng/ai-pm/pull/29) |
+| #34 | PC Markdown template compatibility implementation | [PR #34](https://github.com/luqizheng/ai-pm/pull/34) |
+| #33 | PC Markdown template first-class implementation | [PR #33](https://github.com/luqizheng/ai-pm/pull/33) |
+| #32 | PC Markdown template readiness audit | [PR #32](https://github.com/luqizheng/ai-pm/pull/32) |
+| #27 | REST proposal creator identity attribution | [PR #27](https://github.com/luqizheng/ai-pm/pull/27) |
+| #25 | Conversation sharing and secret exclusion | [PR #25](https://github.com/luqizheng/ai-pm/pull/25) |
+| #24 | Product-scoped Planner read scope/context assembly | [PR #24](https://github.com/luqizheng/ai-pm/pull/24) |
+| #23 | Continuous Planner and task-level Agent collaboration | [PR #23](https://github.com/luqizheng/ai-pm/pull/23) |
+| #26 | Retire in-repo Runner implementation | [PR #26](https://github.com/luqizheng/ai-pm/pull/26) |
+| #22 | PDO readiness audit | [PR #22](https://github.com/luqizheng/ai-pm/pull/22) |
+| #21 | PDO roadmap | [PR #21](https://github.com/luqizheng/ai-pm/pull/21) |
+
+### Selected source and validation evidence
+
+- SEM submit/claim behavior: [sem_dispatch.rs at the observed master baseline](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/crates/pm-application/src/run_dispatch/sem_dispatch.rs), [migration 0060](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/migrations/0060_sem_dispatch.sql), [sem_dispatch tests](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/crates/pm-application/tests/sem_dispatch.rs).
+- Artifact and LMMS integration: [plan.md](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/plan.md), [Cargo.toml](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/Cargo.toml), [Cargo.lock](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/Cargo.lock).
+- Authenticated principal / JWT integration: [auth.rs](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/apps/pm-api/src/auth.rs), [routes.rs](https://github.com/luqizheng/ai-pm/blob/07f8197bbd47608716669591f9dc2c56bd635efd/apps/pm-api/src/routes.rs).
+- PR #34/#33 CI failures: [PR #34](https://github.com/luqizheng/ai-pm/pull/34), [PR #33](https://github.com/luqizheng/ai-pm/pull/33), [PR #27](https://github.com/luqizheng/ai-pm/pull/27), [PR #26](https://github.com/luqizheng/ai-pm/pull/26), [PR #24](https://github.com/luqizheng/ai-pm/pull/24). Workflow details and exact job conclusions must be re-queried before remediation; this index does not certify their current status.
+
+A source link identifies the evidence location, not the conclusion by itself. All reported risks remain at the confidence level stated in the relevant section; in particular, the SEM submit/claim race is a candidate until reproduced deterministically.
