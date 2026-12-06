@@ -55,7 +55,7 @@ Authority boundaries:
 ## 3. Critical contract dependencies
 
 ### 3.1 SEM ↔ Runner
-SEM current README says Platform↔SEM uses versioned HTTP/HTTPS and WSS is deferred to SEM 2.0 evaluation. Windows Runner plan still labels Phase 4 as WSS integration. Linux Runner plan pauses identity-client implementation during protocol review and separately blocks dispatch on the execution protocol. This is a concrete bilateral documentation/contract mismatch. Freeze the current SEM 1.x contract and shared fixtures before implementing either client.
+SEM main README defers persistent WSS to SEM 2.0. The later owner-approved Runner Data Channel V1 direction is HTTP (PR #23) and supersedes WSS for the V1 data channel, but remains Draft/not wire-frozen in PRs #23/#24/#28. Windows Runner main plan and integration document still contain WSS-era instructions; Linux main plan blocks dispatch on the separate execution protocol. Reconcile stale docs against the current HTTP Data Channel draft before either client is implemented.
 
 ### 3.2 AI-PM ↔ SEM ↔ Runner
 AI-PM has sem-sdk/protocol 0.1 manifest dependencies and a submit/poll/release integration plan. That alone does not prove an external Harness is actually launched through SEM. Verify the single-executor invariant across legacy ai-pm-runner and SEM dispatch, Run-bound grant, identity/fencing, cancellation, process exit, cleanup and crash recovery before retiring any path.
@@ -74,7 +74,7 @@ AI-PM manifest declares cognivance-artifact-client 0.1 and digua_common_jwt / di
 
 | ID | Area | Initial finding | Status |
 |---|---|---|---|
-| X-01 | SEM/Runner protocol | SEM 1.x HTTP/HTTPS direction conflicts with Windows Runner WSS plan; Linux identity/dispatch remains paused/gated | Confirmed documentation mismatch; protocol implementation status needs verification |
+| X-01 | SEM/Runner protocol | Owner-approved HTTP Data Channel V1 supersedes WSS for Runner data transport, but Windows main docs still describe WSS and the HTTP draft remains Draft | Confirmed documentation/version mismatch; wire-freeze and R3 review outstanding |
 | X-02 | Execution authority | AI-PM legacy Runner, SEM dispatch and new platform Runners must never concurrently own one Run | Critical E2E verification required |
 | X-03 | MCP readiness | smark-mcp design-only; roadmap phases are not authorized and depend on AI-PM G-1/G-2/G-4 | Master README/roadmap fact |
 | X-04 | MCP security | Human-only approval, tool permission completeness, identity attribution and Run binding need source-level verification | Open security review |
