@@ -191,6 +191,9 @@ Model A 的交互工具可以是 Codex、Trae、Claude Code、DSH、OpenCode 等
 
 ### 6.3 AOR-03：SEM 唯一 Runner 控制面核验（2026-12-06）
 
+> **2026-12-06 跨仓复核修订：** 本节下方关于「WSS 是 V1 唯一 Runner 控制通道」的早期判断已被 `smark-sem/main` 新权威文件 `SEM-AUTHORITY-BOUNDARY-AND-EXECUTION-MESSAGE-MODEL.md` 和当前 README supersede。SEM 当前 V1 方向是独立执行消息服务，Platform↔SEM 使用版本化 HTTP/HTTPS 服务契约，Runner↔SEM 采用待双边冻结的执行消息协议；WSS 持久连接与 Runner 调度派发已延期至 SEM 2.0 Roadmap。下文关于「当前无 Runner 交付/进程观察闭环」「旧 AI-PM Runner 仍存在」「Windows/Linux 未完成 SEM 双边接入」的缺口仍然有效，但不得把旧 WSS 草案作为实施依据。SEM 新协议/SDK目前仍为 Draft，HTTP Inbox durable accept 也不代表 Runner 已收到或启动 Harness。
+
+
 **目标架构裁决不变：SEM 是唯一 Runner 基础设施控制面；AI-PM 是唯一业务 Run/授权权威；Runner 只监督本机 Harness 进程；Harness 通过 AI-PM MCP 使用业务能力。** 但当前实现尚未达到该目标，且存在旧控制路径与潜在并发窗口。
 
 #### 已核验事实
