@@ -17,6 +17,6 @@ Task 一级类型：DISCOVERY、ANALYSIS、DESIGN、IMPLEMENTATION、VALIDATION�
 
 ## Proposed Tasks
 
-- [DEV-TASK-007 — SEM submit / Run claim 并发竞态确定性复现](DEV-TASK-007-sem-submit-claim-race-validation.md) — VALIDATION；待人类批准 test-only 源码变更。
+- [DEV-TASK-007 — SEM submit / Run claim 并发竞态确定性复现](DEV-TASK-007-sem-submit-claim-race-validation.md) — VALIDATION；test-only 实现已提交，等待 PostgreSQL CI 验证。
 
-DEV-TASK-001..006 为调查/规划任务，不授权关联仓库实现。DEV-TASK-007 当前仅为提案；未获批准前不得修改测试源文件。
+DEV-TASK-001..006 为调查/规划任务，不授权关联仓库实现。DEV-TASK-007 已获 test-only 授权；生产实现仍需独立 Task 和授权。
