@@ -58,7 +58,7 @@
 
 ### 2.2 八种 Task Type
 
-**已发现：** 代码中存在 `task_type` 字段，但被多个不同业务域使用，例如 Task Revision Execution Contract、Intake、AI Team Policy 和策略组合层。
+**已发现：** 代码中存在 `task_type` 字段，但被多个不同业务域使用，例如 Task Revision Execution Contract、Intake、AI Team Policy 和策略组合层。Task Revision 读取模型中的类型是可空字符串；策略层按类型字符串查找对应策略。
 
 **结论：待核实，不能直接复用或替换。** 八种一级分类是本次确定的业务分类目标；当前代码中的 `task_type` 可能混合了执行任务类别、Intake 工作类型或策略维度。必须建立映射表，不能批量重命名字符串。
 
@@ -67,6 +67,8 @@
 - `crates/pm-application/src/intake/`
 - `crates/pm-application/src/ai_team_policies.rs`
 - `crates/pm-application/src/policy_composition.rs`
+- `crates/pm-application/src/run_dispatch/policy.rs`
+- `crates/pm-application/src/review/decide.rs`
 - MCP DTO / REST DTO / 前端任务表单和筛选器
 
 ### 2.3 Task Plan
@@ -81,11 +83,21 @@
 
 ### 2.4 Web Conversation / Context Item
 
-**已发现：** `docs/ui/smark-pm-ai-collaboration-context-contract-v1.md` 已定义 Conversation Context、Context Item、对象版本引用、交互记录和权限隔离；并明确上下文附加不等于原始业务对象的所有权变更。
+**已发现：**
 
-**结论：已有 Web 协作上下文基础，不能重建一套 Web Conversation。**
+- `docs/ui/smark-pm-ai-collaboration-context-contract-v1.md` 已定义 Conversation Context、Context Item、对象版本引用、交互记录和权限隔离。
+- 迁移与代码搜索结果表明 `ai.conversation_context_item` 已落地；它通过 `conversation_id` 归属 Conversation，使用多态 `object_type/object_id` 引用对象。
+- 对 Task 这类没有独立内容修订的对象，Context Item 使用 `row_version` 表达乐观锁版本，不得伪装成内容版本。
+- 当前 Context Item 的唯一性约束是 Conversation + 对象 + 修订引用；它能让 Conversation 引用 Task，但这本身不等于完整的跨 Task Work Session 生命周期。
 
-**待核实：** Conversation 与 Task 的多对多关联是否已有数据库/API 支持；Context Item 关联 Task 时能否表达 `created_from`、`decision_context`、`follow_up_context` 等关系，还是只作为可注入对象引用。
+**结论：已有 Web Conversation 对象引用基础，不能重建一套 Web Conversation。** 但目前检索到的生产模型主要是“Conversation 附加业务对象”，不等同于一个独立、可持续、跨 Conversation/Harness 的逻辑 Work Session。
+
+**重要补充：** `docs/project-ai-team-v2/ai-pm-project-ai-team-v1-review-draft-05-domain-dispatch-governance-acceptance.md` 曾提出 `ai_work_session` 与 `ai_work_session_task`（M:N）模型，但该文件状态为评审稿/未冻结，并明确提醒这些表是建议模型、并未确认当前代码不存在同等实体。因此它是有价值的历史设计输入，不是已实现或已批准的规范。需要把本次 Interaction Context 设计与该 WorkSession 草案合并评估，不能直接再造一张同义表。
+
+证据：
+- `docs/ui/smark-pm-ai-collaboration-context-contract-v1.md`
+- `migrations/0019_conversation_context_item.sql`（需按当前迁移实际路径复核）
+- `docs/project-ai-team-v2/ai-pm-project-ai-team-v1-review-draft-05-domain-dispatch-governance-acceptance.md`
 
 ### 2.5 Harness Session 与 Session Manager
 
@@ -109,6 +121,17 @@
 这是本次规范最重要的新增建模差距。建议逻辑上增加“Interaction Context 与 Task 的关联层”，但先核对现有 Conversation / Context Item / Run 字段能否承载；不应为了该逻辑关系直接新增一组重复 Session 表。
 
 **关键未决点：** 一个 Harness 原生 Session 能否安全地跨多个 Task 连续复用。当前每 Attempt 一个 Native Session 的设计不能被本文静默推翻。V1 可先保证“一个逻辑 Interaction Context 关联多个 Task/多个 Native Session”，而原生 Session 跨 Task 复用需逐 Harness 能力验证，并执行 Task 上下文与权限切换守卫。
+
+### 2.6 WorkSession 历史设计与本规范的关系
+
+已有 Project AI Team V1.0 评审稿曾提出 `WorkSession` / `WorkSessionTask`，并建议 M:N 关联多个 Task；但该稿标注为评审稿、未冻结。其设计对象是“用户工作过程”，与本规范的逻辑 Interaction Context 接近。
+
+建议后续架构评审先比较三种选择：
+1. 复用现有 Web Conversation + Context Item，并为 Harness Context 增加可追溯关联；
+2. 将 WorkSession 作为跨入口的逻辑 Interaction Context，但只在确认现有模型无法表达后再引入；
+3. 仅保留关联投影，不新增独立 Session 实体。
+
+评审前不得直接新增 `ai_work_session` 表，也不得把旧评审稿当成用户已批准决策。
 
 ## 3. SEM 核对
 
