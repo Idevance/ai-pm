@@ -31,6 +31,8 @@
 
 ## Inputs
 
+- `docs/dev/projects/` 中登记的关联项目：SEM、Runner（Windows/Linux）、Artifact、LMMS；`smark-mcp` 作为集成依赖单独核验。
+
 - `master` 当前基线及正式文档索引、AGENTS.md、plan.md。
 - 当前 Open PR 元数据、PR 描述、CI workflow run 和 commit status。
 - `docs/dev/operating-model.md`、DEV-GOAL-001。
@@ -78,6 +80,7 @@
 - Read DEV-GOAL-001 operating records from the PR #37 branch.
 - Inspected PR descriptions for #21–#37, with deeper review of #29, #24–#27 and #32–#34.
 - Queried workflow runs and commit statuses for a subset of PR heads; detailed results are in the evidence report.
+- Registered associated projects: SEM, Runner (Windows/Linux), Artifact and LMMS; `smark-mcp` is tracked as a shared integration dependency.
 - Cross-repository runtime, code-level test reproduction, fresh-clone build and deployed environment inspection remain outstanding.
 
 ## Completion
