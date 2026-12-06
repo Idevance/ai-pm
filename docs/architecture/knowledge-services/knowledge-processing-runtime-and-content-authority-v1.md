@@ -1,12 +1,12 @@
-# Knowledge Processing Runtime 与知识正文权威边界 V1.0
+# 知识处理职责与正文权威边界 V1.1
 
 | 项 | 值 |
 |---|---|
 | 状态 | **Draft — 待架构复审与人工裁决** |
-| 版本 | V1.0 |
+| 版本 | V1.1 |
 | 日期 | 2026-12-06 |
 | 审计基线 | `master` @ `f4c9aabca3563e59f3f21b1944eb507654c5184a` |
-| 文档性质 | 当前实现事实审计 + 最小目标边界提案；不是实施授权 |
+| 文档性质 | 当前实现事实审计 + 既有架构对齐修订；不是实施授权 |
 | 范围 | KB、Project Cognition（ProjC）、Product Cognition（PC）、旧 Knowledge、Document Processing、Markdown/Git 写入及索引 |
 | 不在范围 | 重做认知领域模型、创建新服务仓库、实施数据库迁移、替换现有 Agent/Runner/SEM |
 
@@ -14,14 +14,16 @@
 
 ## 1. 结论摘要
 
-1. **当前不创建独立 Knowledge Worker 仓库。** 保留 `ai-pm` 单仓库。
-2. **不合并 KB、PC、ProjC 的领域模型。** 三者分别拥有对象身份、来源证据、Proposal、人工确认、版本和发布语义。
-3. 建议在现有仓库内形成一个轻量的 **Knowledge Processing Runtime** 概念，复用任务领取、执行、超时、重试、日志和资源约束；领域 Processor 保持独立。
-4. **Runtime 不拥有知识权威写入权。** Processor 只能生成候选/草稿并调用所属领域 Service；正式发布必须经过领域既有人工确认与发布入口。
-5. Git/Markdown Adapter 可以共享，但不能把不同领域的发布事务、权限、版本或对象身份抽成一个通用知识 CRUD。
-6. 当前 KB、PC、ProjC 正文仍以 PostgreSQL Markdown content 为权威；旧 Knowledge/Goal/Requirement 已存在 Git 正文写入链。必须逐域完成权威迁移，不得把现状描述成已全面 Git 化。
-7. Document Processing 是文件解析与产物生成能力，不是知识发布者；索引器是派生数据消费者，不是正文写入者。
-8. 未来若独立部署 Worker，先解决 Outbox 消费隔离与 Handler 装配契约；不得新增一个只消费部分事件、却仍竞争共享 Outbox 的 Worker。
+1. **不创建独立 Knowledge Worker 仓库，也不创建统一 Knowledge Processing Runtime。** 继续使用 ai-pm 现有 Platform / Worker / Outbox / Runner / MCP 执行机制；当前没有证据要求新增一层通用运行时。
+2. **KB、PC、ProjC 保持各自领域边界和自治责任。** 对象身份、来源证据、Proposal、人工确认、Revision、正式发布和权限规则均归所属领域，不因都产生 Markdown 而合并。
+3. **Platform 负责流程接收、路由、任务调度、状态聚合和人工交互；不接管 KB/PC/ProjC 的领域处理与发布。** 此边界服从已批准的 KB/PC 服务自治原则及既有领域裁决。
+4. **领域分析逻辑留在现有领域执行链中。** 当前代码中，PcAnalyzeRequestedHandler 的仓库分析路径实际调用 derive_projc_cognition 和 projc::propose_from_analysis，产出 ProjC 提案；不能将其误称为已经实现的 Product Cognition Processor。
+5. Git/Markdown 的底层工具可以在代码层复用，但**不预设抽取独立 Adapter crate 或跨领域写入服务**。每个领域必须自己决定写入、权限、版本、确认和发布。
+6. KB、PC、ProjC 正文目前仍以 PostgreSQL Markdown content 为权威；旧 Knowledge / Goal / Requirement 已有 Git 正文写入链。各领域 Git 权威迁移服从各自已批准路线，不由本文另立统一迁移顺序。
+7. Document Processing 是文件解析、转换和产物生成能力，不是知识发布者；Indexer 只消费正式发布结果并维护可重建索引。
+8. 现有共享 Outbox 的消费者所有权必须保持安全。未来如需拆分 Worker 进程，先解决消费者隔离；不允许部分 Handler 的 Worker 竞争领取共享 Outbox 事件。
+
+本文只澄清和对齐职责边界，不重新裁决既有 ADR、P3-11、P4-03 DR、PC-01A/01B/01C 或各领域 Git-PG 协议。
 
 ## 2. 术语与领域边界
 
@@ -79,111 +81,116 @@
 - Document Processing 使用自己的 job/lease 执行循环，与 Outbox 知识分析事件处理不是同一种任务领取模型。
 - 本文不建议现在改变现有 Worker 数量、运行配置或 Outbox 拓扑。
 
-## 4. 目标职责划分（提案）
+## 4. 职责划分与现有执行链
 
-| 层 | 负责 | 不负责 |
+本节是对既有架构和当前代码的边界说明，不提出新的 Runtime、通用 Processor 框架或 Worker 层级。
+
+| 层/领域 | 负责 | 不负责 |
 |---|---|---|
-| AI-PM Platform | 项目上下文、Task/Run 管理、授权、调度、人工决策入口、审计和成果归档 | 自研替代型专业 Agent；绕过领域服务发布知识 |
+| AI-PM Platform | 项目上下文、Task/Run 管理、授权、流程路由、调度、人工决策入口、状态聚合、审计和成果归档 | 接管知识领域治理；绕过领域服务发布知识；自研替代型专业 Agent |
 | 外部成熟 Agent | 按 Task 契约分析、研究、生成候选内容和证据 | 直接成为 AI-PM 的知识权威；自行决定正式发布 |
-| Knowledge Processing Runtime | 任务领取/执行协调、超时、重试、日志、资源限制、取消与结果回执 | 决定领域语义、审批、跨域直接写库、绕过人工门 |
-| Domain Processor（KB/PC/ProjC） | 领域输入组装、分析任务适配、候选内容整理、来源/证据关联、调用所属领域应用服务 | 直接写其他领域表；自行确认或发布 |
-| Domain Service | 领域校验、对象身份、Revision、Proposal、权限、人工确认、正式发布 | 将不同领域生命周期强行统一 |
-| Git/Markdown Adapter | 文件路径约束、Markdown 序列化、Git commit/read、内容 hash、基础错误映射 | 领域授权、Proposal 状态机、人工批准 |
-| Indexer | 消费正式发布事件、构建/重建 FTS/章节等索引 | 修改正式正文或代替领域发布 |
-| Document Processing | 文件解析、转换、抽取、生成附件/Markdown 产物 | 自动把产物升级为正式 KB/PC/ProjC 知识 |
+| KB 领域 | KB 自己的知识分析、资料整理、来源/证据、Proposal、人工确认和发布 | 写入 PC/ProjC 领域业务表；决定其他领域是否发布 |
+| ProjC 领域 | 项目技术与实施认知的对象、来源、证据、提案、人工确认和发布 | 被当作 PC 子功能；借用 KB/PC 的审批结果 |
+| PC 领域 | 正式产品认知对象、关系、版本、Proposal、治理级别、人工确认和发布 | 与 ProjC 合并；让 Platform 或 KB 代替其认知判断 |
+| Document Processing | 文件解析、转换、抽取和处理产物生成 | 自动把处理产物提升为正式 KB/PC/ProjC 知识 |
+| Git/Markdown 底层工具 | 在不持有领域语义的前提下提供可复用的文件与 Git 原语 | 领域授权、Proposal 状态机、Revision 生命周期、人工批准 |
+| Indexer | 消费正式发布事件，构建/重建 FTS、章节等派生索引 | 修改正式正文或代替领域发布 |
 
-### 4.1 最小 Runtime 能力
+### 4.1 现有执行机制优先
 
-Runtime 只需要复用现有可靠执行机制，不新增通用 Agent 平台：
+- 继续复用现有 Task、Outbox、Worker、Runner 和 MCP 契约。
+- 不为 KB/PC/ProjC 再建立一个统一的任务领取、执行协调、重试或 Agent 调度框架。
+- 外部成熟 Agent 的选择、启动和执行仍由现有调度/Runner 体系负责；AI-PM 是调度与治理平台，不是自研 Agent 编码工具。
+- 领域处理需要新增能力时，优先在所属领域现有 application / infrastructure 执行链内实现，保持领域写入责任清楚。
+- Worker binary 是否拆分是部署问题，不改变领域归属；没有资源、故障域、安全或发布周期证据时不拆分。
 
-1. 接收已授权任务及明确的领域 Processor 类型。
-2. 读取任务声明的输入和来源引用。
-3. 执行 Processor；需要专业研究/工程工作的，调度已配置的外部成熟 Agent。
-4. 记录运行状态、日志、超时、重试和取消结果。
-5. 将候选内容和证据提交到所属领域 Service 的草稿/提案入口。
-6. 将正式确认与发布交还领域既有人工门和发布事务。
+### 4.2 当前 Handler 的实际领域归属
 
-不要求一次实现新的调度框架；优先复用现有 Task、Outbox、Worker、Runner 和 MCP 契约。
+当前实现不能只按 Handler 名称判断领域归属：
 
-### 4.2 领域 Processor 保持分离
-
-| Processor | 输入 | 输出 |
+| 代码入口 | 当前实际行为 | 领域归属判断 |
 |---|---|---|
-| KB Processor | 文档、外部来源、研究结果、项目经验候选 | KB Document/Memory 草稿或 Proposal |
-| ProjC Processor | 项目仓库快照、技术文件、工程证据 | ProjC 对象/提案草稿 |
-| PC Processor | 产品资料、业务讨论、项目反馈及证据 | PC 对象/提案草稿 |
-| Document Processor | 上传文件、URL 或已授权文件引用 | 解析结果、转换文件、附件/Markdown 产物 |
+| KbAnalyzeRequestedHandler | 调用 KB 仓库快照分析，写入 KB 文档/修订并产出 KB 结果/认知信号 | KB 分析路径 |
+| PcAnalyzeRequestedHandler | 从 KB 文档引用和仓库事实派生技术认知，调用 derive_projc_cognition，登记 ProjC 来源/证据，并调用 projc::propose_from_analysis | **当前真实仓库分析产物是 ProjC 提案，不是 PC 正式产品认知提案** |
+| pm-application/src/pc/ | PC 自己的对象、来源、提案、关系、版本和治理应用逻辑 | PC 领域 |
+| pm-application/src/projc/ | ProjC 自己的对象、来源、证据、提案及确认/发布逻辑 | ProjC 领域 |
+| docproc_worker.rs | Document Processing job/lease 执行循环 | 文件处理，不是知识发布者 |
 
-同一输入可以触发多个 Processor，但不得共享一个不带领域身份的“通用知识写入”接口。
+因此，不能把 PcAnalyzeRequestedHandler 的名称当作 PC Processor 已完成的证据。若未来增加真正面向 Product Cognition 的分析执行入口，必须从 PC 领域目标和既有 PC-01A/01B/01C 裁决出发，另行核实，不在本文预设实现方案。
+
+### 4.3 Outbox 与 Worker 现状
+
+当前 pm-worker 与 ai-pm-worker 共享 Outbox 事件消费基础设施。Handler 装配由 register_all_handlers / register_kb_pc_handlers 等集中注册，并通过目录一致性校验避免事件有生产者却没有可消费 Handler。
+
+因此：
+
+- 不能直接增加一个只注册 KB/PC/ProjC Handler 的 Worker 并让它竞争现有共享 Outbox。
+- Worker binary 的独立不等于事件消费权的独立。
+- Document Processing 使用自己的 job/lease 执行循环，与 Outbox 知识分析事件处理不是同一种任务领取模型。
+- 本文不建议现在改变现有 Worker 数量、运行配置或 Outbox 拓扑。
 
 ## 5. Markdown / Git 内容权威原则
 
-目标原则继续遵循既有架构裁决：**Markdown + Git 保存正式正文；PostgreSQL 保存身份、状态、审批、审计、Revision 与 Git 引用；索引为可重建派生数据。**
+目标原则继续遵循既有架构裁决：Markdown + Git 保存正式正文；PostgreSQL 保存身份、状态、审批、审计、Revision 与 Git 引用；索引为可重建派生数据。
 
 但此原则按领域迁移完成情况生效，当前不得虚报 KB/PC/ProjC 已完成。
 
 ### 5.1 当前与目标的权威状态
 
-| 领域 | 当前权威 | 目标权威 | 迁移完成的必要条件 |
+| 领域 | 当前权威 | 目标权威 | 说明 |
 |---|---|---|---|
-| 旧 Knowledge / Goal / Requirement | Git | Git | 保持现有契约与一致性测试 |
-| KB | PostgreSQL content | Git Markdown | Git 写入、Revision↔Commit 绑定、读取路径切换、失败恢复、索引从权威 Git 内容构建 |
-| PC | PostgreSQL content | Git Markdown | PCGIT 正式兑现；发布事务与 Git commit 一致；保留 PC 自身确认门 |
-| ProjC | PostgreSQL content | Git Markdown | 单独完成 ProjC 内容权威设计与迁移裁决；保留 P3-11 人工门 |
-| Analysis Report（如适用） | 按其独立领域现行实现 | 按已批准的 Analysis 内容权威裁决 | 不得依附 KB Revision 作为长期身份 |
+| 旧 Knowledge / Goal / Requirement | Git | Git | 保持现有契约与一致性协议 |
+| KB | PostgreSQL content | Git Markdown | 按 KB 已批准的 KGIT 路线实施 |
+| PC | PostgreSQL content | PCGIT | 按 PC-01A/01B/01C 与 PCGIT 既有协议实施 |
+| ProjC | PostgreSQL content | 依 ProjC 正式裁决 | 不因 KB/PC Git 路线而自动迁移；保留 P3-11 的领域确认/发布边界 |
+| Document Processing Artifact | 处理产物存储 | 不属于知识正文权威 | 进入领域前仍是输入或证据 |
+| KB Index | kb.document_section_index 等 | 可重建派生数据 | 正式发布事件驱动 |
 
-### 5.2 Git Adapter 的边界
+### 5.2 Git/Markdown 底层能力的复用边界
 
-建议复用一个低层 Git/Markdown Adapter，至少处理：
+允许在代码层复用纯底层工具，但**是否抽取独立 crate 尚无必要性证据，当前不作架构决定**。
 
-- 安全且确定性的相对路径解析；
-- Markdown 内容写入与读取；
-- Git commit 创建和 commit/path 引用；
-- 内容规范化与 hash；
-- Git 操作错误分类；
-- commit 与 DB Revision 的一致性协调所需原语。
+可复用的候选原语仅包括：安全且确定性的相对路径处理、Markdown 内容读写和规范化、Git read / commit 等基础命令封装、内容 hash、Git 操作错误分类。
 
-Adapter 不决定：
+复用必须满足：
 
-- 谁能写；
-- 谁能确认；
-- 哪种对象可以发布；
-- Revision 的领域状态；
-- Proposal 如何关闭；
-- 冲突如何裁决。
+1. 不持有多个领域的业务凭据或跨领域写权限。
+2. 不决定目标领域、对象身份、Revision 状态或发布资格。
+3. 不管理 Proposal、人工确认、版本治理或领域事务。
+4. 各领域分别持有自己的 Git root、路径策略、权限和发布入口。
+5. 只有在代码重复已实际出现、依赖边界清楚且测试能证明复用收益时，才考虑抽取 crate；否则留在现有领域实现中。
 
-这些仍由 KB、PC、ProjC 各自领域 Service 决定。
+### 5.3 Git-PG 一致性服从既有领域协议
 
-### 5.3 单一正文权威与失败处理
-
-- 每个领域在任一时点只能有一个正式正文权威。
-- 禁止长期 Git + PostgreSQL 双写、双主或依靠“最后写入者胜出”。
-- 正式发布必须定义 Git commit 与 DB Revision 的原子协调/失败恢复策略；不能把普通文件写成功等同于发布成功。
-- 对尚未迁移的领域，PostgreSQL 继续作为当前权威；迁移完成前不允许读写路径悄悄切换。
+- KB、PC 的 Git-PG 一致性必须分别遵循各自已批准的架构/ADR/实施协议；ProjC 遵循其自己的正式领域生命周期裁决。
+- 本文不建立新的通用发布协调器，不重新定义账本、状态机、Git trailer、reconcile 或失败恢复协议。
+- 任何领域迁移时，必须先指出对应既有协议、当前未实现项和验收证据；不得以本文件替代领域协议。
+- 每个领域在任一时点只能有一个正式正文权威；禁止长期双主或无边界双写。
+- 对尚未迁移的领域，PostgreSQL 继续作为当前权威；不得因新增 Git 字段或 commit SHA 字段就宣称 Git 权威已兑现。
 - 当前仓库按 Greenfield 政策处理：无历史生产数据、无客户、无正式发布兼容承诺。领域切换优先采用直接重构/替换；如确有必要可重建 schema。不得为从未发布的旧实现设计历史数据搬运、长期兼容层、双写或回退开关。
 - 切换前必须检查当前代码引用和运行依赖，并通过空库初始化及相关 CI；每个领域切换后只保留一个正文权威。
 
 ## 6. 正式知识生命周期
 
-推荐统一表达阶段，但领域状态机仍独立：
+各领域可以共享“候选 → 领域治理 → 正式发布 → 派生索引”的概念描述，但不得因此合并状态机或发布事务。
 
 ```text
-外部 Agent / Platform 分析
+外部成熟 Agent / 已授权分析任务
         |
         v
-领域 Processor 整理候选 + 来源/证据
+所属领域整理候选 + 来源/证据
         |
         v
-领域 Service 创建 Draft / Proposal
+所属领域 Service 创建 Draft / Proposal
         |
         v
-领域人工确认与权限检查
+所属领域人工确认与权限检查
         |
         v
-领域发布事务（正式 Revision / Version）
+所属领域正式发布事务（Revision / Version）
         |
         v
-Git Markdown 正文权威（该领域迁移完成后）
+该领域正文权威（Git 迁移完成后为 Git Markdown）
         |
         v
 发布事件 -> Indexer 更新派生索引
@@ -193,9 +200,10 @@ Git Markdown 正文权威（该领域迁移完成后）
 
 1. Agent Delivery、Analysis Report、Document Processing Artifact 都是输入或证据，不自动等于正式知识。
 2. AI 可以生成、整理、比对、提出建议；不得批准自己的提案。
-3. KB、PC、ProjC 分别保留自身人工确认门，不能互相借用确认结果。
-4. 索引失败只影响索引状态和重试，不回滚或篡改已正式发布的正文。
-5. 索引可重建；正文不可由索引反向覆盖。
+3. KB、PC、ProjC 分别保留自身人工确认门、领域状态机和发布事务。
+4. ProjC 的人工确认/发布遵循 P3-11 及其后续正式裁决；PC 的对象、关系、版本与 L0-L3 治理遵循 PC-01A/01B/01C；KB 遵循 KB 自身已批准生命周期。本文不统一这些门禁。
+5. 索引失败只影响索引状态和重试，不回滚或篡改已正式发布的正文。
+6. 索引可重建；正文不可由索引反向覆盖。
 
 ## 7. Outbox 与未来独立部署约束
 
@@ -210,14 +218,17 @@ Git Markdown 正文权威（该领域迁移完成后）
 
 ## 8. 部署与仓库决策
 
-| 选择 | 当前裁决建议 | 说明 |
+| 选择 | 当前结论 | 说明 |
 |---|---|---|
-| 每个领域独立 Worker | 不采用 | 复制运行时和部署管理，领域差异并不要求独立进程 |
-| 新建通用 Knowledge Worker 仓库 | 不采用 | 当前没有独立版本/部署边界的证据 |
-| 在 ai-pm 单仓内保持领域 Processor | 采用 | 复用领域 Service、Outbox、权限与测试 |
-| 共享 Git/Markdown Adapter crate | 有条件建议 | 仅抽取低层存储能力，不抽领域生命周期 |
-| 单独 Worker binary | 暂不实施 | 等事件消费隔离、资源指标和部署需求明确后决定 |
-| Document Processing 独立运行循环 | 保持现状 | 它是文件处理作业，不应为命名统一而强行并入知识 Runtime |
+| 每个领域独立 Worker 仓库 | 不采用 | 没有独立代码所有权、版本和部署周期的充分证据 |
+| 新建统一 Knowledge Worker 仓库 | 不采用 | 不能以 Markdown 产物相同作为领域合并理由 |
+| 统一 Knowledge Processing Runtime | 不采用 | 现有 Worker / Task / Outbox / Runner 足以作为当前执行基础；新增 Runtime 会重复现有职责并模糊 Platform 与领域边界 |
+| 在 ai-pm 单仓库保持领域边界 | 维持 | 领域自治不等于必须立即拆仓或拆进程 |
+| 共享 Git/Markdown Adapter crate | 暂不决定 | 先验证真实重复和复用收益；禁止先造抽象再寻找使用场景 |
+| 单独 Worker binary | 暂不实施 | 等事件消费隔离、资源指标和部署需求明确后再评估 |
+| Document Processing 独立运行循环 | 保持现状 | 它是文件处理作业，不应为命名统一而并入知识 Worker |
+
+独立进程仅由实测资源、故障隔离、安全边界或独立发布周期触发；独立仓库还需要额外证明代码所有权、版本治理和发布周期确实独立。
 
 ## 9. 明确禁止事项
 
@@ -231,27 +242,30 @@ Git Markdown 正文权威（该领域迁移完成后）
 - 不允许以增加抽象层、插件系统、消息中间件或微服务数量作为本提案的默认实现。
 - 不允许以本文为依据提前修改 Migration、数据库、运行配置或现有 Worker 拓扑。
 
-## 10. 建议实施顺序（每一步单独授权）
+## 10. 后续工作建议（每一步单独授权）
 
-| 顺序 | 切片 | 交付与验收 |
+| 顺序 | 工作 | 交付与验收 |
 |---|---|---|
-| 0 | 本文架构复审与裁决 | 明确边界；记录与既有 ADR/P4-03 的关系 |
-| 1 | KB/PC/ProjC Git 权威差距清单 | 逐域列出写入、读取、Revision、发布、回滚/失败恢复、索引调用链 |
-| 2 | 共享 Git/Markdown Adapter 最小设计 | 只定义低层接口；验证现有旧 Knowledge 写入链可复用程度 |
-| 3 | 选择一个领域作为 Git 权威迁移试点 | 建议按既有排期与成熟度选择，不在本文预设领域；完成端到端测试 |
-| 4 | 其余领域分别迁移 | 每域独立验收，不双写、不合并领域模型 |
-| 5 | Knowledge Processing Runtime 最小抽取 | 优先复用现有 Worker/Task/Outbox，不新造 Agent/Harness |
-| 6 | 独立进程评估 | 有实测资源/隔离需求后再做 |
-| 7 | 独立仓库评估 | 只有代码所有权、版本、部署和发布周期确实独立时才重新评估 |
+| 0 | 本文与既有架构裁决对齐 | 不覆盖 ADR、P3-11、P4-03 DR、PC-01A/01B/01C |
+| 1 | 逐领域核实 Git 权威差距 | 分别列出写入、读取、Revision、发布、失败恢复、索引调用链；复用各领域既有实施计划 |
+| 2 | 验证底层 Git/Markdown 代码重复 | 只读比较现有实现；若无明确重复，不抽取 Adapter crate |
+| 3 | 按既有领域计划推进 Git 权威工作 | 每个领域独立授权、独立验收；不以本文新建统一迁移顺序 |
+| 4 | 评估 Worker 进程拆分 | 先有资源/故障域/安全隔离证据，并先解决 Outbox 消费所有权 |
+| 5 | 重新评估独立仓库 | 仅在代码所有权、版本和部署周期确实独立时讨论 |
 
-## 11. 评审必须回答的问题
+本文件不授权上述任何代码、Migration、部署或权限变更。
 
-1. 是否确认保持 ai-pm 单仓库，不新建 Knowledge Worker 仓库？
-2. 是否确认 KB、PC、ProjC 领域边界与各自人工确认门不变？
-3. 是否确认先逐域完成 Git 正文权威，再抽取/部署独立 Runtime？
-4. Git Adapter 是否只负责底层存储，不承载领域生命周期？
-5. 对未来独立 Worker，是否接受“先解决 Outbox 消费隔离，再独立部署”的硬约束？
-6. 是否确认 PC-P / PC-J 仍以 P4-03 正式 DR 裁决为准，本文不提前生效？
+## 11. 评审结论与边界确认
+
+本次修订后的建议结论：
+
+1. 保持 ai-pm 单仓库；不新建统一 Knowledge Worker 仓库。
+2. 不创建统一 Knowledge Processing Runtime；复用现有 Worker、Task、Outbox、Runner 和 MCP。
+3. KB、PC、ProjC 的领域逻辑、确认门、Revision 和发布事务继续独立。
+4. 不预设独立 Git/Markdown Adapter crate；只允许经验证的底层工具复用。
+5. 未来 Worker 进程拆分必须先解决 Outbox 消费隔离，且需要实际运行需求作为依据。
+6. PC-P / PC-J 仍完全服从 P4-03 正式 DR；本文不提前认定其已落地或生效。
+7. PcAnalyzeRequestedHandler 当前仓库快照路径产出 ProjC 提案；未来 PC 真正的产品认知分析能力应按 PC 领域正式计划另行核实。
 
 ## 12. 依据与代码入口
 
@@ -270,4 +284,4 @@ Git Markdown 正文权威（该领域迁移完成后）
 
 ---
 
-**当前建议：** 先评审本文件和第 11 节问题；在裁决前不创建新仓库、不改变 Worker 拓扑、不启动 Git 权威迁移实施。
+**当前建议：** 本文件是对现有架构的职责边界澄清，不建立新的 Runtime 或 Adapter 层；不创建新仓库、不改变 Worker 拓扑、不启动 Git 权威迁移实施。
