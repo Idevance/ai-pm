@@ -4,7 +4,7 @@
 - Repositories:
   - Windows: [luqizheng/smark-window-runner](https://github.com/luqizheng/smark-window-runner)
   - Linux: [luqizheng/smark-linux-runner](https://github.com/luqizheng/smark-linux-runner)
-- Initial default branches: `main` (实时状态待核验)
+- Initial default branches: `main` (GitHub 元数据已核验)
 - Relationship: SEM 管理下的跨平台执行端项目
 
 ## Project Boundary
