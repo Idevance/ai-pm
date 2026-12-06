@@ -20,6 +20,7 @@
 | [smark-linux-runner](https://github.com/luqizheng/smark-linux-runner) | Linux Runner | `main` (private，已核验) |
 | [smark-artifact-service](https://github.com/luqizheng/smark-artifact-service) | Artifact Service | `main` (public，已核验) |
 | [lmms](https://github.com/luqizheng/lmms) | LMMS SDK / service | `main` (public，已核验) |
+| [smark-mcp](https://github.com/luqizheng/smark-mcp) | MCP server 与 AI-PM 工具集成 | `main` (private，已核验) |
 | [smark-mcp](https://github.com/luqizheng/smark-mcp) | AI-PM 外部 Harness / Agent 接入的 MCP 集成依赖 | 待核验 |
 
 AI-PM 本仓库为主项目，见 [DEV-GOAL-001](../goals/DEV-GOAL-001-ai-pm-self-development.md)。
