@@ -43,3 +43,15 @@
 ## Authorization
 
 仅授权跨仓只读调查、分析和文档化；不授权实现、合并、发布、部署或人类 Acceptance。
+
+## Initial evidence
+
+- Artifact README defines an independent artifact infrastructure boundary: Artifact owns metadata and immutable versions; platform File Service / RustFS owns file bodies.
+- AI-PM manifest declares cognivance-artifact-client 0.1.0 from the internal registry; actual locked/published/deployed alignment and call sites require verification.
+- Artifact plan records an internal release path and warns that a v* tag workflow may publish images and mutable latest.
+- Two Open Draft PRs were observed: worker heartbeat abort handling and complexity-boundary documentation.
+
+## Dependencies
+
+- DEV-TASK-005 — LMMS File Service / SDK contracts.
+- DEV-TASK-006 — MCP result submission and delegated authorization boundary.
