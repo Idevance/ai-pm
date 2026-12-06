@@ -24,9 +24,9 @@ Runner 是一个统一管理项目，Windows 与 Linux 是两个独立执行端�
 
 ## Current Status
 
-`Discovery in progress`. Windows README 报告 REWRITE-01 已完成且 232 项测试通过，但 SEM enrollment/transport 与 AI-PM delegated-grant 仍 gated；其 plan 仍按 WSS 描述，与 SEM 当前 HTTP/HTTPS 方向不一致。Linux README 明确 process core 单独尚非 production-ready；plan 中 cgroup containment、daemon 恢复和 dispatch 接入仍有阻断。两个 Runner 仓库当前无 Open PR。详见 DEV-TASK-003。
+`Discovery in progress`. Windows main @ 1203a07 的 REWRITE-01 本地 Supervisor/Job Object 基础已成形，但无 WindowRunner.Sem 项目，连接占位仍显示 WSS 未实现；identity R2 分支 @ da5e49b 有客户端库但未接入宿主，且无 PR。Linux main @ 0e13568 无 daemon/identity client，process core 非 production-ready；identity R2 分支 @ 7d90146 仍未接入 daemon。两端都没有 HTTP Data Channel client。详见 DEV-TASK-003。
 
 ## Evidence / Follow-up
 
 - DEV-GOAL-001 / DEV-TASK-003
-- 关键待核验：HTTP Data Channel / identity 双边兼容、Windows 文档更新、Linux cgroup v2 执行隔离、AI-PM legacy Runner 共存/退役、Run 授权绑定和故障注入 E2E。
+- 当前 gates：SEM Data Channel 冻结与 R3；Windows identity host wiring；Linux daemon + launch-before-exec + cgroup v2/systemd recovery；双端 Data Channel clients；单机唯一执行权、取消、退出、uncertain 和重启恢复 E2E。
