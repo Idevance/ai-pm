@@ -217,3 +217,48 @@ At the user's direction, DEV-GOAL-001 now registers five managed projects under 
 MCP is a first-class managed project in this development-management registry, not merely a shared dependency. GitHub repository metadata was queried on 2026-12-07: all six repositories exist and use `main` as default branch. Visibility observed: SEM, Artifact Service and LMMS are public; both Runner repositories and smark-mcp are private. This verifies repository identity/default branch/visibility only, not code compatibility, CI health, release version or deployed integration.
 
 Files added: `docs/dev/projects/README.md`, `sem.md`, `runner.md`, `artifact.md`, `lmms.md`, `mcp.md`. The DEV-TASK-001 scope now explicitly includes these associated projects. No external project repository was modified.
+
+
+## 14. Five linked-project discovery pass (2026-12-07)
+
+At the user's direction, the development-management registry now tracks five managed Projects across six repositories: SEM, Runner (Windows + Linux), Artifact, LMMS and MCP. Five read-only discovery Tasks were created:
+
+- DEV-TASK-002 — SEM integration discovery
+- DEV-TASK-003 — Windows / Linux Runner integration discovery
+- DEV-TASK-004 — Artifact integration and delivery-chain discovery
+- DEV-TASK-005 — LMMS SDK/service integration discovery
+- DEV-TASK-006 — MCP integration, security and result-delivery discovery
+
+Initial GitHub Open PR inventory across linked repositories:
+- SEM: 9 Open PRs, all Draft.
+- Windows Runner: 0 Open PRs returned.
+- Linux Runner: 0 Open PRs returned.
+- Artifact Service: 2 Open PRs, both Draft.
+- LMMS: 0 Open PRs returned.
+- smark-mcp: 6 Open PRs, all Draft.
+
+This is a point-in-time PR search, not a complete branch inventory or code review.
+
+### 14.1 Initial cross-repository facts
+
+- SEM README states architecture migration is in progress and does not declare a production implementation complete. It describes Platform↔SEM versioned HTTP/HTTPS and defers WSS to SEM 2.0 evaluation.
+- Windows Runner README reports REWRITE-01 complete with 232 tests, but its plan still describes WSS in Phase 4 and gates SEM enrollment/runtime and AI-PM delegated-grant integration. The WSS plan conflicts with SEM's current HTTP/HTTPS direction.
+- Linux Runner README says the standalone process core is not production-ready by itself. Its plan keeps identity client paused during protocol review and dispatch blocked on a separate execution protocol; cgroup/systemd containment and recovery remain important gates.
+- Artifact README describes immutable Artifact metadata/versioning with file bodies owned by LMMS File Service / RustFS. Its plan records an internal release path and warns that a v* tag workflow may publish GHCR images and mutable latest. Two Draft PRs are open.
+- AI-PM Cargo.toml declares cognivance-artifact-client 0.1, cognivance-sem-sdk/protocol 0.1 and three digua_* dependencies at 1.9.0 from the internal Kellnr registry. This is manifest evidence, not proof of lockfile resolution, registry availability or deployed version.
+- LMMS ai-context snapshot is dated 2026-10-30, while AI-PM plan.md records 1.9.0 integration and some SDK/deployment steps still pending. LMMS current release/registry/deployed version needs separate verification.
+- smark-mcp README says no implementation code exists and the repository currently contains a V1.0 architecture design set. Its roadmap says phases are proposals and not authorized to start; Phase 3 depends on AI-PM G-1/G-2 and Phase 4 on G-4. The roadmap preserves coexistence with AI-PM /mcp during migration.
+
+### 14.2 Cross-project priority
+
+The highest-priority integration dependency is SEM ↔ Runner: the protocol direction must be reconciled before either Runner client is implemented, and exactly-one-executor semantics must be proven across legacy AI-PM Runner and SEM-managed execution.
+
+The next gate is MCP upstream readiness and security: G-1/G-2/G-4 APIs, human-only confirmation, authenticated identity attribution and Run-bound authorization must be verified before any MCP implementation phase is authorized.
+
+Artifact/LMMS investigation should then trace the full Artifact → File Service → Task Delivery → Review → human Acceptance path and reconcile manifest, Cargo.lock, registry and deployed versions.
+
+See [linked-projects-integration-landscape-2026-12-07](linked-projects-integration-landscape-2026-12-07.md) for the dependency map and initial blocker register.
+
+### 14.3 Authorization boundary
+
+All five project Tasks are DISCOVERY and read-only. No source code, migrations, deployment configuration or credentials were changed; no PR was merged or closed; no release/tag, package publish, image publish or deployment was triggered. The linked repositories remain unmodified.
