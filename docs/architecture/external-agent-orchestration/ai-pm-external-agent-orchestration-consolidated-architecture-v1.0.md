@@ -241,7 +241,7 @@ AOR-04 的核心不是“能否在主机上启动 Codex/Claude CLI”，而是**
 
 **实施前必须补齐：** 由 AI-PM 定义并签发 Run/Generation-bound grant；SEM 仅转运 Runner 可验证的 opaque/encrypted bootstrap material；Runner Supervisor/本地 Broker 持有 Runner 私钥并向 AI-PM redeem；Harness 只连接本地代理或等效安全通道；AI-PM MCP 每次调用重新校验 grant、generation、操作 allow-list 和撤销状态。不得把 Runner 身份、SEM service identity、用户凭据和 Harness delegated identity 合并，也不得让 Harness 获得 SEM service key 或 Runner private key。
 
-### 6.3 需要修订的术语
+### 6.5 需要修订的术语
 
 “Runner 通过 MCP 获取任务”应改为精确表达：**Runner 经 SEM 获得执行意图并启动外部 Harness；外部 Harness 通过 AI-PM MCP 获取业务 Task 上下文并提交结果。** Runner 的 SEM 控制通道与 Harness 的业务 MCP 通道分离。
 
