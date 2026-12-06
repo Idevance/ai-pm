@@ -26,6 +26,7 @@
 | 查找 S01–S05 产品场景与 UI 规格 | [scenarios/](scenarios/) |
 | 查找验收记录 | [acceptance/](acceptance/) |
 | 查找历史审查、代码事实和差距证据 | [audit/](audit/) |
+| 管理 AI-PM 自身开发 Goal、Task、Agent、决策和报告 | [docs/dev](dev/README.md) |
 
 ## 2. 顶层目录
 
