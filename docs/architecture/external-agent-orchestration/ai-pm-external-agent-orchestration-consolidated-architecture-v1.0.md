@@ -200,7 +200,7 @@ Model A 的交互工具可以是 Codex、Trae、Claude Code、DSH、OpenCode 等
 3. **WSS 文件仍是 Draft。** RUNNER-SEM-WSS-PROTOCOL-DRAFT.md 标注 Draft 0.2、非规范、未授权实施；其握手、delivery/replay、binding 等不能被当成已经可供 Runner 连接的生产协议。
 4. **Windows Runner 尚无 SEM WSS 客户端。** docs/architecture/SEM-INTEGRATION.md 明确指出当前 SEM main 没有 Runner WSS runtime，且 Windows main 只完成本机 Desktop Launcher / Process Supervisor；该文档把 WSS client 和 bilateral E2E 列为后续门禁。README 的“Connects outbound to SEM over the approved authenticated WSS protocol”与同一 README 的“no protocol client”及 SEM 当前基线矛盾，应修正为未接入/待协议冻结。
 5. **Linux Runner 尚无 SEM dispatch client。** 当前代码主要是本地进程监督核心；CLI-AGENT-EXECUTION.md 明确标注 proposal、pending bilateral ratification，README 明确 SEM dispatch integration gated on ratified protocol/SDK。不能把本地 process core 视为已连接 SEM。
-6. **AI-PM 仍保留旧的直接 MCP Runner。** apps/ai-pm-runner 仍有可构建的独立程序：runner_loop.rs 通过 Platform MCP 执行 pm_list_tasks、pm_claim_task、pm_report_progress、pm_poll_commands、pm_ack_command，并在本机 spawn 外部 CLI。它是历史的 Runner 自领/控制路径，不是用户直接操作 Harness 的 Model A，也不是新 Windows/Linux Runner。其是否仍在部署需要单独核实；在未确认停用前，它构成可绕过 SEM 的旧控制路径。
+6. **AI-PM 仍保留旧的直接 MCP Runner，而且部署配置将它作为默认真实执行路径。** apps/ai-pm-runner 仍有可构建/可分发的独立程序：runner_loop.rs 通过 Platform MCP 执行 pm_list_tasks、pm_claim_task、pm_report_progress、pm_poll_commands、pm_ack_command，并在本机 spawn 外部 CLI；scripts/build-runners.sh 会构建二进制，pm-api 配置提供 runner 分发目录。更关键的是 infrastructure/full-dev/docker-compose.ai-pm.yml 注释明确写明：AI_PM_RUN_DISPATCH=off（默认）时由 ai-pm-runner/MCP 完成真实任务；on 时只是验证 ai-pm↔sem-server submit/poll/release 通道，执行引擎为空。该配置默认状态意味着当前目标 SEM Model B 尚未成为实际任务执行主路径。它不是用户直接操作 Harness 的 Model A，也不是新 Windows/Linux Runner。实际部署环境是否覆盖该默认值仍需读取部署配置确认。
 7. **AI-PM→SEM 目前只是“提交受理 + 快照同步 + release”。** SemExecutionPort 与 Worker dispatch_round 已接线；SEM 202/受理只表示 SEM 持久化接受 opaque execution request，不代表 Runner 已绑定或 Harness 已启动。SEM README 也明确说明这一点。
 
 #### 潜在双重派发竞态（需专项测试）
@@ -217,7 +217,7 @@ run_dispatch::sem_dispatch::prepare_and_submit 在事务内持久化 sem_request
 - **旧路径隔离：CHANGES REQUIRED**——apps/ai-pm-runner 仍提供直接 Platform MCP 控制路径；需确认部署使用情况并明确停用/迁移策略。
 - **唯一派发互斥：CHANGES REQUIRED（P1 待复现）**——SEM submit 与 MCP Claim 之间存在受理后、标记前的竞态窗口；必须增加确定性并发测试和修正设计。
 
-**执行边界硬规则：** Runner 不通过 Platform MCP Claim/renew/poll/ACK/recovery；Harness 的业务 MCP 保留。Model A 的 MCP Claim 只允许由用户主导的交互式 Harness/Client 使用，不能成为旧 Runner 自主调度的后门。任何过渡期旧 Runner 若暂时保留，必须显式标为 legacy、默认禁用，并证明不能与 SEM Model B 对同一 Run 争夺执行权。
+**执行边界硬规则：** Runner 不通过 Platform MCP Claim/renew/poll/ACK/recovery；Harness 的业务 MCP 保留。Model A 的 MCP Claim 只允许由用户主导的交互式 Harness/Client 使用，不能成为旧 Runner 自主调度的后门。当前 compose 默认将旧 ai-pm-runner 作为真实任务执行路径，故必须先明确生产迁移/切换计划：不能在 SEM Runner dispatch 未完成时简单关闭旧路径导致任务无人执行，也不能让两套控制面同时启用并争夺同一 Run。任何过渡期旧 Runner 必须显式标为 legacy，并以唯一活动 Run fencing 防止与 SEM Model B 双重执行。
 
 ### 6.3 需要修订的术语
 
