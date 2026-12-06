@@ -16,7 +16,7 @@
 
 1. **不创建独立 Knowledge Worker 仓库，也不创建统一 Knowledge Processing Runtime。** 继续使用 ai-pm 现有 Platform / Worker / Outbox / Runner / MCP 执行机制；当前没有证据要求新增一层通用运行时。
 2. **KB、PC、ProjC 保持各自领域边界和自治责任。** 对象身份、来源证据、Proposal、人工确认、Revision、正式发布和权限规则均归所属领域，不因都产生 Markdown 而合并。
-3. **Platform 负责流程接收、路由、任务调度、状态聚合和人工交互；不接管 KB/PC/ProjC 的领域处理与发布。** 此边界服从已批准的 KB/PC 服务自治原则及既有领域裁决。
+3. **Platform 负责流程接收、路由、任务调度、状态聚合和人工交互；不接管 KB/PC 的领域处理与发布。** KB-Service 与 PC-Service 是独立一级业务服务，各自拥有领域处理、业务写入和发布责任；ProjC 是 Platform 进程内的项目技术认知领域，不是 PC-Service 子功能，也不是与 KB-Service / PC-Service 并列的独立服务。
 4. **领域分析逻辑留在现有领域执行链中。** 当前代码中，PcAnalyzeRequestedHandler 的仓库分析路径实际调用 derive_projc_cognition 和 projc::propose_from_analysis，产出 ProjC 提案；不能将其误称为已经实现的 Product Cognition Processor。
 5. Git/Markdown 的底层工具可以在代码层复用，但**不预设抽取独立 Adapter crate 或跨领域写入服务**。每个领域必须自己决定写入、权限、版本、确认和发布。
 6. KB、PC、ProjC 正文目前仍以 PostgreSQL Markdown content 为权威；旧 Knowledge / Goal / Requirement 已有 Git 正文写入链。各领域 Git 权威迁移服从各自已批准路线，不由本文另立统一迁移顺序。
@@ -90,7 +90,7 @@
 | AI-PM Platform | 项目上下文、Task/Run 管理、授权、流程路由、调度、人工决策入口、状态聚合、审计和成果归档 | 接管知识领域治理；绕过领域服务发布知识；自研替代型专业 Agent |
 | 外部成熟 Agent | 按 Task 契约分析、研究、生成候选内容和证据 | 直接成为 AI-PM 的知识权威；自行决定正式发布 |
 | KB 领域 | KB 自己的知识分析、资料整理、来源/证据、Proposal、人工确认和发布 | 写入 PC/ProjC 领域业务表；决定其他领域是否发布 |
-| ProjC 领域 | 项目技术与实施认知的对象、来源、证据、提案、人工确认和发布 | 被当作 PC 子功能；借用 KB/PC 的审批结果 |
+| ProjC 领域（Platform 进程内） | 项目技术与实施认知的对象、来源、证据、提案、人工确认和发布；由 Platform 所属领域承载并保持自身领域模型与生命周期 | 被当作 PC 子功能；误建为与 KB-Service / PC-Service 并列的独立服务；借用 KB/PC 的审批结果 |
 | PC 领域 | 正式产品认知对象、关系、版本、Proposal、治理级别、人工确认和发布 | 与 ProjC 合并；让 Platform 或 KB 代替其认知判断 |
 | Document Processing | 文件解析、转换、抽取和处理产物生成 | 自动把处理产物提升为正式 KB/PC/ProjC 知识 |
 | Git/Markdown 底层工具 | 在不持有领域语义的前提下提供可复用的文件与 Git 原语 | 领域授权、Proposal 状态机、Revision 生命周期、人工批准 |
@@ -98,10 +98,11 @@
 
 ### 4.1 现有执行机制优先
 
-- 继续复用现有 Task、Outbox、Worker、Runner 和 MCP 契约。
-- 不为 KB/PC/ProjC 再建立一个统一的任务领取、执行协调、重试或 Agent 调度框架。
+- 继续复用现有 Task、Outbox、Worker、Runner 和 MCP **执行基础设施/契约**；这种复用不改变领域服务所有权。
+- **KB 与 PC：** 领域分析、业务规则、Proposal、Revision、权限检查、正式业务写入和发布必须分别归 KB-Service、PC-Service 所有；Platform 只负责路由/调度与跨域流程编排，不把领域 Handler 或领域写入逻辑沉入共享 Platform 执行层。
+- **ProjC：** 属于 Platform 进程内的项目技术认知领域，保留自身领域模型、证据、Proposal、人工确认和发布链；它既不是 PC-Service 的子功能，也不是独立的第三个一级服务。
 - 外部成熟 Agent 的选择、启动和执行仍由现有调度/Runner 体系负责；AI-PM 是调度与治理平台，不是自研 Agent 编码工具。
-- 领域处理需要新增能力时，优先在所属领域现有 application / infrastructure 执行链内实现，保持领域写入责任清楚。
+- 当前 `pm-infrastructure` 中的 Handler 装配/执行位置是实现现状，不构成未来领域归属的架构目标；调整时必须服从上述服务自治边界。
 - Worker binary 是否拆分是部署问题，不改变领域归属；没有资源、故障域、安全或发布周期证据时不拆分。
 
 ### 4.2 当前 Handler 的实际领域归属
