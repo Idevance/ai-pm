@@ -81,6 +81,7 @@
 - Inspected PR descriptions for #21–#37, with deeper review of #29, #24–#27 and #32–#34.
 - Queried workflow runs and commit statuses for a subset of PR heads; detailed results are in the evidence report.
 - Registered associated projects: SEM, Runner (Windows/Linux), Artifact and LMMS; `smark-mcp` is tracked as a shared integration dependency.
+- Verified GitHub repository metadata for all six repositories: all default branches are `main`; Windows Runner, Linux Runner and smark-mcp are private, while SEM, Artifact Service and LMMS are public.
 - Cross-repository runtime, code-level test reproduction, fresh-clone build and deployed environment inspection remain outstanding.
 
 ## Completion
