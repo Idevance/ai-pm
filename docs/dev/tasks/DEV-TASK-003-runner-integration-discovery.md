@@ -83,3 +83,8 @@
 ## Completion
 
 Do not mark complete until both Runners have a reviewed host integration path, a ratified Data Channel client, and real end-to-end failure/recovery evidence.
+
+## Dependencies
+
+- DEV-TASK-002 — SEM identity and Data Channel contract.
+- DEV-TASK-006 — MCP bootstrap and delegated Harness authorization boundary.
