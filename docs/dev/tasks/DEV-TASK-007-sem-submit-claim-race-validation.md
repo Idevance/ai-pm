@@ -80,6 +80,6 @@
 ### 2026-12-07 — Test-only implementation
 - Added a blocking `SemExecutionPort` mock controlled by Tokio oneshot channels; the mock signals only after the dispatch transaction has committed and submit has begun.
 - Added independent Model A (`claim_task_run`) and Model B (`claim_once`) integration cases.
-- Each case checks persisted `sem_request_id`, queued/unmarked state before claim, claim lease acquisition while submit is blocked, SEM acceptance after release, zero-row Platform acceptance bookkeeping, final Run state, and absence of SEM submitted audit/event.
-- Commit: `3e0e7fb6d55a4f42c5ed8424d6984959a46b9594`.
+- Each case checks persisted `sem_request_id`, queued/unmarked state before claim, claim lease acquisition and owner/generation/expiry while submit is blocked, Task and Run state, SEM acceptance after release, zero-row Platform acceptance bookkeeping, claim audit/event, and absence of SEM submitted audit/event.
+- Test implementation commit: `fe12f6737cefabb588a36a17e88ff015d8706c2b`.
 - GitHub Actions workflow runs and commit statuses were not yet visible at the time of this update; runtime test outcome remains pending.
