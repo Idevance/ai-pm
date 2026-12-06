@@ -64,8 +64,8 @@ flowchart TB
 |---|---|---|
 | Agent Management | 管理外部工具注册、版本、启动适配、能力声明/验证、可用性、授权绑定、工具选择策略、可复现的指令/Skill 引用 | 不运行自有编码/架构 Agent；不复制 Harness 内部子 Agent、Session、工具调用或推理循环 |
 | Task Orchestration | 需求分析、Task 创建/拆分/分类、依赖、优先级、资源意图、Run 资格与门禁、派发意图、进度协调、跨 Task 冲突处理 | 不启动 OS 进程；不取代 SEM 的 Runner dispatch；不把任务类型等同 Agent 类型 |
-| SEM | Runner/Computer 注册与身份、目标 Runner 选择、dispatch/handoff、执行基础设施状态、投递幂等与基础设施恢复协调 | 不拥有 Task/Run 业务状态；不解释 Task 正文；不做专业技术分析或知识归档 |
-| Runner | 主机资源与健康、接收 SEM 执行命令、启动已配置的外部 Harness、进程树监督、心跳/退出证据、取消/清理、基础设施回执 | 不做任务规划/专业执行/业务审批；不通过 Platform MCP 领取或控制 Run；不把 Task 正文变成 Runner 业务模型 |
+| SEM | **目标职责**：Runner/Computer 注册与身份、目标 Runner 选择、dispatch/handoff、执行基础设施状态、投递幂等与基础设施恢复协调 | 当前仅部分实现 Platform↔SEM execution Inbox/快照/release 与 Runner 身份接口；WSS 会话、Runner dispatch/delivery/ACK/observations 尚未实现，不能宣称已拥有可运行的唯一控制面 |
+| Runner | **目标职责**：主机资源与健康、接收 SEM 执行命令、启动已配置的外部 Harness、进程树监督、心跳/退出证据、取消/清理、基础设施回执 | Windows/Linux 新 Runner 当前主要是本机 Supervisor；SEM 客户端/派发集成尚未完成。AI-PM 中旧 apps/ai-pm-runner 仍保留直接 MCP Claim/续租/命令轮询并启动进程的路径，必须与正式 Model A 用户交互模式区分并治理 |
 | MCP | 对外部 Harness 暴露受授权的任务上下文、知识检索、进度/阻塞报告、结果/证据/交付引用提交、知识变更提案等业务工具 | 不创建 OS 进程、不做 Runner 调度、不做业务资格的第二套裁决、不直接访问数据库绕过应用服务 |
 | Delivery & Knowledge Management | 接收、验证、分类、追踪、评审、验收、路由、沉淀和发布成果 | 不把原始提交直接提升为权威知识；不把不同知识域合并成一个共享写库 |
 
@@ -188,6 +188,37 @@ Model A 的交互工具可以是 Codex、Trae、Claude Code、DSH、OpenCode 等
 
 **AOR-02 初步结论：** 双模式“同一 Task 唯一活动 Run”的原子互斥已有实现和并发测试；Model A 的用户交互语义、长时间等待/恢复及非 Git 成果提交仍是需要后续核验/补齐的能力缺口。此结论不授权立即改数据库或协议。
 
+
+### 6.3 AOR-03：SEM 唯一 Runner 控制面核验（2026-12-06）
+
+**目标架构裁决不变：SEM 是唯一 Runner 基础设施控制面；AI-PM 是唯一业务 Run/授权权威；Runner 只监督本机 Harness 进程；Harness 通过 AI-PM MCP 使用业务能力。** 但当前实现尚未达到该目标，且存在旧控制路径与潜在并发窗口。
+
+#### 已核验事实
+
+1. **SEM 当前 HTTP 服务并未实现 Runner 执行控制通道。** smark-sem/apps/sem-server/src/main.rs 装配 execution_api 与 identity::router；crates/sem-infrastructure/src/http.rs 仅合并 liveness、Platform↔SEM execution API 和 Runner identity API。Platform execution API 当前为 POST /executions、GET /executions/{id}、POST /executions/{id}/release；Runner identity API 为 enrollment redeem、challenge、verification、key rotation。没有 WSS session runtime、Runner delivery、ACK、heartbeat/resource report、process observation 或 replay/reconciliation handler。
+2. **Runner 通道默认关闭。** SEM_RUNNER_CHANNEL_MODE 默认 disabled（fail-closed）。现有 Runner identity HTTP API 只建立/验证身份，不等于执行派发。SEM README 明确声明“Architecture migration in progress. No production SEM implementation is declared complete”，并将 WSS 持久连接与 Runner 调度派发列为 SEM 2.0 roadmap。
+3. **WSS 文件仍是 Draft。** RUNNER-SEM-WSS-PROTOCOL-DRAFT.md 标注 Draft 0.2、非规范、未授权实施；其握手、delivery/replay、binding 等不能被当成已经可供 Runner 连接的生产协议。
+4. **Windows Runner 尚无 SEM WSS 客户端。** docs/architecture/SEM-INTEGRATION.md 明确指出当前 SEM main 没有 Runner WSS runtime，且 Windows main 只完成本机 Desktop Launcher / Process Supervisor；该文档把 WSS client 和 bilateral E2E 列为后续门禁。README 的“Connects outbound to SEM over the approved authenticated WSS protocol”与同一 README 的“no protocol client”及 SEM 当前基线矛盾，应修正为未接入/待协议冻结。
+5. **Linux Runner 尚无 SEM dispatch client。** 当前代码主要是本地进程监督核心；CLI-AGENT-EXECUTION.md 明确标注 proposal、pending bilateral ratification，README 明确 SEM dispatch integration gated on ratified protocol/SDK。不能把本地 process core 视为已连接 SEM。
+6. **AI-PM 仍保留旧的直接 MCP Runner。** apps/ai-pm-runner 仍有可构建的独立程序：runner_loop.rs 通过 Platform MCP 执行 pm_list_tasks、pm_claim_task、pm_report_progress、pm_poll_commands、pm_ack_command，并在本机 spawn 外部 CLI。它是历史的 Runner 自领/控制路径，不是用户直接操作 Harness 的 Model A，也不是新 Windows/Linux Runner。其是否仍在部署需要单独核实；在未确认停用前，它构成可绕过 SEM 的旧控制路径。
+7. **AI-PM→SEM 目前只是“提交受理 + 快照同步 + release”。** SemExecutionPort 与 Worker dispatch_round 已接线；SEM 202/受理只表示 SEM 持久化接受 opaque execution request，不代表 Runner 已绑定或 Harness 已启动。SEM README 也明确说明这一点。
+
+#### 潜在双重派发竞态（需专项测试）
+
+run_dispatch::sem_dispatch::prepare_and_submit 在事务内持久化 sem_request_id 后先提交事务，再调用 SemExecutionPort::submit_execution；收到 SEM 受理后才执行 UPDATE ... WHERE status='queued' AND executor_kind IS NULL 写入 executor_kind='sem'。而 claim_core / Model A claim_task_run_as_client 在 executor_kind 尚未写成 sem 时仍可竞争领取同一 queued Run。若 MCP Claim 在 SEM 已受理、Platform 尚未完成 executor_kind='sem' 落账的窗口内先成功，SEM 侧已经存在 execution，而 Platform 侧 Run 已被另一入口领取；随后条件 UPDATE 只会影响 0 行，但不能撤销 SEM 已受理的请求。
+
+当前 sem_dispatch.rs 测试覆盖正常受理、传输失败重试、状态同步和 release 补偿；未发现覆盖“SEM submit 暂停在受理返回前，同时 MCP/Worker claim 竞争”的并发测试。因此这是一项**由当前事务顺序推导出的潜在竞态（P1，需复现测试确认）**，不是已观察到的生产重复执行事故。必须在外部网络调用前建立可恢复、可 fencing 的唯一派发意图/保留状态，确保所有 claim 入口排除该 Run；不能依赖 SEM 受理后的条件 UPDATE 作为互斥门禁。
+
+#### AOR-03 初步裁决
+
+- **架构所有权：PASS（目标定义清楚）**——SEM 应是 Runner 唯一控制面，Platform 保持业务权威。
+- **SEM 生产控制面：NOT IMPLEMENTED / BLOCKED**——当前服务尚无 WSS 执行控制通道和 Runner 派发闭环。
+- **Runner 集成：NOT IMPLEMENTED / BLOCKED**——Windows/Linux 尚未接入已冻结且实现的 SEM Runner 协议。
+- **旧路径隔离：CHANGES REQUIRED**——apps/ai-pm-runner 仍提供直接 Platform MCP 控制路径；需确认部署使用情况并明确停用/迁移策略。
+- **唯一派发互斥：CHANGES REQUIRED（P1 待复现）**——SEM submit 与 MCP Claim 之间存在受理后、标记前的竞态窗口；必须增加确定性并发测试和修正设计。
+
+**执行边界硬规则：** Runner 不通过 Platform MCP Claim/renew/poll/ACK/recovery；Harness 的业务 MCP 保留。Model A 的 MCP Claim 只允许由用户主导的交互式 Harness/Client 使用，不能成为旧 Runner 自主调度的后门。任何过渡期旧 Runner 若暂时保留，必须显式标为 legacy、默认禁用，并证明不能与 SEM Model B 对同一 Run 争夺执行权。
+
 ### 6.3 需要修订的术语
 
 “Runner 通过 MCP 获取任务”应改为精确表达：**Runner 经 SEM 获得执行意图并启动外部 Harness；外部 Harness 通过 AI-PM MCP 获取业务 Task 上下文并提交结果。** Runner 的 SEM 控制通道与 Harness 的业务 MCP 通道分离。
@@ -282,7 +313,7 @@ AI-PM 可以提出归档建议、去重、关联和冲突分析；目标领域�
 |---|---|---|
 | AOR-01 | 外部工具注册/安装/版本/能力 | AI-PM、SEM、Windows/Linux Runner 三仓真实模型与配置映射；区分“已安装”“已验证”“可调度” |
 | AOR-02 | Model A / Model B 共存 | 双入口 `claim_core` 与 C16 并发测试已有证据；继续核验 Model A 长时交互等待/恢复、暂停期间 lease 语义、模式切换与迟到提交 fencing |
-| AOR-03 | SEM 控制面唯一性 | Runner 不通过 Platform MCP Claim/renew/command/recovery；Harness 仅通过业务 MCP 访问 Task/Knowledge |
+| AOR-03 | SEM 控制面唯一性 | 已发现 SEM WSS/dispatch runtime 未实现、Windows/Linux 未接入、AI-PM 旧 apps/ai-pm-runner 仍可直接 MCP Claim/控制，以及 SEM submit→executor_kind='sem' 落账窗口的潜在 Claim 竞态；需停用旧路径、补唯一派发 fencing 和跨仓 E2E |
 | AOR-04 | Harness 启动契约 | Runner Tool Profile、CLI 参数/环境、工作目录、MCP server 注入、凭据最小化、取消与退出证据 |
 | AOR-05 | Task Type 与交付契约 | 非编码 Task 不要求仓库写权限；架构/研究/实验/审查可以提交非 Git 交付物并完成验收 |
 | AOR-06 | Delivery 统一性 | 通用提交 Envelope、附件/对象存储引用、哈希、来源、幂等、Review/Acceptance；避免第二套状态机 |
@@ -363,13 +394,13 @@ AI-PM 可以提出归档建议、去重、关联和冲突分析；目标领域�
 |---|---|---|
 | `ai-pm` | Platform 维护业务 Task/Run；Worker 经 `SemExecutionPort` / SEM SDK adapter 做 dispatch/sync/release；内嵌 `pm-mcp` 提供业务工具 | Platform→SEM 适配已有代码接线，但不能据此宣称 SEM→Runner 生产闭环已验收 |
 | `smark-sem` | README 明确“Architecture migration in progress. No production SEM implementation is declared complete”；WSS 持久连接与 Runner 调度派发列为 SEM 2.0 Roadmap；SEM 不提供业务上下文 | SEM 是目标执行基础设施控制面；目前生产执行闭环尚未完成。AI-PM 代码中的 SEM adapter ≠ SEM 端到端已交付 |
-| `smark-window-runner` | REWRITE-01 的 Desktop Launcher / Process Supervisor 已实现；README 报告 232 测试绿；外部 CLI 自行通过 smark-mcp 获取/提交 Task；SEM enrollment/WSS 与 delegated-grant integration 仍受冻结契约门控 | Windows 本机进程监督已有较成熟实现，但与 SEM 身份/调度/委托授权的端到端接线仍未验收 |
-| `smark-linux-runner` | Linux Process Core 正在开发；README 明确 process core 单独不具备生产就绪条件，systemd scope/cgroup 为空与重启对账仍是准入要求；SEM enrollment/key rotation 和 dispatch integration 受协议门控 | 不得把 Windows 实现状态推定为 Linux 已具备；Linux 仍需独立完成并验收 |
+| `smark-window-runner` | REWRITE-01 的 Desktop Launcher / Process Supervisor 已实现；README 报告 232 测试绿；SEM-INTEGRATION.md 明确没有 WSS client，SEM enrollment/WSS 与 delegated-grant integration 仍受契约门控 | Windows 本机进程监督已实现，但没有 SEM Runner 控制客户端；README 声称已连接 approved WSS 属于文档错误，必须与 SEM 基线统一 |
+| `smark-linux-runner` | Linux Process Core 正在开发；CLI-AGENT-EXECUTION.md 是待双方批准的架构提案，README 明确 SEM enrollment/key-rotation 与 dispatch integration 仍受协议/SDK 门控 | Linux 没有 SEM dispatch client；systemd scope/cgroup 为空与重启对账也是生产准入条件 |
 | `smark-mcp` | README 明确是 V1.0 架构设计集、proposal for independent review、无实现代码；迁移依赖 AI-PM upstream API 与安全模型 | 当前业务 MCP 的实际代码仍在 ai-pm `crates/pm-mcp`；独立 smark-mcp 是目标产品/迁移项目，不能描述为已替换现有 MCP |
 
 ### A.2 必须显式登记的文档/协议张力
 
-1. **Runner WSS 与 SEM 2.0 时间线冲突**：Windows Runner README 写“Connects outbound to SEM over the approved authenticated WSS protocol”；SEM README 写“Persistent WSS ... deferred to SEM 2.0 roadmap”。SEM README 同时声明 WSS 不是 SEM 1.x 实施前置。该冲突必须由 SEM/Runner 联合协议决策文档明确：当前实际采用的 Runner 通道是什么、哪些只是未来目标。不得由 Runner 自行实现 WSS，也不得把 README 的目标描述当成已批准/已实现契约。
+1. **Runner WSS 与 SEM 2.0 时间线冲突（AOR-03 已复核为真实实现缺口）**：Windows Runner README 声称连接 approved WSS，但 SEM-INTEGRATION.md 明确没有 WSS client；SEM README 写 WSS 持久连接与 Runner 派发 deferred to SEM 2.0，且 sem-server 当前只装配 Platform execution API + Runner identity API。必须修正 Windows README，并由 SEM/Runner 联合裁决 V1 Runner 通道及实施阶段；在实现前不得宣称 Runner 已接入 SEM。
 2. **SEM 生产状态与 AI-PM 接线状态混淆**：AI-PM worker 已有 `SemExecutionPort` 适配器，但 SEM README 明确无生产 SEM 实现声明。需把“Platform SDK/Adapter 接线”“SEM 服务端能力”“Runner 客户端能力”“真实部署 E2E”拆成四个独立验收状态。
 3. **独立 smark-mcp 尚未实现**：smark-mcp README 明确无实现代码；当前 `pm-mcp` 仍在 ai-pm。不得把目标网关设计当成已部署网关，也不得在 MCP 仓库未获得上游 API/安全批准前迁移业务逻辑或数据库访问。
 4. **委托身份/凭据闭环未完成**：Windows Runner README 明确 delegated Harness grant integration 仍 gated；不能把 Runner 身份、Harness 访问 AI-PM 的业务身份、Run lease/generation、用户个人凭据混为同一凭据。此项需 Platform/SEM/Runner/MCP 联合安全契约和负向测试。
