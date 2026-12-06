@@ -107,19 +107,20 @@ V1 不需要建立九个常驻专业 Agent。多个相同工具实例可按 Run 
 
 ### 5.1 Task Type 不限于编码
 
-建议 V1 统一支持以下类型（类型字典可配置扩展，不按类型创建内部 Agent）：
+V1 统一采用八种一级业务 Task Type（具体定义、specialization 和旧值兼容规则见 [Interaction Context Contract V1.0](docs/architecture/external-agent-orchestration/interaction-context-contract-v1.md)）：
 
-| Task Type | 典型交付 |
+| Task Type | 典型工作 |
 |---|---|
-| `implementation` | Commit / PR / 文件变更 / 测试证据 |
-| `architecture_design` | 架构方案、设计文档、ADR 草案、决策问题 |
-| `technical_research` | 技术调查、选型比较、证据、建议 |
-| `experiment` | 原型、基准测试、实验数据、复现步骤 |
-| `testing_validation` | 测试报告、失败证据、覆盖结果 |
-| `review` | 独立审查结论、Findings、严重度、证据 |
-| `documentation` | 技术文档、指南、图表和说明 |
+| `DISCOVERY` | 调研、调查、信息收集 |
+| `ANALYSIS` | 评估、比较、影响与风险分析 |
+| `DESIGN` | 业务、产品、架构、技术与接口设计 |
+| `IMPLEMENTATION` | 编码、修复、配置、集成、迁移 |
+| `VALIDATION` | 测试、实验与验证 |
+| `REVIEW` | 代码审查、安全审计、独立复审 |
+| `DOCUMENTATION` | 文档编写、整理、知识提取 |
+| `OPERATION` | 部署、发布、监控、故障处理 |
 
-Task Type 定义工作性质和交付契约，不直接决定执行工具。比如架构设计可以交给 Codex 或 Claude Code；技术研究可以由 Trae 执行；实际选择依据工具能力、可用性、授权与任务约束。
+二级 specialization 可扩展，由 AI 自动识别，不要求用户选择。Task Type 表达业务工作性质，不决定 Harness、Tool Profile、Agent Role 或监督模式。现有 `delivery.task.task_type` 的 TEXT 值与四层策略键、Intake 子任务类型必须先映射再迁移；不得直接加枚举约束或批量重命名。
 
 ### 5.2 Task Contract 最小内容
 
@@ -514,6 +515,17 @@ AOR-04 的核心不是“能否在主机上启动 Codex/Claude CLI”，而是**
 ### 6.11 需要修订的术语
 
 “Runner 通过 MCP 获取任务”应改为精确表达：**Runner 经 SEM 获得执行意图并启动外部 Harness；外部 Harness 通过 AI-PM MCP 获取业务 Task 上下文并提交结果。** Runner 的 SEM 控制通道与 Harness 的业务 MCP 通道分离。
+
+
+### 6.4 Web Conversation 与 Harness Interaction Context
+
+大多数 Agent Task 的实际对话应发生在成熟 Harness 中；AI-PM Web 主要承担需求分析、客户资料提交、业务决策、审批、任务规划和成果查看。A 模式（用户主导/有人值守）可以直接在 Harness 中持续交互，不等同于 Web Conversation。
+
+一次 Harness 工作交流可以先后关联多个 Task；一个 Task 也可以跨多个 Harness Session/Attempt 继续。Task、Run、Harness Native Session、Executor Session 和 Runner Process Identity 必须保持不同身份。每个 Task 重新检查权限、Scope 和验收标准；共享对话上下文不继承权限。
+
+现有 DK-0 的 `ai.conversation` 是 AI-PM 原生业务对话入口，不是外部 Harness 聊天存储，也不是通用 Work Session。现有 Session Manager 的 per-Attempt Native Session 采集与 Resume 默认关闭规则继续有效。**本架构不新增 `ai_work_session` / `ai_work_session_task` 平行表。**
+
+具体生命周期、跨 Task 关联、Harness Native Session 复用条件、A/B 模式映射、八种 Task Type 与实现前置核验，见 [Interaction Context Contract V1.0](docs/architecture/external-agent-orchestration/interaction-context-contract-v1.md)。该补充契约不授权新数据库表、API、MCP 工具或 SEM wire schema。
 
 ## 7. MCP：业务工具面，不是调度与执行 Runtime
 
