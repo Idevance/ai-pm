@@ -5,7 +5,10 @@ use uuid::Uuid;
 
 use crate::actor::AuditActor;
 
-use super::{load_object_type, sha256_hex, PcError};
+use super::{
+    load_object_type, resolve_template, sha256_hex, templates::validate_markdown, PcError,
+    TemplateValidation,
+};
 
 pub struct UpsertObjectDraft {
     pub object_type: String,
@@ -26,6 +29,9 @@ pub struct ObjectUpsertReceipt {
     pub revision_id: Uuid,
     pub revision_no: i32,
     pub revision_created: bool,
+    /// 模板结构校验报告（对象类型配置了模板时恒 Some）。**兼容模式：仅报告不阻断**
+    /// ——启用强制校验的前提与启用点见 `templates` 模块文档。
+    pub template_validation: Option<TemplateValidation>,
 }
 
 fn doc_slug(object_key: Option<&str>, object_id: Uuid) -> (String, String) {
@@ -64,7 +70,10 @@ pub async fn upsert_object_draft(
     input: UpsertObjectDraft,
 ) -> Result<ObjectUpsertReceipt, PcError> {
     let spec = load_object_type(pool, &input.object_type).await?;
-    let _ = spec;
+    // 模板选择唯一依据 = 字典 doc_template_key（pc-document-format-v1 §2）；
+    // 未配置模板的类型（None）维持自由 Markdown。兼容模式：只产出报告。
+    let template_validation = resolve_template(spec.doc_template_key.as_deref())
+        .map(|t| validate_markdown(t, &input.content_markdown));
     let tenant_id: Uuid = sqlx::query_scalar("SELECT tenant_id FROM core.project WHERE id = $1")
         .bind(project_id)
         .fetch_one(pool)
@@ -135,6 +144,7 @@ pub async fn upsert_object_draft(
                             "content_hash": content_hash,
                             "revision_no": no,
                             "revision_created": false,
+                            "template": template_validation,
                         }),
                     )
                     .await?;
@@ -144,6 +154,7 @@ pub async fn upsert_object_draft(
                         revision_id: rev_id,
                         revision_no: no,
                         revision_created: false,
+                        template_validation,
                     });
                 }
                 // 追加修订：对象行锁推号（§17.2-1）
@@ -194,6 +205,7 @@ pub async fn upsert_object_draft(
                         "content_hash": content_hash,
                         "revision_no": no + 1,
                         "revision_created": true,
+                        "template": template_validation,
                     }),
                 )
                 .await?;
@@ -203,6 +215,7 @@ pub async fn upsert_object_draft(
                     revision_id,
                     revision_no: no + 1,
                     revision_created: true,
+                    template_validation,
                 });
             }
             // 身份行存在但尚无修订（identity 占位）：补首修订
@@ -245,6 +258,7 @@ pub async fn upsert_object_draft(
                     "content_hash": content_hash,
                     "revision_no": 1,
                     "revision_created": true,
+                    "template": template_validation,
                 }),
             )
             .await?;
@@ -254,6 +268,7 @@ pub async fn upsert_object_draft(
                 revision_id,
                 revision_no: 1,
                 revision_created: true,
+                template_validation,
             })
         }
         None => {
@@ -338,6 +353,7 @@ pub async fn upsert_object_draft(
                     "content_hash": content_hash,
                     "revision_no": 1,
                     "revision_created": true,
+                    "template": template_validation,
                 }),
             )
             .await?;
@@ -347,6 +363,7 @@ pub async fn upsert_object_draft(
                 revision_id,
                 revision_no: 1,
                 revision_created: true,
+                template_validation,
             })
         }
     };
