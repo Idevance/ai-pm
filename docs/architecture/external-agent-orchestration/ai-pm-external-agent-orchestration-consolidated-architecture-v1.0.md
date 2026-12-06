@@ -219,6 +219,28 @@ run_dispatch::sem_dispatch::prepare_and_submit 在事务内持久化 sem_request
 
 **执行边界硬规则：** Runner 不通过 Platform MCP Claim/renew/poll/ACK/recovery；Harness 的业务 MCP 保留。Model A 的 MCP Claim 只允许由用户主导的交互式 Harness/Client 使用，不能成为旧 Runner 自主调度的后门。当前 compose 默认将旧 ai-pm-runner 作为真实任务执行路径，故必须先明确生产迁移/切换计划：不能在 SEM Runner dispatch 未完成时简单关闭旧路径导致任务无人执行，也不能让两套控制面同时启用并争夺同一 Run。任何过渡期旧 Runner 必须显式标为 legacy，并以唯一活动 Run fencing 防止与 SEM Model B 双重执行。
 
+
+### 6.4 AOR-04：Harness 启动与业务 MCP 引导核验（初步，2026-12-06）
+
+AOR-04 的核心不是“能否在主机上启动 Codex/Claude CLI”，而是**能否在不泄漏人类/Runner/SEM 凭据的前提下，把一个经过授权且绑定到精确 Run/Generation 的 Harness 启动起来，并让它通过业务 MCP 工作**。
+
+#### 已核验事实
+
+1. **AI-PM 当前 SEM 请求缺少完整 Harness 执行契约。** SemExecutionRequest 只有 execution_id、request_id、opaque prompt、harness_profile、runner_capabilities、supervision_mode 和 correlation_id；当前 sem_dispatch 固定 harness_profile=codex、runner_capabilities=[]、supervision_mode=unattended，prompt 只拼接 Task title/description。当前请求没有明确携带 Task Revision/验收契约、Tool Profile 版本、Runner 绑定目标、MCP endpoint bootstrap 引用或 delegated grant/bootstrap ticket。
+2. **Windows Runner 的 MCP bootstrap 目前只有连接信息。** AgentLauncher 的 McpServerSpec 只有 name/transport/command/url；McpBootstrapJson schema 明确为 transport/command/url connection facts，不包含 credential/auth 字段。McpBootstrapFileWriter 将该 JSON 写入 execution workspace。这个安全约束本身是正确的，但当前也意味着它尚不能为 Harness 建立已授权的 AI-PM MCP 会话。
+3. **Windows Runner 没有本地 Credential Broker。** 现有实现是 profile → workspace → MCP bootstrap → Supervisor launch；它不会代理 MCP 流量，也不会获取 Task。Delegated grant 文档提出 Runner 本地 broker 直接向 AI-PM redeem 一次性 ticket、持有短时 token 并为 Harness 提供本地 MCP proxy/stdio bridge，但这仍是 SEM-D-02 提案，未批准、未实现。
+4. **SEM-D-02 委托授权设计仍是 Proposed。** 草案要求 Grant 精确绑定 tenant/project/task/Run attempt/SEM execution/authorization_generation/Runner key version，采用一次性 bootstrap ticket 和短时 MCP token；SEM 只转运加密 opaque bootstrap material，不能解密。该设计正确区分 Human、Delegating Actor、Harness Executor、Runner 和 SEM Service Identity，但当前没有实现证据。
+5. **Linux Runner 当前仅有本机执行核心。** LaunchSpec/Execution 负责结构化 argv、隔离启动、进程身份、输出采集和退出观察；模块文档明确排除 SEM transport、enrollment、AI-PM Task/Run 语义和 credential lifecycle。它不能单独完成业务 MCP 授权引导。
+
+#### AOR-04 初步裁决
+
+- **本机 Harness 启动/监督：部分 PASS**——Windows REWRITE-01 与 Linux process core 已有本机进程能力，但两者成熟度和生产准入不同。
+- **Run-bound Harness bootstrap：NOT IMPLEMENTED / BLOCKED**——AI-PM→SEM 请求、SEM→Runner 投递、Runner→Credential Broker、Harness→业务 MCP 尚未形成完整授权链。
+- **凭据隔离方向：设计 PASS，实施 BLOCKED**——Windows profile/bootstrap 不接受秘密字段是正确的 fail-closed 方向；不能通过把长期 token 塞入 env/argv/workspace 来“补通”。
+- **委托授权与撤销：NOT IMPLEMENTED / BLOCKED**——SEM-D-02 仍是 Proposed，AI-PM 尚未发现可核验的 grant/ticket/token 持久化和 MCP delegated caller 实现。
+
+**实施前必须补齐：** 由 AI-PM 定义并签发 Run/Generation-bound grant；SEM 仅转运 Runner 可验证的 opaque/encrypted bootstrap material；Runner Supervisor/本地 Broker 持有 Runner 私钥并向 AI-PM redeem；Harness 只连接本地代理或等效安全通道；AI-PM MCP 每次调用重新校验 grant、generation、操作 allow-list 和撤销状态。不得把 Runner 身份、SEM service identity、用户凭据和 Harness delegated identity 合并，也不得让 Harness 获得 SEM service key 或 Runner private key。
+
 ### 6.3 需要修订的术语
 
 “Runner 通过 MCP 获取任务”应改为精确表达：**Runner 经 SEM 获得执行意图并启动外部 Harness；外部 Harness 通过 AI-PM MCP 获取业务 Task 上下文并提交结果。** Runner 的 SEM 控制通道与 Harness 的业务 MCP 通道分离。
@@ -314,7 +336,7 @@ AI-PM 可以提出归档建议、去重、关联和冲突分析；目标领域�
 | AOR-01 | 外部工具注册/安装/版本/能力 | AI-PM、SEM、Windows/Linux Runner 三仓真实模型与配置映射；区分“已安装”“已验证”“可调度” |
 | AOR-02 | Model A / Model B 共存 | 双入口 `claim_core` 与 C16 并发测试已有证据；继续核验 Model A 长时交互等待/恢复、暂停期间 lease 语义、模式切换与迟到提交 fencing |
 | AOR-03 | SEM 控制面唯一性 | 已发现 SEM WSS/dispatch runtime 未实现、Windows/Linux 未接入、AI-PM 旧 apps/ai-pm-runner 仍可直接 MCP Claim/控制，以及 SEM submit→executor_kind='sem' 落账窗口的潜在 Claim 竞态；需停用旧路径、补唯一派发 fencing 和跨仓 E2E |
-| AOR-04 | Harness 启动契约 | Runner Tool Profile、CLI 参数/环境、工作目录、MCP server 注入、凭据最小化、取消与退出证据 |
+| AOR-04 | Harness 启动契约 | 本机 Launcher/Supervisor 已有部分实现；但 Run-bound MCP bootstrap、SEM opaque grant delivery、Runner Credential Broker、AI-PM delegated caller/grant/ticket/token/revocation 均未实现；SEM-D-02 仍为 Proposed。禁止以长期 token 写入 env/argv/workspace 作为绕过 |
 | AOR-05 | Task Type 与交付契约 | 非编码 Task 不要求仓库写权限；架构/研究/实验/审查可以提交非 Git 交付物并完成验收 |
 | AOR-06 | Delivery 统一性 | 通用提交 Envelope、附件/对象存储引用、哈希、来源、幂等、Review/Acceptance；避免第二套状态机 |
 | AOR-07 | MCP 权限 | 每个工具的读/写权限码、Caller 类型、项目成员、设备归因、Run/lease/generation 校验和负向测试 |
