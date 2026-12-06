@@ -174,11 +174,22 @@ Potential future decisions will be presented only after evidence is gathered, es
 - Which risks must block internal preview versus later V1.0 readiness.
 - Whether Product Function should be accepted as a formal domain object before implementation planning.
 
-## 11. Limitations and remaining work
+## 11. CI failure root-cause sampling
+
+Representative failed job logs were inspected after the initial workflow inventory:
+
+- PR #26 PA-07 `unit` failed before tests could run because Cargo could not update the internal `kellnr` registry; fetching `cognivance-artifact-client` failed after repeated transfer-too-slow errors. This is a dependency-registry/network failure, not evidence of a unit-test assertion failure.
+- PR #27 Frontend CI failed ESLint/Prettier with 61 formatting errors and 1 warning across multiple files. This is a concrete formatting gate failure in that PR head.
+- PR #33 PA-08 `public-registry-build` failed its registry portability check: the job expected the `digua_*` crates to resolve from crates.io, but Cargo metadata showed those dependencies using the internal registry. This is a registry-source/portability contract failure, not a Rust compile/test assertion.
+- PR #26 and #33 also have failed PA-08 and PA-07 jobs beyond the sampled logs; their remaining failed job logs are not yet inspected. PR #34 has a failed PA-08 workflow; its root cause is not yet verified.
+
+These results show at least two distinct failure classes: CI environment/dependency-source availability and actual frontend formatting violations. Do not label all failures as infrastructure-only. The next step is to inspect the remaining failed jobs and decide whether registry portability is an intentional deployment constraint or a broken CI assumption.
+
+## 12. Limitations and remaining work
 
 This report is **preliminary and incomplete**. It has not yet:
 - Inspected all PR patches and review threads.
-- Inspected failed workflow jobs/logs or rerun them.
+- Inspected representative failed workflow jobs/logs; remaining failed jobs have not all been inspected and no workflow was rerun.
 - Enumerated all non-PR branches.
 - Performed fresh-clone builds or the documented full test suites.
 - Inspected current master source for every finding in #29.
