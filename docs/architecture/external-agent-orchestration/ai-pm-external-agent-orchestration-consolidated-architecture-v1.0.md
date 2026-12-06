@@ -736,7 +736,7 @@ AI-PM 可以提出归档建议、去重、关联和冲突分析；目标领域�
 | AOR-06 | Delivery 统一性 | 通用非 Git Delivery Envelope、Artifact Reference、Manifest Hash、来源/作者/参与者归因、幂等提交及现有 Review/Acceptance 接线；复用现有 Task/Run 状态机 |
 | AOR-07 | MCP 身份/权限与 Run 绑定 | 26 个工具穷尽权限分类且未知默认拒绝；修复 8 个未映射写工具；按 A* 禁止 MCP 正式确认/否决；建立 Model A/B Run-bound delegated caller/grant、allow-list、generation fencing 与撤销；补全负向集成测试 |
 | AOR-08 | 知识路由 | Intake 的目标域、父子任务状态、重试/幂等、KB/PC 事件契约、Project Cognition 与 Product Cognition 不混淆 |
-| AOR-09 | Prompt/Skill 版本快照 | Task/Run 固定 Platform Prompt、Workflow、Policy、Skill、Tool Profile 的版本/哈希；更新只影响新执行 |
+| AOR-09 | Prompt/Skill/Workflow/Tool Profile 版本快照 | Policy Snapshot 已实现；Adapter/Prompt 物化已有基础；完整 Run-bound Execution Bundle 与 Model A/B 统一归因未实现 |
 | AOR-10 | 审计与回放 | 从 Task → Run → Harness Invocation → MCP Submission → Delivery → Review → Intake → Knowledge Revision 的全链追踪 |
 
 ## 12. 实施分批建议
