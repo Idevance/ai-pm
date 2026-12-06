@@ -107,3 +107,4 @@
 6. 文档状态、变更规则和冲突处理详见 [文档治理规范](governance/documentation-governance.md)。
 
 | 统一 Agent Management、Task Orchestration、SEM、Runner、MCP、Delivery 与知识治理关系 | [外部 AI Agent 调度与成果治理统一架构审查](architecture/external-agent-orchestration/ai-pm-external-agent-orchestration-consolidated-architecture-v1.0.md) |
+| Web Conversation 与 Harness Session 的职责、关联、A/B 模式和八种 Task Type | [Interaction Context Contract V1.0](architecture/external-agent-orchestration/interaction-context-contract-v1.md) |
