@@ -46,3 +46,17 @@
 ## Authorization
 
 仅授权跨仓只读调查、分析和文档化；不授权实现、权限提升、凭据签发、合并或部署。
+
+## Initial evidence
+
+- smark-mcp README says no implementation code exists yet and the repository contains a V1.0 architecture design set.
+- Roadmap states that phases are proposals and are not authorized to start merely because the documents exist.
+- Phase 3 depends on AI-PM G-1 REST faces and G-2 auth pass-through; Phase 4 depends on G-4 authority-status API.
+- Roadmap preserves AI-PM /mcp for desktop agents and Runner during coexistence; no flag-day migration is planned.
+- Current security review and Open Draft PRs require fresh source-level verification; prior review outcomes do not certify current implementation.
+
+## Dependencies
+
+- DEV-TASK-002 — SEM infrastructure boundary and identity separation.
+- DEV-TASK-003 — Runner execution and bootstrap boundary.
+- DEV-TASK-004 — Artifact result and delivery chain.
