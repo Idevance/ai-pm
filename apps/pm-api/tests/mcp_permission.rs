@@ -417,7 +417,11 @@ async fn lmms_api_key_cannot_call_formal_confirmation_or_veto_tools(pool: PgPool
 async fn cpk_agent_report_capability_does_not_require_mcp_read(pool: PgPool) {
     let issued = seed_cpk(&pool, &["PM_MCP_AGENT_REPORT"]).await;
     let response = app(pool)
-        .oneshot(mcp_tool_call(Some(&issued.plaintext), "pm_report_interaction", json!({})))
+        .oneshot(mcp_tool_call(
+            Some(&issued.plaintext),
+            "pm_report_interaction",
+            json!({}),
+        ))
         .await
         .unwrap();
     assert_ne!(
@@ -432,7 +436,11 @@ async fn cpk_agent_report_capability_does_not_require_mcp_read(pool: PgPool) {
 async fn cpk_command_capability_does_not_require_mcp_read(pool: PgPool) {
     let issued = seed_cpk(&pool, &["PM_MCP_COMMAND"]).await;
     let response = app(pool)
-        .oneshot(mcp_tool_call(Some(&issued.plaintext), "pm_poll_commands", json!({})))
+        .oneshot(mcp_tool_call(
+            Some(&issued.plaintext),
+            "pm_poll_commands",
+            json!({}),
+        ))
         .await
         .unwrap();
     assert_ne!(
