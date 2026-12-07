@@ -44,6 +44,8 @@ fn sign(permissions: &[&str]) -> String {
             "tid": 1,
             "username": "alice",
             "roles": ["tenant_admin"],
+            "purpose": "user_login",
+            "aud": "ai-pm",
             "permissions": permissions,
         }),
         Duration::from_secs(300),
@@ -389,7 +391,7 @@ async fn cpk_cannot_call_formal_confirmation_or_veto_tools(pool: PgPool) {
         assert!(body["message"]
             .as_str()
             .unwrap()
-            .contains("no explicit permission classification"));
+            .contains("trusted interactive human credential required"));
     }
 }
 
@@ -403,13 +405,13 @@ async fn lmms_api_key_cannot_call_formal_confirmation_or_veto_tools(pool: PgPool
             .oneshot(mcp_tool_call(Some(&token), tool, json!({})))
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let body = body_json(response).await;
-        assert!(
-            body.get("error").is_some(),
-            "{tool} must be absent from the MCP router for API-key callers: {body}"
-        );
-        assert!(body.get("result").is_none());
+        assert_eq!(body["code"], json!("IAM_PERM_3001"));
+        assert!(body["message"]
+            .as_str()
+            .unwrap()
+            .contains("trusted interactive human credential required"));
     }
 }
 
@@ -497,6 +499,26 @@ async fn cpk_discovery_write_tools_require_document_write(pool: PgPool) {
             .as_str()
             .unwrap()
             .contains("PM_MCP_DOCUMENT_WRITE"));
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn lmms_interactive_human_can_reach_kb_confirmation_tools(pool: PgPool) {
+    // The product contract keeps KB red-line confirmation/veto on MCP for
+    // human-side interactive credentials; this is distinct from S02 requirement
+    // confirmation, which has no MCP tool.
+    let token = sign(&[]);
+    for tool in ["pm_confirm_document_proposal", "pm_veto_document_revision"] {
+        let response = app(pool.clone())
+            .oneshot(mcp_tool_call(Some(&token), tool, json!({})))
+            .await
+            .unwrap();
+        assert_ne!(
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "{tool} should accept an interactive human JWT"
+        );
+        assert_ne!(response.status(), StatusCode::UNAUTHORIZED);
     }
 }
 
