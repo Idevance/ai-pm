@@ -552,9 +552,9 @@ const SSE_PATH: &str = "/v1/pm/events/stream";
 /// MCP endpoint gate (integration spec Phase 1 §3). 方案 A 权限解耦
 /// （lmms 1.9.0 起 LMMS 不再签发任何 `PM_*` 业务权限码）后按 provider 分流：
 /// - `client-registry`（`cpk_` 设备凭据）：权限真源 = AI-PM DB
-///   `granted_permissions`；工具按显式分类执行最小权限门：只读工具需 READ，
-///   文档写工具需 READ + DOCUMENT_WRITE，ACP 报告/命令工具仅需各自专用权限码；
-///   未分类工具 fail-closed。
+///   `granted_permissions`；工具按显式分类执行最小权限门：READ 类需 READ，
+///   文档写类需 READ + DOCUMENT_WRITE，ACP 报告/命令类仅需各自专用权限码；
+///   KB 红线确认/否决只接受 LMMS interactive 人类 JWT；未分类工具 fail-closed。
 /// - `lmms`（人类已激活 JWT）：JWT 不再携带 `PM_MCP_*`，本门对 lmms 通道
 ///   不做权限码校验，L2 授权由外层 `resolve_principal` + `require_active` 与
 ///   工具层 `ensure_member` 承担。
