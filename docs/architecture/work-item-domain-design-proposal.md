@@ -1,9 +1,11 @@
 # WorkItem 领域设计提案：跨 Session 决策整理
 
 **状态：** PROPOSAL（提案，尚未批准；不得作为实施依据）
+**文档版本：** 提案修订稿（DEV-TASK-026）
 **整理日期：** 2026-12-07
-**整理任务：** DEV-TASK-017（DOCUMENTATION；仅文档变更，不授权任何实现）；DEV-TASK-018（同性质后续整理，增补 Goal / Milestone 领域实体、WorkItem↔注册表关联、Task 重指派等后续确认）；DEV-TASK-019（同性质后续整理，增补 Git Provider-neutral 与 WorkItem 多仓库 Branch 整合模型，§6 扩展）；DEV-TASK-019 扩展批（同日扩展版任务书，增补并发与整合队列、失败恢复与分支保留、状态分离、Git Operation History、Harness / MCP / Runner 执行架构与 V1.0 不采用方案，§6.10–§6.16）；DEV-TASK-020（按独立审查意见修订：`INTEGRATED` 状态归属澄清、Git Operation History 不可变性补齐、Git fencing 保障缺口分析 §6.17 与相对链接修复）；DEV-TASK-021（根据独立复审意见修订并恢复此前已确认决策：WorkItem / Goal / Milestone 三个实体的完整状态机与三机边界差异，§4.11–§4.13、§4.17；修订本身待独立复核）；DEV-TASK-022（文档一致性修订：顶部状态表述同步、Goal 父级执行约束表达补全、批次审查状态表述纠正与 Reviewer 业务原则确认，§4.11–§4.13、§4.17、§8、§9、§10）；DEV-TASK-023（文档修订：补全 Goal 父级执行门禁——PAUSED / BLOCKED 期间禁止 READY 首次启动、恢复与新 Task 派发，恢复 ACTIVE 后 Planner 重估不自动恢复，§4.11–§4.13、§4.17、§9、§10）；DEV-TASK-024（文档一致性修订：清理 PA-05 冲突分析中已确认决策与 OPEN / PROPOSED 汇总的残留矛盾——概念分离与一对一注册不再列为 OPEN、已排除方向移出 PROPOSED 汇总、Goal / Milestone 不强制映射确认落位；补全 DEV-TASK-023 来源追溯；显式登记 FUP-01 维持 OPEN；§1、§4.12、§4.14、§4.17、§5、§7、§8、§9、§10）
-**确认来源：** 项目负责人 2026-12-07 跨 Session 讨论明确确认（DEV-TASK-017、DEV-TASK-018、DEV-TASK-019 初批/扩展批、DEV-TASK-020 与 DEV-TASK-021 任务书；DEV-TASK-023 任务书——Goal 父级执行门禁；DEV-TASK-024 任务书确认清单——PA-05 概念关系补充确认〔Goal / Milestone 不强制映射、注册表非全局领域实体注册表、target_type 扩域准入要求〕）；本提案按任务书确认清单忠实整理，不新增、不改写、不代为裁决。**原始业务决策与文档澄清批次区分**：DEV-TASK-022 与 DEV-TASK-024 的分类清理部分为文档澄清 / 表达补全，不新增业务决策；任务书转录的新确认（DEV-TASK-023 门禁、DEV-TASK-024 PA-05 关联规则补充确认）在 §10 对应映射表中与原始决策可区分。**状态机划线沿革**：DEV-TASK-020 曾因任务书未附完整转移边清单暂缓落位（当时划线裁决）；DEV-TASK-021 恢复裁决（2026-12-07 项目负责人）确认三个实体的完整状态机（状态集合、合法转移、恢复规则）均为此前跨 Session 已确认决策，按原始确认恢复为 CONFIRMED 并取代 020 划线；不得再以「020 任务书未列出」为由将已确认规则降级为 OPEN。
+**适用范围：** WorkItem、Goal、Milestone 领域模型及状态机、PA-05 注册关系冲突分析、WorkItem / Task 依赖、Git Integration 与 Harness / MCP / Runner 职责边界；不定义数据库 Schema、API、Migration 或实施契约
+**整理任务：** DEV-TASK-017（DOCUMENTATION；仅文档变更，不授权任何实现）；DEV-TASK-018（同性质后续整理，增补 Goal / Milestone 领域实体、WorkItem↔注册表关联、Task 重指派等后续确认）；DEV-TASK-019（同性质后续整理，增补 Git Provider-neutral 与 WorkItem 多仓库 Branch 整合模型，§6 扩展）；DEV-TASK-019 扩展批（同日扩展版任务书，增补并发与整合队列、失败恢复与分支保留、状态分离、Git Operation History、Harness / MCP / Runner 执行架构与 V1.0 不采用方案，§6.10–§6.16）；DEV-TASK-020（按独立审查意见修订：`INTEGRATED` 状态归属澄清、Git Operation History 不可变性补齐、Git fencing 保障缺口分析 §6.17 与相对链接修复）；DEV-TASK-021（根据独立复审意见修订并恢复此前已确认决策：WorkItem / Goal / Milestone 三个实体的完整状态机与三机边界差异，§4.11–§4.13、§4.17；修订本身待独立复核）；DEV-TASK-022（文档一致性修订：顶部状态表述同步、Goal 父级执行约束表达补全、批次审查状态表述纠正与 Reviewer 业务原则确认，§4.11–§4.13、§4.17、§8、§9、§10）；DEV-TASK-023（文档修订：补全 Goal 父级执行门禁——PAUSED / BLOCKED 期间禁止 READY 首次启动、恢复与新 Task 派发，恢复 ACTIVE 后 Planner 重估不自动恢复，§4.11–§4.13、§4.17、§9、§10）；DEV-TASK-024（文档一致性修订：清理 PA-05 冲突分析中已确认决策与 OPEN / PROPOSED 汇总的残留矛盾——概念分离与一对一注册不再列为 OPEN、已排除方向移出 PROPOSED 汇总、Goal / Milestone 不强制映射确认落位；补全 DEV-TASK-023 来源追溯；显式登记 FUP-01 维持 OPEN；§1、§4.12、§4.14、§4.17、§5、§7、§8、§9、§10）；DEV-TASK-025（Q3 术语口径残留修正及 §9–§11 来源追溯补全，不新增业务决策）
+**确认来源：** 项目负责人 2026-12-07 跨 Session 讨论明确确认（DEV-TASK-017、DEV-TASK-018、DEV-TASK-019 初批/扩展批、DEV-TASK-020 与 DEV-TASK-021 任务书；DEV-TASK-023 任务书——Goal 父级执行门禁；DEV-TASK-024 任务书确认清单——PA-05 概念关系补充确认〔Goal / Milestone 不强制映射、注册表非全局领域实体注册表、target_type 扩域准入要求〕）；DEV-TASK-025 依据独立复审发现与项目负责人继续推进指示完成纯文档澄清）；本提案按任务书确认清单忠实整理，不新增、不改写、不代为裁决。**原始业务决策与文档澄清批次区分**：DEV-TASK-022 与 DEV-TASK-024 的分类清理部分为文档澄清 / 表达补全，不新增业务决策；任务书转录的新确认（DEV-TASK-023 门禁、DEV-TASK-024 PA-05 关联规则补充确认）在 §10 对应映射表中与原始决策可区分。**状态机划线沿革**：DEV-TASK-020 曾因任务书未附完整转移边清单暂缓落位（当时划线裁决）；DEV-TASK-021 恢复裁决（2026-12-07 项目负责人）确认三个实体的完整状态机（状态集合、合法转移、恢复规则）均为此前跨 Session 已确认决策，按原始确认恢复为 CONFIRMED 并取代 020 划线；不得再以「020 任务书未列出」为由将已确认规则降级为 OPEN。
 **事实基线：** `master` @ 8e8e22af（github/master，2026-12-07 fetch）实读代码与 migration，核查记录见 §11
 **冲突对象：** PA-05（统一事项模型与信息流）、PA-07 §9（Task Dependency）。本提案不修改两者的正式决策内容。
 
@@ -23,14 +25,14 @@
 
 | 标记 | 含义 | 能否作为实施依据 |
 |---|---|---|
-| **CONFIRMED** | 项目负责人 2026-12-07 明确确认的设计决策（DEV-TASK-017、DEV-TASK-018、DEV-TASK-019 初批/扩展批、DEV-TASK-020 与 DEV-TASK-021、DEV-TASK-023 与 DEV-TASK-024 任务书确认清单，用户明确确认） | 否——尚未形成正式架构基线，仅在裁决后生效 |
+| **CONFIRMED** | 项目负责人 2026-12-07 明确确认的设计决策（DEV-TASK-017、DEV-TASK-018、DEV-TASK-019 初批/扩展批、DEV-TASK-020 与 DEV-TASK-021、DEV-TASK-023 与 DEV-TASK-024 任务书确认清单，用户明确确认；DEV-TASK-025 为纯文档澄清批次） | 否——尚未形成正式架构基线，仅在裁决后生效 |
 | **PROPOSED** | 尚未获得确认的设计建议，含本文为分析冲突列出的候选方向 | 否 |
 | **OPEN** | 存在冲突或尚未裁决、需人类或正式流程决定的问题 | 否 |
 | **IMPLEMENTATION FACT** | 现有代码、migration 与正式文档在事实基线 HEAD 上已证明的事实 | 仅作为事实依据，不是目标设计 |
 
 CONFIRMED 与 IMPLEMENTATION FACT 严格分开：第 3 节只写现状，第 4 节只写已确认目标设计，两者之间不是「已实现」或「将按此实现」的关系。
 
-**决策来源区分（DEV-TASK-024 补全）**：原始业务决策（DEV-TASK-017 / 018 / 019 初批与扩展批 / 021 恢复的跨 Session 确认，及 023 门禁、024 PA-05 关联规则补充确认）与后续文档澄清、表达补全（DEV-TASK-022 全批、DEV-TASK-024 的分类清理部分）不同性质——后者不新增业务规则、不改变状态集合与合法转移边，其修改范围与「无新增业务规则」声明见 §9 对应批次记录与 §10 映射表。文档修订批次不构成正式架构批准，也不代表实现完成。
+**决策来源区分（DEV-TASK-024 / DEV-TASK-025 补全）**：原始业务决策（DEV-TASK-017 / 018 / 019 初批与扩展批 / 021 恢复的跨 Session 确认，及 023 门禁、024 PA-05 关联规则补充确认）与后续文档澄清、表达补全（DEV-TASK-022 全批、DEV-TASK-024 的分类清理部分、DEV-TASK-025 的 Q3 术语修正）不同性质——后者不新增业务规则、不改变状态集合与合法转移边，其修改范围与「无新增业务规则」声明见 §9 对应批次记录与 §10 映射表。文档修订批次不构成正式架构批准，也不代表实现完成。
 
 ## 2. 术语澄清
 
@@ -42,7 +44,7 @@ CONFIRMED 与 IMPLEMENTATION FACT 严格分开：第 3 节只写现状，第 4 �
 | **注册表事项（`core.work_item`）** | PA-05 已实施的多态注册表行：统一 ID + 统一状态 + 关系 + Activity 索引层 | IMPLEMENTATION FACT |
 | **DEV-WI-x 记录** | `docs/dev/work-items/` 下的 Markdown 管理记录（DEV-WI-001/002） | 文档记录；其 README 明示「不得假设 Markdown 文件就是运行时 Work Item 实体」 |
 
-PA-05 决策本体（[PA-05-work-item-and-activity-feed.md](smark-pm-architecture-decisions/PA-05-work-item-and-activity-feed.md)）确立的是注册表形态（2026-11-21 用户裁决）；「Work Item 不是多个 Task 的父容器」这一显式措辞出现在 `docs/dev/README.md` 与 `docs/dev/work-items/README.md` 的现行口径中。
+PA-05 决策本体（[PA-05-work-item-and-activity-feed.md](docs/architecture/smark-pm-architecture-decisions/PA-05-work-item-and-activity-feed.md)）确立的是注册表形态（2026-11-21 用户裁决）；「Work Item 不是多个 Task 的父容器」这一显式措辞出现在 `docs/dev/README.md` 与 `docs/dev/work-items/README.md` 的现行口径中。
 
 DEV-TASK-018 起另有两对概念须严格区分（CONFIRMED，见 §4.12 / §4.13）：**Goal 领域实体**（拥有业务身份、成功标准、授权边界、生命周期与总体进度）不等同于 `project-goal` 文档（`ai.project_document` 中携带版本化描述性内容的文档，现状见 §3.3）；**Milestone 领域实体**（拥有目标、完成标准、生命周期与验收记录）不等同于现有 `delivery.milestone` 表（现状见 §3.3）。
 
@@ -61,7 +63,7 @@ DEV-TASK-018 起另有两对概念须严格区分（CONFIRMED，见 §4.12 / §4
 
 ### 3.2 Task 域与 Task Dependency
 
-- **Task 表**：`delivery.task`（0001 baseline），`status` CHECK 13 值：`draft / ready / claimed / running / awaiting_decision / blocked / submitted / reviewing / completed / changes_requested / failed / cancelled / superseded`；终态 `[Completed, Cancelled, Failed, Superseded]`；迁移边由 `pm-domain/src/task_transition.rs` 集中守卫，应用层单点入口 `apply_task_transition`（行锁 + revision CAS + 域校验 + 审计同事务）。13 态状态体系的供稿记录见 [docs/tasks/ai-pm-task-state-machine-v1.md](../tasks/ai-pm-task-state-machine-v1.md)（该稿状态为「整体仍未评审」的供稿记录 V12；**代码实现事实以仓库代码为准**）。
+- **Task 表**：`delivery.task`（0001 baseline），`status` CHECK 13 值：`draft / ready / claimed / running / awaiting_decision / blocked / submitted / reviewing / completed / changes_requested / failed / cancelled / superseded`；终态 `[Completed, Cancelled, Failed, Superseded]`；迁移边由 `pm-domain/src/task_transition.rs` 集中守卫，应用层单点入口 `apply_task_transition`（行锁 + revision CAS + 域校验 + 审计同事务）。13 态状态体系的供稿记录见 [docs/tasks/ai-pm-task-state-machine-v1.md](docs/tasks/ai-pm-task-state-machine-v1.md)（该稿状态为「整体仍未评审」的供稿记录 V12；**代码实现事实以仓库代码为准**）。
 - **Task ↔ 注册表**：`delivery.task` **无 `work_item_id` 列**；task 创建时在同级事务自动注册一条 `core.work_item` 行（自有 uuid，经 `(tenant_id, 'task', task_id)` 指回 task），幂等 upsert 不覆盖状态。关联是单向注册关系，不是归属。
 - **Task Dependency（PA-07 §9 基线 + 代码）**：`delivery.task_dependency` 边表；条件三值 `completed / accepted / deliverable_approved`（0043）；多前置 **AND 汇聚**；写入时递归 CTE 查环 + 项目级 advisory lock 串行化；终态（Completed/Cancelled/Superseded）同事务触发下游 `unlock_task_if_ready`（`blocked→ready` + TaskReady outbox）；claim 时 `dependency_unmet` = 跳过重排（不计失败预算），不是失败。`blocked_by_dependency` 是调度计算状态，不写入生命周期状态。不建 OR、不建级联取消、不建独立依赖审批/恢复子系统。
 
@@ -102,7 +104,7 @@ WorkItem 是具有明确工作目的、范围和完成条件的工作管理单�
 - 跨 Milestone 的工作拆分为多个 WorkItem。
 - Milestone 完成取决于自身验收条件，不是简单统计 WorkItem 数量。
 
-注：本节「归属」是所有权语义，与 PA-05-03「关联关系不改变对象归属」的注册表关系类型不同层（分析见 §5.2 Q4/Q5）。
+注：本节「归属」是所有权语义，与 PA-05-03「关联关系不改变对象归属」的注册表关系类型不同层（分析见 §5.2 Q4/Q5）。Milestone 本身必须且只能归属一个 Goal（§4.13）；但现有确认尚未明确：当 WorkItem 同时指定 Goal 与 Milestone 时，是否强制两者指向同一个 Goal。该一致性约束不在本文中推断，暂列 §8 #18 OPEN。
 
 ### 4.3 创建方式和授权（CONFIRMED）
 
@@ -461,7 +463,7 @@ WorkItem（§4.11）、Goal（§4.12）、Milestone（§4.13）是三个独立�
 
 > **DEV-TASK-024 分类更新（2026-12-07）**：「是否同源」已裁决（两概念非同源但强制注册，§4.14）；本问余留部分 = 注册表扩域与状态映射的**实现机制**（OPEN，§8 #11），属技术实现问题，不改变已确认的业务概念与关联规则。扩域准入要求已确认（见下）。
 
-若走 A/C 类方向，硬约束是：注册表保持横切索引层定位（PA-05-01）；管理语义不入注册表公共列；新增 target_type / status 值走显式 migration 扩域；既有六类对象的注册、映射、Feed 行为不回退。
+WorkItem 领域实体必须按已确认规则注册到现有 `core.work_item`（§4.14）。扩域实现应保持注册表的横切索引层定位（PA-05-01），不将 WorkItem 管理语义加入注册表公共列；新增 `target_type` / `status` 值须通过显式 migration 扩域，并确保既有对象的注册、映射与 Feed 行为不回退。具体扩域方式、身份映射与状态同步机制仍 OPEN（§8 #11）。
 
 > **DEV-TASK-024 补充（2026-12-07，CONFIRMED 准入要求）**：新增 `target_type` 必须具备明确业务理由，并定义身份映射、生命周期边界、状态同步及删除 / 归档语义（§8 #11）；「是否扩域、如何扩域」的具体机制仍未裁决。
 
@@ -480,9 +482,9 @@ WorkItem（§4.11）、Goal（§4.12）、Milestone（§4.13）是三个独立�
 **Q5：PA-05 哪些规则仍然有效，哪些需要后续正式修订？——初步映射（PROPOSED）**
 
 - 继续有效（不受本提案影响）：PA-05-01 统一基础模型与独立领域对象、PA-05-02 统一状态语义映射、PA-05-03/04 关系与维护、PA-05-05/06/07 Activity 与知识分离、PA-05-08 信息流、PA-05-09 已读状态。
-- 需后续正式修订/补充（本提案不执行）：① 「Work Item」术语指向的唯一性（注册表事项 vs 管理单元），涉及 PA-05 文档语境与 `docs/dev/README.md`、`docs/dev/work-items/README.md` 现行口径（「不是多个 Task 的父容器」）；② WI→Task 归属语义超出 PA-05-03 六关系类型的引用语义，需要独立机制或新增关系类型；③ 若新概念入注册表，`ck_work_item_target` / `ck_work_item_status` 值域与逐域状态映射需增补。
+- 需后续正式修订/补充（本提案不执行）：① 正式文档中的「WorkItem 管理单元」与「注册表事项（`core.work_item`）」术语指向统一，涉及 PA-05 文档语境与 `docs/dev/` 现行口径；② WorkItem→Task 主要归属关系的实现落点（独立于 PA-05-03 六类引用关系，具体机制仍 OPEN）；③ 已确认的 WorkItem 强制一对一注册关系所需的 `target_type` / `status` 扩域、身份映射及状态同步实现（具体机制仍 OPEN，准入要求见 §4.14 / §8 #11）。
 
-> **DEV-TASK-018 更新（2026-12-07）**：概念分离与强制一对一注册已确认（§4.14），①②的前置事实随之明确（注册表保持通用定位；WI→注册表强制关联超出既有六关系类型的引用语义，须独立机制）；但文档口径修订与注册表扩域/状态映射的具体机制仍未裁决，本清单仍作为后续正式修订的输入。
+> **DEV-TASK-018 / DEV-TASK-024 更新（2026-12-07）**：概念分离、独立 WorkItem 实体及强制一对一注册关系均已确认（§4.14）。因此本清单不再讨论是否注册或是否扩域的业务必要性；仅列正式文档术语统一、WorkItem→Task 归属实现，以及既定注册关系的技术扩域 / 映射机制。
 
 **Q6：PA-07 的 Task Dependency 与新增 WorkItem Dependency 如何分层？——分层方向 PROPOSED；精确关系 OPEN**
 
@@ -841,7 +843,7 @@ WorkItem 验收通过后，根据 WorkItem 完成条件、Repository 保护规�
 1. 租约失效与 Harness 生命周期的联动取消及停止确认机制；含「旧执行者未确认停止前是否允许新执行者写入」的门禁策略裁决。
 2. 远端侧约束评估：Provider 服务端 hook / 受保护分支配置对保障边界的影响——Provider-neutral（§6.2）前提下仅可作为可选加固，不作为基础保障。
 3. 凭据生命周期收紧（短租约、轮换）：属 §6.15 暂缓范围，重新纳入须项目负责人裁决，本提案不代为扩展。
-4. 上述 1–3 与 §6.16 五项延后审核（凭据安全专项审查、并发锁实现落点审核等）合并执行；在此之前，完整 fencing 维持 OPEN（§8 #7/#16），不得为实现完整性降低安全要求或虚构保障。
+4. 上述 1–3 与 §6.16 五项延后审核（凭据安全专项审查、并发锁实现落点审核等）合并执行；在此之前，完整 fencing 维持 OPEN（§8 #7/#15），不得为实现完整性降低安全要求或虚构保障。
 
 **边界重申（CONFIRMED 不变）**：本节分析不重新引入 Git Execution Gateway、Runner Credential Broker、MCP→Runner 反向连接或 Harness–Runner 专用协议（§6.15）；不改变 Harness 直接执行 Git 的已确认架构（§6.14.2）；不要求 MCP 主动连接 Runner。
 
@@ -880,6 +882,7 @@ WorkItem 验收通过后，根据 WorkItem 完成条件、Repository 保护规�
 15. Git Integration 延后统一审核五项：AI-PM Project SSH Key 完整性、MCP Git Key 获取接口与 AI-PM 授权契约代码差距、Linux / Windows Runner Bootstrap 与 Harness 执行环境兼容性、凭据安全专项审查、数据模型 / API / 并发锁 / 审计实现落点（含 §6.13 审计表实现与追加式不可变性的数据库权限 / 物理落点）——设计稿定稿后统一执行（§6.16）。
 16. 状态转移、审批接入、审计记录与并发保护的具体实现方式（Goal / Milestone / WorkItem 三实体通用）——DEV-TASK-020 任务书明示尚未确认，维持 OPEN；实现方式裁决前不得据 §4.11–§4.13 状态规则直接实施。**本项仅限技术实现机制；Owner 不得代替 Reviewer 验收（§4.4）、独立 Reviewer 验收通过才进 COMPLETED、REVIEW 退回须具体缺陷与可验证整改要求、重提 REVIEW 形成新验收记录不覆盖等业务原则已 CONFIRMED（§4.4 / §4.11 / §4.13），不得并入本项或反向标 OPEN。**
 17. **FUP-01（DEV-TASK-024 显式登记，维持 OPEN）**：Goal 进入 `PAUSED` / `BLOCKED` 时，**已经派发但尚未开始的 Task** 应如何处理？场景：Task 在 Goal 状态变化前已派发；Task 尚未开始执行；Goal 随后进入 `PAUSED` 或 `BLOCKED`。该问题属运行时调度与父级执行门禁（§4.12）的交界问题，待后续实现设计裁决。本提案不在此裁决：不预设撤销派发、不预设保留队列并允许启动、不新增 Runner 强制停止机制、不新增 Harness 终止协议、不新增队列回收 / 重派 / 恢复机制。Goal PAUSED / BLOCKED 期间对下属实体「禁止接收新 Task 派发」的门禁（§4.12）管辖派发行为本身，不预先回答已派发未启动 Task 的存量处置。
+18. **WorkItem 与 Milestone 的 Goal 归属一致性（OPEN）**：WorkItem 必须归属一个 Goal，且可选归属一个 Milestone；Milestone 必须归属一个 Goal（§4.2 / §4.13）。当 WorkItem 指定 Milestone 时，是否必须满足 `WorkItem.goal_id = Milestone.goal_id` 尚无明确确认。该规则影响归属校验、跨 Goal 引用与 Planner 拆分边界；在正式裁决前不得自行推断为强制一致或允许跨 Goal。
 
 ## 9. 文档与索引影响
 
@@ -961,6 +964,18 @@ DEV-TASK-025 修订（DOCUMENTATION，已执行；2026-12-07，Q3 术语口径�
 
 - 冲突裁决后：新增/修订正式 ADR；按需修订 PA-05 落地记录语境与 `docs/dev/` 现行口径；实施设计另立 IMPLEMENTATION 文档。
 
+DEV-TASK-026 修订映射（2026-12-07，正式定稿前一致性修订；仅修正文档分类、追溯、引用与明确登记未决边界，不新增业务决策）：
+
+| 本文档章节 | DEV-TASK-026 修订项 | 标记 / 分类变化 |
+|---|---|---|
+| 顶部元信息、§1 | FIX-01 | 补充文档版本 / 适用范围及 DEV-TASK-025 来源追溯；不改变提案权威级别 |
+| §4.2 / §8 #18 | FIX-02 | 登记 WorkItem 与其可选 Milestone 的 Goal 归属一致性为 OPEN；不推断业务规则 |
+| §5.2 Q2 / Q5 | FIX-03 | 删除已失效的候选前提，明确强制注册关系已确认、扩域实现仍 OPEN |
+| §6.17 / §8 | FIX-04 | 修正 fencing 余留事项交叉引用为 §8 #7/#15，不改变 OPEN 范围 |
+| §2 / §3 内部链接 | FIX-05 | 统一改为仓库根相对路径 |
+| §10 历史批次映射 | FIX-06 | 标注 DEV-TASK-018 / 020 历史 OPEN 记录已被后续批次关闭，避免误读为现行状态 |
+| 全文状态与范围 | FIX-07 | 保持 PROPOSAL；不改三实体状态机、Goal 父级门禁、FUP-01、Git Integration 核心决策或任何实现文件 |
+
 ## 10. 来源追溯表
 
 | 本文档章节 | DEV-TASK-017 任务书 | 标记 |
@@ -988,7 +1003,7 @@ DEV-TASK-018 增补映射（2026-12-07 后续确认）：
 |---|---|---|
 | §4.12 Goal 领域实体 | §3.1 | CONFIRMED |
 | §4.13 Milestone 领域实体 | §3.2 | CONFIRMED |
-| §4.14 WorkItem 与工作注册表关系 | §3.3 | CONFIRMED（Goal/Milestone 注册映射未决 → §8 #12） |
+| §4.14 WorkItem 与工作注册表关系 | §3.3 | CONFIRMED（历史批次记录；Goal/Milestone 注册映射后由 DEV-TASK-024 明确关闭，现行状态见 §8 #12） |
 | §4.15 领域对象关联边界 | §3.4 | CONFIRMED |
 | §4.16 Task 重指派 | §3.5 | CONFIRMED |
 | §5 Q1/Q4/Q5/Q7、§5.3 更新注记 | §3.3 及任务书 §5 边界约束 | 注记（原分析保留） |
@@ -1035,7 +1050,7 @@ DEV-TASK-020 修订映射（2026-12-07，按独立审查意见修订；修订项
 
 | 本文档章节 | DEV-TASK-020 修订项 | 标记 |
 |---|---|---|
-| §4.11 WorkItem 转移与恢复规则 | FIX-01 | CONFIRMED（余留转移边 OPEN §8 #2/#4） |
+| §4.11 WorkItem 转移与恢复规则 | FIX-01 | CONFIRMED（历史批次记录；其时余留项已由 DEV-TASK-021 后续恢复并关闭，现行状态见 §8 #2–#4） |
 | §4.12 Goal 转移与恢复规则 | FIX-01 | CONFIRMED（余留转移边 OPEN §8 #13） |
 | §4.13 Milestone 恢复与转移规则 | FIX-01 | CONFIRMED（余留转移边 OPEN §8 #13） |
 | §6.10 / §6.14.2 保障边界交叉引用 | FIX-02 | 标注 |
