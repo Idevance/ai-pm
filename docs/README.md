@@ -26,7 +26,7 @@
 | 查找 S01–S05 产品场景与 UI 规格 | [scenarios/](scenarios/) |
 | 查找验收记录 | [acceptance/](acceptance/) |
 | 查找历史审查、代码事实和差距证据 | [audit/](audit/) |
-| 管理 AI-PM 自身开发 Goal、Task、Agent、决策和报告 | [docs/dev](dev/README.md) |
+| 管理 AI-PM 自身开发 Goal、Task、Agent、计划和审查记录 | [dev-ai-om 开发管理文档](https://github.com/luqizheng/dev-ai-om/tree/main/docs/dev) |
 
 ## 2. 顶层目录
 
@@ -109,4 +109,4 @@
 
 ## 6. AI-PM 自身开发管理
 
-项目自身采用 Goal-driven、Human-triggered / AI-driven 管理方式。开发管理入口见 docs/dev/README.md；该目录记录 Goal、Requirements、Plans、Work Items、Tasks、Agent Roles、审查、证据和状态报告，不取代 docs/architecture/ 中的正式架构决策。
+项目自身采用 Goal-driven、Human-triggered / AI-driven 管理方式。**开发治理规范及开发管理记录的权威来源已迁移至独立仓库 `luqizheng/dev-ai-om`**，入口见 [dev-ai-om/docs/dev/README.md](https://github.com/luqizheng/dev-ai-om/blob/main/docs/dev/README.md)。Goal、Requirements、Plans、Work Items、Tasks、Agent Roles、审查、证据和状态报告均在该仓库维护；本仓库不再维护重复的开发管理权威副本。`ai-pm/docs/architecture/` 仍是尚未迁移的正式产品/架构文档权威来源，代码、测试和 CI 仍以本仓库为准。
