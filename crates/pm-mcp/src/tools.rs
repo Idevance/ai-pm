@@ -1849,4 +1849,36 @@ pub async fn report_checkpoint(
     .map_err(|e| ToolError::InvalidRequest(e.to_string()))?;
     let _ = device;
     Ok(json!({ "checkpoint_id": id, "replayed": false }))
+} 
+
+#[cfg(test)]
+mod human_confirmation_auth_tests {
+    use super::*;
+
+    fn caller(auth_mode: &str) -> CallerContext {
+        CallerContext::new(
+            pm_application::caller::HumanActor {
+                principal_id: Uuid::nil(),
+                tenant_id: Uuid::nil(),
+                identity_id: None,
+                client: None,
+                auth_mode: auth_mode.to_string(),
+            },
+            pm_application::caller::DeviceClaim::absent(),
+        )
+    }
+
+    #[test]
+    fn kb_confirmation_requires_interactive_human_authentication() {
+        assert!(require_interactive_human(&caller("interactive")).is_ok());
+        for auth_mode in ["api_key", "unknown", "client_credential", "off"] {
+            assert!(
+                matches!(
+                    require_interactive_human(&caller(auth_mode)),
+                    Err(ToolError::Forbidden(_))
+                ),
+                "{auth_mode} must not authorize KB red-line confirmation"
+            );
+        }
+    }
 }
