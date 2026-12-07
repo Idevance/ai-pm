@@ -598,7 +598,7 @@ async fn assert_claim_during_blocked_sem_submit(pool: PgPool, model_b: bool) {
 
     let claim_event: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM delivery.task_run_event \
-          WHERE run_id = $1 AND event_type = 'run_claimed' AND generation = 1",
+          WHERE run_id = $1 AND event_type = 'run_claimed' AND lease_generation = 1",
     )
     .bind(run_id)
     .fetch_one(&pool)
