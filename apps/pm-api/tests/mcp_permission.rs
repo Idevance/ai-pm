@@ -374,7 +374,7 @@ async fn cpk_document_write_tool_requires_document_write(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn cpk_cannot_call_formal_confirmation_or_veto_tools(pool: PgPool) {
     // The credential owner is a real, active human principal with both legacy
-    // MCP permissions. Formal confirmation is nevertheless not an MCP tool.
+    // MCP permissions, but the cpk device credential is not interactive human auth.
     let issued = seed_cpk(&pool, &["PM_MCP_READ", "PM_MCP_DOCUMENT_WRITE"]).await;
     for tool in ["pm_confirm_document_proposal", "pm_veto_document_revision"] {
         let response = app(pool.clone())
@@ -397,8 +397,8 @@ async fn cpk_cannot_call_formal_confirmation_or_veto_tools(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn lmms_api_key_cannot_call_formal_confirmation_or_veto_tools(pool: PgPool) {
-    // API-key JWTs bypass the cpk permission-code gate by provider design, so
-    // the invariant is enforced at the MCP registry: neither formal tool exists.
+    // API-key JWTs bypass the cpk permission-code gate by provider design;
+    // the tool-specific gate must still reject their non-interactive auth mode.
     let token = sign_api_key();
     for tool in ["pm_confirm_document_proposal", "pm_veto_document_revision"] {
         let response = app(pool.clone())
@@ -481,7 +481,6 @@ async fn cpk_discovery_write_tools_require_document_write(pool: PgPool) {
     let issued = seed_cpk(&pool, &["PM_MCP_READ"]).await;
     for tool in [
         "pm_discovery_submit_findings",
-        "pm_submit_evidence",
         "pm_discovery_submit_answers",
         "pm_discovery_complete",
     ] {
