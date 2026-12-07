@@ -17,4 +17,4 @@ pub mod caller;
 pub mod server;
 pub mod tools;
 
-pub use server::PmMcpServer;
+pub use server::{registered_tool_names, PmMcpServer};
