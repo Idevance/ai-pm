@@ -301,5 +301,5 @@ PASS / BLOCKED / FAILED / SCOPE_VIOLATION
 
 ## 7. Change history
 
-- 2026-12-07 — Initial standard distilled from the Harness dispatch structure used for DEV-TASK-007; see [the Task record](../tasks/DEV-TASK-007-sem-submit-claim-race-validation.md), [the evidence report](../reports/DEV-TASK-007-sem-submit-claim-race-2026-12-07.md) and [PR #38](https://github.com/luqizheng/ai-pm/pull/38).
+- 2026-12-07 — Initial standard distilled from the Harness dispatch structure used for DEV-TASK-007; see [the Task record](https://github.com/luqizheng/ai-pm/blob/test/sem-submit-claim-race-2026-12-07/docs/dev/tasks/DEV-TASK-007-sem-submit-claim-race-validation.md), [the evidence report](https://github.com/luqizheng/ai-pm/blob/test/sem-submit-claim-race-2026-12-07/docs/dev/reports/DEV-TASK-007-sem-submit-claim-race-2026-12-07.md) and [PR #38](https://github.com/luqizheng/ai-pm/pull/38).
 - 2026-12-07 — Independent review remediation: added explicit risk/impact/reversibility requirements; aligned the reusable template with the delivery-report minimum; corrected lifecycle status and source provenance.
