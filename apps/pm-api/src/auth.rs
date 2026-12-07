@@ -654,10 +654,11 @@ pub async fn require_mcp_permission(
         return next.run(request).await;
     }
     if request.method() != axum::http::Method::POST {
-        if !has_any_mcp_permission(&identity) {
+        // The GET/SSE transport is read-side only; keep its historical READ gate.
+        if !identity.has_permission(MCP_READ_PERMISSION) {
             return forbidden(
                 "IAM_PERM_3001",
-                "permission denied: an MCP capability is required",
+                "permission denied: PM_MCP_READ required",
             );
         }
         return next.run(request).await;
