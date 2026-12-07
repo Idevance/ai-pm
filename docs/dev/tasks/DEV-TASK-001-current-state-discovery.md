@@ -84,14 +84,26 @@
 - Verified GitHub repository metadata for all six repositories: all default branches are `main`; Windows Runner, Linux Runner and smark-mcp are private, while SEM, Artifact Service and LMMS are public.
 - Cross-repository runtime, code-level test reproduction, fresh-clone build and deployed environment inspection remain outstanding.
 
+### 2026-12-07 — Master baseline reset and race revalidation
+- PR #37 is now merged; the self-managed development operating model and docs/dev records are part of master.
+- Current execution baseline: master @ 1efa1822ed5d886ec256ebcc72da36d712efa2e7. The original baseline commit above remains the historical Goal-start snapshot.
+- Re-read current master SEM dispatch and claim source. Confirmed the submit/claim race window: sem_request_id is committed before network submit; executor_kind='sem' is only set after acceptance; Model A and Model B claim SQL filter executor_kind but do not reserve rows with non-NULL sem_request_id.
+- Created proposed DEV-TASK-007 for deterministic test-only reproduction. It requires explicit human authorization before test-source changes; no production code changed.
+
 ### 2026-12-07 — SEM + Runner deep discovery
 - Created DEV-TASK-002 and DEV-TASK-003 with bounded read-only authorization and evidence reports.
 - Confirmed SEM HTTP Data Channel PR #28 remains Draft; R2 CI passed but independent R3 review is still required.
 - Confirmed Windows/Linux identity R2 branches are not merged and neither Runner has a Data Channel client; host/daemon wiring remains incomplete.
-- Identified a P1 risk candidate in AI-PM: sem_request_id is persisted before SEM submit, but ordinary/MCP claim filters only executor_kind and do not exclude non-NULL sem_request_id. Requires deterministic concurrency reproduction; no source change made.
+- Identified and revalidated a P1 race mechanism in AI-PM master: sem_request_id is committed before SEM submit, but Model A/B claim filters only executor_kind and do not exclude non-NULL sem_request_id. Source-level interleaving is confirmed; deterministic integration reproduction remains pending in DEV-TASK-007.
 - Created read-only task contracts DEV-TASK-004..006 so every linked-project task index entry resolves to an actual file.
 - See DEV-TASK-002 and DEV-TASK-003 reports plus linked-projects-integration-landscape-2026-12-07.md.
 
 ## Completion
 
 Do not mark complete until the deliverables and acceptance criteria above are met and the report identifies residual unknowns explicitly.
+
+
+### 2026-12-07 — DEV-TASK-007 authorized test implementation
+- Human approved the bounded test-only scope. Added deterministic PostgreSQL integration cases for Model A and Model B using oneshot-gated SEM submit mock in `crates/pm-application/tests/sem_dispatch.rs`.
+- Tests inspect request-id persistence, competing claim lease ownership/generation/expiry, Task/Run state, claim audit/event, and missing SEM acceptance audit/event after the mock returns acceptance.
+- Test implementation commit: `fe12f6737cefabb588a36a17e88ff015d8706c2b`. Runtime/CI result is still pending; no production logic was changed.
