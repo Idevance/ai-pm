@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::run_dispatch::{
     claim_once, claim_task_run, dispatch_round, release_terminal_round, sync_round,
-    DispatchMode, RunDispatchConfig,
+    DispatchMode, RunDispatchConfig, RunDispatchError,
 };
 use pm_application::run_executor::cancel_run;
 use pm_application::sem_execution::{
@@ -226,6 +226,16 @@ async fn dispatch_round_reuses_request_id_after_submit_failure(pool: PgPool) {
         executor_kind, None,
         "failed submission must not mark the run as sem"
     );
+
+    // A persisted idempotency key is a dispatch reservation while SEM acceptance is uncertain.
+    assert!(claim_once(&pool, "retry-worker", &cfg(), DispatchMode::On)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(matches!(
+        claim_task_run(&pool, _project_id, _task_id, "retry-mcp", Some("test"), &cfg()).await,
+        Err(RunDispatchError::RunAlreadyClaimed)
+    ));
 
     let second = dispatch_round(&pool, &port, &cfg()).await.unwrap();
     assert_eq!(second, 1, "retry succeeds with the same request_id");
@@ -455,9 +465,9 @@ impl SemExecutionPort for BlockingSemPort {
     }
 }
 
-async fn assert_claim_during_blocked_sem_submit(pool: PgPool, model_b: bool) {
+async fn assert_claim_blocked_during_sem_submit(pool: PgPool, model_b: bool) {
     let (project_id, task_id, run_id) =
-        seed_eligible_run(&pool, if model_b { "SEM-RACE-B" } else { "SEM-RACE-A" }).await;
+        seed_eligible_run(&pool, if model_b { "SEM-FENCE-B" } else { "SEM-FENCE-A" }).await;
     let (started_tx, started_rx) = oneshot::channel();
     let (release_tx, release_rx) = oneshot::channel();
     let port = BlockingSemPort::new(started_tx, release_rx);
@@ -467,8 +477,8 @@ async fn assert_claim_during_blocked_sem_submit(pool: PgPool, model_b: bool) {
         dispatch_round(&dispatch_pool, &port, &cfg()).await
     });
 
-    // This signal is emitted only after dispatch has committed sem_request_id and entered
-    // the external submit port. No sleep or scheduler timing assumptions are involved.
+    // This signal occurs only after sem_request_id is committed and the external
+    // submit call has started. The race window is held open without sleeps.
     let (execution_id, request_id) = started_rx.await.expect("SEM submit entry signal");
     assert_eq!(execution_id, run_id);
 
@@ -485,30 +495,28 @@ async fn assert_claim_during_blocked_sem_submit(pool: PgPool, model_b: bool) {
     assert_eq!(executor_kind, None);
     assert_eq!(status, "queued");
 
-    // Exercise each public claim surface independently while SEM submit is still blocked.
+    // Both public claim surfaces must refuse this reserved Run.
     if model_b {
-        let claimed = claim_once(&pool, "race-worker", &cfg(), DispatchMode::On)
+        assert!(claim_once(&pool, "fenced-worker", &cfg(), DispatchMode::On)
             .await
             .unwrap()
-            .expect("Model B currently claims the SEM-submitting Run");
-        assert_eq!(claimed.run_id, run_id);
-        assert!(claimed.lease_token.is_some());
+            .is_none());
     } else {
-        let claimed = claim_task_run(
-            &pool,
-            project_id,
-            task_id,
-            "race-mcp-client",
-            Some("test"),
-            &cfg(),
-        )
-        .await
-        .expect("Model A currently claims the SEM-submitting Run");
-        assert_eq!(claimed.run_id, run_id);
-        assert!(!claimed.lease_token.is_empty());
+        assert!(matches!(
+            claim_task_run(
+                &pool,
+                project_id,
+                task_id,
+                "fenced-mcp-client",
+                Some("test"),
+                &cfg(),
+            )
+            .await,
+            Err(RunDispatchError::RunAlreadyClaimed)
+        ));
     }
 
-    let (claimed_status, claimed_executor, claimed_request_id, lease_owner, lease_generation, has_lease_expiry): (
+    let (reserved_status, reserved_executor, reserved_request_id, lease_owner, lease_generation, has_lease_expiry): (
         String,
         Option<String>,
         Option<Uuid>,
@@ -524,17 +532,12 @@ async fn assert_claim_during_blocked_sem_submit(pool: PgPool, model_b: bool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(claimed_status, "claimed");
-    assert_eq!(claimed_executor, None);
-    assert_eq!(claimed_request_id, Some(request_id));
-    assert_eq!(lease_generation, 1);
-    assert!(has_lease_expiry);
-    let lease_owner = lease_owner.expect("claim must persist lease owner");
-    if model_b {
-        assert_eq!(lease_owner, "race-worker");
-    } else {
-        assert!(lease_owner.starts_with("mcp:race-mcp-client:"));
-    }
+    assert_eq!(reserved_status, "queued");
+    assert_eq!(reserved_executor, None);
+    assert_eq!(reserved_request_id, Some(request_id));
+    assert_eq!(lease_owner, None);
+    assert_eq!(lease_generation, 0);
+    assert!(!has_lease_expiry);
 
     let task_status: String =
         sqlx::query_scalar("SELECT status FROM delivery.task WHERE id = $1")
@@ -542,13 +545,32 @@ async fn assert_claim_during_blocked_sem_submit(pool: PgPool, model_b: bool) {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(task_status, "claimed", "claim also advances the Task state");
+    assert_eq!(task_status, "ready");
 
-    // Only now allow SEM to accept. The Platform post-acceptance UPDATE is conditional on
-    // status='queued', so it affects zero rows after the competing claim.
+    let claim_audit: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance.audit_log \
+          WHERE action = 'claim_task_run' AND target_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(claim_audit, 0);
+    let claim_event: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM delivery.task_run_event \
+          WHERE run_id = $1 AND event_type = 'run_claimed'",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(claim_event, 0);
+
+    // SEM accepts after the held race window. Acceptance must be recorded against
+    // this exact request_id; the Run remains queued but is now SEM-owned.
     release_tx.send(()).expect("dispatch must still be blocked");
     let submitted = dispatch.await.unwrap().unwrap();
-    assert_eq!(submitted, 0, "acceptance cannot be recorded after the competing claim");
+    assert_eq!(submitted, 1);
 
     let (final_status, final_executor, final_request_id): (
         String,
@@ -562,8 +584,8 @@ async fn assert_claim_during_blocked_sem_submit(pool: PgPool, model_b: bool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(final_status, "claimed");
-    assert_eq!(final_executor, None);
+    assert_eq!(final_status, "queued");
+    assert_eq!(final_executor.as_deref(), Some("sem"));
     assert_eq!(final_request_id, Some(request_id));
 
     let sem_audit: i64 = sqlx::query_scalar(
@@ -574,8 +596,7 @@ async fn assert_claim_during_blocked_sem_submit(pool: PgPool, model_b: bool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(sem_audit, 0, "accepted SEM execution is not recorded in Platform audit");
-
+    assert_eq!(sem_audit, 1);
     let sem_event: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM delivery.task_run_event \
           WHERE run_id = $1 AND dedupe_tag = 'sem_submitted'",
@@ -584,35 +605,15 @@ async fn assert_claim_during_blocked_sem_submit(pool: PgPool, model_b: bool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(sem_event, 0, "accepted SEM execution has no submitted event");
-
-    let claim_audit: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM governance.audit_log \
-          WHERE action = 'claim_task_run' AND target_id = $1",
-    )
-    .bind(run_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(claim_audit, 1, "the competing claim must be audited");
-
-    let claim_event: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM delivery.task_run_event \
-          WHERE run_id = $1 AND event_type = 'run_claimed' AND lease_generation = 1",
-    )
-    .bind(run_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(claim_event, 1, "the competing claim must emit its lease event");
+    assert_eq!(sem_event, 1);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn model_a_can_claim_run_while_sem_submit_is_blocked(pool: PgPool) {
-    assert_claim_during_blocked_sem_submit(pool, false).await;
+async fn model_a_cannot_claim_run_while_sem_submit_is_blocked(pool: PgPool) {
+    assert_claim_blocked_during_sem_submit(pool, false).await;
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn model_b_can_claim_run_while_sem_submit_is_blocked(pool: PgPool) {
-    assert_claim_during_blocked_sem_submit(pool, true).await;
+async fn model_b_cannot_claim_run_while_sem_submit_is_blocked(pool: PgPool) {
+    assert_claim_blocked_during_sem_submit(pool, true).await;
 }
