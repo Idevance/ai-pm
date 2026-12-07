@@ -29,7 +29,7 @@ SEM dispatch persists `sem_request_id` and commits before calling the external S
 
 ## 4. Validation
 
-All evidence below was produced at final HEAD `e9563beb3d8e09a5ae641c472f04eb3c6ea28775` in worktree `C:/projects/ai-pm-dt16-wt` against the dev PostgreSQL instance at `127.0.0.1:16433` (`sqlx::test`, per-test ephemeral databases, full migration chain). Raw logs: `C:/projects/ai-pm-dt16-evidence/`.
+All evidence below was produced at code HEAD `e9563beb3d8e09a5ae641c472f04eb3c6ea28775` (the branch tip `78bd4acbd5089586f757a637aaf0d75942f2d5c0` differs from it only by documentation commits) in worktree `C:/projects/ai-pm-dt16-wt` against the dev PostgreSQL instance at `127.0.0.1:16433` (`sqlx::test`, per-test ephemeral databases, full migration chain). Raw logs: `C:/projects/ai-pm-dt16-evidence/`.
 
 ### 4.1 Positive run (fix present)
 
