@@ -522,3 +522,21 @@ async fn lmms_interactive_human_can_reach_kb_confirmation_tools(pool: PgPool) {
     }
 }
 
+#[sqlx::test(migrations = "../../migrations")]
+async fn cpk_submit_evidence_retains_runner_read_capability(pool: PgPool) {
+    let issued = seed_cpk(&pool, &["PM_MCP_READ"]).await;
+    let response = app(pool)
+        .oneshot(mcp_tool_call(
+            Some(&issued.plaintext),
+            "pm_submit_evidence",
+            json!({}),
+        ))
+        .await
+        .unwrap();
+    assert_ne!(
+        response.status(),
+        StatusCode::FORBIDDEN,
+        "pm_submit_evidence retains the Runner READ capability contract"
+    );
+}
+
