@@ -2,7 +2,7 @@
 
 **状态：** PROPOSAL（提案，尚未批准；不得作为实施依据）
 **整理日期：** 2026-12-07
-**整理任务：** DEV-TASK-017（DOCUMENTATION；仅文档变更，不授权任何实现）；DEV-TASK-018（同性质后续整理，增补 Goal / Milestone 领域实体、WorkItem↔注册表关联、Task 重指派等后续确认）；DEV-TASK-019（同性质后续整理，增补 Git Provider-neutral 与 WorkItem 多仓库 Branch 整合模型，§6 扩展）；DEV-TASK-019 扩展批（同日扩展版任务书，增补并发与整合队列、失败恢复与分支保留、状态分离、Git Operation History、Harness / MCP / Runner 执行架构与 V1.0 不采用方案，§6.10–§6.16）；DEV-TASK-020（按独立审查意见修订：`INTEGRATED` 状态归属澄清、Git Operation History 不可变性补齐、Git fencing 保障缺口分析 §6.17 与相对链接修复）；DEV-TASK-021（根据独立复审意见修订并恢复此前已确认决策：WorkItem / Goal / Milestone 三个实体的完整状态机与三机边界差异，§4.11–§4.13、§4.17；修订本身待独立复核）；DEV-TASK-022（文档一致性修订：顶部状态表述同步、Goal 父级执行约束表达补全、批次审查状态表述纠正与 Reviewer 业务原则确认，§4.11–§4.13、§4.17、§8、§9、§10）
+**整理任务：** DEV-TASK-017（DOCUMENTATION；仅文档变更，不授权任何实现）；DEV-TASK-018（同性质后续整理，增补 Goal / Milestone 领域实体、WorkItem↔注册表关联、Task 重指派等后续确认）；DEV-TASK-019（同性质后续整理，增补 Git Provider-neutral 与 WorkItem 多仓库 Branch 整合模型，§6 扩展）；DEV-TASK-019 扩展批（同日扩展版任务书，增补并发与整合队列、失败恢复与分支保留、状态分离、Git Operation History、Harness / MCP / Runner 执行架构与 V1.0 不采用方案，§6.10–§6.16）；DEV-TASK-020（按独立审查意见修订：`INTEGRATED` 状态归属澄清、Git Operation History 不可变性补齐、Git fencing 保障缺口分析 §6.17 与相对链接修复）；DEV-TASK-021（根据独立复审意见修订并恢复此前已确认决策：WorkItem / Goal / Milestone 三个实体的完整状态机与三机边界差异，§4.11–§4.13、§4.17；修订本身待独立复核）；DEV-TASK-022（文档一致性修订：顶部状态表述同步、Goal 父级执行约束表达补全、批次审查状态表述纠正与 Reviewer 业务原则确认，§4.11–§4.13、§4.17、§8、§9、§10）；DEV-TASK-023（文档修订：补全 Goal 父级执行门禁——PAUSED / BLOCKED 期间禁止 READY 首次启动、恢复与新 Task 派发，恢复 ACTIVE 后 Planner 重估不自动恢复，§4.11–§4.13、§4.17、§9、§10）
 **确认来源：** 项目负责人 2026-12-07 跨 Session 讨论明确确认（DEV-TASK-017、DEV-TASK-018、DEV-TASK-019 初批/扩展批、DEV-TASK-020 与 DEV-TASK-021 任务书）；本提案按任务书确认清单忠实整理，不新增、不改写、不代为裁决。**状态机划线沿革**：DEV-TASK-020 曾因任务书未附完整转移边清单暂缓落位（当时划线裁决）；DEV-TASK-021 恢复裁决（2026-12-07 项目负责人）确认三个实体的完整状态机（状态集合、合法转移、恢复规则）均为此前跨 Session 已确认决策，按原始确认恢复为 CONFIRMED 并取代 020 划线；不得再以「020 任务书未列出」为由将已确认规则降级为 OPEN。
 **事实基线：** `master` @ 8e8e22af（github/master，2026-12-07 fetch）实读代码与 migration，核查记录见 §11
 **冲突对象：** PA-05（统一事项模型与信息流）、PA-07 §9（Task Dependency）。本提案不修改两者的正式决策内容。
@@ -226,7 +226,7 @@ WorkItem 是具有明确工作目的、范围和完成条件的工作管理单�
 
 **边界（CONFIRMED）**：WorkItem 状态机是独立实体上的独立状态机实例，**不得与 Milestone 状态机混用**；两表转移边同形（§4.13）但实体与实例不同，恢复语义不得套用 Goal 的「恢复回 ACTIVE」（差异对照见 §4.17）。
 
-**父级执行约束（CONFIRMED，DEV-TASK-022 澄清表达；原则来源 §4.12）**：Goal PAUSED / BLOCKED 期间，WorkItem 不得绕过父级状态单独恢复执行；Goal 恢复 ACTIVE 后由 Planner 重新评估；本 WorkItem 已保存的 `resume_status` 保留，不因 Goal 恢复而覆盖。该约束不改变上表任何合法转移边。
+**父级执行约束（CONFIRMED，DEV-TASK-022 澄清表达、DEV-TASK-023 补全门禁；原则来源 §4.12）**：Goal PAUSED / BLOCKED 期间，WorkItem 不得绕过父级状态单独恢复执行；父级执行门禁同样禁止下属 WorkItem 从 `READY` 首次进入 `IN_PROGRESS`、禁止向其派发新 Task、禁止借新建 / 拆分 / 重指派绕过门禁（§4.12 Goal 父级执行门禁）；Goal 恢复 ACTIVE 后不自动恢复，由 Planner 重新评估；本 WorkItem 已保存的 `resume_status` 保留，不因 Goal 恢复而覆盖。该约束不改变上表任何合法转移边。
 
 ### 4.12 Goal 领域实体（CONFIRMED，DEV-TASK-018）
 
@@ -276,9 +276,20 @@ WorkItem 是具有明确工作目的、范围和完成条件的工作管理单�
 7. Goal PAUSED / BLOCKED 对下属工作的执行调度构成父级执行约束：Goal 未恢复 ACTIVE 前，下属 Milestone / WorkItem 不得绕过父级状态单独恢复执行。
 8. Goal PAUSED 期间，明确禁止 Milestone 单独恢复执行（含按 §4.13 resume_status 规则的恢复）。
 9. Goal BLOCKED 期间，同样必须检查父级状态，不允许子实体绕过 Goal 的阻塞约束恢复执行。
-10. Goal 恢复 ACTIVE 后，由 Planner 重新评估下属工作，不进行盲目批量恢复；子实体恢复仍须按各自状态机的恢复前检查执行。
+10. Goal 恢复 ACTIVE 后，**不自动恢复任何下属 Milestone / WorkItem**：Planner 必须重新评估 Goal 状态、Milestone 依赖、WorkItem 状态、授权、资源及执行条件，然后逐项安排——原本处于 READY 的下属工作，经重新评估后方可安排执行；原本处于 PAUSED / BLOCKED 的下属工作，必须按其自身 `resume_status` 与原有恢复规则处理；不得覆盖或重写子实体原有 `resume_status`、状态历史、阻塞原因和审计记录。
 11. 下属 WorkItem / Milestone 已保存的 `resume_status` 必须保留，不因 Goal 恢复而覆盖或重置；父级约束不改变子实体状态机的任何合法转移边。
 12. ACHIEVED / CANCELLED 终态不可重新打开；后续相关工作创建新 Goal 并与前一个建立显式关联（本节生命周期段）。
+
+**Goal 父级执行门禁（CONFIRMED，DEV-TASK-023 FIX-01）**：Goal 处于 `PAUSED` / `BLOCKED` 期间，对该 Goal 下属全部工作生效以下门禁（PAUSED 与 BLOCKED 门禁完全一致，无差别）：
+
+- 不允许向该 Goal 下属 Milestone / WorkItem 派发新的 Task。
+- 不允许下属 Milestone / WorkItem 从 `READY` 首次进入 `IN_PROGRESS`——即使其此前未暂停或阻塞。
+- 不允许下属 Milestone / WorkItem 从 `PAUSED` / `BLOCKED` 恢复执行。
+- 不允许通过新建、拆分、重新指派或其他规划操作绕过父级执行门禁（§4.3 授权边界与 §4.16 重指派规则照常适用）。
+- 下属实体原有领域状态保持不变，不因 Goal 状态变化自动转为 `PAUSED` / `BLOCKED`；不存在父子状态自动同步机制。
+- 已有执行中的 Task 按此前已确认的 Goal PAUSED / BLOCKED 处理原则执行；本提案不新增强制终止、强制暂停或 Runner 进程管理机制（运行时细节维持 OPEN：§8 #16、§4.17 运行时细节条、§6.17 结论 D）。
+
+门禁的禁止范围是**执行启动与派发**，不是禁止 Planner 进行只读分析、规划评估、记录风险或准备恢复方案。门禁是父级状态下的执行调度约束，不改变本节及 §4.11 / §4.13 转移表的任何合法转移边（`READY → IN_PROGRESS` 边保持合法，仅在 Goal PAUSED / BLOCKED 期间被父级门禁挡住）。
 
 边界（CONFIRMED）：Goal 状态机无 REVIEW、DEFERRED、COMPLETED 态；恢复语义不套用于 WorkItem / Milestone（§4.17）。
 
@@ -357,7 +368,7 @@ WorkItem 是具有明确工作目的、范围和完成条件的工作管理单�
 1. BLOCKED / PAUSED 进入时保存 `resume_status`（进入前状态）、原因、发起者、时间；恢复时必须回到 `resume_status` 所记录的进入前状态。
 2. DEFERRED 仅可从 READY 进入，恢复回到 READY。
 3. 恢复前必须重新检查：所属 Goal 的当前状态（Goal PAUSED / BLOCKED 期间均不得绕过父级约束恢复执行，§4.12）、所依赖 Milestone 的状态（本节依赖规则）及自身执行条件；任一不满足不得恢复。
-4. Goal PAUSED 期间明确禁止 Milestone 单独恢复执行；Goal BLOCKED 期间同样必须先通过父级状态检查；Goal 恢复 ACTIVE 后，由 Planner 重新评估，不自动批量恢复；本 Milestone 已保存的 `resume_status` 保留，不因 Goal 恢复而覆盖。
+4. Goal PAUSED / BLOCKED 期间适用 §4.12 父级执行门禁（对 Milestone 与 WorkItem 无差别）：Milestone 从 `READY` 首次进入 `IN_PROGRESS` 同样被禁止，不允许派发新 Task，PAUSED / BLOCKED 恢复必须先通过父级状态检查，不得借规划操作绕过；Goal 恢复 ACTIVE 后，由 Planner 重新评估，不自动批量恢复；本 Milestone 已保存的 `resume_status` 保留，不因 Goal 恢复而覆盖。
 5. REVIEW → IN_PROGRESS 必须记录 Reviewer 的具体缺陷及可验证整改要求；每次重新提交 REVIEW 形成新的验收记录，不覆盖既有记录。
 6. IN_PROGRESS → REVIEW 必须提交成果和验收证据；进入 COMPLETED 必须通过独立 Reviewer 验收（本节验收段）。
 7. COMPLETED / CANCELLED 终态不可重新打开（本节生命周期段已确认）。
@@ -403,9 +414,10 @@ WorkItem（§4.11）、Goal（§4.12）、Milestone（§4.13）是三个独立�
 | COMPLETED | 终态 | 无此状态 | 终态 |
 | ACHIEVED | 无此状态 | 终态 | 无此状态 |
 | CANCELLED | 终态（入边：全部非终态） | 终态（入边：仅 ACTIVE） | 终态（入边：全部非终态） |
+| Goal PAUSED/BLOCKED 下的执行门禁 | 受门禁：不得 READY 首启、不得恢复、不得接收新 Task 派发 | ——（自身即父级，无父级门禁） | 受门禁：同 WorkItem |
 
 - **不得混用（CONFIRMED）**：不得把 Goal 的恢复语义（恢复回 ACTIVE、不用 `resume_status`）套用到 WorkItem 或 Milestone；WorkItem 与 Milestone 转移表同形，但实体、实例与恢复上下文各自独立，不得合并或互相套用。
-- **父级约束（CONFIRMED，DEV-TASK-022 补全表达）**：Goal PAUSED / BLOCKED 不自动修改下属 Milestone、WorkItem 的领域状态，但对下属工作的执行调度构成父级执行约束；Goal 未恢复 ACTIVE 前，下属 Milestone / WorkItem 不得绕过父级状态单独恢复执行（PAUSED 期间明确禁止 Milestone 单独恢复；BLOCKED 期间同样必须检查父级状态，§4.12）；Goal 恢复 ACTIVE 后由 Planner 重新评估，不盲目批量恢复；下属实体已保存的 `resume_status` 保留，不因 Goal 恢复而覆盖。
+- **父级约束（CONFIRMED，DEV-TASK-022 补全表达、DEV-TASK-023 补全执行门禁）**：Goal PAUSED / BLOCKED 不自动修改下属 Milestone、WorkItem 的领域状态，但对下属工作的执行调度构成父级执行门禁；Goal 未恢复 ACTIVE 前，下属 Milestone / WorkItem 不得绕过父级状态单独恢复执行，也不得从 `READY` 首次进入 `IN_PROGRESS` 或接收新 Task 派发（PAUSED 与 BLOCKED 门禁一致；不得借新建 / 拆分 / 重指派绕过，§4.12）；Goal 恢复 ACTIVE 后由 Planner 重新评估，不自动批量恢复；下属实体已保存的 `resume_status` 保留，不因 Goal 恢复而覆盖。
 - **运行时细节（OPEN，不推导）**：Goal PAUSED / BLOCKED 期间运行中执行（如 Harness）的停止方式、强制终止策略等运行时细节未经确认，本文不推导、不标 CONFIRMED；状态机技术实现属 §8 #16，Git 执行侧联动见 §6.17 结论 D。
 - **非自动传导（CONFIRMED）**：Task 全部完成 ≠ WorkItem 完成；PR/MR 合并 ≠ WorkItem 完成（§6.1）；WorkItem 完成 ≠ Milestone 完成；Milestone 完成 ≠ Goal 达成（§4.13 验收段）。
 
@@ -908,6 +920,14 @@ DEV-TASK-022 修订（DOCUMENTATION，已执行；2026-12-07，文档一致性�
 - §8 #16 增补业务原则与技术实现的分界说明（Reviewer 业务原则 CONFIRMED，不并入实现 OPEN）。
 - 本批未修改 §6 Git Integration 与 §6.17 内容；未修改生产代码、migration、数据库 schema；PA-05、PA-07 正式决策文件未修改。
 
+DEV-TASK-023 修订（DOCUMENTATION，已执行；2026-12-07，补全 Goal 父级执行门禁；未修改状态集合、未修改任何合法转移边、未修改 `resume_status` 既有语义；本批修订尚未经独立复审）：
+
+- §4.12 新增「Goal 父级执行门禁」块：Goal PAUSED / BLOCKED 期间（两态门禁一致）——禁止向下属 Milestone / WorkItem 派发新 Task；禁止下属从 READY 首次进入 IN_PROGRESS（含此前未暂停 / 阻塞者）；禁止下属从 PAUSED / BLOCKED 恢复；禁止借新建 / 拆分 / 重指派等规划操作绕过；子实体领域状态保持不变、无父子自动同步；在途 Task 按既有确认原则处理，不新增强制终止 / Runner 进程管理机制（运行时细节维持 OPEN）。门禁只约束执行启动与派发，不限制 Planner 只读分析、规划评估、记录风险或准备恢复方案。
+- §4.12 规则 10 扩充（FIX-02）：Goal 恢复 ACTIVE 后不自动恢复任何下属；Planner 必须重新评估 Goal 状态、Milestone 依赖、WorkItem 状态、授权、资源及执行条件；READY 者重估后方可安排，PAUSED / BLOCKED 者按自身 resume_status 与原有规则处理；不得覆盖子实体 resume_status、状态历史、阻塞原因和审计记录。
+- §4.11 / §4.13 / §4.17 同步门禁表达（含 §4.17 差异表新增「执行门禁」行）；§8 / §5.1 核对无冲突未改动。
+- 门禁是父级状态下的执行调度约束，不改变三实体转移表的任何合法转移边；子实体领域状态与 `resume_status` 不被父级自动覆盖。
+- 本批未修改 §6 Git Integration 与 §6.17 内容；未修改生产代码、migration、数据库 schema；PA-05、PA-07 正式决策文件未修改。
+
 后续文档动作（PROPOSED，本文不执行）：
 
 - 冲突裁决后：新增/修订正式 ADR；按需修订 PA-05 落地记录语境与 `docs/dev/` 现行口径；实施设计另立 IMPLEMENTATION 文档。
@@ -1022,6 +1042,17 @@ DEV-TASK-022 修订映射（2026-12-07，文档一致性修订；无业务规则
 | §8 #16 业务原则分界说明 | FIX-04 | 标注（业务原则维持 CONFIRMED） |
 | §9 / §10 / 顶部整理任务与警示的批次审查状态表述 | FIX-03 | 标注（不声称已独立复审通过） |
 
+DEV-TASK-023 修订映射（2026-12-07，补全 Goal 父级执行门禁；无状态集合与转移边变化）：
+
+| 本文档章节 | DEV-TASK-023 修订项 | 标记 |
+|---|---|---|
+| §4.12 Goal 父级执行门禁块（新增） | FIX-01 | CONFIRMED（门禁=执行启动与派发调度约束；不改转移边） |
+| §4.12 附加规则 10 扩充 | FIX-02 | CONFIRMED 澄清表达（恢复后不自动恢复 + Planner 重估范围 + resume_status 保留） |
+| §4.11 父级执行约束段补全 | FIX-03 | CONFIRMED（门禁含 READY 首启 / 新 Task 派发禁止） |
+| §4.13 附加规则 4 补全 | FIX-03 | CONFIRMED（门禁对 Milestone 无差别适用） |
+| §4.17 父级约束条补全 + 差异表「执行门禁」行 | FIX-03 | CONFIRMED（差异对照） |
+| §5.1 / §8 | FIX-03（核对） | 无冲突，未改动 |
+
 ## 11. 附：事实核查记录
 
 - 核查 HEAD：`master` @ 8e8e22af（github/master，2026-12-07 fetch；含 PR#43 集成）。
@@ -1034,3 +1065,4 @@ DEV-TASK-022 修订映射（2026-12-07，文档一致性修订；无业务规则
 - DEV-TASK-020（2026-12-07）未新增代码事实核查，事实基线仍为 8e8e22af；§6.17 缺口分析基于本文档已确认架构推导，未引入新的核验对象。本批变更仅限本文档自身与三处索引链接修复，未触碰生产代码、migration 与数据库 schema。
 - DEV-TASK-021（2026-12-07）未新增代码事实核查，事实基线仍为 8e8e22af；状态机恢复内容全部来自项目负责人跨 Session 确认（经 DEV-TASK-021 任务书转录），未引入新的核验对象。本批变更仅限本文档自身，未触碰生产代码、migration、数据库 schema 与 §6 Git Integration 章节。
 - DEV-TASK-022（2026-12-07）未新增代码事实核查，事实基线仍为 8e8e22af；本批为纯文档一致性修订，未新增业务规则、未改变任何状态集合与合法转移边。变更仅限本文档自身，未触碰生产代码、migration、数据库 schema 与 §6 Git Integration 章节。
+- DEV-TASK-023（2026-12-07）未新增代码事实核查，事实基线仍为 8e8e22af；本批补全 Goal 父级执行门禁，未修改状态集合、合法转移边与 `resume_status` 语义。变更仅限本文档自身，未触碰生产代码、migration、数据库 schema 与 §6 Git Integration 章节。
