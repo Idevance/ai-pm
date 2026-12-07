@@ -552,8 +552,9 @@ const SSE_PATH: &str = "/v1/pm/events/stream";
 /// MCP endpoint gate (integration spec Phase 1 §3). 方案 A 权限解耦
 /// （lmms 1.9.0 起 LMMS 不再签发任何 `PM_*` 业务权限码）后按 provider 分流：
 /// - `client-registry`（`cpk_` 设备凭据）：权限真源 = AI-PM DB
-///   `granted_permissions`，每个 `/mcp` 调用需 `PM_MCP_READ`，写工具额外需要
-///   其 per-tool 权限——严格门禁不变；
+///   `granted_permissions`；工具按显式分类执行最小权限门：只读工具需 READ，
+///   文档写工具需 READ + DOCUMENT_WRITE，ACP 报告/命令工具仅需各自专用权限码；
+///   未分类工具 fail-closed。
 /// - `lmms`（人类已激活 JWT）：JWT 不再携带 `PM_MCP_*`，本门对 lmms 通道
 ///   不做权限码校验，L2 授权由外层 `resolve_principal` + `require_active` 与
 ///   工具层 `ensure_member` 承担。
@@ -562,8 +563,9 @@ const MCP_READ_PERMISSION: &str = "PM_MCP_READ";
 const MCP_BODY_LIMIT: usize = 256 * 1024;
 
 /// Every registered MCP tool must have an explicit permission class.
-/// ReadOnly tools require only PM_MCP_READ; writes require their narrow
-/// capability. Unknown tools fail closed for Client Credentials.
+/// ReadOnly tools require PM_MCP_READ; document writes require READ plus
+/// DOCUMENT_WRITE; ACP report/command tools use their dedicated capability
+/// without inheriting READ. Unknown tools fail closed for Client Credentials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum McpToolPermission {
     ReadOnly,
