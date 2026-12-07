@@ -96,6 +96,17 @@ fn mcp_post(token: Option<&str>, body: String) -> Request<Body> {
     builder.body(Body::from(body)).unwrap()
 }
 
+fn rest_post(token: Option<&str>, path: &str, payload: Value) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("content-type", "application/json");
+    if let Some(token) = token {
+        builder = builder.header("authorization", format!("Bearer {token}"));
+    }
+    builder.body(Body::from(payload.to_string())).unwrap()
+}
+
 fn mcp_request(token: Option<&str>) -> Request<Body> {
     mcp_post(token, INITIALIZE_BODY.to_string())
 }
@@ -538,5 +549,101 @@ async fn cpk_submit_evidence_retains_runner_read_capability(pool: PgPool) {
         StatusCode::FORBIDDEN,
         "pm_submit_evidence retains the Runner READ capability contract"
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn lmms_api_key_cannot_call_rest_kb_confirmation_or_veto(pool: PgPool) {
+    let token = sign_api_key();
+    let calls = [
+        (
+            format!("/v1/pm/documents/proposals/{}/confirm", Uuid::new_v4()),
+            json!({
+                "project_id": Uuid::new_v4(),
+                "confirmed_by": Uuid::new_v4(),
+                "operation_id": "api-key-confirm"
+            }),
+        ),
+        (
+            format!("/v1/pm/documents/revisions/{}/veto", Uuid::new_v4()),
+            json!({
+                "project_id": Uuid::new_v4(),
+                "vetoed_by": Uuid::new_v4(),
+                "reason": "api-key veto attempt",
+                "operation_id": "api-key-veto"
+            }),
+        ),
+    ];
+    for (path, payload) in calls {
+        let response = app(pool.clone())
+            .oneshot(rest_post(Some(&token), &path, payload))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = body_json(response).await;
+        assert_eq!(body["code"], json!("IAM_PERM_3001"));
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn interactive_human_jwt_can_reach_rest_kb_confirmation_or_veto(pool: PgPool) {
+    let token = sign(&[]);
+    let calls = [
+        (
+            format!("/v1/pm/documents/proposals/{}/confirm", Uuid::new_v4()),
+            json!({
+                "project_id": Uuid::new_v4(),
+                "confirmed_by": Uuid::new_v4(),
+                "operation_id": "interactive-confirm"
+            }),
+        ),
+        (
+            format!("/v1/pm/documents/revisions/{}/veto", Uuid::new_v4()),
+            json!({
+                "project_id": Uuid::new_v4(),
+                "vetoed_by": Uuid::new_v4(),
+                "reason": "interactive veto attempt",
+                "operation_id": "interactive-veto"
+            }),
+        ),
+    ];
+    for (path, payload) in calls {
+        let response = app(pool.clone())
+            .oneshot(rest_post(Some(&token), &path, payload))
+            .await
+            .unwrap();
+        // Auth mode passed; the deliberately nonexistent project is then hidden.
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn cpk_cannot_call_rest_kb_confirmation_or_veto(pool: PgPool) {
+    let issued = seed_cpk(&pool, &["PM_MCP_READ", "PM_MCP_DOCUMENT_WRITE"]).await;
+    let calls = [
+        (
+            format!("/v1/pm/documents/proposals/{}/confirm", Uuid::new_v4()),
+            json!({
+                "project_id": Uuid::new_v4(),
+                "confirmed_by": issued.owner_principal_id,
+                "operation_id": "cpk-confirm"
+            }),
+        ),
+        (
+            format!("/v1/pm/documents/revisions/{}/veto", Uuid::new_v4()),
+            json!({
+                "project_id": Uuid::new_v4(),
+                "vetoed_by": issued.owner_principal_id,
+                "reason": "cpk veto attempt",
+                "operation_id": "cpk-veto"
+            }),
+        ),
+    ];
+    for (path, payload) in calls {
+        let response = app(pool.clone())
+            .oneshot(rest_post(Some(&issued.plaintext), &path, payload))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
 }
 
