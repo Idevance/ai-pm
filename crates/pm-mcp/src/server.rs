@@ -1,4 +1,4 @@
-//! rmcp server shell (Task 16): declares the three pinned MCP tools and
+//! rmcp server shell: declares the MCP tools exposed to execution clients and
 //! binds them to the function layer in [`crate::tools`], plus the streamable
 //! HTTP service factory pm-api mounts under `/mcp`.
 //!
@@ -30,12 +30,12 @@ use sqlx::PgPool;
 use std::sync::Arc;
 
 use crate::tools::{
-    self, AckCommandArgs, ClaimTaskArgs, ConfirmDocumentProposalArgs, DiscoveryCompleteArgs,
+    self, AckCommandArgs, ClaimTaskArgs, DiscoveryCompleteArgs,
     DiscoveryGetArgs, DiscoverySubmitAnswersArgs, DiscoverySubmitFindingsArgs,
     DiscoverySubmitProposalArgs, ListTasksArgs, PollCommandsArgs, ProposeDocumentArgs,
     ReportConsumptionArgs, ReportInteractionArgs, ReportProgressArgs, RunContextArgs,
     SubmissionStatusArgs, SubmitDocumentArgs, SubmitEvidenceArgs, SubmitResultArgs,
-    SubmitTechnicalDesignArgs, TaskContextArgs, ToolError, VetoDocumentRevisionArgs,
+    SubmitTechnicalDesignArgs, TaskContextArgs, ToolError,
 };
 
 /// The MCP server over the shared pool: owns the rmcp tool router generated
@@ -191,47 +191,6 @@ impl PmMcpServer {
             async {
                 let caller = crate::caller::caller_from_ctx(&ctx)?;
                 tools::propose_document(&self.pool, &root, args, &caller).await
-            }
-            .await,
-        )
-    }
-
-    #[tool(
-        name = "pm_confirm_document_proposal",
-        description = "Human confirmation of a red-line knowledge proposal; commits it to Git \
-                       and records redline_confirmed_by. Requires PM_MCP_DOCUMENT_WRITE."
-    )]
-    pub async fn confirm_document_proposal(
-        &self,
-        Parameters(args): Parameters<ConfirmDocumentProposalArgs>,
-        ctx: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let root = pm_application::knowledge::KnowledgeRoot::from_env();
-        Self::tool_result(
-            async {
-                let caller = crate::caller::caller_from_ctx(&ctx)?;
-                tools::confirm_document_proposal(&self.pool, &root, args, &caller).await
-            }
-            .await,
-        )
-    }
-
-    #[tool(
-        name = "pm_veto_document_revision",
-        description = "Veto a published knowledge revision within the veto window: Git revert + \
-                       revision rolled_back + pointer fallback + index re-follow + audit. Requires \
-                       PM_MCP_DOCUMENT_WRITE."
-    )]
-    pub async fn veto_document_revision(
-        &self,
-        Parameters(args): Parameters<VetoDocumentRevisionArgs>,
-        ctx: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let root = pm_application::knowledge::KnowledgeRoot::from_env();
-        Self::tool_result(
-            async {
-                let caller = crate::caller::caller_from_ctx(&ctx)?;
-                tools::veto_document_revision(&self.pool, &root, args, &caller).await
             }
             .await,
         )
