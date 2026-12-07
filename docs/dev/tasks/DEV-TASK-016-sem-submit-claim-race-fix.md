@@ -1,6 +1,6 @@
 # DEV-TASK-016 — Fix SEM Submit / Run Claim Concurrency Race
 
-- Status: Implementation in progress; validation pending
+- Status: VALIDATED (2026-12-07, local PostgreSQL evidence at HEAD `e9563beb`; CI shards blocked by pre-existing internal-registry baseline — see delivery report §5)
 - Goal: DEV-GOAL-001
 - Task Type: IMPLEMENTATION
 - Repository: luqizheng/ai-pm
@@ -42,14 +42,14 @@ Prevent Model A and Model B from claiming a delivery Run after SEM dispatch has 
 
 ## Acceptance criteria
 
-- [ ] Model A cannot claim a Run while its SEM submit is blocked after request-id commit.
-- [ ] Model B cannot claim the same Run in the equivalent deterministic window.
-- [ ] Both cases assert no lease, no generation increment, no Task state transition, and no claim audit/event.
-- [ ] After SEM accepts, the Run is marked SEM-owned and the submitted audit/event are present.
-- [ ] Failed submit retains the same request id; both claim paths remain fenced during retry.
-- [ ] Existing accepted-SEM cancellation/release compensation tests remain passing.
-- [ ] Targeted PostgreSQL tests pass without sleep-based timing assumptions.
-- [ ] CI results and any skipped/unavailable checks are reported accurately.
+- [x] Model A cannot claim a Run while its SEM submit is blocked after request-id commit. (`model_a_cannot_claim_run_while_sem_submit_is_blocked` … ok)
+- [x] Model B cannot claim the same Run in the equivalent deterministic window. (`model_b_cannot_claim_run_while_sem_submit_is_blocked` … ok)
+- [x] Both cases assert no lease, no generation increment, no Task state transition, and no claim audit/event. (generation 0, Task `ready`, 0 audit rows / 0 events)
+- [x] After SEM accepts, the Run is marked SEM-owned and the submitted audit/event are present. (`executor_kind='sem'`, 1 audit row / 1 event)
+- [x] Failed submit retains the same request id; both claim paths remain fenced during retry. (extended asserts in `dispatch_round_reuses_request_id_after_submit_failure` … ok)
+- [x] Existing accepted-SEM cancellation/release compensation tests remain passing. (`cancel_run_cancels_queued_sem_run_and_sweep_sends_unbound_release`, `sync_round_advances_status_and_release_sweep_releases_cancelled_run` … ok; `run_dispatch` 33/33)
+- [x] Targeted PostgreSQL tests pass without sleep-based timing assumptions. (oneshot-channel coordination; negative control run proves the tests fail without the fence)
+- [x] CI results and any skipped/unavailable checks are reported accurately. (run `47732718352`: shards SKIPPED, failure set identical to master baseline run `47142948634` — see delivery report §5)
 
 ## Stop conditions
 

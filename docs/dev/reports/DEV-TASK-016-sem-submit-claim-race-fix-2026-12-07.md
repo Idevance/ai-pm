@@ -4,7 +4,8 @@
 - Repository: luqizheng/ai-pm
 - Base: master @ 8b3cdf4e997baa0d9f6acb77d38ed93b1cf902d1
 - Branch: fix/dev-task-016-sem-submit-claim-fence
-- Status: Implementation committed; PostgreSQL/CI validation pending
+- Status: Validated 2026-12-07 (local PostgreSQL evidence); CI shards blocked by pre-existing baseline; ready for independent review
+- PR: https://github.com/luqizheng/ai-pm/pull/42 (OPEN, Draft)
 - Authorization: Human authorization received 2026-12-07
 - Scope: F-02 only; no merge/deploy/release
 
@@ -28,8 +29,61 @@ SEM dispatch persists `sem_request_id` and commits before calling the external S
 
 ## 4. Validation
 
-Pending execution of the targeted PostgreSQL integration tests and GitHub Actions checks. No test pass is claimed in this report until evidence is available.
+All evidence below was produced at final HEAD `e9563beb3d8e09a5ae641c472f04eb3c6ea28775` in worktree `C:/projects/ai-pm-dt16-wt` against the dev PostgreSQL instance at `127.0.0.1:16433` (`sqlx::test`, per-test ephemeral databases, full migration chain). Raw logs: `C:/projects/ai-pm-dt16-evidence/`.
 
-## 5. Boundaries
+### 4.1 Positive run (fix present)
+
+`cargo test -p pm-application --test sem_dispatch --test run_dispatch` → **6/6 and 33/33 passed, EXIT=0**.
+
+- `model_a_cannot_claim_run_while_sem_submit_is_blocked` … ok
+- `model_b_cannot_claim_run_while_sem_submit_is_blocked` … ok
+- `dispatch_round_reuses_request_id_after_submit_failure` … ok (extended fence asserts included)
+- `dispatch_round_submits_eligible_run_and_marks_sem` … ok
+- `cancel_run_cancels_queued_sem_run_and_sweep_sends_unbound_release` … ok
+- `sync_round_advances_status_and_release_sweep_releases_cancelled_run` … ok
+- `run_dispatch` (existing Model A/B claim semantics: concurrent claims, exclude list, runner binding, lease expiry recovery, supersede, …) … 33/33 ok
+
+The two race tests coordinate via `tokio::sync::oneshot` (submit-entry signal + held release); no sleep-based timing is used. During the held window the tests assert: `sem_request_id` persisted while `executor_kind` is NULL and status is `queued`; the corresponding Model A / Model B claim is refused (`RunAlreadyClaimed` / no claim); no lease owner, generation stays 0, no lease expiry; Task status stays `ready`; zero claim audit rows and zero `run_claimed` events. After release, dispatch completes with the same `request_id`, `executor_kind='sem'`, exactly one `sem_dispatch_submitted` audit row and one `sem_submitted` event.
+
+### 4.2 Negative control (fence removed)
+
+To prove the new tests detect the race instead of passing vacuously, the four `AND r.sem_request_id IS NULL` predicates were temporarily removed from `claim.rs` and the suite re-run:
+
+- `model_a_cannot_claim_run_while_sem_submit_is_blocked` … FAILED at the claim-refusal assertion
+- `model_b_cannot_claim_run_while_sem_submit_is_blocked` … FAILED at the claim-refusal assertion
+- `dispatch_round_reuses_request_id_after_submit_failure` … FAILED at the new fence assertion
+- The three tests without fence assertions still passed.
+
+The fence was restored (`git checkout`), the working tree verified clean, and the suite re-run green (§4.1). This establishes causality: the fence is what prevents the competing claims, and the tests fail without it.
+
+## 5. CI attribution
+
+CI run `47732718352` (PA-08 Registry Portability @ `e9563beb`, 2026-12-07T02:00Z): all four jobs failed and the PostgreSQL test shards were skipped.
+
+| Job | Failed step | Cause |
+|---|---|---|
+| `public-registry-build` | Verify all Digua crates resolve from crates.io | Pre-existing baseline: digua_* ≥1.8 only exists on the internal registry |
+| `linux-test-archive` | Build and archive the complete workspace test suite | `cognivance-artifact-client` fetch fails — GitHub-hosted runner cannot reach the internal Kellnr registry |
+| `Linux workspace doctests` | Run all workspace doctests | Same dependency-fetch failure as above |
+| `windows-mirror-lock` | Verify Windows OS-backed mirror lock semantics | Timeout connecting to `192.168.2.12:16444` |
+| `Linux full tests (shard N/4)` | — | **SKIPPED** (`needs: linux-test-archive`); these are the PostgreSQL `nextest --partition hash:N/4` shards |
+
+Baseline comparison: master run `47142948634` (@ `43c83d07`, 2026-12-03) failed with the **exact same job set and same failed steps**, with the shards also skipped. The failure set is therefore pre-existing infrastructure, not introduced by this PR (the diff touches no manifest, lockfile, or workflow file).
+
+Because the PostgreSQL shards never executed in CI for this HEAD, the validation evidence for PostgreSQL behaviour is the local execution in §4 (same test code, same migrations, real PostgreSQL), not CI. No CI pass is claimed for the shards.
+
+Additional infrastructure finding (out of scope, recorded only): the internal Kellnr host IP has migrated from `192.168.2.12` to `10.1.1.12` (verified reachable, HTTP 200). The workflow still targets `192.168.2.12`, so even a self-hosted internal runner would currently fail the mirror-lock step. Fixing this belongs to the infrastructure owner and is intentionally not addressed here.
+
+## 6. Coverage boundaries
+
+Covered: submit-failure retry fencing with idempotent request-id reuse; cancellation of an accepted SEM Run; release sweep of terminal/cancelled SEM Runs (bound and unbound release paths).
+
+Not covered (and not claimed): cancellation while a SEM submit is still in flight (reservation held, acceptance not yet returned). No such test exists in the suite at this HEAD; adding it was not in the authorized scope.
+
+## 7. Boundaries
 
 No schema migration, protocol, Runner, SEM architecture, F-03 dual-control-plane, merge, deployment or release change is included.
+
+## 8. Conclusion
+
+Validation is complete with local PostgreSQL evidence and a negative control. Recommendation: move PR #42 out of scope of this task and create an independent REVIEW task for the final HEAD. PR #42 remains Draft; no merge, deploy, or release.
