@@ -624,7 +624,7 @@ async fn cpk_cannot_call_rest_kb_confirmation_or_veto(pool: PgPool) {
             format!("/v1/pm/documents/proposals/{}/confirm", Uuid::new_v4()),
             json!({
                 "project_id": Uuid::new_v4(),
-                "confirmed_by": issued.owner_principal_id,
+                "confirmed_by": Uuid::new_v4(),
                 "operation_id": "cpk-confirm"
             }),
         ),
@@ -632,7 +632,7 @@ async fn cpk_cannot_call_rest_kb_confirmation_or_veto(pool: PgPool) {
             format!("/v1/pm/documents/revisions/{}/veto", Uuid::new_v4()),
             json!({
                 "project_id": Uuid::new_v4(),
-                "vetoed_by": issued.owner_principal_id,
+                "vetoed_by": Uuid::new_v4(),
                 "reason": "cpk veto attempt",
                 "operation_id": "cpk-veto"
             }),
