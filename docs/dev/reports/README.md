@@ -5,6 +5,8 @@
 
 ## Reports
 
+- [DEV-TASK-017 — F-02 SEM Submit / Run Claim 竞态修复独立审查（2026-12-07）](DEV-TASK-017-independent-review-f02-sem-submit-claim-race-2026-12-07.md) — 独立 worktree 复核 PR #42 @b4827d13：fence 覆盖矩阵、受理绑定、锁序分析、正反双向独立复现与 CI 三 run 核验；APPROVED_WITH_FOLLOW_UP（3×P3 liveness/流程发现 + 1 跨仓观察项）。
+
 - [DEV-TASK-016 — SEM Submit / Run Claim 竞态修复报告](DEV-TASK-016-sem-submit-claim-race-fix-2026-12-07.md) — 生产 Claim fencing、受理绑定与确定性 PostgreSQL 回归测试。
 
 - [DEV-GOAL-001 当前状态与差距调查（初步报告，2026-12-06）](DEV-GOAL-001-current-state-discovery-2026-12-06.md) — GitHub PR/CI、架构与跨仓集成的首轮证据；明确保留未验证项。
