@@ -563,12 +563,13 @@ const MCP_READ_PERMISSION: &str = "PM_MCP_READ";
 const MCP_BODY_LIMIT: usize = 256 * 1024;
 
 /// Every registered MCP tool must have an explicit permission class.
-/// ReadOnly tools require PM_MCP_READ; document writes require READ plus
-/// DOCUMENT_WRITE; ACP report/command tools use their dedicated capability
-/// without inheriting READ. Unknown tools fail closed for Client Credentials.
+/// ReadCapability tools use the historical PM_MCP_READ grant; document writes
+/// require READ plus DOCUMENT_WRITE; ACP report/command tools use their dedicated
+/// capability without inheriting READ. Confirmation tools require an interactive
+/// human JWT. Unknown tools fail closed for Client Credentials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum McpToolPermission {
-    ReadOnly,
+    ReadCapability,
     ReadAndRequires(&'static str),
     Requires(&'static str),
     HumanInteractiveOnly,
@@ -580,9 +581,9 @@ const MCP_TOOL_PERMISSIONS: [(&str, McpToolPermission); 26] = [
         "pm_submit_technical_design",
         McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
     ),
-    ("pm_get_submission_status", McpToolPermission::ReadOnly),
-    ("pm_get_task_context", McpToolPermission::ReadOnly),
-    ("pm_list_tasks", McpToolPermission::ReadOnly),
+    ("pm_get_submission_status", McpToolPermission::ReadCapability),
+    ("pm_get_task_context", McpToolPermission::ReadCapability),
+    ("pm_list_tasks", McpToolPermission::ReadCapability),
     (
         "pm_submit_document",
         McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
@@ -593,13 +594,13 @@ const MCP_TOOL_PERMISSIONS: [(&str, McpToolPermission); 26] = [
     ),
     ("pm_confirm_document_proposal", McpToolPermission::HumanInteractiveOnly),
     ("pm_veto_document_revision", McpToolPermission::HumanInteractiveOnly),
-    ("pm_discovery_get", McpToolPermission::ReadOnly),
-    ("pm_discovery_get_context", McpToolPermission::ReadOnly),
+    ("pm_discovery_get", McpToolPermission::ReadCapability),
+    ("pm_discovery_get_context", McpToolPermission::ReadCapability),
     (
         "pm_discovery_submit_findings",
         McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
     ),
-    ("pm_submit_evidence", McpToolPermission::ReadOnly),
+    ("pm_submit_evidence", McpToolPermission::ReadCapability),
     (
         "pm_discovery_submit_answers",
         McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
@@ -628,10 +629,10 @@ const MCP_TOOL_PERMISSIONS: [(&str, McpToolPermission); 26] = [
         "pm_report_consumption",
         McpToolPermission::Requires("PM_MCP_AGENT_REPORT"),
     ),
-    ("pm_claim_task", McpToolPermission::ReadOnly),
-    ("pm_get_run_context", McpToolPermission::ReadOnly),
-    ("pm_report_progress", McpToolPermission::ReadOnly),
-    ("pm_submit_result", McpToolPermission::ReadOnly),
+    ("pm_claim_task", McpToolPermission::ReadCapability),
+    ("pm_get_run_context", McpToolPermission::ReadCapability),
+    ("pm_report_progress", McpToolPermission::ReadCapability),
+    ("pm_submit_result", McpToolPermission::ReadCapability),
 ];
 
 /// Permission gate layered *inside* [`require_bearer`], so claims are already
@@ -685,7 +686,7 @@ pub async fn require_mcp_permission(
                 );
             }
         }
-        Some(McpToolPermission::ReadOnly) if is_client_credential => {
+        Some(McpToolPermission::ReadCapability) if is_client_credential => {
             if !identity.has_permission(MCP_READ_PERMISSION) {
                 return forbidden(
                     "IAM_PERM_3001",
@@ -914,7 +915,7 @@ mod tests {
         };
         assert_eq!(
             required_tool_permission(&body("pm_get_task_context")),
-            Some(McpToolPermission::ReadOnly)
+            Some(McpToolPermission::ReadCapability)
         );
         // The original four execution tools retain their historical READ
         // capability per ACP §1.6; the new report/command tools use the
@@ -927,7 +928,7 @@ mod tests {
         ] {
             assert_eq!(
                 required_tool_permission(&body(tool)),
-                Some(McpToolPermission::ReadOnly),
+                Some(McpToolPermission::ReadCapability),
                 "{tool} retains the existing execution-plane READ capability"
             );
         }
