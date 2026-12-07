@@ -1,6 +1,8 @@
 # DEV-TASK-019 — Design SEM Reservation-Window Liveness and Cancellation Semantics
 
-- Status: READY_FOR_HARNESS
+- Status: DESIGN_COMPLETE_WITH_OPEN_DECISIONS
+- Design report: `docs/dev/design/DEV-TASK-019-sem-reservation-liveness-cancellation-design-2026-12-07.md` (design branch `design/dev-task-019-sem-reservation-liveness`)
+- Completion note (2026-12-07): executed against master @cfb75f64 / smark-sem @4c4bce7; verdict and OPEN decisions 1-8 in report §15.
 - Goal: DEV-GOAL-001
 - Task Type: DESIGN
 - Repository of record: luqizheng/ai-pm
@@ -71,18 +73,18 @@ Produce a minimal, internally consistent design that closes the three SEM reserv
 
 ## Acceptance criteria
 
-- [ ] Current merged F-02 behavior is revalidated at execution-time HEAD.
-- [ ] All three findings are traced through current source and lifecycle paths.
-- [ ] DEV-TASK-020's idempotency conclusion is incorporated.
-- [ ] Retry/backoff and exhausted-state behavior are explicit.
-- [ ] Deterministic/permanent rejections are not blindly retried forever.
-- [ ] Request payload immutability is guaranteed across retries and worker restarts.
-- [ ] Pre-submit, in-flight, post-acceptance, and post-terminal cancellation semantics are explicit.
-- [ ] Task terminalization cleanup is transactionally safe and cannot strand a reserved Run.
-- [ ] Eventual acceptance and SEM release compensation are covered.
-- [ ] Lock ordering, concurrency races, and idempotency are analyzed.
-- [ ] Deterministic PostgreSQL test cases cover each critical interleaving.
-- [ ] No production code, tests, schema, protocol, or runtime state is changed.
+- [x] Current merged F-02 behavior is revalidated at execution-time HEAD (report §1.2 A14/A15).
+- [x] All three findings are traced through current source and lifecycle paths (report §1.3).
+- [x] DEV-TASK-020's idempotency conclusion is incorporated (report §8; includes feasibility correction to 020 handoff option (a)).
+- [x] Retry/backoff and exhausted-state behavior are explicit (report §4.2, §7.2).
+- [x] Deterministic/permanent rejections are not blindly retried forever (report §7.2).
+- [x] Request payload immutability is guaranteed across retries and worker restarts (report §8, D1 snapshot).
+- [x] Pre-submit, in-flight, post-acceptance, and post-terminal cancellation semantics are explicit (report §4.3, §9).
+- [x] Task terminalization cleanup is transactionally safe and cannot strand a reserved Run (report §6.3, §4.4).
+- [x] Eventual acceptance and SEM release compensation are covered (report §4.5, I5).
+- [x] Lock ordering, concurrency races, and idempotency are analyzed (report §5, §6).
+- [x] Deterministic PostgreSQL test cases cover each critical interleaving (report §10, T1-T12).
+- [x] No production code, tests, schema, protocol, or runtime state is changed.
 
 ## Stop conditions
 
