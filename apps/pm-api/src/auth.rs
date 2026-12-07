@@ -886,13 +886,13 @@ mod tests {
             registered, classified,
             "every exposed MCP tool must have exactly one permission class"
         );
-        assert!(!registered.contains(&"pm_confirm_document_proposal".to_string()));
-        assert!(!registered.contains(&"pm_veto_document_revision".to_string()));
+        assert!(registered.contains(&"pm_confirm_document_proposal".to_string()));
+        assert!(registered.contains(&"pm_veto_document_revision".to_string()));
     }
 
     #[test]
     fn every_registered_tool_has_an_explicit_permission_class() {
-        assert_eq!(MCP_TOOL_PERMISSIONS.len(), 24);
+        assert_eq!(MCP_TOOL_PERMISSIONS.len(), 26);
         for (index, (name, permission)) in MCP_TOOL_PERMISSIONS.iter().enumerate() {
             assert!(!name.is_empty());
             assert_ne!(*permission, McpToolPermission::Unknown);
@@ -943,6 +943,14 @@ mod tests {
             required_tool_permission(&body("pm_submit_document")),
             Some(McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"))
         );
+        assert_eq!(
+            required_tool_permission(&body("pm_confirm_document_proposal")),
+            Some(McpToolPermission::HumanInteractiveOnly)
+        );
+        assert_eq!(
+            required_tool_permission(&body("pm_veto_document_revision")),
+            Some(McpToolPermission::HumanInteractiveOnly)
+        );
     }
 
     #[test]
@@ -952,17 +960,18 @@ mod tests {
                 .to_string()
                 .into_bytes()
         };
-        for tool in [
-            "pm_confirm_document_proposal",
-            "pm_veto_document_revision",
-            "pm_future_unclassified_write",
-        ] {
+        for tool in ["pm_confirm_document_proposal", "pm_veto_document_revision"] {
             assert_eq!(
                 required_tool_permission(&body(tool)),
-                Some(McpToolPermission::Unknown),
-                "{tool} must not fall through as read-only"
+                Some(McpToolPermission::HumanInteractiveOnly),
+                "{tool} must require a trusted interactive human identity"
             );
         }
+        assert_eq!(
+            required_tool_permission(&body("pm_future_unclassified_write")),
+            Some(McpToolPermission::Unknown),
+            "unclassified tools must not fall through as read-only"
+        );
         let malformed = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}"#;
         assert_eq!(
             required_tool_permission(malformed),
