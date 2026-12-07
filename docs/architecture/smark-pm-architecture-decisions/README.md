@@ -124,4 +124,4 @@ ART-02 第一轮结论：独立服务与复用 file-service 的方向成立，�
 
 以下文档是提案，未获批准，不属于本决策文档集的基线，不得作为实施依据：
 
-- [WorkItem 领域设计提案](docs/architecture/work-item-domain-design-proposal.md)（PROPOSAL，2026-12-07）：整理跨 Session 已确认的 WorkItem（Goal 下的工作管理单元）设计决策，并分析其与 PA-05 统一事项注册表（`core.work_item`）的概念冲突。冲突尚未裁决；解决须走正式架构决策流程，本决策文档集现行内容不受其影响。
+- [WorkItem 领域设计提案](../work-item-domain-design-proposal.md)（PROPOSAL，2026-12-07）：整理跨 Session 已确认的 WorkItem（Goal 下的工作管理单元）设计决策，并分析其与 PA-05 统一事项注册表（`core.work_item`）的概念冲突。冲突尚未裁决；解决须走正式架构决策流程，本决策文档集现行内容不受其影响。
