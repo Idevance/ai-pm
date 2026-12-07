@@ -2,14 +2,15 @@
 
 **状态：** PROPOSAL（提案，尚未批准；不得作为实施依据）
 **整理日期：** 2026-12-07
-**整理任务：** DEV-TASK-017（DOCUMENTATION；仅文档变更，不授权任何实现）；DEV-TASK-018（同性质后续整理，增补 Goal / Milestone 领域实体、WorkItem↔注册表关联、Task 重指派等后续确认）
-**确认来源：** 项目负责人 2026-12-07 跨 Session 讨论明确确认（DEV-TASK-017 与 DEV-TASK-018 两批任务书）；本提案按任务书确认清单忠实整理，不新增、不改写、不代为裁决
+**整理任务：** DEV-TASK-017（DOCUMENTATION；仅文档变更，不授权任何实现）；DEV-TASK-018（同性质后续整理，增补 Goal / Milestone 领域实体、WorkItem↔注册表关联、Task 重指派等后续确认）；DEV-TASK-019（同性质后续整理，增补 Git Provider-neutral 与 WorkItem 多仓库 Branch 整合模型，§6 扩展）
+**确认来源：** 项目负责人 2026-12-07 跨 Session 讨论明确确认（DEV-TASK-017、DEV-TASK-018 与 DEV-TASK-019 三批任务书）；本提案按任务书确认清单忠实整理，不新增、不改写、不代为裁决
 **事实基线：** `master` @ 8e8e22af（github/master，2026-12-07 fetch）实读代码与 migration，核查记录见 §11
 **冲突对象：** PA-05（统一事项模型与信息流）、PA-07 §9（Task Dependency）。本提案不修改两者的正式决策内容。
 
 > ⚠️ **本提案仍为 PROPOSAL，尚未形成正式架构基线，不得作为实现、schema 变更或派发的依据。**
 > DEV-TASK-018 已确认 WorkItem 领域实体与 PA-05 `core.work_item` 注册表的概念分离及强制一对一注册关联（§4.14），
 > 但实现机制、完整状态机转移规则、Goal / Milestone 的注册表映射等仍 OPEN（见 §5、§8）。
+> DEV-TASK-019 已确认 Git Integration 核心模型（Provider-neutral、WorkItem–Repository 参与关系、Branch 层级与两阶段整合、多 Repository 非原子性，§6.2–§6.8），整合实现机制与分支清理策略仍 OPEN（§6.9、§8 #7）。
 > 在项目负责人按正式架构决策流程裁决之前，本文档不构成正式架构基线。把本文任何 PROPOSED / OPEN 内容写成 CONFIRMED 均属违规。
 
 ## 1. 状态标记约定
@@ -376,7 +377,11 @@ OPEN：WI 依赖满足的判定条件（其下 Task 全部完成？关键交付�
 
 **DEV-TASK-018 更新后状态：概念关系已确认——WorkItem 领域实体与 `core.work_item` 注册表为两个概念，且每个 WorkItem 领域实体强制对应一条注册记录（§4.14）；但本提案整体仍为 PROPOSAL，未形成正式架构基线。** 实现机制、术语口径修订（Q5）与注册表扩域（Q7-1/2）仍须走正式架构决策流程（新增或修订 ADR）后方可实施。
 
-## 6. GitHub PR 与 WorkItem 的边界（CONFIRMED 方向）
+## 6. Git Integration：Provider-neutral 与多仓库 Branch 整合（DEV-TASK-019 扩展）
+
+> 本节对应 §8 #7（原「PR、多个 Task Worktree 的整合策略」）。DEV-TASK-017 确认的 PR 边界全部保留（§6.1）；2026-12-07 项目负责人经 DEV-TASK-019 任务书确认 Git Integration 核心模型（§6.2–§6.8，CONFIRMED）；实现层细节与分支清理策略仍 PROPOSED / OPEN（§6.9、§8 #7 余留）。本节仍属 PROPOSAL，不构成正式架构基线。
+
+### 6.1 PR/MR 与 WorkItem 的边界（CONFIRMED，DEV-TASK-017；原内容保留）
 
 - GitHub PR 是 Git 变更集合、审查和合并机制，不是 WorkItem 或 Task。
 - WorkItem 是工作管理入口。
@@ -387,7 +392,134 @@ OPEN：WI 依赖满足的判定条件（其下 Task 全部完成？关键交付�
 - 不新增与 WorkItem 职责重叠的 Integration Review 实体。
 - Git Integration 首期可作为关联信息和状态视图。
 
-**OPEN**：多 Task Worktree 最终如何整合到目标分支（见 §8）。
+### 6.2 Git Provider-neutral（CONFIRMED，DEV-TASK-019）
+
+- AI-PM 不得假设 GitHub 是唯一 Git Provider。
+- 必须支持以下类型：GitHub、GitLab、Gitee、用户自建 Git 服务、普通 Git Remote。
+- 基础 Git 能力与平台协作能力分离：
+  - **基础 Git 能力**：Repository、Remote、Branch、Commit、Diff、Fetch、Push、Merge 等。
+  - **可选平台能力**：PR/MR、Code Review、Approval、CI Pipeline、Webhook——均不是 WorkItem 工作流的必要前提。
+
+### 6.3 WorkItem 与 Repository 参与关系（CONFIRMED，DEV-TASK-019）
+
+- 一个 Project 可以关联多个 Repository。
+- 一个 WorkItem 可以参与多个 Repository。
+- 一个 Repository 可以参与多个 WorkItem。
+- WorkItem 与 Repository 的参与关系使用轻量关联记录表达，不新增职责重叠的独立业务管理实体。
+- 每个 WorkItem–Repository Participation 独立管理其 Branch 和整合状态。
+- 不同 WorkItem 在同一 Repository 中必须拥有相互隔离的工作分支和整合上下文。
+
+### 6.4 Branch 层级（CONFIRMED，DEV-TASK-019）
+
+- 每个 WorkItem 在其参与的每一个 Repository 中，都有一个 WorkItem Branch，推荐命名 `workitem/<work-item-key>`。
+- Task 从对应 Repository 的 WorkItem Branch 派生自己的 Task Branch。
+- WorkItem Key 在不同 Repository 中可以使用相同命名。
+- Branch 命名是推荐约定，不是强制 Provider 规则。
+- 一个 Task 可以涉及多个 Repository，因此可以关联多个 Task Branch。
+- 一个 Task Branch 只能属于一个确定的 Repository。
+- Task Agent/Runner 只负责自己的 Task Branch，不直接修改共享 WorkItem Branch 或 TargetBranch。
+
+层级示例（推荐命名约定，非强制规则）：
+
+```text
+frontend repository:
+  main                              (TargetBranch)
+    └── workitem/WI-123             (WorkItem Branch)
+          ├── task/WI-123-001       (Task Branch)
+          ├── task/WI-123-002       (Task Branch)
+          └── task/WI-123-003       (Task Branch)
+
+backend repository:
+  main                              (TargetBranch)
+    └── workitem/WI-123             (WorkItem Branch)
+          ├── task/WI-123-004       (Task Branch)
+          ├── task/WI-123-005       (Task Branch)
+          ├── task/WI-123-006       (Task Branch)
+          ├── task/WI-123-007       (Task Branch)
+          └── task/WI-123-008       (Task Branch)
+```
+
+### 6.5 Task Branch 整合前的强制同步（CONFIRMED，DEV-TASK-019）
+
+**每次准备将 Task Branch Merge 到 WorkItem Branch，都必须先同步最新 TargetBranch**（项目负责人明确确认）。
+
+V1.0 强制流程：
+
+1. Fetch 对应 Repository 的最新远程状态。
+2. 获取最新 TargetBranch Commit。
+3. Merge TargetBranch → WorkItem Branch。
+4. 检查同步结果。
+5. 如果发生冲突或同步失败，停止流程，不得继续 Task Branch Merge。
+6. 同步成功后，检查 Task Branch 的提交、基线、Diff 和兼容性。
+7. Merge Task Branch → WorkItem Branch。
+8. 执行必要验证。
+9. 记录同步 Commit、Task Merge Commit、验证结果和操作历史。
+
+同步和 Task 整合均采用 Merge。
+
+V1.0 规则：
+
+- 不自动 Rebase。
+- 禁止 Force Push。
+- 不丢弃任何一侧已有提交。
+- 不得在冲突未解决时继续整合。
+- 必须保护并发写入，防止两个 Task 同时修改 WorkItem Branch 导致丢失更新。
+
+基线过期检查：如果 TargetBranch 在同步完成后又发生变化，整合前必须重新检查其最新状态；发现基线已过期时，重新执行同步流程。
+
+### 6.6 WorkItem Branch → TargetBranch（CONFIRMED，DEV-TASK-019）
+
+这是独立于 Task Branch 内部整合（§6.5）的第二阶段。
+
+进入 REVIEW 不强制要求 WorkItem Branch 已经 Merge 到 TargetBranch；进入 REVIEW 的前提是：
+
+- WorkItem 内所有必需 Repository Participation 完成内部整合。
+- 跨 Repository 验证完成。
+- 交付物和验收证据准备完成。
+
+WorkItem 验收通过后，根据 WorkItem 完成条件、Repository 保护规则和 Goal 授权，执行 WorkItem Branch → TargetBranch。
+
+目标分支整合规则：
+
+- 使用 Merge 作为 V1.0 默认方式。
+- 遵循 Repository 自身的保护规则和授权要求。
+- 如果 Provider 支持 PR/MR，可以通过 PR/MR 完成。
+- 如果是普通自建 Git，则允许使用原生 Git Merge。
+- 不得绕过人工审批要求和仓库保护规则。
+
+### 6.7 多 Repository 非原子性（CONFIRMED，DEV-TASK-019）
+
+- 不同 Repository 的 Git 操作不构成原子事务。
+- 必须支持某些 Repository 整合成功、另一些失败。
+- 明确记录每个 Repository 的独立状态。
+- 保留已经成功的整合结果。
+- 不得因为某一个 Repository 失败就声称其他 Repository 已回滚。
+- 失败后允许在已有结果基础上继续恢复和整合。
+- Git Integration 状态属于集成层状态，不得反向覆盖 WorkItem 领域状态。
+
+### 6.8 保留边界（CONFIRMED，DEV-TASK-019）
+
+- GitHub PR/MR 不是 WorkItem；PR/MR 不是 Task。
+- Git Branch 不是独立业务管理实体。
+- Task 完成不代表 WorkItem Branch 已整合。
+- WorkItem Branch 整合完成不代表 TargetBranch 已更新。
+- PR/MR 合并不自动代表 WorkItem 验收通过。
+- WorkItem 验收通过不意味着可以绕过 TargetBranch 保护规则。
+- Git Integration 不替代 Planner、Task Orchestrator 和 Reviewer 的职责。
+- 多 Repository 的集成状态不能代替 WorkItem 的领域状态。
+
+### 6.9 实现约束建议（PROPOSED——DEV-TASK-019 任务书明示尚未逐项确认，不得视为已确认决策）
+
+- WorkItem Branch 创建时记录其初始 TargetBranch Commit。
+- 每次同步记录同步前后的 TargetBranch 与 WorkItem Branch Commit。
+- Task Branch 创建时记录其来源 WorkItem Branch Commit。
+- 对 WorkItem Branch 的写操作采用串行化或等效原子并发控制。
+- Merge 前后检查 Branch HEAD，避免并发变化导致基于过期状态执行。
+- Git 操作出现超时、连接中断或结果不确定时，标记 `OUTCOME_UNKNOWN`，先检查远程实际状态，不能直接重复 Merge。
+- WorkItem Repository Participation 的集成状态独立记录。
+- 分支删除、归档和清理策略不在 DEV-TASK-019 范围内确定。
+
+**OPEN（§8 #7 余留）**：§6.9 实现约束的逐项裁决；整合操作的实现机制（编排归属、并发控制实现方式、`OUTCOME_UNKNOWN` 的远程状态检查与恢复流程）；分支删除、归档和清理策略。
 
 ## 7. PROPOSED 汇总（全部非确认）
 
@@ -400,6 +532,7 @@ OPEN：WI 依赖满足的判定条件（其下 Task 全部完成？关键交付�
 | P-5 | PA-05 规则有效性映射与后续修订清单 | §5.2 Q5，供正式修订参考 |
 | P-6 | WI Dependency=规划层 / Task Dependency=派发门禁层的分层 | §5.2 Q6 |
 | P-7 | WI→Task 归属落点的三种机制候选（task 列 / 独立表 / 注册表扩展） | §5.2 Q4 |
+| P-8 | Git Integration 实现约束清单（初始/同步 Commit 快照记录、WorkItem Branch 写操作串行化、Merge 前后 HEAD 检查、`OUTCOME_UNKNOWN` 处理、Participation 集成状态独立记录、分支清理策略留白） | §6.9；DEV-TASK-019 任务书明示未逐项确认，裁决前不得实施 |
 
 ## 8. OPEN 问题清单
 
@@ -411,7 +544,7 @@ OPEN：WI 依赖满足的判定条件（其下 Task 全部完成？关键交付�
 4. REVIEW 的进入条件、Reviewer 角色和退回机制。（Milestone 验收流程语义已确认 §4.13；WorkItem REVIEW 与具体转移条件仍未裁决。）
 5. WorkItem Dependency 的满足条件、取消/阻塞传播规则。（Milestone 依赖语义已确认 §4.13；WorkItem 层仍未裁决。）
 6. WorkItem 与 Task Dependency 的精确关系（判定条件、两层同步）。
-7. PR、多个 Task Worktree 的整合策略。
+7. Git Integration：核心模型已确认（DEV-TASK-019，§6.2–§6.8：Provider-neutral、WorkItem–Repository 参与关系、Branch 层级、Task Branch 强制同步、WorkItem Branch→TargetBranch 两阶段整合、多 Repository 非原子性、保留边界）；余留 = §6.9 实现约束逐项裁决、整合操作实现机制（编排归属、并发控制实现方式、`OUTCOME_UNKNOWN` 远程状态检查与恢复流程）、分支删除/归档/清理策略。
 8. Owner 的指派、交接和不可用处理细节（语义已确认，操作细节未定）。
 9. WorkItem 完成与 Goal / Milestone 状态的联动规则——非自动性规则已确认（§4.13 验收段：WI 完成不自动改 Milestone 状态；Milestone 完成触发 Planner 重估 Goal 进度；最后一个 Milestone 完成不自动达成 Goal）；实现层联动机制待实施设计。
 10. Goal 的运行时形态——「Goal 为独立领域实体」已确认（§4.12）；运行时落地（表结构、与 `project-goal` 文档的关联方式）待实施设计，仍为 WI 归属 Goal 的前置依赖。
@@ -436,6 +569,12 @@ DEV-TASK-018 增补（DOCUMENTATION，已执行；2026-12-07）：
 - §5 Q1/Q4/Q5/Q7 与 §5.3 追加 DEV-TASK-018 更新注记，原冲突分析全文保留。
 - §7 汇总表标注 P-2/P-3/P-4 现状；§8 修订 #1/#9/#10 并新增 #12–#14；§10 追溯表扩充 DEV-TASK-018 映射。
 - 本批未修改任何生产代码、migration、数据库 schema；未修改索引文件（`docs/README.md` 等四处维持 DEV-TASK-017 版本）。
+
+DEV-TASK-019 增补（DOCUMENTATION，已执行；2026-12-07）：
+
+- §6 由「GitHub PR 与 WorkItem 的边界」扩展为 Git Integration 章节（§6.1–§6.9）：新增 Git Provider-neutral、WorkItem–Repository 参与关系、Branch 层级、Task Branch 强制同步、WorkItem Branch→TargetBranch、多 Repository 非原子性、保留边界与实现约束建议；DEV-TASK-017 原 PR 边界内容全部保留（§6.1）。
+- §7 新增 P-8；§8 #7 修订为「核心模型已确认 + 余留实现细节」；§10 新增 DEV-TASK-019 映射表；顶部整理任务、确认来源与警示更新。
+- 本批未修改任何生产代码、migration、数据库 schema；未修改索引文件。
 
 后续文档动作（PROPOSED，本文不执行）：
 
@@ -475,6 +614,21 @@ DEV-TASK-018 增补映射（2026-12-07 后续确认）：
 | §7 P-2/P-3/P-4 现状标注 | §3.3 | 标注 |
 | §8 #1/#9/#10 修订、#12–#14 新增 | §3.1–§3.5 对应未决项 | OPEN |
 
+DEV-TASK-019 增补映射（2026-12-07 后续确认）：
+
+| 本文档章节 | DEV-TASK-019 任务书 | 标记 |
+|---|---|---|
+| §6.1 PR/MR 边界（保留） | DEV-TASK-017 任务书 §6（历史保留） | CONFIRMED |
+| §6.2 Git Provider-neutral | §3.1 | CONFIRMED |
+| §6.3 WorkItem 与 Repository 参与关系 | §3.2 | CONFIRMED |
+| §6.4 Branch 层级 | §3.3 | CONFIRMED |
+| §6.5 Task Branch 整合前的强制同步 | §3.4 | CONFIRMED |
+| §6.6 WorkItem Branch → TargetBranch | §3.5 | CONFIRMED |
+| §6.7 多 Repository 非原子性 | §3.6 | CONFIRMED |
+| §6.8 保留边界 | §5 | CONFIRMED |
+| §6.9 实现约束建议 | §4 | PROPOSED（明示未逐项确认） |
+| §7 P-8、§8 #7 修订 | §6（文档编辑要求） | 标注 / OPEN 余留 |
+
 ## 11. 附：事实核查记录
 
 - 核查 HEAD：`master` @ 8e8e22af（github/master，2026-12-07 fetch；含 PR#43 集成）。
@@ -482,3 +636,4 @@ DEV-TASK-018 增补映射（2026-12-07 后续确认）：
 - 关键证据文件：`migrations/0051_pa05_work_item.sql`、`migrations/0052_issue_risk_blocker.sql`、`migrations/0001_baseline.sql`（task/milestone/task_dependency）、`migrations/0043_task_dependency_conditions.sql`、`crates/pm-application/src/work_item.rs`、`crates/pm-application/src/command_executor/transition.rs`、`crates/pm-application/src/pm_write/task.rs`、`crates/pm-application/src/task_dependency.rs`、`crates/pm-application/src/project_goal.rs`、`crates/pm-domain/src/task.rs`、`crates/pm-domain/src/task_transition.rs`、`crates/pm-mcp/src/server.rs`。
 - 本提案未修改任何生产代码、migration、数据库 schema；DEV-TASK-017 变更仅限第 9 节所列四处文档。
 - DEV-TASK-018（2026-12-07）未新增代码事实核查，事实基线仍为 8e8e22af；本批变更仅限本文档自身，未触碰生产代码、migration 与数据库 schema。
+- DEV-TASK-019（2026-12-07）未新增代码事实核查，事实基线仍为 8e8e22af；本批变更仅限本文档自身，未触碰生产代码、migration 与数据库 schema。
