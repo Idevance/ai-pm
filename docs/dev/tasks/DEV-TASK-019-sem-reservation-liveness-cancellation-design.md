@@ -3,6 +3,7 @@
 - Status: DESIGN_COMPLETE_WITH_OPEN_DECISIONS
 - Design report: `docs/dev/design/DEV-TASK-019-sem-reservation-liveness-cancellation-design-2026-12-07.md` (design branch `design/dev-task-019-sem-reservation-liveness`)
 - Completion note (2026-12-07): executed against master @cfb75f64 / smark-sem @4c4bce7; verdict and OPEN decisions 1-8 in report §15.
+- Revision note (2026-12-07, R1): independent review returned `REVISE_REQUIRED` (NotFound ≠ permanent nonexistence: an in-flight submit can create an SEM execution after a 404-based `sem_released_at` finalize). Revision report: `docs/dev/design/DEV-TASK-019-R1-late-acceptance-release-linearization-design-2026-12-07.md` — D1/D4 kept, D2 amended, D3's NotFound-final semantics superseded, plus one newly enumerated write point (`cancel_run` inline NotFound). Recommended protocol: SEM request-ledger tombstone (`inbox.cancelled_at` + cancel-by-request endpoint); interim AI-PM-only discipline: NotFound never finalizes.
 - Goal: DEV-GOAL-001
 - Task Type: DESIGN
 - Repository of record: luqizheng/ai-pm
