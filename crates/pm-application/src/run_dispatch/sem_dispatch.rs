@@ -244,15 +244,17 @@ async fn prepare_and_submit(
         }
     };
 
-    // ⑦ 受理落账：条件 UPDATE 先到先得（仍是 queued 且未标记才写 sem 标记）。
+    // ⑦ 受理落账：以持久化 request_id 绑定受理结果。Run 状态可能已在网络请求期间变化；
+    // 只要 request_id 仍匹配且尚未记录 SEM 所有权，就必须记录受理，保留后续补偿能力。
     let mut tx = pool.begin().await?;
     let updated = sqlx::query(
         "UPDATE delivery.task_run SET executor_kind = 'sem' \
-          WHERE id = $1 AND project_id = $2 AND status = 'queued' \
+          WHERE id = $1 AND project_id = $2 AND sem_request_id = $3 \
             AND executor_kind IS NULL",
     )
     .bind(run_id)
     .bind(project_id)
+    .bind(request_id)
     .execute(&mut *tx)
     .await?
     .rows_affected();

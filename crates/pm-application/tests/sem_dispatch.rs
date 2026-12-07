@@ -7,7 +7,8 @@ use std::sync::Mutex;
 
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::run_dispatch::{
-    dispatch_round, release_terminal_round, sync_round, RunDispatchConfig,
+    claim_once, claim_task_run, dispatch_round, release_terminal_round, sync_round,
+    DispatchMode, RunDispatchConfig, RunDispatchError,
 };
 use pm_application::run_executor::cancel_run;
 use pm_application::sem_execution::{
@@ -17,6 +18,7 @@ use pm_application::sem_execution::{
 use pm_domain::SYSTEM_TENANT;
 use sqlx::PgPool;
 use uuid::Uuid;
+use tokio::sync::oneshot;
 
 /// 脚本化 mock：submit 按 script 依次出栈；每次调用记录 (execution_id, request_id)。
 struct MockSemPort {
@@ -225,6 +227,16 @@ async fn dispatch_round_reuses_request_id_after_submit_failure(pool: PgPool) {
         "failed submission must not mark the run as sem"
     );
 
+    // A persisted idempotency key is a dispatch reservation while SEM acceptance is uncertain.
+    assert!(claim_once(&pool, "retry-worker", &cfg(), DispatchMode::On)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(matches!(
+        claim_task_run(&pool, _project_id, _task_id, "retry-mcp", Some("test"), &cfg()).await,
+        Err(RunDispatchError::NoRunnableRun)
+    ));
+
     let second = dispatch_round(&pool, &port, &cfg()).await.unwrap();
     assert_eq!(second, 1, "retry succeeds with the same request_id");
 
@@ -398,4 +410,210 @@ async fn cancel_run_cancels_queued_sem_run_and_sweep_sends_unbound_release(pool:
     let releases = sweep_port.releases.lock().unwrap();
     assert_eq!(releases.len(), 1);
     assert_eq!(releases[0].expected_binding_epoch, None);
+}
+
+
+/// Deterministic gate: dispatch has committed sem_request_id before this mock is entered.
+/// The submit remains pending until the test explicitly releases it.
+struct BlockingSemPort {
+    started: Mutex<Option<oneshot::Sender<(Uuid, Uuid)>>>,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl BlockingSemPort {
+    fn new(
+        started: oneshot::Sender<(Uuid, Uuid)>,
+        release: oneshot::Receiver<()>,
+    ) -> Self {
+        Self {
+            started: Mutex::new(Some(started)),
+            release: Mutex::new(Some(release)),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl SemExecutionPort for BlockingSemPort {
+    async fn submit_execution(
+        &self,
+        request: SemExecutionRequest,
+    ) -> Result<SemExecutionAcceptance, SemPortError> {
+        let started = self.started.lock().unwrap().take().expect("started sender");
+        let release = self.release.lock().unwrap().take().expect("release receiver");
+        started
+            .send((request.execution_id, request.request_id))
+            .expect("test must still be waiting for submit entry");
+        release
+            .await
+            .expect("test must release blocked SEM submit");
+        acceptance(request.execution_id)
+    }
+
+    async fn get_execution(
+        &self,
+        _execution_id: Uuid,
+        _condition: Option<String>,
+    ) -> Result<SemExecutionRead, SemPortError> {
+        panic!("blocked submit test must not read executions")
+    }
+
+    async fn request_release(
+        &self,
+        _request: SemReleaseRequest,
+    ) -> Result<SemReleaseAcceptance, SemPortError> {
+        panic!("blocked submit test must not release executions")
+    }
+}
+
+async fn assert_claim_blocked_during_sem_submit(pool: PgPool, model_b: bool) {
+    let (project_id, task_id, run_id) =
+        seed_eligible_run(&pool, if model_b { "SEM-FENCE-B" } else { "SEM-FENCE-A" }).await;
+    let (started_tx, started_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let port = BlockingSemPort::new(started_tx, release_rx);
+
+    let dispatch_pool = pool.clone();
+    let dispatch = tokio::spawn(async move {
+        dispatch_round(&dispatch_pool, &port, &cfg()).await
+    });
+
+    // This signal occurs only after sem_request_id is committed and the external
+    // submit call has started. The race window is held open without sleeps.
+    let (execution_id, request_id) = started_rx.await.expect("SEM submit entry signal");
+    assert_eq!(execution_id, run_id);
+
+    let (persisted_request_id, executor_kind, status): (Option<Uuid>, Option<String>, String) =
+        sqlx::query_as(
+            "SELECT sem_request_id, executor_kind, status \
+               FROM delivery.task_run WHERE id = $1",
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(persisted_request_id, Some(request_id));
+    assert_eq!(executor_kind, None);
+    assert_eq!(status, "queued");
+
+    // Both public claim surfaces must refuse this reserved Run.
+    if model_b {
+        assert!(claim_once(&pool, "fenced-worker", &cfg(), DispatchMode::On)
+            .await
+            .unwrap()
+            .is_none());
+    } else {
+        assert!(matches!(
+            claim_task_run(
+                &pool,
+                project_id,
+                task_id,
+                "fenced-mcp-client",
+                Some("test"),
+                &cfg(),
+            )
+            .await,
+            Err(RunDispatchError::NoRunnableRun)
+        ));
+    }
+
+    let (reserved_status, reserved_executor, reserved_request_id, lease_owner, lease_generation, has_lease_expiry): (
+        String,
+        Option<String>,
+        Option<Uuid>,
+        Option<String>,
+        i32,
+        bool,
+    ) = sqlx::query_as(
+        "SELECT status, executor_kind, sem_request_id, lease_owner, lease_generation, \
+                lease_expires_at IS NOT NULL \
+           FROM delivery.task_run WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(reserved_status, "queued");
+    assert_eq!(reserved_executor, None);
+    assert_eq!(reserved_request_id, Some(request_id));
+    assert_eq!(lease_owner, None);
+    assert_eq!(lease_generation, 0);
+    assert!(!has_lease_expiry);
+
+    let task_status: String =
+        sqlx::query_scalar("SELECT status FROM delivery.task WHERE id = $1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(task_status, "ready");
+
+    let claim_audit: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance.audit_log \
+          WHERE action = 'claim_task_run' AND target_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(claim_audit, 0);
+    let claim_event: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM delivery.task_run_event \
+          WHERE run_id = $1 AND event_type = 'run_claimed'",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(claim_event, 0);
+
+    // SEM accepts after the held race window. Acceptance must be recorded against
+    // this exact request_id; the Run remains queued but is now SEM-owned.
+    release_tx.send(()).expect("dispatch must still be blocked");
+    let submitted = dispatch.await.unwrap().unwrap();
+    assert_eq!(submitted, 1);
+
+    let (final_status, final_executor, final_request_id): (
+        String,
+        Option<String>,
+        Option<Uuid>,
+    ) = sqlx::query_as(
+        "SELECT status, executor_kind, sem_request_id \
+           FROM delivery.task_run WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(final_status, "queued");
+    assert_eq!(final_executor.as_deref(), Some("sem"));
+    assert_eq!(final_request_id, Some(request_id));
+
+    let sem_audit: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance.audit_log \
+          WHERE action = 'sem_dispatch_submitted' AND target_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sem_audit, 1);
+    let sem_event: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM delivery.task_run_event \
+          WHERE run_id = $1 AND dedupe_tag = 'sem_submitted'",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sem_event, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn model_a_cannot_claim_run_while_sem_submit_is_blocked(pool: PgPool) {
+    assert_claim_blocked_during_sem_submit(pool, false).await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn model_b_cannot_claim_run_while_sem_submit_is_blocked(pool: PgPool) {
+    assert_claim_blocked_during_sem_submit(pool, true).await;
 }

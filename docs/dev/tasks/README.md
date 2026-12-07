@@ -21,6 +21,10 @@ Task 一级类型：DISCOVERY、ANALYSIS、DESIGN、IMPLEMENTATION、VALIDATION�
 
 以上 Task 均为 Proposed、尚未派发。DEV-GOAL-001 当前授权允许调查与规划；每个 Task 的实际执行仍须遵守其明确的只读范围、仓库访问权限和 Harness 派发契约。没有创建实现 Task，也没有授权代码、协议、数据库或跨仓库变更。
 
+### SEM Submit / Run Claim Race
+
+- [DEV-TASK-016 — Fix SEM Submit / Run Claim Concurrency Race](DEV-TASK-016-sem-submit-claim-race-fix.md) — IMPLEMENTATION；修复 `sem_request_id` 派发预留与 Model A/B Claim fencing，并验证失败重试与取消补偿。
+
 ## Existing Tasks
 
 - [DEV-TASK-001 — AI-PM 当前状态与差距调查](DEV-TASK-001-current-state-discovery.md) — DISCOVERY；当前进行中。
