@@ -1,8 +1,8 @@
 # smark-pm 架构决策文档
 
-**文档集版本：** 1.4  
-**基线日期：** 2026-11-24  
-**范围：** 共同设计原则、PA-03、PA-04、PA-05、PA-06、PA-07、ART-01
+**文档集版本：** 1.5  
+**基线日期：** 2026-12-06  
+**范围：** 共同设计原则、PA-03、PA-04、PA-05、PA-06、PA-07、ART-01、DM-01
 
 ## 文档结构
 
@@ -17,6 +17,7 @@
 | [PA-07-Agent Team 与执行 Runtime V1.0](PA-07-agent-team-and-execution-runtime-v1.0.md) | 单一逻辑 Project AI-PM、按需专业 Agent、多 Agent 并行、Workstream / Agent Work Unit、Runner / Harness / Session / Job / Process、MCP 通信边界和知识写入协调 |
 | [PA-07 开发实施规范 V1.0](PA-07-developer-implementation-specification-v1.0.md) | PA-07 的目标实施契约（schema 映射、数据模型、事务/API/事件契约、实施任务 IMP-001~019 与测试矩阵）；不代表对应功能已实现 |
 | [PA-07 实施产物索引](../pa-07-implementation/README.md) | IMP-001~003 核对/审计/当前状态与最终验收报告（2026-11-22 终验） |
+| [DM-01-Product Function 作为独立领域对象](DM-01-product-function-domain-object.md) | Product Function 的领域定位、Grouping 目录分组、DAG Decomposition 业务分解、与 Goal / Requirement / Work Item / Task 的边界及 AI 维护原则 |
 
 | [PA-07 开发实施规范 V1.0](PA-07-developer-implementation-specification-v1.0.md) | PA-07 的目标实施契约；不代表对应功能已实现 |
 
@@ -43,6 +44,8 @@ PA-07 是一套执行架构，由两份互补基线共同构成，而不是两�
 本文件集整理截至 2026-11-21 的架构决策。PA-03 至 PA-06 按各自文档状态执行。PA-07 由两份互补的架构基线组成：Task Execution / 跨 Product 协作，以及 Agent Team / 执行 Runtime。两者都必须遵循 PA-06 的人类授权边界。
 
 PA-07 中用户明确确认的决策、用户授权范围内形成的技术裁决、提案和仍需人类决定的事项必须分别标注。正式业务目标、正式需求含义、重大业务取舍及授权边界仍由人类决定。
+
+DM-01 确认 Product Function 的领域定位，不包含数据库、API、UI 或迁移设计，也不代表该领域对象已在代码中实现。DM-01 与 PA-05 互补：前者定义产品功能对象，后者继续定义统一 Work Item 注册表、关联和活动记录的边界。
 
 本文件集不代表数据库表结构、API、事件 Schema、权限矩阵或 UI 交互已经全部设计完成。实施设计应遵循当前架构基线，并将新增技术细节单独记录。
 
@@ -118,3 +121,13 @@ ART-02 第一轮结论：独立服务与复用 file-service 的方向成立，�
 - [ART-02D（并入 ART-02 报告第 14 节）](ART-02-artifact-service-pre-implementation-verification-v1.0.md)：核验四张 viz 表的 DDL/约束、应用层读写方、render_output 与 slot_config 的生产接线，以及历史 full-dev 行数快照。
 
 **ART-02D 结论：** Artifact 与 Approval 的读写路径已定位；render_output 写入函数存在但未发现生产调用方，slot_config 未发现应用层消费者。2026-11-15 的 full-dev PostgreSQL 历史快照中四表均为 0 行，但当前生产/目标环境实时行数仍 NOT VERIFIED。不得据此批准生产迁移或旧表退役。
+
+
+## DM-01 决策状态
+
+- Product Function 作为独立 Domain Object：已确认。
+- Product Function 与 Product、Goal、Requirement、Milestone、Work Item、Task 的语义边界：已确认。
+- 功能与工作之间采用多对多关联：已确认原则，具体关系类型和约束待设计。
+- Grouping 与 Decomposition 的语义边界、允许多分类分组、允许共享子 Function 的 DAG 分解：已确认原则。
+- 分组/分解的具体数据模型、API、UI、权限、状态汇总规则和 AI 自动识别实现：待后续设计。
+- 不修改既有 Product–Project 多对多关系和 PA-05 Work Item 注册表模型。
