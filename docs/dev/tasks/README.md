@@ -19,7 +19,11 @@ Task 一级类型：DISCOVERY、ANALYSIS、DESIGN、IMPLEMENTATION、VALIDATION�
 - [DEV-TASK-013 — Design Repository and Task Workspace Lifecycle](DEV-TASK-013-workspace-lifecycle-design.md) — DESIGN；依赖 DEV-TASK-012。
 - [DEV-TASK-014 — Design Runner Cleanup Authorization and Protocol](DEV-TASK-014-runner-cleanup-contract-design.md) — DESIGN；依赖 DEV-TASK-012/013。
 
-以上 Task 均为 Proposed、尚未派发。DEV-GOAL-001 当前授权允许调查与规划；每个 Task 的实际执行仍须遵守其明确的只读范围、仓库访问权限和 Harness 派发契约。没有创建实现 Task，也没有授权代码、协议、数据库或跨仓库变更。
+### SEM Submit / Run Claim Race
+
+- [DEV-TASK-007 — SEM submit / Run claim 并发竞态确定性复现](DEV-TASK-007-sem-submit-claim-race-validation.md) — VALIDATION；test-only 实现及独立审查已通过；生产修复需独立 Task 和授权。
+
+以上 Proposed Task 尚未派发。DEV-GOAL-001 当前授权允许调查与规划；每个 Task 的实际执行仍须遵守其明确的范围、仓库访问权限和 Harness 派发契约。没有创建实现 Task，也没有授权代码、协议、数据库或跨仓库变更。
 
 ### SEM Submit / Run Claim Race
 
@@ -34,4 +38,4 @@ Task 一级类型：DISCOVERY、ANALYSIS、DESIGN、IMPLEMENTATION、VALIDATION�
 - [DEV-TASK-005 — LMMS SDK / 服务集成调查](DEV-TASK-005-lmms-integration-discovery.md) — DISCOVERY；进行中。
 - [DEV-TASK-006 — MCP 接入、安全与结果交付调查](DEV-TASK-006-mcp-integration-discovery.md) — DISCOVERY；进行中。
 
-以上 DEV-TASK-001 至 006 均为只读调查任务，不授权任何项目仓库的代码变更、PR 合并、发布或部署。
+DEV-TASK-001 至 006 均为调查/规划任务，不授权关联仓库实现、PR 合并、发布或部署。
