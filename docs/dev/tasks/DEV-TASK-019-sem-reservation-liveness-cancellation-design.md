@@ -1,0 +1,83 @@
+# DEV-TASK-019 — Design SEM Reservation-Window Liveness and Cancellation Semantics
+
+- Status: BLOCKED_BY_DEV_TASK_020
+- Goal: DEV-GOAL-001
+- Task Type: DESIGN
+- Repository of record: luqizheng/ai-pm
+- Planning branch: planning/dev-task-019-020-sem-followups
+- Baseline: ai-pm master @ cfb75f644133ad30f137cf4ea00bd1893d0e25b1 (PR #42 merge)
+- Related: DEV-TASK-016, DEV-TASK-017, DEV-TASK-018, DEV-TASK-020; findings F-017-1, F-017-2, F-017-3
+- Dependency: DEV-TASK-020 must establish the cross-repository idempotency/replay contract before this design is finalized.
+- Authorization: User requested continuation after PR #42 merge; this Task authorizes design and read-only code investigation only.
+
+## Objective
+
+Produce a minimal, internally consistent design that closes the three SEM reservation-window liveness/cancellation follow-ups discovered by DEV-TASK-017, without weakening the F-02 claim fence or introducing a parallel execution lifecycle.
+
+## Findings in scope
+
+- F-017-1 — A queued Run with persisted `sem_request_id` and `executor_kind IS NULL` is fenced from Model A/B claims but REST cancellation currently rejects it; submit failures do not advance retry attempts or backoff, causing an unbounded hot retry loop.
+- F-017-2 — A reserved Run may become ineligible for SEM dispatch after its Task leaves `ready`; because the claim fence excludes it and REST cancellation rejects it, the Run may remain queued indefinitely. The owning Task's terminalization path must be examined for atomic cleanup opportunities.
+- F-017-3 — No deterministic test covers cancellation while SEM submit is in flight and acceptance has not yet been observed. The current behavior can return 409 during this window; if acceptance later lands, a second cancellation may be needed.
+
+## Authorized scope
+
+1. Read current code at execution-time master HEAD; do not rely solely on DEV-TASK-017 line numbers because PR #42 has since merged.
+2. Trace Run reservation, submit, retry, acceptance persistence, Model A/B claim fencing, REST cancellation, Task status transitions, project archive cancellation, SEM release, and terminal release sweep.
+3. Incorporate DEV-TASK-020's verified same-key replay and payload immutability findings.
+4. Define explicit lifecycle behavior for:
+   - transient submit failures and ambiguous outcomes;
+   - retry backoff, retry budget, and exhausted/paused handling;
+   - user cancellation before submit, during in-flight submit, after acceptance, and after terminalization;
+   - Task cancellation/terminalization while a Run is reserved but not yet SEM-owned;
+   - eventual SEM acceptance after local cancellation intent;
+   - release retry and idempotent compensation;
+   - stale reservations and operator-visible recovery.
+5. Prefer existing Run/Task states, timestamps, counters, outbox/retry mechanisms, and existing SEM APIs. Any new state, column, endpoint, protocol, or migration must be justified as the minimum necessary and presented as an explicit alternative, not silently assumed.
+6. Preserve one authoritative Task/Run/Lease/Generation/Delivery lifecycle; no parallel state machine.
+7. Produce a sequence diagram, state-transition table, transaction/lock-order analysis, race matrix, test plan, and minimal implementation slices.
+8. Recommend whether F-017-1/2/3 should be one implementation Task or split into independently verifiable Tasks.
+
+## Non-negotiable invariants
+
+- F-02 fence remains effective: a non-null `sem_request_id` cannot be claimed by Model A or Model B.
+- Never clear or replace a persisted idempotency key merely to unblock a Run while remote acceptance is uncertain.
+- A transport error is not proof that SEM did not accept the request.
+- Never mark remote execution released/cancelled solely from a local timeout or heartbeat absence; require the SEM contract's actual evidence.
+- Eventual acceptance must be recorded against the exact persisted request ID, and terminal/cancelled local Runs must have a safe compensation path if SEM accepted them.
+- Cancellation must not create dual ownership, lose a potentially accepted remote execution, or require unsafe manual database edits.
+- Retry must not be an unbounded hot loop; exhausted/paused work must remain visible and recoverable.
+- Preserve existing lock ordering unless a separately proven safe change is required.
+
+## Explicit non-goals
+
+- No production source-code, test, schema, migration, API, MCP protocol, or Runner changes in this DESIGN Task.
+- No PR creation/update/merge/close.
+- No deployment, release, production operation, or live SEM request.
+- No broad SEM/Runner architecture refactor.
+- No F-017-4 historical commit rewriting or remediation.
+- No changes to unrelated open PRs (#29, #36, #39, #40 in ai-pm or unrelated smark-sem PRs).
+
+## Deliverables
+
+- `docs/dev/design/DEV-TASK-019-sem-reservation-liveness-cancellation-design-2026-12-07.md` (or repository's established design-doc location after verifying conventions).
+- Update the relevant design index if one exists.
+- Include exact source baseline, findings, evidence references, alternatives considered, recommended behavior, unresolved owner decisions, and implementation acceptance criteria.
+- A concise handoff recommendation to Planner for a subsequent IMPLEMENTATION Task.
+
+## Acceptance criteria
+
+- [ ] Current merged F-02 behavior is revalidated at execution-time HEAD.
+- [ ] All three findings are traced through current source and lifecycle paths.
+- [ ] DEV-TASK-020's idempotency conclusion is incorporated.
+- [ ] Retry/backoff and exhausted-state behavior are explicit.
+- [ ] Pre-submit, in-flight, post-acceptance, and post-terminal cancellation semantics are explicit.
+- [ ] Task terminalization cleanup is transactionally safe and cannot strand a reserved Run.
+- [ ] Eventual acceptance and SEM release compensation are covered.
+- [ ] Lock ordering, concurrency races, and idempotency are analyzed.
+- [ ] Deterministic PostgreSQL test cases cover each critical interleaving.
+- [ ] No production code, tests, schema, protocol, or runtime state is changed.
+
+## Stop conditions
+
+Stop and present alternatives if safe cancellation or retry semantics cannot be achieved with current contracts, if a product-level policy decision is required, or if a schema/protocol change is unavoidable. Do not implement a preferred alternative without a new explicit authorization.
