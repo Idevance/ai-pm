@@ -35,3 +35,6 @@ Task 一级类型：DISCOVERY、ANALYSIS、DESIGN、IMPLEMENTATION、VALIDATION�
 - [DEV-TASK-006 — MCP 接入、安全与结果交付调查](DEV-TASK-006-mcp-integration-discovery.md) — DISCOVERY；进行中。
 
 DEV-TASK-001 至 006 均为调查/规划任务，不授权关联仓库实现、PR 合并、发布或部署。
+## Evaluation Tasks (EV-TASK)
+
+- [EV-TASK-009 — SEM Submit / Run Claim 生产竞态修复](EV-TASK-009-sem-submit-claim-race-fix.md) — IMPLEMENTATION（Phase A 设计检查点）；基线 PR #43 @ 8e8e22af；Phase A 完成停等审核。
