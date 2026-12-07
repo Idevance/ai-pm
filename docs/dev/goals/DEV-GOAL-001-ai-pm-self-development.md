@@ -26,6 +26,13 @@ Out of scope unless separately authorized: 擅自改变已确认产品目标或�
 
 正式架构决策变更、权限/安全边界变化、破坏性或不可逆操作、生产环境操作、外部承诺、发布和最终验收仍需人类明确审批。
 
+## Current proposed requirements and work
+
+- [DEV-REQ-001 — Conversation-to-Work Intelligence](../requirements/DEV-REQ-001-conversation-to-work-intelligence.md) → [DEV-WI-001](../work-items/DEV-WI-001-conversation-to-work-intelligence.md)
+- [DEV-REQ-002 — Repository and Task Workspace Lifecycle](../requirements/DEV-REQ-002-repository-workspace-lifecycle.md) → [DEV-WI-002](../work-items/DEV-WI-002-repository-workspace-lifecycle.md)
+
+These are proposed development records derived from owner discussion. They do not represent approved runtime architecture or implementation authorization. Related discovery/design Tasks are indexed in docs/dev/tasks/README.md.
+
 ## Success and acceptance
 最终成功条件由 Planner 调查产品定位、已确认架构、当前代码、测试和实际运行状态后提出可验证的分阶段验收方案，并由人类确认。
 
@@ -41,4 +48,6 @@ Out of scope unless separately authorized: 擅自改变已确认产品目标或�
 - 提出分阶段 Milestones / Requirements / Plans，标注依赖、风险、估算依据和需人类决策项。
 - 确认后续阶段可验证的成功标准。
 
-Change history: 2026-12-06 — 首个 dogfooding Goal 建立；初始授权限于开发管理文档和项目调查/规划。
+Change history:
+- 2026-12-06 — 首个 dogfooding Goal 建立；初始授权限于开发管理文档和项目调查/规划。
+- 2026-12-07 — 登记 DEV-REQ-001/002、DEV-WI-001/002、DEV-TASK-010–014 和两项 owner-discussed working directions；均保持 Proposed / approval pending。

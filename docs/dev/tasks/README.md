@@ -6,7 +6,22 @@
 
 Task 一级类型：DISCOVERY、ANALYSIS、DESIGN、IMPLEMENTATION、VALIDATION、REVIEW、DOCUMENTATION、OPERATION。Task 可含多个步骤；只有可独立分派/负责/验收或有独立生命周期时才拆分。Task 自动创建仅限明确授权范围。当前不预先生成实现 Task。
 
-## Active Tasks
+## Proposed Tasks
+
+### Conversation-to-Work Intelligence
+
+- [DEV-TASK-010 — Investigate Current Conversation-to-Work Capabilities](DEV-TASK-010-conversation-to-work-discovery.md) — DISCOVERY；只读调查现有能力与差距。
+- [DEV-TASK-011 — Design the Conversation-to-Work Intelligence Model](DEV-TASK-011-conversation-to-work-design.md) — DESIGN；依赖 DEV-TASK-010，形成待审批设计。
+
+### Repository and Task Workspace Lifecycle
+
+- [DEV-TASK-012 — Investigate Current Repository and Workspace Lifecycle](DEV-TASK-012-workspace-lifecycle-discovery.md) — DISCOVERY；跨相关仓库只读调查。
+- [DEV-TASK-013 — Design Repository and Task Workspace Lifecycle](DEV-TASK-013-workspace-lifecycle-design.md) — DESIGN；依赖 DEV-TASK-012。
+- [DEV-TASK-014 — Design Runner Cleanup Authorization and Protocol](DEV-TASK-014-runner-cleanup-contract-design.md) — DESIGN；依赖 DEV-TASK-012/013。
+
+以上 Task 均为 Proposed、尚未派发。DEV-GOAL-001 当前授权允许调查与规划；每个 Task 的实际执行仍须遵守其明确的只读范围、仓库访问权限和 Harness 派发契约。没有创建实现 Task，也没有授权代码、协议、数据库或跨仓库变更。
+
+## Existing Tasks
 
 - [DEV-TASK-001 — AI-PM 当前状态与差距调查](DEV-TASK-001-current-state-discovery.md) — DISCOVERY；当前进行中。
 - [DEV-TASK-002 — SEM 集成现状调查](DEV-TASK-002-sem-integration-discovery.md) — DISCOVERY；初步调查报告已完成，R3/Owner gates 待处理。
@@ -15,4 +30,4 @@ Task 一级类型：DISCOVERY、ANALYSIS、DESIGN、IMPLEMENTATION、VALIDATION�
 - [DEV-TASK-005 — LMMS SDK / 服务集成调查](DEV-TASK-005-lmms-integration-discovery.md) — DISCOVERY；进行中。
 - [DEV-TASK-006 — MCP 接入、安全与结果交付调查](DEV-TASK-006-mcp-integration-discovery.md) — DISCOVERY；进行中。
 
-以上均为只读调查任务，不授权任何项目仓库的代码变更、PR 合并、发布或部署。
+以上 DEV-TASK-001 至 006 均为只读调查任务，不授权任何项目仓库的代码变更、PR 合并、发布或部署。
