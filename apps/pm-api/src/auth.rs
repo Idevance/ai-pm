@@ -575,26 +575,59 @@ enum McpToolPermission {
 }
 
 const MCP_TOOL_PERMISSIONS: [(&str, McpToolPermission); 24] = [
-    ("pm_submit_technical_design", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
+    (
+        "pm_submit_technical_design",
+        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
+    ),
     ("pm_get_submission_status", McpToolPermission::ReadOnly),
     ("pm_get_task_context", McpToolPermission::ReadOnly),
     ("pm_list_tasks", McpToolPermission::ReadOnly),
-    ("pm_submit_document", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
-    ("pm_propose_document", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
+    (
+        "pm_submit_document",
+        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
+    ),
+    (
+        "pm_propose_document",
+        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
+    ),
     ("pm_discovery_get", McpToolPermission::ReadOnly),
     ("pm_discovery_get_context", McpToolPermission::ReadOnly),
-    ("pm_discovery_submit_findings", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
-    ("pm_submit_evidence", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
-    ("pm_discovery_submit_answers", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
-    ("pm_discovery_submit_proposal", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
-    ("pm_discovery_complete", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
-    ("pm_report_interaction", McpToolPermission::Requires("PM_MCP_AGENT_REPORT")),
+    (
+        "pm_discovery_submit_findings",
+        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
+    ),
+    (
+        "pm_submit_evidence",
+        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
+    ),
+    (
+        "pm_discovery_submit_answers",
+        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
+    ),
+    (
+        "pm_discovery_submit_proposal",
+        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
+    ),
+    (
+        "pm_discovery_complete",
+        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
+    ),
+    (
+        "pm_report_interaction",
+        McpToolPermission::Requires("PM_MCP_AGENT_REPORT"),
+    ),
     ("pm_poll_commands", McpToolPermission::Requires("PM_MCP_COMMAND")),
     ("pm_ack_command", McpToolPermission::Requires("PM_MCP_COMMAND")),
-    ("pm_report_checkpoint", McpToolPermission::Requires("PM_MCP_AGENT_REPORT")),
+    (
+        "pm_report_checkpoint",
+        McpToolPermission::Requires("PM_MCP_AGENT_REPORT"),
+    ),
     ("pm_discover_runs", McpToolPermission::Requires("PM_MCP_COMMAND")),
     ("pm_reacquire_lease", McpToolPermission::Requires("PM_MCP_COMMAND")),
-    ("pm_report_consumption", McpToolPermission::Requires("PM_MCP_AGENT_REPORT")),
+    (
+        "pm_report_consumption",
+        McpToolPermission::Requires("PM_MCP_AGENT_REPORT"),
+    ),
     ("pm_claim_task", McpToolPermission::ReadOnly),
     ("pm_get_run_context", McpToolPermission::ReadOnly),
     ("pm_report_progress", McpToolPermission::ReadOnly),
@@ -856,7 +889,9 @@ mod tests {
             assert!(!name.is_empty());
             assert_ne!(*permission, McpToolPermission::Unknown);
             assert!(
-                !MCP_TOOL_PERMISSIONS[..index].iter().any(|(prior, _)| prior == name),
+                !MCP_TOOL_PERMISSIONS[..index]
+                    .iter()
+                    .any(|(prior, _)| prior == name),
                 "duplicate permission classification for {name}"
             );
         }
@@ -876,7 +911,12 @@ mod tests {
         // The original four execution tools retain their historical READ
         // capability per ACP §1.6; the new report/command tools use the
         // dedicated narrower codes.
-        for tool in ["pm_claim_task", "pm_get_run_context", "pm_report_progress", "pm_submit_result"] {
+        for tool in [
+            "pm_claim_task",
+            "pm_get_run_context",
+            "pm_report_progress",
+            "pm_submit_result",
+        ] {
             assert_eq!(
                 required_tool_permission(&body(tool)),
                 Some(McpToolPermission::ReadOnly),
