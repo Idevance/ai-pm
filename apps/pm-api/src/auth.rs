@@ -567,24 +567,25 @@ const MCP_BODY_LIMIT: usize = 256 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum McpToolPermission {
     ReadOnly,
+    ReadAndRequires(&'static str),
     Requires(&'static str),
     Unknown,
 }
 
 const MCP_TOOL_PERMISSIONS: [(&str, McpToolPermission); 24] = [
-    ("pm_submit_technical_design", McpToolPermission::Requires("PM_MCP_DOCUMENT_WRITE")),
+    ("pm_submit_technical_design", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
     ("pm_get_submission_status", McpToolPermission::ReadOnly),
     ("pm_get_task_context", McpToolPermission::ReadOnly),
     ("pm_list_tasks", McpToolPermission::ReadOnly),
-    ("pm_submit_document", McpToolPermission::Requires("PM_MCP_DOCUMENT_WRITE")),
-    ("pm_propose_document", McpToolPermission::Requires("PM_MCP_DOCUMENT_WRITE")),
+    ("pm_submit_document", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
+    ("pm_propose_document", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
     ("pm_discovery_get", McpToolPermission::ReadOnly),
     ("pm_discovery_get_context", McpToolPermission::ReadOnly),
-    ("pm_discovery_submit_findings", McpToolPermission::Requires("PM_MCP_DOCUMENT_WRITE")),
-    ("pm_submit_evidence", McpToolPermission::Requires("PM_MCP_DOCUMENT_WRITE")),
-    ("pm_discovery_submit_answers", McpToolPermission::Requires("PM_MCP_DOCUMENT_WRITE")),
-    ("pm_discovery_submit_proposal", McpToolPermission::Requires("PM_MCP_DOCUMENT_WRITE")),
-    ("pm_discovery_complete", McpToolPermission::Requires("PM_MCP_DOCUMENT_WRITE")),
+    ("pm_discovery_submit_findings", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
+    ("pm_submit_evidence", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
+    ("pm_discovery_submit_answers", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
+    ("pm_discovery_submit_proposal", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
+    ("pm_discovery_complete", McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE")),
     ("pm_report_interaction", McpToolPermission::Requires("PM_MCP_AGENT_REPORT")),
     ("pm_poll_commands", McpToolPermission::Requires("PM_MCP_COMMAND")),
     ("pm_ack_command", McpToolPermission::Requires("PM_MCP_COMMAND")),
@@ -617,10 +618,13 @@ pub async fn require_mcp_permission(
         // lmms 人类通道：无 PM_* 权限码可比，门禁交由成员关系与激活态。
         return next.run(request).await;
     }
-    if !identity.has_permission(MCP_READ_PERMISSION) {
-        return forbidden("IAM_PERM_3001", "permission denied: PM_MCP_READ required");
-    }
     if request.method() != axum::http::Method::POST {
+        if !has_any_mcp_permission(&identity) {
+            return forbidden(
+                "IAM_PERM_3001",
+                "permission denied: an MCP capability is required",
+            );
+        }
         return next.run(request).await;
     }
 
@@ -639,7 +643,28 @@ pub async fn require_mcp_permission(
         }
     };
     match required_tool_permission(&bytes) {
-        Some(McpToolPermission::ReadOnly) | None => {}
+        Some(McpToolPermission::ReadOnly) => {
+            if !identity.has_permission(MCP_READ_PERMISSION) {
+                return forbidden(
+                    "IAM_PERM_3001",
+                    "permission denied: PM_MCP_READ required",
+                );
+            }
+        }
+        Some(McpToolPermission::ReadAndRequires(permission)) => {
+            if !identity.has_permission(MCP_READ_PERMISSION) {
+                return forbidden(
+                    "IAM_PERM_3001",
+                    "permission denied: PM_MCP_READ required",
+                );
+            }
+            if !identity.has_permission(permission) {
+                return forbidden(
+                    "IAM_PERM_3001",
+                    &format!("permission denied: {permission} required"),
+                );
+            }
+        }
         Some(McpToolPermission::Requires(permission)) => {
             if !identity.has_permission(permission) {
                 return forbidden(
@@ -654,9 +679,28 @@ pub async fn require_mcp_permission(
                 "permission denied: MCP tool has no explicit permission classification",
             );
         }
+        None => {
+            if !has_any_mcp_permission(&identity) {
+                return forbidden(
+                    "IAM_PERM_3001",
+                    "permission denied: an MCP capability is required",
+                );
+            }
+        }
     }
     next.run(Request::from_parts(parts, axum::body::Body::from(bytes)))
         .await
+}
+
+fn has_any_mcp_permission(identity: &AuthenticatedIdentity) -> bool {
+    [
+        "PM_MCP_READ",
+        "PM_MCP_DOCUMENT_WRITE",
+        "PM_MCP_AGENT_REPORT",
+        "PM_MCP_COMMAND",
+    ]
+    .iter()
+    .any(|permission| identity.has_permission(permission))
 }
 
 /// Resolve a `tools/call` to an explicit permission class. A malformed
@@ -847,7 +891,7 @@ mod tests {
         );
         assert_eq!(
             required_tool_permission(&body("pm_submit_document")),
-            Some(McpToolPermission::Requires("PM_MCP_DOCUMENT_WRITE"))
+            Some(McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"))
         );
     }
 
