@@ -5,8 +5,8 @@
 //!   `require_active` 与工具层 `ensure_member` 承担（无 PM_* claim 的已激活
 //!   人类 JWT 必须放行）；
 //! - `client-registry`（`cpk_` 设备凭据）：权限真源 = AI-PM DB
-//!   `granted_permissions`——每个 `/mcp` 调用需 `PM_MCP_READ`，写工具额外需要
-//!   其 per-tool 权限（精确门禁，缺码 403 IAM_PERM_3001）。
+//!   `granted_permissions`；只读工具要求 `PM_MCP_READ`，文档写工具要求 READ +
+//!   DOCUMENT_WRITE，ACP 报告/命令工具分别只要求其专用能力码（缺码 403）。
 //!
 //! 其余 API 不受权限 claim 影响（仅 /mcp 有 permission gate）。
 
@@ -256,12 +256,14 @@ fn submit_arguments() -> Value {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn cpk_without_mcp_read_is_forbidden(pool: PgPool) {
-    // granted_permissions 非空约束（值域校验）：用「有写码但无 READ」裁剪
-    // 表达缺 PM_MCP_READ——端点门仍必须 403。
+async fn cpk_without_mcp_read_cannot_call_read_tool(pool: PgPool) {
     let issued = seed_cpk(&pool, &["PM_MCP_DOCUMENT_WRITE"]).await;
     let response = app(pool)
-        .oneshot(mcp_request(Some(&issued.plaintext)))
+        .oneshot(mcp_tool_call(
+            Some(&issued.plaintext),
+            "pm_get_task_context",
+            json!({ "project_id": Uuid::new_v4(), "task_ref": Uuid::new_v4().to_string() }),
+        ))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -409,5 +411,56 @@ async fn lmms_api_key_cannot_call_formal_confirmation_or_veto_tools(pool: PgPool
         );
         assert!(body.get("result").is_none());
     }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn cpk_agent_report_capability_does_not_require_mcp_read(pool: PgPool) {
+    let issued = seed_cpk(&pool, &["PM_MCP_AGENT_REPORT"]).await;
+    let response = app(pool)
+        .oneshot(mcp_tool_call(Some(&issued.plaintext), "pm_report_interaction", json!({})))
+        .await
+        .unwrap();
+    assert_ne!(
+        response.status(),
+        StatusCode::FORBIDDEN,
+        "PM_MCP_AGENT_REPORT must authorize its own tool without PM_MCP_READ"
+    );
+    assert_ne!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn cpk_command_capability_does_not_require_mcp_read(pool: PgPool) {
+    let issued = seed_cpk(&pool, &["PM_MCP_COMMAND"]).await;
+    let response = app(pool)
+        .oneshot(mcp_tool_call(Some(&issued.plaintext), "pm_poll_commands", json!({})))
+        .await
+        .unwrap();
+    assert_ne!(
+        response.status(),
+        StatusCode::FORBIDDEN,
+        "PM_MCP_COMMAND must authorize its own tool without PM_MCP_READ"
+    );
+    assert_ne!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn cpk_document_write_still_requires_mcp_read(pool: PgPool) {
+    let issued = seed_cpk(&pool, &["PM_MCP_DOCUMENT_WRITE"]).await;
+    let response = app(pool)
+        .oneshot(mcp_tool_call(
+            Some(&issued.plaintext),
+            "pm_submit_document",
+            json!({
+                "project_id": Uuid::new_v4(),
+                "doc_key": "DOC-1",
+                "doc_type": "architecture",
+                "markdown": "# doc"
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = body_json(response).await;
+    assert!(body["message"].as_str().unwrap().contains("PM_MCP_READ"));
 }
 
