@@ -2,8 +2,8 @@
 
 **状态：** PROPOSAL（提案，尚未批准；不得作为实施依据）
 **整理日期：** 2026-12-07
-**整理任务：** DEV-TASK-017（DOCUMENTATION；仅文档变更，不授权任何实现）；DEV-TASK-018（同性质后续整理，增补 Goal / Milestone 领域实体、WorkItem↔注册表关联、Task 重指派等后续确认）；DEV-TASK-019（同性质后续整理，增补 Git Provider-neutral 与 WorkItem 多仓库 Branch 整合模型，§6 扩展）；DEV-TASK-019 扩展批（同日扩展版任务书，增补并发与整合队列、失败恢复与分支保留、状态分离、Git Operation History、Harness / MCP / Runner 执行架构与 V1.0 不采用方案，§6.10–§6.16）；DEV-TASK-020（独立审查后文档修订：状态机已确认决策落位、Git fencing 保障缺口分析、`INTEGRATED` 状态归属澄清、Git Operation History 不可变性补齐与相对链接修复，§4.11–§4.13、§6.10–§6.14、§6.17）
-**确认来源：** 项目负责人 2026-12-07 跨 Session 讨论明确确认（DEV-TASK-017、DEV-TASK-018、DEV-TASK-019 初批/扩展批与 DEV-TASK-020 任务书）；本提案按任务书确认清单忠实整理，不新增、不改写、不代为裁决。DEV-TASK-020 划线裁决（2026-12-07 项目负责人选定）：仅任务书明确列出的状态机规则标 CONFIRMED，任务书未附列的转移边一律维持 OPEN，不得自行补全
+**整理任务：** DEV-TASK-017（DOCUMENTATION；仅文档变更，不授权任何实现）；DEV-TASK-018（同性质后续整理，增补 Goal / Milestone 领域实体、WorkItem↔注册表关联、Task 重指派等后续确认）；DEV-TASK-019（同性质后续整理，增补 Git Provider-neutral 与 WorkItem 多仓库 Branch 整合模型，§6 扩展）；DEV-TASK-019 扩展批（同日扩展版任务书，增补并发与整合队列、失败恢复与分支保留、状态分离、Git Operation History、Harness / MCP / Runner 执行架构与 V1.0 不采用方案，§6.10–§6.16）；DEV-TASK-020（独立审查后文档修订：`INTEGRATED` 状态归属澄清、Git Operation History 不可变性补齐、Git fencing 保障缺口分析 §6.17 与相对链接修复）；DEV-TASK-021（独立复审后恢复：WorkItem / Goal / Milestone 三个实体的完整状态机与三机边界差异，§4.11–§4.13、§4.17）
+**确认来源：** 项目负责人 2026-12-07 跨 Session 讨论明确确认（DEV-TASK-017、DEV-TASK-018、DEV-TASK-019 初批/扩展批、DEV-TASK-020 与 DEV-TASK-021 任务书）；本提案按任务书确认清单忠实整理，不新增、不改写、不代为裁决。**状态机划线沿革**：DEV-TASK-020 曾因任务书未附完整转移边清单暂缓落位（当时划线裁决）；DEV-TASK-021 恢复裁决（2026-12-07 项目负责人）确认三个实体的完整状态机（状态集合、合法转移、恢复规则）均为此前跨 Session 已确认决策，按原始确认恢复为 CONFIRMED 并取代 020 划线；不得再以「020 任务书未列出」为由将已确认规则降级为 OPEN。
 **事实基线：** `master` @ 8e8e22af（github/master，2026-12-07 fetch）实读代码与 migration，核查记录见 §11
 **冲突对象：** PA-05（统一事项模型与信息流）、PA-07 §9（Task Dependency）。本提案不修改两者的正式决策内容。
 
@@ -11,7 +11,8 @@
 > DEV-TASK-018 已确认 WorkItem 领域实体与 PA-05 `core.work_item` 注册表的概念分离及强制一对一注册关联（§4.14），
 > 但实现机制、完整状态机转移规则、Goal / Milestone 的注册表映射等仍 OPEN（见 §5、§8）。
 > DEV-TASK-019 已确认 Git Integration 核心模型（Provider-neutral、WorkItem–Repository 参与关系、Branch 层级与两阶段整合、多 Repository 非原子性，§6.2–§6.8），扩展批另确认并发与整合队列、失败恢复与分支保留、状态分离、Git Operation History 及 Harness / MCP / Runner 职责边界（§6.10–§6.16）；整合实现机制细节、分支验收后删除策略、MCP 传输协议与工具命名等仍 OPEN / PROPOSED（§6.9、§6.14、§8 #7/#15）。
-> DEV-TASK-020（独立审查后修订）已落位状态机已确认规则（§4.11–§4.13）、澄清 `INTEGRATED` 属 Git Integration 层而非 Task 领域状态（§6.11/§6.12）、补齐 Git Operation History 追加式不可变原则（§6.13），并新增 Harness 直接执行 Git 与锁 / fencing 的保障缺口分析（§6.17）——**完整 fencing 在当前架构下无法严格证明，维持 OPEN**；任务书未附列的转移边维持 OPEN（§8 #2/#3/#13/#16）。
+> DEV-TASK-020（独立审查后修订）澄清 `INTEGRATED` 属 Git Integration 层而非 Task 领域状态（§6.11/§6.12）、补齐 Git Operation History 追加式不可变原则（§6.13），并新增 Harness 直接执行 Git 与锁 / fencing 的保障缺口分析（§6.17）——**完整 fencing 在当前架构下无法严格证明，维持 OPEN**。
+> DEV-TASK-021（独立复审后恢复）恢复 WorkItem / Goal / Milestone 三个实体的完整状态机（状态集合、合法转移、恢复规则，§4.11–§4.13）及三机边界差异对照（§4.17）；状态机仅余技术实现机制 OPEN（§8 #16），业务转移边无 OPEN。
 > 在项目负责人按正式架构决策流程裁决之前，本文档不构成正式架构基线。把本文任何 PROPOSED / OPEN 内容写成 CONFIRMED 均属违规。
 
 ## 1. 状态标记约定
@@ -20,7 +21,7 @@
 
 | 标记 | 含义 | 能否作为实施依据 |
 |---|---|---|
-| **CONFIRMED** | 项目负责人 2026-12-07 明确确认的设计决策（DEV-TASK-017、DEV-TASK-018、DEV-TASK-019 初批/扩展批与 DEV-TASK-020 任务书，用户明确确认） | 否——尚未形成正式架构基线，仅在裁决后生效 |
+| **CONFIRMED** | 项目负责人 2026-12-07 明确确认的设计决策（DEV-TASK-017、DEV-TASK-018、DEV-TASK-019 初批/扩展批、DEV-TASK-020 与 DEV-TASK-021 任务书，用户明确确认） | 否——尚未形成正式架构基线，仅在裁决后生效 |
 | **PROPOSED** | 尚未获得确认的设计建议，含本文为分析冲突列出的候选方向 | 否 |
 | **OPEN** | 存在冲突或尚未裁决、需人类或正式流程决定的问题 | 否 |
 | **IMPLEMENTATION FACT** | 现有代码、migration 与正式文档在事实基线 HEAD 上已证明的事实 | 仅作为事实依据，不是目标设计 |
@@ -76,7 +77,7 @@ DEV-TASK-018 起另有两对概念须严格区分（CONFIRMED，见 §4.12 / §4
 
 ## 4. 已确认决策（CONFIRMED）
 
-> 来源标注统一为：DEV-TASK-017 任务书对应章节（§4.1–§4.11）、DEV-TASK-018 任务书第 3 节对应章节（§4.12–§4.16）与 DEV-TASK-020 任务书修订项 FIX-01（状态机转移与恢复规则补齐），均为 2026-12-07 项目负责人确认。本节忠实整理，不扩展、不解释为实现方案；DEV-TASK-020 划线裁决：任务书未附列的转移边不入本节 CONFIRMED，维持 OPEN（§8），本文不定稿、不画转移图。
+> 来源标注统一为：DEV-TASK-017 任务书对应章节（§4.1–§4.11）、DEV-TASK-018 任务书第 3 节对应章节（§4.12–§4.16）、DEV-TASK-020 任务书修订项 FIX-01（状态机已确认规则落位）与 DEV-TASK-021 任务书 FIX-01A–FIX-01E（按跨 Session 原始确认恢复三个实体的完整状态机与边界差异），均为 2026-12-07 项目负责人确认。本节忠实整理，不扩展、不解释为实现方案。
 
 ### 4.1 定义与边界（CONFIRMED）
 
@@ -182,27 +183,47 @@ WorkItem 是具有明确工作目的、范围和完成条件的工作管理单�
 - Planner 在并行前检查代码模块、数据、共享资源、交付物和 Runner 资源冲突。
 - 无法安全并行时调整顺序。
 
-### 4.11 状态语义（部分 CONFIRMED；状态机 OPEN）
+### 4.11 WorkItem 状态机（CONFIRMED，DEV-TASK-021 恢复完整状态机）
 
-**已确认需要区分三个「停止/等待」语义（CONFIRMED）**：
+**状态集合（CONFIRMED，9 态）**：`PROPOSED`、`READY`、`IN_PROGRESS`、`REVIEW`、`COMPLETED`、`BLOCKED`、`DEFERRED`、`PAUSED`、`CANCELLED`。
+
+**「停止/等待/退回」语义区分（CONFIRMED）**：
 
 | 状态 | 已确认语义 |
 |---|---|
 | BLOCKED | 外部条件或依赖问题导致无法继续 |
 | DEFERRED | 工作可以执行，但 Planner 决定暂缓 |
 | PAUSED | 工作已开始，由人类或授权管理流程主动要求暂时停止 |
+| REVIEW 不通过 | Reviewer 提出具体缺陷及可验证整改要求后退回 IN_PROGRESS——既非 BLOCKED，也非 PAUSED |
 
-**已确认的状态存在性（CONFIRMED）**：人类创建默认 PROPOSED、确认后 READY（§4.3）；CANCELLED 存在（§4.9）。
+**合法转移（CONFIRMED，恢复自跨 Session 原始确认；来源见 §10 DEV-TASK-021 映射）**：
 
-**生命周期候选序列（PROPOSED，未确认）**：`PROPOSED → READY → IN_PROGRESS → REVIEW → COMPLETED`，另有 BLOCKED、DEFERRED、PAUSED、CANCELLED。
+| 当前状态 | 合法目标状态 |
+|---|---|
+| PROPOSED | READY / CANCELLED |
+| READY | IN_PROGRESS / BLOCKED / DEFERRED / CANCELLED |
+| IN_PROGRESS | REVIEW / BLOCKED / PAUSED / CANCELLED |
+| REVIEW | COMPLETED / IN_PROGRESS / BLOCKED / PAUSED / CANCELLED |
+| BLOCKED | 恢复到进入前状态（READY / IN_PROGRESS / REVIEW，按 `resume_status`），或 CANCELLED |
+| DEFERRED | READY / CANCELLED |
+| PAUSED | 恢复到进入前状态（IN_PROGRESS / REVIEW，按 `resume_status`），或 CANCELLED |
+| COMPLETED | 无出边（终态） |
+| CANCELLED | 无出边（终态） |
 
-**转移与恢复规则（CONFIRMED，DEV-TASK-020 FIX-01）**：
+**转移与恢复附加规则（CONFIRMED，DEV-TASK-021 FIX-01A）**：
 
-- WorkItem 状态机拥有独立的状态转移与恢复规则，**不得与 Milestone 混用**——§4.13 的 resume_status 机制、`DEFERRED` 仅 READY 进出等 Milestone 规则不自动套用于 WorkItem。
-- REVIEW 不通过、外部阻塞（BLOCKED）与人工暂停（PAUSED）三者保持互不相同的状态语义：REVIEW 不通过不是 BLOCKED，也不是 PAUSED（与上表三停止态语义区分一致，并显式加入 REVIEW 不通过一侧）。
-- COMPLETED、CANCELLED 等终态不可重新打开（与 §4.5 / §4.8「已完成 WorkItem 不允许重新打开」一致，并显式覆盖 CANCELLED）；后续工作创建新 WorkItem 并关联原 WorkItem（§4.8）。
+1. 进入 BLOCKED / DEFERRED / PAUSED 时，记录原因、发起者、时间及必要的恢复上下文。
+2. BLOCKED 和 PAUSED 使用 `resume_status`，恢复时必须回到进入前原状态。
+3. DEFERRED 只允许从 READY 进入，恢复到 READY。
+4. REVIEW → IN_PROGRESS 必须由 Reviewer 提供具体缺陷及可验证整改要求。
+5. 每次重新提交 REVIEW，形成新的验收记录，不覆盖之前的记录。
+6. COMPLETED / CANCELLED 终态不可重新打开（与 §4.5 / §4.8 一致）；后续工作创建新 WorkItem 并关联原 WorkItem（§4.8）。
+7. Task 全部完成不自动意味着 WorkItem 完成。
+8. PR/MR 合并不自动意味着 WorkItem 完成（与 §6.1 一致）。
+9. IN_PROGRESS → REVIEW 必须提交成果和验收证据。
+10. REVIEW → COMPLETED 必须经过独立 Reviewer 验收通过。
 
-**OPEN（余留转移边；2026-12-07 裁决：任务书规则为准，余边留 OPEN）**：DEV-TASK-020 任务书核清单第 1 项注明「WorkItem 状态机及完整合法转移」此前已获确认，但任务书未附完整转移边清单；为不把未附列的边误标 CONFIRMED，以下维持 OPEN 待负责人补充落位（§8 #2/#4）：BLOCKED / DEFERRED / PAUSED 各自的进入侧与恢复目标边；REVIEW 的进入条件、Reviewer 资格与不通过去向；完整转移边表。本文不定稿、不画转移图。
+**边界（CONFIRMED）**：WorkItem 状态机是独立实体上的独立状态机实例，**不得与 Milestone 状态机混用**；两表转移边同形（§4.13）但实体与实例不同，恢复语义不得套用 Goal 的「恢复回 ACTIVE」（差异对照见 §4.17）。
 
 ### 4.12 Goal 领域实体（CONFIRMED，DEV-TASK-018）
 
@@ -227,14 +248,33 @@ WorkItem 是具有明确工作目的、范围和完成条件的工作管理单�
 - Planner 可以建议 Goal 达成，但不得代替正式人类确认。
 - Goal 达成须对照其已确认的成功标准核验。
 
-**Goal 转移与恢复规则（CONFIRMED，DEV-TASK-020 FIX-01）**：
+**Goal 完整状态机（CONFIRMED，DEV-TASK-021 恢复；状态集合见本节生命周期段 6 态）**：
 
-- `PAUSED` 恢复回到 `ACTIVE`；`BLOCKED` 恢复回到 `ACTIVE`。
-- Goal 处于 `PAUSED` / `BLOCKED` 期间，**不直接修改**下属 Milestone、WorkItem 的领域状态；父级约束不以改写子实体状态的方式传播。
-- Goal `PAUSED` 期间，不允许任何下属 Milestone 单独恢复执行（含按 §4.13 resume_status 规则的恢复）；Goal 恢复 `ACTIVE` 后，Milestone 恢复仍须先通过 §4.13 的恢复前重查。
-- 终态（`ACHIEVED` / `CANCELLED`）不可重新打开（本节前文已确认；DEV-TASK-020 重申为三实体通用规则，见 §4.11 / §4.13 对应条目）。
+| 当前状态 | 合法目标状态 | 条件 |
+|---|---|---|
+| PROPOSED | ACTIVE | 人类正式批准 |
+| ACTIVE | ACHIEVED | 人类正式确认 |
+| ACTIVE | PAUSED | 合法暂停 |
+| ACTIVE | BLOCKED | 发现阻塞 |
+| ACTIVE | CANCELLED | 合法取消 |
+| PAUSED | ACTIVE | 恢复 |
+| BLOCKED | ACTIVE | 阻塞解除 |
+| ACHIEVED | 无出边 | 终态 |
+| CANCELLED | 无出边 | 终态 |
 
-**Goal 余留转移边（OPEN，DEV-TASK-020 划线裁决）**：`PAUSED` / `BLOCKED` 的进入侧转移边、`→ CANCELLED` 的入边未随任务书附列，维持 OPEN（§8 #13），不得自行补全标 CONFIRMED。
+**转移与恢复附加规则（CONFIRMED，DEV-TASK-021 FIX-01B）**：
+
+1. Goal 创建时初始为 PROPOSED。
+2. PROPOSED → ACTIVE 必须由人类正式批准；批准时必须显式确定成功标准与授权边界（本节创建与授权段）。
+3. 成功标准或授权边界发生变化时，必须重新获得人类批准（本节创建与授权段）。
+4. ACTIVE → ACHIEVED 必须由人类正式确认，并对照已确认的成功标准核验。
+5. PAUSED 和 BLOCKED 恢复均回到 ACTIVE；**Goal 不使用 `resume_status`**（与 WorkItem / Milestone 不同，见 §4.17）。
+6. Goal PAUSED / BLOCKED 不自动修改下属 Milestone 和 WorkItem 的领域状态；父级约束不以改写子实体状态的方式传播。
+7. Goal PAUSED 期间，不允许任何下属 Milestone 单独恢复执行（含按 §4.13 resume_status 规则的恢复）。
+8. Goal 恢复 ACTIVE 后，由 Planner 重新评估下属工作，不进行盲目批量恢复；Milestone 恢复仍须先通过 §4.13 的恢复前重查。
+9. ACHIEVED / CANCELLED 终态不可重新打开；后续相关工作创建新 Goal 并与前一个建立显式关联（本节生命周期段）。
+
+边界（CONFIRMED）：Goal 状态机无 REVIEW、DEFERRED、COMPLETED 态；恢复语义不套用于 WorkItem / Milestone（§4.17）。
 
 ### 4.13 Milestone 领域实体（CONFIRMED，DEV-TASK-018）
 
@@ -292,16 +332,31 @@ WorkItem 是具有明确工作目的、范围和完成条件的工作管理单�
 - 记录原因、发起者、确认者（如适用）、时间、替代 Milestone 与未完成工作的处理。
 - 已完成的 Milestone 不可取消，其历史不可改写。
 
-**Milestone 恢复与转移规则（CONFIRMED，DEV-TASK-020 FIX-01）**：
+**Milestone 完整状态机（CONFIRMED，DEV-TASK-021 恢复；状态集合见本节生命周期段 9 态）**：
 
-- Milestone 进入 `BLOCKED` / `PAUSED` 时保存 `resume_status`（进入前状态）；恢复时回到 `resume_status` 所记录的状态。
-- `BLOCKED` 仅可从 `READY` / `IN_PROGRESS` / `REVIEW` 进入；恢复时按 `resume_status` 回到进入前的 `READY` / `IN_PROGRESS` / `REVIEW` 之一。
-- `PAUSED` 仅可从 `IN_PROGRESS` / `REVIEW` 进入；恢复时按 `resume_status` 回到进入前的 `IN_PROGRESS` / `REVIEW` 之一。
-- `DEFERRED` 仅可从 `READY` 进入，恢复回到 `READY`。
-- 恢复（解除 `BLOCKED` / `PAUSED` / `DEFERRED`）前必须重新检查：所属 Goal 的当前状态（Goal `PAUSED` 期间不得恢复执行，§4.12）、所依赖 Milestone 的状态（本节依赖规则）及自身执行条件；任一不满足不得恢复。
-- WorkItem 的恢复规则独立定义（§4.11），不得套用本节 resume_status / DEFERRED 边界规则。
+| 当前状态 | 合法目标状态 |
+|---|---|
+| PROPOSED | READY / CANCELLED |
+| READY | IN_PROGRESS / BLOCKED / DEFERRED / CANCELLED |
+| IN_PROGRESS | REVIEW / BLOCKED / PAUSED / CANCELLED |
+| REVIEW | COMPLETED / IN_PROGRESS / BLOCKED / PAUSED / CANCELLED |
+| BLOCKED | 恢复到进入前状态（READY / IN_PROGRESS / REVIEW，按 `resume_status`），或 CANCELLED |
+| DEFERRED | READY / CANCELLED |
+| PAUSED | 恢复到进入前状态（IN_PROGRESS / REVIEW，按 `resume_status`），或 CANCELLED |
+| COMPLETED | 无出边（终态） |
+| CANCELLED | 无出边（终态） |
 
-**Milestone 余留转移边（OPEN，DEV-TASK-020 划线裁决）**：`REVIEW` 不通过的去向、`→ CANCELLED` 的入边等完整转移边表未随任务书附列，维持 OPEN（§8 #13），不得自行补全标 CONFIRMED（`COMPLETED` 入边除外——「验收通过后才进入 COMPLETED」本节验收段已确认）。
+**转移与恢复附加规则（CONFIRMED，DEV-TASK-021 FIX-01C）**：
+
+1. BLOCKED / PAUSED 进入时保存 `resume_status`（进入前状态）、原因、发起者、时间；恢复时必须回到 `resume_status` 所记录的进入前状态。
+2. DEFERRED 仅可从 READY 进入，恢复回到 READY。
+3. 恢复前必须重新检查：所属 Goal 的当前状态（Goal PAUSED 期间不得恢复执行，§4.12）、所依赖 Milestone 的状态（本节依赖规则）及自身执行条件；任一不满足不得恢复。
+4. Goal 暂停期间不允许 Milestone 单独恢复执行；Goal 恢复 ACTIVE 后，由 Planner 重新评估，不自动批量恢复。
+5. REVIEW → IN_PROGRESS 必须记录 Reviewer 的具体缺陷及可验证整改要求；每次重新提交 REVIEW 形成新的验收记录，不覆盖既有记录。
+6. IN_PROGRESS → REVIEW 必须提交成果和验收证据；进入 COMPLETED 必须通过独立 Reviewer 验收（本节验收段）。
+7. COMPLETED / CANCELLED 终态不可重新打开（本节生命周期段已确认）。
+8. Milestone 完成不自动意味着 Goal 达成（本节验收段）。
+9. WorkItem 状态机独立（§4.11）：两表转移边同形但实体与实例不同，不得混用（§4.17）。
 
 ### 4.14 WorkItem 领域实体与工作注册表的关系（CONFIRMED，DEV-TASK-018）
 
@@ -327,6 +382,26 @@ WorkItem 是具有明确工作目的、范围和完成条件的工作管理单�
 - 保留旧/新 WorkItem、原因、发起者与时间戳。
 - 重指派不得改写执行历史，不得绕过 Goal 授权与验收。
 
+### 4.17 三实体状态机边界与差异（CONFIRMED，DEV-TASK-021 FIX-01D）
+
+WorkItem（§4.11）、Goal（§4.12）、Milestone（§4.13）是三个独立实体上的三个独立状态机。差异对照：
+
+| 项目 | WorkItem | Goal | Milestone |
+|---|---|---|---|
+| 主要目的 | 管理具体工作 | 管理最终目标 | 管理阶段性目标 |
+| 状态集合 | 9 态（§4.11） | 6 态（§4.12） | 9 态（§4.13） |
+| BLOCKED 恢复 | 原状态（`resume_status`） | ACTIVE | 原状态（`resume_status`） |
+| PAUSED 恢复 | 原状态（`resume_status`） | ACTIVE | 原状态（`resume_status`） |
+| DEFERRED | READY → DEFERRED → READY | 不支持 | READY → DEFERRED → READY |
+| REVIEW | 有 | 无 | 有 |
+| COMPLETED | 终态 | 无此状态 | 终态 |
+| ACHIEVED | 无此状态 | 终态 | 无此状态 |
+| CANCELLED | 终态（入边：全部非终态） | 终态（入边：仅 ACTIVE） | 终态（入边：全部非终态） |
+
+- **不得混用（CONFIRMED）**：不得把 Goal 的恢复语义（恢复回 ACTIVE、不用 `resume_status`）套用到 WorkItem 或 Milestone；WorkItem 与 Milestone 转移表同形，但实体、实例与恢复上下文各自独立，不得合并或互相套用。
+- **父级约束（CONFIRMED）**：Goal PAUSED / BLOCKED 不自动修改下属 Milestone、WorkItem 的领域状态；Goal PAUSED 期间下属 Milestone 不得单独恢复执行（§4.12）；Goal 恢复 ACTIVE 后由 Planner 重新评估，不盲目批量恢复。
+- **非自动传导（CONFIRMED）**：Task 全部完成 ≠ WorkItem 完成；PR/MR 合并 ≠ WorkItem 完成（§6.1）；WorkItem 完成 ≠ Milestone 完成；Milestone 完成 ≠ Goal 达成（§4.13 验收段）。
+
 ## 5. 与 PA-05 的冲突分析（未裁决）
 
 ### 5.1 差异矩阵
@@ -336,7 +411,7 @@ WorkItem 是具有明确工作目的、范围和完成条件的工作管理单�
 | 概念性质 | 横切多态索引层：为任意领域对象提供统一 ID、状态投影、关系与 Activity | 领域管理单元：一项工作从提出到验收的全过程载体 |
 | 归属 | `project_id`（Project 维度，可空） | 必须归属唯一 Goal；可选归属一个 Milestone |
 | 与 Task 关系 | 单向注册指针（task 创建即注册；task 表无反向外键）；六关系类型均为引用，「关联不改变归属」 | 组织多个 Task；Task 必须有唯一主要归属，不应多归属 |
-| 生命周期 | 8 值统一状态投影，随领域对象映射 | 独立生命周期（候选序列见 §4.11，完整状态机 OPEN） |
+| 生命周期 | 8 值统一状态投影，随领域对象映射 | 独立生命周期——完整状态机已确认（WorkItem §4.11、Goal §4.12、Milestone §4.13，边界差异 §4.17） |
 | 依赖 | `blocks` 关系无调度语义 | 依赖拓扑由 Planner 维护，未满足不得安排执行，禁止环（§4.10） |
 | Owner / 优先级 / 完成条件 | 无对应字段（仅 created_by / 无 / 无） | 逻辑 Owner；优先级（含锁定）；可验证完成条件 |
 | 授权语义 | 无 | 创建、范围变更、验收均受 Goal 授权边界约束 |
@@ -741,7 +816,6 @@ WorkItem 验收通过后，根据 WorkItem 完成条件、Repository 保护规�
 
 | # | 提案内容 | 性质 |
 |---|---|---|
-| P-1 | 生命周期候选序列 `PROPOSED → READY → IN_PROGRESS → REVIEW → COMPLETED` + BLOCKED/DEFERRED/PAUSED/CANCELLED | 初步候选，完整状态机 OPEN |
 | P-2 | 冲突方向 A：独立领域实体 + 注册进现有注册表 | §5.2 Q1 候选；**核心已被 DEV-TASK-018 确认**（§4.14：独立实体 + 强制一对一注册），扩域/映射机制细节仍 OPEN |
 | P-3 | 冲突方向 B：扩展 `core.work_item` 本体为管理单元 | §5.2 Q1 候选（与 PA-05-01 定位冲突，风险已注明）；**已被 DEV-TASK-018 排除**（确认注册表保持通用工作注册表定位，§4.14） |
 | P-4 | 冲突方向 C：两概念采用不同领域术语 | §5.2 Q1 候选；概念命名已随 §4.14 区分，文档口径修订仍 OPEN |
@@ -757,9 +831,9 @@ WorkItem 验收通过后，根据 WorkItem 完成条件、Repository 保护规�
 裁决前不得在实现中自行决定以下事项：
 
 1. WorkItem 与 PA-05 `core.work_item`：概念分离与强制一对一注册已确认（§4.14）；余留术语口径修订与注册表扩域/状态映射机制（依附 #11）。
-2. WorkItem 生命周期完整状态机和转移规则。（三停止态语义、终态不可重开、恢复规则独立于 Milestone 已确认 §4.11；Goal / Milestone 状态集已确认 §4.12/§4.13。DEV-TASK-020 划线裁决：任务书未附列 WorkItem 转移边清单，BLOCKED / DEFERRED / PAUSED 的进入与恢复目标维持 OPEN，见 #13；REVIEW 进入条件与不通过去向见 #4。）
-3. BLOCKED / DEFERRED / PAUSED 的恢复与退出规则。（已确认并落位：Goal PAUSED / BLOCKED 恢复均回 ACTIVE，§4.12；Milestone resume_status 保存与恢复、BLOCKED 自 READY/IN_PROGRESS/REVIEW 进入、PAUSED 自 IN_PROGRESS/REVIEW 进入、DEFERRED 仅 READY 进出、恢复前重查 Goal / 依赖 / 执行条件，§4.13；WorkItem 恢复规则不得与 Milestone 混用，§4.11。余留：WorkItem 三停止态的具体恢复目标未附列，维持 OPEN。）
-4. REVIEW 的进入条件、Reviewer 角色和退回机制。（Milestone 验收流程语义已确认 §4.13；WorkItem REVIEW 与具体转移条件仍未裁决。）
+2. **（已关闭，DEV-TASK-021）** WorkItem 生命周期完整状态机已确认并落位（§4.11：9 态状态集合、全部合法转移、恢复与附加规则；取代 DEV-TASK-020 划线暂缓）。无余留业务决策 OPEN；技术实现机制（审批接入、审计记录、并发保护）见 #16。
+3. **（已关闭，DEV-TASK-021）** BLOCKED / DEFERRED / PAUSED 的恢复与退出规则已全部确认并落位：WorkItem / Milestone 按 `resume_status` 回进入前原状态、DEFERRED 仅 READY 进出（§4.11 / §4.13）；Goal 恢复回 ACTIVE、不用 `resume_status`（§4.12）；三机差异对照 §4.17。实现机制见 #16。
+4. **（已关闭，DEV-TASK-021）** REVIEW 进入条件与退回机制已确认：IN_PROGRESS → REVIEW 须提交成果和验收证据；REVIEW → IN_PROGRESS 须 Reviewer 给出具体缺陷及可验证整改要求；每次重提 REVIEW 形成新验收记录不覆盖；REVIEW → COMPLETED 须独立 Reviewer 验收通过（§4.11 / §4.13）。Reviewer 资格与指派的操作实现属 #16 范围。
 5. WorkItem Dependency 的满足条件、取消/阻塞传播规则。（Milestone 依赖语义已确认 §4.13；WorkItem 层仍未裁决。）
 6. WorkItem 与 Task Dependency 的精确关系（判定条件、两层同步）。
 7. Git Integration：核心模型已确认（DEV-TASK-019 初批 §6.2–§6.8：Provider-neutral、WorkItem–Repository 参与关系、Branch 层级、Task Branch 强制同步、WorkItem Branch→TargetBranch 两阶段整合、多 Repository 非原子性、保留边界；扩展批另确认并发与整合队列、失败恢复与分支保留、状态分离、Git Operation History、Harness / MCP / Runner 职责边界与 V1.0 不采用方案，§6.10–§6.15）；余留 = §6.9 快照记录粒度、整合操作实现机制细节（编排归属、锁 / fencing 实现方式）、分支验收后删除/归档/清理策略、MCP 传输协议确认（P-9）、MCP 凭据工具命名（P-10）、§6.16 五项延后统一审核、**Harness 直接执行 Git 与锁 / fencing 的保障缺口闭环（§6.17 结论 D：租约失效与 Harness 生命周期的联动取消及停止确认、远端侧约束评估、凭据生命周期收紧的重新裁决；完整 fencing 无法严格证明，维持 OPEN）**。
@@ -768,7 +842,7 @@ WorkItem 验收通过后，根据 WorkItem 完成条件、Repository 保护规�
 10. Goal 的运行时形态——「Goal 为独立领域实体」已确认（§4.12）；运行时落地（表结构、与 `project-goal` 文档的关联方式）待实施设计，仍为 WI 归属 Goal 的前置依赖。
 11. 注册表 `ck_work_item_status` / `ck_work_item_target` 是否及如何扩域（WorkItem 强制注册已确认 §4.14，扩域为其必要后续，机制未裁决）。
 12. Goal / Milestone 是否同样适用「每实体强制一条注册表记录」的一对一映射——明确未裁决（§4.14 明示不得推断）。
-13. Goal 生命周期（§4.12 六态）与 Milestone 生命周期（§4.13 九态）的完整转移边表。（已确认并落位 §4.12/§4.13：Goal PAUSED / BLOCKED 恢复回 ACTIVE、父级暂停 / 阻塞不直接改子实体状态、Goal 暂停期间 Milestone 不得单独恢复、Milestone resume_status / DEFERRED 仅 READY 进出 / 恢复前重查；余留 = Goal PAUSED / BLOCKED 进入侧与 `→ CANCELLED` 入边、Milestone REVIEW 不通过去向与 `→ CANCELLED` 入边。2026-12-07 划线裁决：任务书未附列的边不入 CONFIRMED。）
+13. **（已关闭，DEV-TASK-021）** Goal（§4.12 六态）与 Milestone（§4.13 九态）的完整转移边表已确认并落位（取代 DEV-TASK-020 划线暂缓）：Goal 仅自 ACTIVE 进入 PAUSED / BLOCKED / CANCELLED、PROPOSED 无 CANCELLED 出边、恢复不用 `resume_status`；Milestone / WorkItem 转移表同形且 REVIEW 不通过去向 = IN_PROGRESS、CANCELLED 入边覆盖全部非终态。
 14. Task 重指派的实现机制（旧/新 WorkItem 留痕的落点与记录形态；规则语义已确认 §4.16）。
 15. Git Integration 延后统一审核五项：AI-PM Project SSH Key 完整性、MCP Git Key 获取接口与 AI-PM 授权契约代码差距、Linux / Windows Runner Bootstrap 与 Harness 执行环境兼容性、凭据安全专项审查、数据模型 / API / 并发锁 / 审计实现落点（含 §6.13 审计表实现与追加式不可变性的数据库权限 / 物理落点）——设计稿定稿后统一执行（§6.16）。
 16. 状态转移、审批接入、审计记录与并发保护的具体实现方式（Goal / Milestone / WorkItem 三实体通用）——DEV-TASK-020 任务书明示尚未确认，维持 OPEN；实现方式裁决前不得据 §4.11–§4.13 状态规则直接实施。
@@ -805,10 +879,18 @@ DEV-TASK-019 扩展批增补（DOCUMENTATION，已执行；2026-12-07，同日�
 
 DEV-TASK-020 修订（DOCUMENTATION，已执行；2026-12-07，独立审查后修订）：
 
-- §4.11–§4.13 落位状态机已确认规则（Goal PAUSED / BLOCKED 恢复回 ACTIVE 与父级约束、Goal 暂停期间 Milestone 不得单独恢复、Milestone resume_status / DEFERRED 边界 / 恢复前重查、WorkItem 恢复规则独立于 Milestone、REVIEW 不通过 / BLOCKED / PAUSED 语义区分、三实体终态不可重开）；任务书未附列的转移边维持 OPEN（§8 #2/#3/#13，新增 #16）。划线裁决：仅任务书明确列出的规则标 CONFIRMED。
+- §4.11–§4.13 落位状态机已确认规则（Goal PAUSED / BLOCKED 恢复回 ACTIVE 与父级约束、Goal 暂停期间 Milestone 不得单独恢复、Milestone resume_status / DEFERRED 边界 / 恢复前重查、WorkItem 恢复规则独立于 Milestone、REVIEW 不通过 / BLOCKED / PAUSED 语义区分、三实体终态不可重开）；任务书未附列的转移边维持 OPEN（§8 #2/#3/#13，新增 #16）。划线裁决：仅任务书明确列出的规则标 CONFIRMED。**（本条划线及相应 OPEN 项已被 DEV-TASK-021 恢复裁决取代，见下批记录；保留为历史沿革。）**
 - §6.11 / §6.12 澄清 `INTEGRATED` 属 Git Integration 层（引入 `Repository Integration Status` / `Task Integration Status` 术语），不入 Task 领域状态机；§6.13 补齐追加式不可覆盖 / 不可删除原则与 `OUTCOME_UNKNOWN` 记录关联规则；§6.10 / §6.14.2 增加保障边界交叉引用。
 - 新增 §6.17 Harness 直接执行 Git 与锁 / fencing 保障缺口分析（结论 A 可证明 / B 依赖条件 / C 无法严格证明 / D 留实现设计与安全专项；完整 fencing 维持 OPEN，不重新引入 Gateway / Broker / 额外协议）。
 - 修复本提案引入或确认存在的错误相对链接：本文档 §2 PA-05 链接、§3.2 供稿记录链接、`docs/dev/work-items/README.md` 提案链接、决策 README「相关提案」条目链接。
+- 本批未修改任何生产代码、migration、数据库 schema；PA-05、PA-07 正式决策文件未修改。
+
+DEV-TASK-021 恢复（DOCUMENTATION，已执行；2026-12-07，独立复审后恢复）：
+
+- 恢复（非新增）三个实体此前跨 Session 已确认的完整状态机：§4.11 WorkItem 9 态 + 全部合法转移 + 附加规则 10 条；§4.12 Goal 6 态 + 带条件转移表 + 附加规则（恢复回 ACTIVE、不用 `resume_status`、恢复后 Planner 重估不盲目批量恢复）；§4.13 Milestone 9 态 + 全部合法转移 + 附加规则（与 WorkItem 同形、独立实例）。取代 DEV-TASK-020 划线暂缓（当时因任务书未附清单而降级，本批按原始确认恢复）。
+- 新增 §4.17 三实体状态机边界与差异对照（FIX-01D）：恢复语义差异（Goal 回 ACTIVE vs WI/MS 按 resume_status 回原状态）、DEFERRED 仅 WI/MS、REVIEW/COMPLETED 仅 WI/MS、ACHIEVED 仅 Goal、CANCELLED 入边差异、父级约束与非自动传导。
+- §7 移除 P-1（生命周期候选序列——已随状态机确认，不再是候选）；§8 关闭 #2/#3/#4/#13（全部业务转移与恢复规则已确认），仅余 #16 技术实现机制等 OPEN；§5.1 矩阵生命周期行同步；顶部整理任务、确认来源（划线沿革）与警示更新。
+- §6 Git Integration 及 §6.17 fencing 缺口分析结论完整保留，未改动（FIX-02 保留原则）。
 - 本批未修改任何生产代码、migration、数据库 schema；PA-05、PA-07 正式决策文件未修改。
 
 后续文档动作（PROPOSED，本文不执行）：
@@ -830,7 +912,7 @@ DEV-TASK-020 修订（DOCUMENTATION，已执行；2026-12-07，独立审查后�
 | §4.9 取消 | §4.9 | CONFIRMED |
 | §4.10 依赖和并行 | §4.10 | CONFIRMED |
 | §4.11 三态区分 / 状态存在性 | §4.11 | CONFIRMED |
-| §4.11 生命周期候选序列 | §4.11 | PROPOSED |
+| §4.11 生命周期候选序列 | §4.11 | 已随 DEV-TASK-021 恢复为完整状态机 CONFIRMED（见 DEV-TASK-021 映射表；P-1 已移除） |
 | §5 冲突分析七问 | §5 | 分析（结论 OPEN；候选 PROPOSED） |
 | §6 PR 边界 | §6 | CONFIRMED（Worktree 整合 OPEN） |
 | §8 清单 #1–#9 | §7 | OPEN |
@@ -899,6 +981,18 @@ DEV-TASK-020 修订映射（2026-12-07，独立审查后修订；修订项编号
 | §8 #2/#3/#7/#13/#15 修订、#16 新增 | FIX-01/02/04 | OPEN |
 | §2 / §3.2 链接修复、三处索引链接修复 | FIX-05 | 标注（修复） |
 
+DEV-TASK-021 恢复映射（2026-12-07，独立复审后恢复；原始来源 = 跨 Session 项目负责人确认，经 DEV-TASK-021 任务书完整转录）：
+
+| 本文档章节 | DEV-TASK-021 修订项 | 标记 |
+|---|---|---|
+| §4.11 WorkItem 完整状态机（9 态 + 转移表 + 规则 1–10） | FIX-01A | CONFIRMED（恢复） |
+| §4.12 Goal 完整状态机（6 态 + 带条件转移表 + 规则 1–9） | FIX-01B | CONFIRMED（恢复） |
+| §4.13 Milestone 完整状态机（9 态 + 转移表 + 规则 1–9） | FIX-01C | CONFIRMED（恢复） |
+| §4.17 三机边界与差异对照 | FIX-01D | CONFIRMED |
+| §7 移除 P-1；§8 关闭 #2/#3/#4/#13；§5.1 行同步 | FIX-01E | 标注（已确认内容移出 OPEN / PROPOSED） |
+| §6 Git Integration 与 §6.17 fencing 结论 | FIX-02（保留原则） | 未改动（完整 fencing 维持 OPEN） |
+| 顶部划线沿革（020 划线被 021 恢复裁决取代） | FIX-01E.7 | 标注 |
+
 ## 11. 附：事实核查记录
 
 - 核查 HEAD：`master` @ 8e8e22af（github/master，2026-12-07 fetch；含 PR#43 集成）。
@@ -909,3 +1003,4 @@ DEV-TASK-020 修订映射（2026-12-07，独立审查后修订；修订项编号
 - DEV-TASK-019（2026-12-07）未新增代码事实核查，事实基线仍为 8e8e22af；本批变更仅限本文档自身，未触碰生产代码、migration 与数据库 schema。
 - DEV-TASK-019 扩展批（2026-12-07）新增跨仓只读核验（未改动核验对象）：smark-mcp @ c7730792（纯设计文档仓、无实现代码，核验其 README 原文）、smark-linux-runner @ 0e13568（核验其 README、`src/bootstrap.rs` 模块文档与执行监督现状）；ai-pm 事实基线仍 8e8e22af，本批新增证据文件：`migrations/0021_ssh_key_key_type.sql`、`migrations/0022_ssh_key_multi.sql`、`crates/pm-application/src/git_access.rs`、`crates/pm-application/src/repository/ssh_key.rs`、`crates/pm-application/src/secret.rs`。本批变更仅限本文档自身，未触碰生产代码、migration 与数据库 schema。
 - DEV-TASK-020（2026-12-07）未新增代码事实核查，事实基线仍为 8e8e22af；§6.17 缺口分析基于本文档已确认架构推导，未引入新的核验对象。本批变更仅限本文档自身与三处索引链接修复，未触碰生产代码、migration 与数据库 schema。
+- DEV-TASK-021（2026-12-07）未新增代码事实核查，事实基线仍为 8e8e22af；状态机恢复内容全部来自项目负责人跨 Session 确认（经 DEV-TASK-021 任务书转录），未引入新的核验对象。本批变更仅限本文档自身，未触碰生产代码、migration、数据库 schema 与 §6 Git Integration 章节。
