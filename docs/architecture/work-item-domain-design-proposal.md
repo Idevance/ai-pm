@@ -4,7 +4,7 @@
 **文档版本：** 提案修订稿（DEV-TASK-026）
 **整理日期：** 2026-12-07
 **适用范围：** WorkItem、Goal、Milestone 领域模型及状态机、PA-05 注册关系冲突分析、WorkItem / Task 依赖、Git Integration 与 Harness / MCP / Runner 职责边界；不定义数据库 Schema、API、Migration 或实施契约
-**整理任务：** DEV-TASK-017（DOCUMENTATION；仅文档变更，不授权任何实现）；DEV-TASK-018（同性质后续整理，增补 Goal / Milestone 领域实体、WorkItem↔注册表关联、Task 重指派等后续确认）；DEV-TASK-019（同性质后续整理，增补 Git Provider-neutral 与 WorkItem 多仓库 Branch 整合模型，§6 扩展）；DEV-TASK-019 扩展批（同日扩展版任务书，增补并发与整合队列、失败恢复与分支保留、状态分离、Git Operation History、Harness / MCP / Runner 执行架构与 V1.0 不采用方案，§6.10–§6.16）；DEV-TASK-020（按独立审查意见修订：`INTEGRATED` 状态归属澄清、Git Operation History 不可变性补齐、Git fencing 保障缺口分析 §6.17 与相对链接修复）；DEV-TASK-021（根据独立复审意见修订并恢复此前已确认决策：WorkItem / Goal / Milestone 三个实体的完整状态机与三机边界差异，§4.11–§4.13、§4.17；修订本身待独立复核）；DEV-TASK-022（文档一致性修订：顶部状态表述同步、Goal 父级执行约束表达补全、批次审查状态表述纠正与 Reviewer 业务原则确认，§4.11–§4.13、§4.17、§8、§9、§10）；DEV-TASK-023（文档修订：补全 Goal 父级执行门禁——PAUSED / BLOCKED 期间禁止 READY 首次启动、恢复与新 Task 派发，恢复 ACTIVE 后 Planner 重估不自动恢复，§4.11–§4.13、§4.17、§9、§10）；DEV-TASK-024（文档一致性修订：清理 PA-05 冲突分析中已确认决策与 OPEN / PROPOSED 汇总的残留矛盾——概念分离与一对一注册不再列为 OPEN、已排除方向移出 PROPOSED 汇总、Goal / Milestone 不强制映射确认落位；补全 DEV-TASK-023 来源追溯；显式登记 FUP-01 维持 OPEN；§1、§4.12、§4.14、§4.17、§5、§7、§8、§9、§10）；DEV-TASK-025（Q3 术语口径残留修正及 §9–§11 来源追溯补全，不新增业务决策）
+**整理任务：** DEV-TASK-017（DOCUMENTATION；仅文档变更，不授权任何实现）；DEV-TASK-018（同性质后续整理，增补 Goal / Milestone 领域实体、WorkItem↔注册表关联、Task 重指派等后续确认）；DEV-TASK-019（同性质后续整理，增补 Git Provider-neutral 与 WorkItem 多仓库 Branch 整合模型，§6 扩展）；DEV-TASK-019 扩展批（同日扩展版任务书，增补并发与整合队列、失败恢复与分支保留、状态分离、Git Operation History、Harness / MCP / Runner 执行架构与 V1.0 不采用方案，§6.10–§6.16）；DEV-TASK-020（按独立审查意见修订：`INTEGRATED` 状态归属澄清、Git Operation History 不可变性补齐、Git fencing 保障缺口分析 §6.17 与相对链接修复）；DEV-TASK-021（根据独立复审意见修订并恢复此前已确认决策：WorkItem / Goal / Milestone 三个实体的完整状态机与三机边界差异，§4.11–§4.13、§4.17；修订本身待独立复核）；DEV-TASK-022（文档一致性修订：顶部状态表述同步、Goal 父级执行约束表达补全、批次审查状态表述纠正与 Reviewer 业务原则确认，§4.11–§4.13、§4.17、§8、§9、§10）；DEV-TASK-023（文档修订：补全 Goal 父级执行门禁——PAUSED / BLOCKED 期间禁止 READY 首次启动、恢复与新 Task 派发，恢复 ACTIVE 后 Planner 重估不自动恢复，§4.11–§4.13、§4.17、§9、§10）；DEV-TASK-024（文档一致性修订：清理 PA-05 冲突分析中已确认决策与 OPEN / PROPOSED 汇总的残留矛盾——概念分离与一对一注册不再列为 OPEN、已排除方向移出 PROPOSED 汇总、Goal / Milestone 不强制映射确认落位；补全 DEV-TASK-023 来源追溯；显式登记 FUP-01 维持 OPEN；§1、§4.12、§4.14、§4.17、§5、§7、§8、§9、§10）；DEV-TASK-025（Q3 术语口径残留修正及 §9–§11 来源追溯补全，不新增业务决策）；DEV-TASK-026（正式定稿前一致性修订：元信息与来源追溯、PA-05 分类清理、fencing 引用修正、Goal 归属一致性 OPEN 登记及链接规范化）
 **确认来源：** 项目负责人 2026-12-07 跨 Session 讨论明确确认（DEV-TASK-017、DEV-TASK-018、DEV-TASK-019 初批/扩展批、DEV-TASK-020 与 DEV-TASK-021 任务书；DEV-TASK-023 任务书——Goal 父级执行门禁；DEV-TASK-024 任务书确认清单——PA-05 概念关系补充确认〔Goal / Milestone 不强制映射、注册表非全局领域实体注册表、target_type 扩域准入要求〕）；DEV-TASK-025 依据独立复审发现与项目负责人继续推进指示完成纯文档澄清）；本提案按任务书确认清单忠实整理，不新增、不改写、不代为裁决。**原始业务决策与文档澄清批次区分**：DEV-TASK-022 与 DEV-TASK-024 的分类清理部分为文档澄清 / 表达补全，不新增业务决策；任务书转录的新确认（DEV-TASK-023 门禁、DEV-TASK-024 PA-05 关联规则补充确认）在 §10 对应映射表中与原始决策可区分。**状态机划线沿革**：DEV-TASK-020 曾因任务书未附完整转移边清单暂缓落位（当时划线裁决）；DEV-TASK-021 恢复裁决（2026-12-07 项目负责人）确认三个实体的完整状态机（状态集合、合法转移、恢复规则）均为此前跨 Session 已确认决策，按原始确认恢复为 CONFIRMED 并取代 020 划线；不得再以「020 任务书未列出」为由将已确认规则降级为 OPEN。
 **事实基线：** `master` @ 8e8e22af（github/master，2026-12-07 fetch）实读代码与 migration，核查记录见 §11
 **冲突对象：** PA-05（统一事项模型与信息流）、PA-07 §9（Task Dependency）。本提案不修改两者的正式决策内容。
@@ -25,14 +25,14 @@
 
 | 标记 | 含义 | 能否作为实施依据 |
 |---|---|---|
-| **CONFIRMED** | 项目负责人 2026-12-07 明确确认的设计决策（DEV-TASK-017、DEV-TASK-018、DEV-TASK-019 初批/扩展批、DEV-TASK-020 与 DEV-TASK-021、DEV-TASK-023 与 DEV-TASK-024 任务书确认清单，用户明确确认；DEV-TASK-025 为纯文档澄清批次） | 否——尚未形成正式架构基线，仅在裁决后生效 |
+| **CONFIRMED** | 项目负责人 2026-12-07 明确确认的设计决策（DEV-TASK-017、DEV-TASK-018、DEV-TASK-019 初批/扩展批、DEV-TASK-020 与 DEV-TASK-021、DEV-TASK-023 与 DEV-TASK-024 任务书确认清单，用户明确确认） | 否——尚未形成正式架构基线，仅在裁决后生效 |
 | **PROPOSED** | 尚未获得确认的设计建议，含本文为分析冲突列出的候选方向 | 否 |
 | **OPEN** | 存在冲突或尚未裁决、需人类或正式流程决定的问题 | 否 |
 | **IMPLEMENTATION FACT** | 现有代码、migration 与正式文档在事实基线 HEAD 上已证明的事实 | 仅作为事实依据，不是目标设计 |
 
 CONFIRMED 与 IMPLEMENTATION FACT 严格分开：第 3 节只写现状，第 4 节只写已确认目标设计，两者之间不是「已实现」或「将按此实现」的关系。
 
-**决策来源区分（DEV-TASK-024 / DEV-TASK-025 补全）**：原始业务决策（DEV-TASK-017 / 018 / 019 初批与扩展批 / 021 恢复的跨 Session 确认，及 023 门禁、024 PA-05 关联规则补充确认）与后续文档澄清、表达补全（DEV-TASK-022 全批、DEV-TASK-024 的分类清理部分、DEV-TASK-025 的 Q3 术语修正）不同性质——后者不新增业务规则、不改变状态集合与合法转移边，其修改范围与「无新增业务规则」声明见 §9 对应批次记录与 §10 映射表。文档修订批次不构成正式架构批准，也不代表实现完成。
+**决策来源区分（DEV-TASK-024 / DEV-TASK-025 补全）**：原始业务决策（DEV-TASK-017 / 018 / 019 初批与扩展批 / 021 恢复的跨 Session 确认，及 023 门禁、024 PA-05 关联规则补充确认）与后续文档澄清、表达补全（DEV-TASK-022 全批、DEV-TASK-024 的分类清理部分、DEV-TASK-025 的 Q3 术语修正、DEV-TASK-026 的一致性修订）不同性质——后者不新增业务规则、不改变状态集合与合法转移边，其修改范围与「无新增业务规则」声明见 §9 对应批次记录与 §10 映射表。文档修订批次不构成正式架构批准，也不代表实现完成。
 
 ## 2. 术语澄清
 
@@ -960,6 +960,15 @@ DEV-TASK-025 修订（DOCUMENTATION，已执行；2026-12-07，Q3 术语口径�
 - 本批仅修正 Q3 的文字逻辑，不关闭 §8 #1 文档术语修订 OPEN，不改变 §7 P-4 的 PROPOSED 性质。
 - 本批未修改状态集合、合法转移边、Goal 父级执行门禁、§6 Git Integration 与 §6.17 fencing 分析；未修改生产代码、migration、数据库 schema、API、MCP、Runner。
 
+DEV-TASK-026 修订（DOCUMENTATION，已执行；2026-12-07，正式定稿前一致性修订；不新增业务决策、不改变已确认业务规则）：
+
+- 补充文档版本与适用范围，补全 DEV-TASK-025 来源追溯，并在 §1 区分原始决策与文档澄清批次。
+- 清理 §5.2 Q2 / Q5 已过时的候选前提，明确 WorkItem 强制注册已确认，技术扩域与映射机制仍 OPEN。
+- 将 WorkItem 与可选 Milestone 的 Goal 归属一致性登记为 §8 #18 OPEN；不推断强制同 Goal 或允许跨 Goal。
+- 修正 §6.17 fencing 结论 D 的 OPEN 编号引用；规范化本文内部仓库根相对链接。
+- 修订 DEV-TASK-018 / 020 历史映射中的过时 OPEN 状态说明；未改变当前 OPEN 项的实质范围。
+- 未修改三实体状态机、Goal 父级执行门禁、FUP-01、Git Integration 已确认核心决策、PA-05 / PA-07 正式基线、代码、Schema、API 或 Migration；提案仍为 PROPOSAL。
+
 后续文档动作（PROPOSED，本文不执行）：
 
 - 冲突裁决后：新增/修订正式 ADR；按需修订 PA-05 落地记录语境与 `docs/dev/` 现行口径；实施设计另立 IMPLEMENTATION 文档。
@@ -1051,13 +1060,13 @@ DEV-TASK-020 修订映射（2026-12-07，按独立审查意见修订；修订项
 | 本文档章节 | DEV-TASK-020 修订项 | 标记 |
 |---|---|---|
 | §4.11 WorkItem 转移与恢复规则 | FIX-01 | CONFIRMED（历史批次记录；其时余留项已由 DEV-TASK-021 后续恢复并关闭，现行状态见 §8 #2–#4） |
-| §4.12 Goal 转移与恢复规则 | FIX-01 | CONFIRMED（余留转移边 OPEN §8 #13） |
-| §4.13 Milestone 恢复与转移规则 | FIX-01 | CONFIRMED（余留转移边 OPEN §8 #13） |
+| §4.12 Goal 转移与恢复规则 | FIX-01 | CONFIRMED（历史批次记录；余留转移边已由 DEV-TASK-021 后续恢复并关闭，现行状态见 §8 #2–#4） |
+| §4.13 Milestone 恢复与转移规则 | FIX-01 | CONFIRMED（历史批次记录；余留转移边已由 DEV-TASK-021 后续恢复并关闭，现行状态见 §8 #2–#4） |
 | §6.10 / §6.14.2 保障边界交叉引用 | FIX-02 | 标注 |
-| §6.17 fencing 保障缺口分析 | FIX-02 | 分析（结论 D 与未证性质 OPEN §8 #7/#16） |
+| §6.17 fencing 保障缺口分析 | FIX-02 | 分析（结论 D 与未证性质；历史引用 #16 有误，现行 fencing OPEN 为 §8 #7/#15） |
 | §6.11 / §6.12 `INTEGRATED` 状态归属与 Integration Status 术语 | FIX-03 | CONFIRMED（澄清，无新机制） |
 | §6.13 Git Operation History 追加式不可变原则 | FIX-04 | CONFIRMED（实现落点 OPEN §8 #15） |
-| §8 #2/#3/#7/#13/#15 修订、#16 新增 | FIX-01/02/04 | OPEN |
+| §8 #2/#3/#7/#13/#15 修订、#16 新增 | FIX-01/02/04 | 历史批次登记；#2/#3/#13 后由 DEV-TASK-021 关闭，#7/#15/#16 的现行范围见 §8 |
 | §2 / §3.2 链接修复、三处索引链接修复 | FIX-05 | 标注（修复） |
 
 DEV-TASK-021 恢复映射（2026-12-07，根据独立复审意见修订并恢复此前已确认决策；原始来源 = 跨 Session 项目负责人确认，经 DEV-TASK-021 任务书完整转录；本批修订尚未经独立复审）：
