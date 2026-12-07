@@ -8,7 +8,8 @@
 //!   reuses the application services: `ingestion::submit_event`,
 //!   `read::task_context` and plain SQL over the `ai` schema.
 //! - [`server`] is the rmcp shell — a `ServerHandler` whose `#[tool_router]`
-//!   registers the execution, discovery, reporting, and command tools and binds them to the
+//!   registers the execution, discovery, KB document, reporting, command, and human-side
+//!   confirmation tools and binds them to the
 //!   function layer, plus the streamable HTTP service factory that pm-api
 //!   mounts under `/mcp`.
 
