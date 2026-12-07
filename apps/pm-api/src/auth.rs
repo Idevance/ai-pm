@@ -917,6 +917,12 @@ mod tests {
             required_tool_permission(&body("pm_get_task_context")),
             Some(McpToolPermission::ReadCapability)
         );
+        // pm_submit_evidence is explicitly retained on the execution READ grant
+        // by the Runner implementation contract.
+        assert_eq!(
+            required_tool_permission(&body("pm_submit_evidence")),
+            Some(McpToolPermission::ReadCapability)
+        );
         // The original four execution tools retain their historical READ
         // capability per ACP §1.6; the new report/command tools use the
         // dedicated narrower codes.
