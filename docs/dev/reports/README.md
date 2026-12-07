@@ -5,6 +5,8 @@
 
 ## Reports
 
+- [DEV-TASK-020 — AI-PM ↔ SEM 幂等语义跨仓核查（2026-12-07）](DEV-TASK-020-ai-pm-sem-idempotency-discovery-2026-12-07.md) — 裁决 SAFE_WITH_CONSTRAINTS：同键重试重放安全已证明；服务端无 payload 比对（同键异载荷=202 Duplicate 静默忽略、409 IdempotencyConflict 未实现）；title/description 编辑窗口构成静默载荷分歧，O-1 修正裁决+019 交接契约；ai-pm@cfb75f64 / smark-sem@4c4bce7 双仓测试实跑+SQL 逐字复现。
+
 - [MERGE-FIX-DEV-TASK-016 — PR #42 合并冲突处理报告（2026-12-07）](MERGE-FIX-DEV-TASK-016-pr42-conflict-resolution-2026-12-07.md) — master(PR#43) 复现测试与 PR#42 修复语义同文件冲突的裁决记录；唯一冲突文件 sem_dispatch.rs 取已审查侧，F-02 四谓词/受理绑定/retry 语义与 6/6+33/33 测试核验。
 
 - [DEV-TASK-016 — SEM Submit / Run Claim 竞态修复报告](DEV-TASK-016-sem-submit-claim-race-fix-2026-12-07.md) — 生产 Claim fencing、受理绑定与确定性 PostgreSQL 回归测试。
