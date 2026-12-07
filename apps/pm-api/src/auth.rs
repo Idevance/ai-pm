@@ -571,10 +571,11 @@ enum McpToolPermission {
     ReadOnly,
     ReadAndRequires(&'static str),
     Requires(&'static str),
+    HumanInteractiveOnly,
     Unknown,
 }
 
-const MCP_TOOL_PERMISSIONS: [(&str, McpToolPermission); 24] = [
+const MCP_TOOL_PERMISSIONS: [(&str, McpToolPermission); 26] = [
     (
         "pm_submit_technical_design",
         McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
@@ -590,16 +591,15 @@ const MCP_TOOL_PERMISSIONS: [(&str, McpToolPermission); 24] = [
         "pm_propose_document",
         McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
     ),
+    ("pm_confirm_document_proposal", McpToolPermission::HumanInteractiveOnly),
+    ("pm_veto_document_revision", McpToolPermission::HumanInteractiveOnly),
     ("pm_discovery_get", McpToolPermission::ReadOnly),
     ("pm_discovery_get_context", McpToolPermission::ReadOnly),
     (
         "pm_discovery_submit_findings",
         McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
     ),
-    (
-        "pm_submit_evidence",
-        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
-    ),
+    ("pm_submit_evidence", McpToolPermission::ReadOnly),
     (
         "pm_discovery_submit_answers",
         McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
@@ -649,13 +649,11 @@ pub async fn require_mcp_permission(
         // Unreachable when the bearer layer is present; fail closed anyway.
         return unauthorized("IAM_AUTH_1005", "missing bearer token");
     };
-    if identity.provider != "client-registry" {
-        // lmms 人类通道：无 PM_* 权限码可比，门禁交由成员关系与激活态。
-        return next.run(request).await;
-    }
+    let is_client_credential = identity.provider == "client-registry";
     if request.method() != axum::http::Method::POST {
-        // The GET/SSE transport is read-side only; keep its historical READ gate.
-        if !identity.has_permission(MCP_READ_PERMISSION) {
+        // The GET/SSE transport is read-side only; keep its historical READ gate
+        // for Client Credentials. LMMS JWTs continue through the L2 member gate.
+        if is_client_credential && !identity.has_permission(MCP_READ_PERMISSION) {
             return forbidden(
                 "IAM_PERM_3001",
                 "permission denied: PM_MCP_READ required",
@@ -679,7 +677,15 @@ pub async fn require_mcp_permission(
         }
     };
     match required_tool_permission(&bytes) {
-        Some(McpToolPermission::ReadOnly) => {
+        Some(McpToolPermission::HumanInteractiveOnly) => {
+            if identity.provider != "lmms" || identity.auth_mode() != "interactive" {
+                return forbidden(
+                    "IAM_PERM_3001",
+                    "permission denied: trusted interactive human credential required",
+                );
+            }
+        }
+        Some(McpToolPermission::ReadOnly) if is_client_credential => {
             if !identity.has_permission(MCP_READ_PERMISSION) {
                 return forbidden(
                     "IAM_PERM_3001",
@@ -687,7 +693,7 @@ pub async fn require_mcp_permission(
                 );
             }
         }
-        Some(McpToolPermission::ReadAndRequires(permission)) => {
+        Some(McpToolPermission::ReadAndRequires(permission)) if is_client_credential => {
             if !identity.has_permission(MCP_READ_PERMISSION) {
                 return forbidden(
                     "IAM_PERM_3001",
@@ -701,7 +707,7 @@ pub async fn require_mcp_permission(
                 );
             }
         }
-        Some(McpToolPermission::Requires(permission)) => {
+        Some(McpToolPermission::Requires(permission)) if is_client_credential => {
             if !identity.has_permission(permission) {
                 return forbidden(
                     "IAM_PERM_3001",
@@ -715,8 +721,9 @@ pub async fn require_mcp_permission(
                 "permission denied: MCP tool has no explicit permission classification",
             );
         }
+        Some(_) => {}
         None => {
-            if !has_any_mcp_permission(&identity) {
+            if is_client_credential && !has_any_mcp_permission(&identity) {
                 return forbidden(
                     "IAM_PERM_3001",
                     "permission denied: an MCP capability is required",
