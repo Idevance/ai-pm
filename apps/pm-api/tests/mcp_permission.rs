@@ -482,6 +482,7 @@ async fn cpk_discovery_write_tools_require_document_write(pool: PgPool) {
     for tool in [
         "pm_discovery_submit_findings",
         "pm_discovery_submit_answers",
+        "pm_discovery_submit_proposal",
         "pm_discovery_complete",
     ] {
         let response = app(pool.clone())
