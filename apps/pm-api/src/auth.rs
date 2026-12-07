@@ -751,14 +751,19 @@ fn has_any_mcp_permission(identity: &AuthenticatedIdentity) -> bool {
 /// tools/call or an unregistered/unclassified name is denied, not treated as
 /// read-only. Non-tool JSON-RPC frames return None.
 fn required_tool_permission(body: &[u8]) -> Option<McpToolPermission> {
-    let value: Value = serde_json::from_slice(body).ok()?;
-    // Batch requests are not permission-classified as a unit; deny them for
-    // Client Credentials rather than letting embedded tools/call frames fall
-    // through the non-tool path.
+    let value: Value = match serde_json::from_slice(body) {
+        Ok(value) => value,
+        Err(_) => return Some(McpToolPermission::Unknown),
+    };
+    // Batch requests are not permission-classified as a unit; deny them rather
+    // than letting embedded tools/call frames fall through the non-tool path.
     if value.is_array() {
         return Some(McpToolPermission::Unknown);
     }
-    if value.get("method").and_then(Value::as_str) != Some("tools/call") {
+    let Some(method) = value.get("method").and_then(Value::as_str) else {
+        return Some(McpToolPermission::Unknown);
+    };
+    if method != "tools/call" {
         return None;
     }
     let Some(tool) = value
@@ -997,6 +1002,16 @@ mod tests {
             required_tool_permission(&batch),
             Some(McpToolPermission::Unknown),
             "batch calls must not bypass the per-tool permission gate"
+        );
+        assert_eq!(
+            required_tool_permission(b"not-json"),
+            Some(McpToolPermission::Unknown),
+            "invalid JSON must not fall through to the non-tool path"
+        );
+        assert_eq!(
+            required_tool_permission(br#"{"jsonrpc":"2.0","id":1}"#),
+            Some(McpToolPermission::Unknown),
+            "a request without a method must fail closed"
         );
         let malformed = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}"#;
         assert_eq!(
