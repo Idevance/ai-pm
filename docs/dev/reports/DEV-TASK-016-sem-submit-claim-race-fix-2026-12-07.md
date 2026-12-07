@@ -68,7 +68,7 @@ CI run `47732718352` (PA-08 Registry Portability @ `e9563beb`, 2026-12-07T02:00Z
 | `windows-mirror-lock` | Verify Windows OS-backed mirror lock semantics | Timeout connecting to `192.168.2.12:16444` |
 | `Linux full tests (shard N/4)` | — | **SKIPPED** (`needs: linux-test-archive`); these are the PostgreSQL `nextest --partition hash:N/4` shards |
 
-Baseline comparison: master run `47142948634` (@ `43c83d07`, 2026-12-03) failed with the **exact same job set and same failed steps**, with the shards also skipped. The failure set is therefore pre-existing infrastructure, not introduced by this PR (the diff touches no manifest, lockfile, or workflow file).
+Baseline comparison: master run `47142948634` (@ `43c83d07`, 2026-12-03) failed with the **exact same job set and same failed steps**, with the shards also skipped. The final-HEAD run `47735458215` (@ `c92a9d86`) reproduced the identical set (intermediate run `47735376511` @ `78bd4acb` was cancelled by the follow-up push). The failure set is therefore pre-existing infrastructure, not introduced by this PR (the diff touches no manifest, lockfile, or workflow file).
 
 Because the PostgreSQL shards never executed in CI for this HEAD, the validation evidence for PostgreSQL behaviour is the local execution in §4 (same test code, same migrations, real PostgreSQL), not CI. No CI pass is claimed for the shards.
 
@@ -87,3 +87,18 @@ No schema migration, protocol, Runner, SEM architecture, F-03 dual-control-plane
 ## 8. Conclusion
 
 Validation is complete with local PostgreSQL evidence and a negative control. Recommendation: move PR #42 out of scope of this task and create an independent REVIEW task for the final HEAD. PR #42 remains Draft; no merge, deploy, or release.
+
+## 9. Commit inventory
+
+Branch `fix/dev-task-016-sem-submit-claim-fence` (base `8b3cdf4e`, PR #42, all pushed to `github`):
+
+| SHA | Subject | Created by | Note |
+|---|---|---|---|
+| `950043c0` | fix: fence SEM submit reservations from competing claims | implementation session (pre-existing) | no Task-Key prefix; not rewritten |
+| `e9563beb` | test: assert Model A reports reserved active run | implementation session (pre-existing) | no Task-Key prefix; not rewritten |
+| `78bd4acb` | docs(dev-task-016): record validation evidence and negative control | Harness (this validation session) | **missing `[AI-PM:DEV-TASK-016]` prefix — non-conforming, listed per convention, not rewritten, awaiting evaluation** |
+| `c92a9d86` | docs(dev-task-016): clarify validation HEAD vs branch tip | Harness (this validation session) | same as above |
+
+The follow-up inventory commit is the first to carry the mandated `[AI-PM:DEV-TASK-016]` prefix.
+
+Uncommitted working-tree changes in the task worktree: none. Validation logs were moved out of the repository to `C:/projects/ai-pm-dt16-evidence/`.
