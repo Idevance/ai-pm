@@ -31,8 +31,8 @@ Task 一级类型：DISCOVERY、ANALYSIS、DESIGN、IMPLEMENTATION、VALIDATION�
 
 ### SEM Reservation Liveness and Cross-Repository Idempotency
 
-- [DEV-TASK-020 — Verify AI-PM ↔ SEM Idempotency Semantics](DEV-TASK-020-ai-pm-sem-idempotency-discovery.md) — DISCOVERY；只读核实 AI-PM 与 smark-sem 的 request ID / 幂等重试契约，处理 DEV-TASK-017 O-1。
-- [DEV-TASK-019 — Design SEM Reservation-Window Liveness and Cancellation Semantics](DEV-TASK-019-sem-reservation-liveness-cancellation-design.md) — DESIGN；依赖 DEV-TASK-020，设计 F-017-1/2/3 的重试、取消、终态清理与补偿语义；不含实现授权。
+- [DEV-TASK-020 — Verify AI-PM ↔ SEM Idempotency Semantics](DEV-TASK-020-ai-pm-sem-idempotency-discovery.md) — DISCOVERY；只读核实 AI-PM 与 smark-sem 的 request ID / 幂等重试契约，处理 DEV-TASK-017 O-1；完成，结论 `SAFE_WITH_CONSTRAINTS`。
+- [DEV-TASK-019 — Design SEM Reservation-Window Liveness and Cancellation Semantics](DEV-TASK-019-sem-reservation-liveness-cancellation-design.md) — DESIGN；`READY_FOR_HARNESS`，依赖 DEV-TASK-020 已满足；设计 F-017-1/2/3 的重试、载荷稳定性、取消、终态清理与补偿；不含实现授权。
 
 ## Existing Tasks
 
