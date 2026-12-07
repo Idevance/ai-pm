@@ -22,8 +22,8 @@ Resolve the independent review findings F-01 through F-06 for the Harness Task D
 - [Development documentation index](../README.md)
 - Independent review report supplied for DEV-TASK-009 on 2026-12-07.
 - DEV-TASK-007 source records in PR #38:
-  - [Task record](DEV-TASK-007-sem-submit-claim-race-validation.md)
-  - [Evidence report](../reports/DEV-TASK-007-sem-submit-claim-race-2026-12-07.md)
+  - [Task record](https://github.com/luqizheng/ai-pm/blob/test/sem-submit-claim-race-2026-12-07/docs/dev/tasks/DEV-TASK-007-sem-submit-claim-race-validation.md)
+  - [Evidence report](https://github.com/luqizheng/ai-pm/blob/test/sem-submit-claim-race-2026-12-07/docs/dev/reports/DEV-TASK-007-sem-submit-claim-race-2026-12-07.md)
 
 The review found no P0/P1 issues and concluded `APPROVED_WITH_FOLLOW_UP`. The standard body was assessed as sound; this Task addresses documentation consistency, completeness and provenance.
 
