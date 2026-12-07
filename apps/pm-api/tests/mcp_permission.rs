@@ -472,3 +472,31 @@ async fn cpk_document_write_still_requires_mcp_read(pool: PgPool) {
     assert!(body["message"].as_str().unwrap().contains("PM_MCP_READ"));
 }
 
+#[sqlx::test(migrations = "../../migrations")]
+async fn cpk_discovery_write_tools_require_document_write(pool: PgPool) {
+    // These were previously omitted from MCP_TOOL_PERMISSIONS and therefore
+    // fell through to the outer permission gate. They are now explicit writes.
+    let issued = seed_cpk(&pool, &["PM_MCP_READ"]).await;
+    for tool in [
+        "pm_discovery_submit_findings",
+        "pm_submit_evidence",
+        "pm_discovery_submit_answers",
+        "pm_discovery_complete",
+    ] {
+        let response = app(pool.clone())
+            .oneshot(mcp_tool_call(Some(&issued.plaintext), tool, json!({})))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "{tool} must require DOCUMENT_WRITE in addition to READ"
+        );
+        let body = body_json(response).await;
+        assert!(body["message"]
+            .as_str()
+            .unwrap()
+            .contains("PM_MCP_DOCUMENT_WRITE"));
+    }
+}
+
