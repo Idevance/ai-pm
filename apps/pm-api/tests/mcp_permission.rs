@@ -53,6 +53,23 @@ fn sign(permissions: &[&str]) -> String {
 
 /// 本文件的 token 都是 `usr-1`；配置成首管理员，使其首次请求即激活，
 /// 这样这些用例只考察权限门，不撞上 T-021a 的未激活 fail-closed。
+fn sign_api_key() -> String {
+    sign_token(
+        PRIVATE_PEM,
+        &json!({
+            "sub": "usr-1",
+            "tid": 1,
+            "username": "alice",
+            "roles": ["tenant_admin"],
+            "purpose": "api_key",
+            "client_id": "test-api-key",
+            "permissions": [],
+        }),
+        Duration::from_secs(300),
+    )
+    .expect("test API key token must sign")
+}
+
 fn app(pool: PgPool) -> axum::Router {
     router_with_auth_config(
         pool,
@@ -349,3 +366,48 @@ async fn cpk_document_write_tool_requires_document_write(pool: PgPool) {
         "message must name the write permission: {body}"
     );
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn cpk_cannot_call_formal_confirmation_or_veto_tools(pool: PgPool) {
+    // The credential owner is a real, active human principal with both legacy
+    // MCP permissions. Formal confirmation is nevertheless not an MCP tool.
+    let issued = seed_cpk(&pool, &["PM_MCP_READ", "PM_MCP_DOCUMENT_WRITE"]).await;
+    for tool in ["pm_confirm_document_proposal", "pm_veto_document_revision"] {
+        let response = app(pool.clone())
+            .oneshot(mcp_tool_call(Some(&issued.plaintext), tool, json!({})))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "{tool} must fail closed for a cpk owner-human credential"
+        );
+        let body = body_json(response).await;
+        assert_eq!(body["code"], json!("IAM_PERM_3001"));
+        assert!(body["message"]
+            .as_str()
+            .unwrap()
+            .contains("no explicit permission classification"));
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn lmms_api_key_cannot_call_formal_confirmation_or_veto_tools(pool: PgPool) {
+    // API-key JWTs bypass the cpk permission-code gate by provider design, so
+    // the invariant is enforced at the MCP registry: neither formal tool exists.
+    let token = sign_api_key();
+    for tool in ["pm_confirm_document_proposal", "pm_veto_document_revision"] {
+        let response = app(pool.clone())
+            .oneshot(mcp_tool_call(Some(&token), tool, json!({})))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert!(
+            body.get("error").is_some(),
+            "{tool} must be absent from the MCP router for API-key callers: {body}"
+        );
+        assert!(body.get("result").is_none());
+    }
+}
+
