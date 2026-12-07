@@ -1,13 +1,13 @@
 # DEV-TASK-019 — Design SEM Reservation-Window Liveness and Cancellation Semantics
 
-- Status: BLOCKED_BY_DEV_TASK_020
+- Status: READY_FOR_HARNESS
 - Goal: DEV-GOAL-001
 - Task Type: DESIGN
 - Repository of record: luqizheng/ai-pm
 - Planning branch: planning/dev-task-019-020-sem-followups
 - Baseline: ai-pm master @ cfb75f644133ad30f137cf4ea00bd1893d0e25b1 (PR #42 merge)
 - Related: DEV-TASK-016, DEV-TASK-017, DEV-TASK-018, DEV-TASK-020; findings F-017-1, F-017-2, F-017-3
-- Dependency: DEV-TASK-020 must establish the cross-repository idempotency/replay contract before this design is finalized.
+- Dependency: **Satisfied** — DEV-TASK-020 completed at `luqizheng/ai-pm` commit `1e91cfd1ceb6a6fb99c67573d41490b9bf7336b4`; report: `docs/dev/reports/DEV-TASK-020-ai-pm-sem-idempotency-discovery-2026-12-07.md` (verdict `SAFE_WITH_CONSTRAINTS`).
 - Authorization: User requested continuation after PR #42 merge; this Task authorizes design and read-only code investigation only.
 
 ## Objective
@@ -16,9 +16,11 @@ Produce a minimal, internally consistent design that closes the three SEM reserv
 
 ## Findings in scope
 
-- F-017-1 — A queued Run with persisted `sem_request_id` and `executor_kind IS NULL` is fenced from Model A/B claims but REST cancellation currently rejects it; submit failures do not advance retry attempts or backoff, causing an unbounded hot retry loop.
+- F-017-1 — A queued Run with persisted `sem_request_id` and `executor_kind IS NULL` is fenced from Model A/B claims but REST cancellation currently rejects it; submit failures do not advance retry attempts or backoff, causing an unbounded hot retry loop. Include deterministic/permanent failures (e.g. validation/rejection) as well as transient and ambiguous failures in the retry classification.
 - F-017-2 — A reserved Run may become ineligible for SEM dispatch after its Task leaves `ready`; because the claim fence excludes it and REST cancellation rejects it, the Run may remain queued indefinitely. The owning Task's terminalization path must be examined for atomic cleanup opportunities.
 - F-017-3 — No deterministic test covers cancellation while SEM submit is in flight and acceptance has not yet been observed. The current behavior can return 409 during this window; if acceptance later lands, a second cancellation may be needed.
+- DEV-TASK-020 payload constraint — SEM currently deduplicates by `request_id` but does not compare payloads: same-key/different-payload requests return 202 Duplicate and silently retain the first accepted execution row. AI-PM currently reconstructs prompt content from live Task title/description on each retry. The design must ensure a persisted request identity is always coupled to an immutable semantic request body (or explicitly justify a safer alternative); never rely on SEM returning 409 to detect payload drift. The current server implementation does not emit that 409 on the submit path.
+- DEV-TASK-020 replay finding — Same-key retries converge to one SEM execution row; this proves row-creation replay safety, not end-to-end exactly-once Harness execution. Keep that distinction explicit.
 
 ## Authorized scope
 
@@ -27,6 +29,7 @@ Produce a minimal, internally consistent design that closes the three SEM reserv
 3. Incorporate DEV-TASK-020's verified same-key replay and payload immutability findings.
 4. Define explicit lifecycle behavior for:
    - transient submit failures and ambiguous outcomes;
+   - deterministic/permanent submit rejections versus retryable failures;
    - retry backoff, retry budget, and exhausted/paused handling;
    - user cancellation before submit, during in-flight submit, after acceptance, and after terminalization;
    - Task cancellation/terminalization while a Run is reserved but not yet SEM-owned;
@@ -47,6 +50,7 @@ Produce a minimal, internally consistent design that closes the three SEM reserv
 - Eventual acceptance must be recorded against the exact persisted request ID, and terminal/cancelled local Runs must have a safe compensation path if SEM accepted them.
 - Cancellation must not create dual ownership, lose a potentially accepted remote execution, or require unsafe manual database edits.
 - Retry must not be an unbounded hot loop; exhausted/paused work must remain visible and recoverable.
+- The semantic body associated with a persisted request ID must remain stable across retries, including Task title/description edits and worker restarts.
 - Preserve existing lock ordering unless a separately proven safe change is required.
 
 ## Explicit non-goals
@@ -71,6 +75,8 @@ Produce a minimal, internally consistent design that closes the three SEM reserv
 - [ ] All three findings are traced through current source and lifecycle paths.
 - [ ] DEV-TASK-020's idempotency conclusion is incorporated.
 - [ ] Retry/backoff and exhausted-state behavior are explicit.
+- [ ] Deterministic/permanent rejections are not blindly retried forever.
+- [ ] Request payload immutability is guaranteed across retries and worker restarts.
 - [ ] Pre-submit, in-flight, post-acceptance, and post-terminal cancellation semantics are explicit.
 - [ ] Task terminalization cleanup is transactionally safe and cannot strand a reserved Run.
 - [ ] Eventual acceptance and SEM release compensation are covered.
