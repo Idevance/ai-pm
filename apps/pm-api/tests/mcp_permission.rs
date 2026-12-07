@@ -647,3 +647,388 @@ async fn cpk_cannot_call_rest_kb_confirmation_or_veto(pool: PgPool) {
     }
 }
 
+// ── KB red-line confirm/veto 审计 Actor 端到端（PR48-REVIEW TEST-01/02/03）──
+//
+// 复审报告（docs/dev/reports/PR48-REVIEW-mcp-trusted-human-independent-review-
+// 2026-12-07.md §E）指出：既有测试止步于认证门/项目隐藏，从未断言持久化审计
+// Actor = 认证主体而非 body/args 伪造的 confirmed_by/vetoed_by。以下用例走
+// 完整 REST/MCP → application service → DB 链，直接核对落库值。
+//
+// 链路约束（读源于代码，勿凭记忆改）：
+// - `KnowledgeRoot::from_env()` 在**每次请求/工具调用时**读
+//   `AI_PM_KNOWLEDGE_ROOT`（documents.rs handler 内、pm-mcp server.rs 各 KB
+//   工具体内）；KB 根必须是独立 Git 目录（ensure_ready 拒绝仓库内路径）。
+// - confirm 服务链：require_human → proposal `redline_pending` → 写
+//   `ai.document_proposal.redline_confirmed_by` → Git 提交 → finalize_committed
+//   落 `ai.document_revision(status='published', redline_confirmed_by)` +
+//   `governance.audit_log(action='commit_document_revision')`。
+// - veto 服务链：published 修订在否决窗内 → Git revert → status='rolled_back'
+//   + `governance.audit_log(action='veto_document_revision')`。
+// - 交互式真人 principal 走生产 provision 路径预热（首管理员激活），不手插
+//   identity 行，保证 `(provider, tenant, subject)` 三元组与真实请求一致。
+
+/// `from_env` 是进程级 env；三个用例共用一把锁串行化 env 写入与 KB Git 操作
+/// （git index / HEAD 不容忍并发）。
+static KB_ROOT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// 每用例独立 KB 根（temp 下唯一目录；Windows 权限下 ensure_ready 可直接
+/// git init）。必须在发请求**之前**调用。
+fn set_kb_root_env(case: &str) {
+    let dir = std::env::temp_dir().join(format!("pr48-kb-{case}-{}", Uuid::new_v4()));
+    std::env::set_var("AI_PM_KNOWLEDGE_ROOT", &dir);
+}
+
+/// 预热：发一个受保护的 GET 触发 `resolve_or_provision`（首管理员 → active
+/// owner），返回 (principal_id, tenant_id)。响应状态不影响本函数（中间件已
+/// 完成 provision）。
+async fn provision_interactive_usr1(pool: &PgPool) -> (Uuid, Uuid) {
+    let token = sign(&[]);
+    let warmup_uri = format!("/v1/pm/documents/proposals?project_id={}", Uuid::new_v4());
+    let warmup = app(pool.clone())
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(warmup_uri.as_str())
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let _ = warmup.status();
+    sqlx::query_as::<_, (Uuid, Uuid)>(
+        "SELECT principal_id, tenant_id FROM core.principal_identity \
+          WHERE provider = 'lmms' AND subject = 'usr-1' LIMIT 1",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("warm-up must provision the interactive principal")
+}
+
+/// 种子：customer + project + project_member(owner) + `redline_pending` 提案。
+/// 列名与 NOT NULL 约束对齐 `migrations/0001_baseline.sql` 的
+/// `ai.document_proposal`（doc_type 值域含 'knowledge'）。
+struct RedlineFixture {
+    project_id: Uuid,
+    proposal_id: Uuid,
+}
+
+async fn seed_redline_fixture(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    principal_id: Uuid,
+) -> RedlineFixture {
+    let customer_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.customer (tenant_id, name) VALUES ($1, 'kb-actor-e2e') RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let project_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
+         VALUES ($1, $2, 'KB-ACTOR-E2E', 'kb audit actor e2e', 'planning') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(customer_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.project_member (tenant_id, project_id, principal_id, role) \
+         VALUES ($1, $2, $3, 'owner')",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(principal_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let proposal_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO ai.document_proposal \
+         (project_id, doc_key, doc_type, canonical_path, proposed_markdown, \
+          proposed_content_hash, status, created_by, tenant_id) \
+         VALUES ($2, 'kb-actor-e2e', 'knowledge', 'docs/kb/kb-actor-e2e.md', \
+                 '# kb audit actor e2e', 'seed-hash', 'redline_pending', $3, $1) \
+         RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(principal_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    RedlineFixture {
+        project_id,
+        proposal_id,
+    }
+}
+
+/// TEST-01：REST confirm 的持久化审计 Actor = 认证主体，body 伪造值永不落库。
+#[sqlx::test(migrations = "../../migrations")]
+async fn rest_confirm_persists_the_authenticated_principal_as_audit_actor(pool: PgPool) {
+    let (principal_id, tenant_id) = provision_interactive_usr1(&pool).await;
+    let fixture = seed_redline_fixture(&pool, tenant_id, principal_id).await;
+    let forged = Uuid::new_v4();
+    let token = sign(&[]);
+
+    let _kb = KB_ROOT_LOCK.lock().await;
+    set_kb_root_env("rest-confirm");
+    let response = app(pool.clone())
+        .oneshot(rest_post(
+            Some(&token),
+            &format!("/v1/pm/documents/proposals/{}/confirm", fixture.proposal_id),
+            json!({
+                "project_id": fixture.project_id,
+                "confirmed_by": forged,
+                "operation_id": "rest-confirm-audit-1"
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "interactive human confirm must complete the full service chain"
+    );
+    drop(_kb);
+
+    let (proposal_actor, resulting_revision): (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT redline_confirmed_by, resulting_revision_id \
+           FROM ai.document_proposal WHERE id = $1",
+    )
+    .bind(fixture.proposal_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        proposal_actor,
+        Some(principal_id),
+        "proposal audit actor must be the authenticated principal"
+    );
+    assert_ne!(
+        proposal_actor,
+        Some(forged),
+        "the body-confirmed_by UUID must never become the audit actor"
+    );
+    let revision_id = resulting_revision.expect("confirmed red-line must publish a revision");
+
+    let (revision_actor, revision_status): (Option<Uuid>, String) = sqlx::query_as(
+        "SELECT redline_confirmed_by, status FROM ai.document_revision WHERE id = $1",
+    )
+    .bind(revision_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(revision_actor, Some(principal_id));
+    assert_eq!(revision_status, "published");
+
+    let audit_actor: Uuid = sqlx::query_scalar::<_, Uuid>(
+        "SELECT actor_id FROM governance.audit_log \
+          WHERE action = 'commit_document_revision' \
+            AND target_type = 'document_revision' AND target_id = $1",
+    )
+    .bind(revision_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // Actor 判据 = actor_id（服务层 `AuditActor::principal()` 的 auth_mode 列
+    // 按设计为 NULL，Principal UUID 是唯一审计身份）。
+    assert_eq!(audit_actor, principal_id);
+    assert_ne!(audit_actor, forged);
+}
+
+/// TEST-02：REST veto（confirm→veto 全链）的持久化审计 Actor = 认证主体。
+#[sqlx::test(migrations = "../../migrations")]
+async fn rest_veto_persists_the_authenticated_principal_as_audit_actor(pool: PgPool) {
+    let (principal_id, tenant_id) = provision_interactive_usr1(&pool).await;
+    let fixture = seed_redline_fixture(&pool, tenant_id, principal_id).await;
+    let forged = Uuid::new_v4();
+    let token = sign(&[]);
+
+    // 锁内只做 env 写入与两次 HTTP 请求（Git 操作）；一切断言在锁外，
+    // 避免毒化共享锁拖垮并行的兄弟用例。
+    let _kb = KB_ROOT_LOCK.lock().await;
+    set_kb_root_env("rest-veto");
+    let confirmed_status = app(pool.clone())
+        .oneshot(rest_post(
+            Some(&token),
+            &format!("/v1/pm/documents/proposals/{}/confirm", fixture.proposal_id),
+            json!({
+                "project_id": fixture.project_id,
+                "confirmed_by": Uuid::new_v4(),
+                "operation_id": "rest-veto-chain-confirm"
+            }),
+        ))
+        .await
+        .unwrap()
+        .status();
+    let revision_id: Option<Uuid> = if confirmed_status == StatusCode::OK {
+        Some(
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT resulting_revision_id FROM ai.document_proposal WHERE id = $1",
+            )
+            .bind(fixture.proposal_id)
+            .fetch_one(&pool)
+            .await
+            .expect("confirm must have recorded the resulting revision"),
+        )
+    } else {
+        None
+    };
+    let veto_status = match revision_id {
+        Some(revision_id) => app(pool.clone())
+            .oneshot(rest_post(
+                Some(&token),
+                &format!("/v1/pm/documents/revisions/{}/veto", revision_id),
+                json!({
+                    "project_id": fixture.project_id,
+                    "vetoed_by": forged,
+                    "reason": "audit actor e2e",
+                    "operation_id": "rest-veto-audit-1"
+                }),
+            ))
+            .await
+            .unwrap()
+            .status(),
+        None => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    drop(_kb);
+
+    assert_eq!(
+        confirmed_status,
+        StatusCode::OK,
+        "chain prerequisite: confirm must succeed"
+    );
+    let revision_id = revision_id.expect("confirm must have recorded the resulting revision");
+    assert_eq!(
+        veto_status,
+        StatusCode::OK,
+        "interactive human veto must complete the full service chain"
+    );
+
+    let revision_status: String =
+        sqlx::query_scalar("SELECT status FROM ai.document_revision WHERE id = $1")
+            .bind(revision_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        revision_status, "rolled_back",
+        "veto must roll the revision back"
+    );
+    let audit_actor: Uuid = sqlx::query_scalar::<_, Uuid>(
+        "SELECT actor_id FROM governance.audit_log \
+          WHERE action = 'veto_document_revision' \
+            AND target_type = 'document_revision' AND target_id = $1",
+    )
+    .bind(revision_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit_actor, principal_id);
+    assert_ne!(audit_actor, forged);
+}
+
+/// TEST-03：MCP 侧同构覆盖——interactive human JWT 走 /mcp tools/call，
+/// `confirmed_by`/`vetoed_by` 参数伪造，落库 Actor 必须是认证主体。
+#[sqlx::test(migrations = "../../migrations")]
+async fn mcp_confirmation_persists_the_authenticated_principal_as_audit_actor(pool: PgPool) {
+    let (principal_id, tenant_id) = provision_interactive_usr1(&pool).await;
+    let fixture = seed_redline_fixture(&pool, tenant_id, principal_id).await;
+    let forged = Uuid::new_v4();
+    let token = sign(&[]);
+
+    // 锁内只做 env 写入与两次 HTTP 请求（Git 操作）；一切断言在锁外。
+    let _kb = KB_ROOT_LOCK.lock().await;
+    set_kb_root_env("mcp-confirm");
+    let confirmed_response = app(pool.clone())
+        .oneshot(mcp_tool_call(
+            Some(&token),
+            "pm_confirm_document_proposal",
+            json!({
+                "project_id": fixture.project_id,
+                "proposal_id": fixture.proposal_id,
+                "confirmed_by": forged,
+                "operation_id": "mcp-confirm-audit-1"
+            }),
+        ))
+        .await
+        .unwrap();
+    let confirmed_status = confirmed_response.status();
+    let confirmed_body = body_json(confirmed_response).await;
+    let revision_id: Option<Uuid> = if confirmed_status == StatusCode::OK {
+        Some(
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT resulting_revision_id FROM ai.document_proposal WHERE id = $1",
+            )
+            .bind(fixture.proposal_id)
+            .fetch_one(&pool)
+            .await
+            .expect("MCP confirm must publish a revision"),
+        )
+    } else {
+        None
+    };
+    let vetoed_body = match revision_id {
+        Some(revision_id) => {
+            let response = app(pool.clone())
+                .oneshot(mcp_tool_call(
+                    Some(&token),
+                    "pm_veto_document_revision",
+                    json!({
+                        "project_id": fixture.project_id,
+                        "revision_id": revision_id,
+                        "vetoed_by": forged,
+                        "reason": "audit actor e2e (mcp)",
+                        "operation_id": "mcp-veto-audit-1"
+                    }),
+                ))
+                .await
+                .unwrap();
+            (response.status(), body_json(response).await)
+        }
+        None => (StatusCode::INTERNAL_SERVER_ERROR, Value::Null),
+    };
+    drop(_kb);
+
+    assert_eq!(confirmed_status, StatusCode::OK);
+    assert_ne!(
+        confirmed_body["result"]["isError"],
+        json!(true),
+        "MCP confirm must not fail: {confirmed_body}"
+    );
+    let revision_id = revision_id.expect("MCP confirm must publish a revision");
+
+    let (proposal_actor, revision_actor): (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT p.redline_confirmed_by, r.redline_confirmed_by \
+           FROM ai.document_proposal p \
+           JOIN ai.document_revision r ON r.id = p.resulting_revision_id \
+          WHERE p.id = $1",
+    )
+    .bind(fixture.proposal_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(proposal_actor, Some(principal_id));
+    assert_ne!(proposal_actor, Some(forged));
+    assert_eq!(revision_actor, Some(principal_id));
+
+    let (veto_status, vetoed_body) = vetoed_body;
+    assert_eq!(veto_status, StatusCode::OK);
+    assert_ne!(
+        vetoed_body["result"]["isError"],
+        json!(true),
+        "MCP veto must not fail: {vetoed_body}"
+    );
+    let veto_actor: Uuid = sqlx::query_scalar::<_, Uuid>(
+        "SELECT actor_id FROM governance.audit_log \
+          WHERE action = 'veto_document_revision' AND target_id = $1",
+    )
+    .bind(revision_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(veto_actor, principal_id);
+    assert_ne!(veto_actor, forged);
+}

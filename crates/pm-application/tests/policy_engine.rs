@@ -317,7 +317,10 @@ fn test_8_unknown_command_auto_applies_but_requirement_confirmation_is_redline()
         }
     );
     assert!(engine.is_redline(&approval));
-    assert_eq!(engine.required_role(&approval), Some("project_owner"));
+    assert_eq!(
+        engine.required_role(&approval),
+        Some("project_owner".to_string())
+    );
     assert!(!engine.is_redline(&rollback_command()));
     assert_eq!(engine.required_role(&rollback_command()), None);
 }
