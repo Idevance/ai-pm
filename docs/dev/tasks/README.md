@@ -29,6 +29,11 @@ Task 一级类型：DISCOVERY、ANALYSIS、DESIGN、IMPLEMENTATION、VALIDATION�
 
 - [DEV-TASK-016 — Fix SEM Submit / Run Claim Concurrency Race](DEV-TASK-016-sem-submit-claim-race-fix.md) — IMPLEMENTATION；修复 `sem_request_id` 派发预留与 Model A/B Claim fencing，并验证失败重试与取消补偿。
 
+### SEM Reservation Liveness and Cross-Repository Idempotency
+
+- [DEV-TASK-020 — Verify AI-PM ↔ SEM Idempotency Semantics](DEV-TASK-020-ai-pm-sem-idempotency-discovery.md) — DISCOVERY；只读核实 AI-PM 与 smark-sem 的 request ID / 幂等重试契约，处理 DEV-TASK-017 O-1。
+- [DEV-TASK-019 — Design SEM Reservation-Window Liveness and Cancellation Semantics](DEV-TASK-019-sem-reservation-liveness-cancellation-design.md) — DESIGN；依赖 DEV-TASK-020，设计 F-017-1/2/3 的重试、取消、终态清理与补偿语义；不含实现授权。
+
 ## Existing Tasks
 
 - [DEV-TASK-001 — AI-PM 当前状态与差距调查](DEV-TASK-001-current-state-discovery.md) — DISCOVERY；当前进行中。
