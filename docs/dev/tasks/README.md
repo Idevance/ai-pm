@@ -24,6 +24,7 @@ Task 一级类型：DISCOVERY、ANALYSIS、DESIGN、IMPLEMENTATION、VALIDATION�
 ### SEM Submit / Run Claim Race
 
 - [DEV-TASK-016 — Fix SEM Submit / Run Claim Concurrency Race](DEV-TASK-016-sem-submit-claim-race-fix.md) — IMPLEMENTATION；修复 `sem_request_id` 派发预留与 Model A/B Claim fencing，并验证失败重试与取消补偿。
+- [DEV-TASK-017 — Independent Review of F-02 SEM Submit / Run Claim Race Fix](DEV-TASK-017-independent-review-f02-sem-submit-claim-race.md) — REVIEW；独立审查 DEV-TASK-016 最终交付及 PR #42，基线固定为 `b4827d13`。
 
 ## Existing Tasks
 
