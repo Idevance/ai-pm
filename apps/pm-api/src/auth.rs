@@ -787,6 +787,23 @@ mod tests {
     }
 
     #[test]
+    fn mcp_tool_registry_matches_the_permission_matrix_exactly() {
+        let mut registered = pm_mcp::registered_tool_names();
+        let mut classified: Vec<String> = MCP_TOOL_PERMISSIONS
+            .iter()
+            .map(|(name, _)| (*name).to_string())
+            .collect();
+        registered.sort();
+        classified.sort();
+        assert_eq!(
+            registered, classified,
+            "every exposed MCP tool must have exactly one permission class"
+        );
+        assert!(!registered.contains(&"pm_confirm_document_proposal".to_string()));
+        assert!(!registered.contains(&"pm_veto_document_revision".to_string()));
+    }
+
+    #[test]
     fn every_registered_tool_has_an_explicit_permission_class() {
         assert_eq!(MCP_TOOL_PERMISSIONS.len(), 24);
         for (index, (name, permission)) in MCP_TOOL_PERMISSIONS.iter().enumerate() {
@@ -810,6 +827,16 @@ mod tests {
             required_tool_permission(&body("pm_get_task_context")),
             Some(McpToolPermission::ReadOnly)
         );
+        // The original four execution tools retain their historical READ
+        // capability per ACP §1.6; the new report/command tools use the
+        // dedicated narrower codes.
+        for tool in ["pm_claim_task", "pm_get_run_context", "pm_report_progress", "pm_submit_result"] {
+            assert_eq!(
+                required_tool_permission(&body(tool)),
+                Some(McpToolPermission::ReadOnly),
+                "{tool} retains the existing execution-plane READ capability"
+            );
+        }
         assert_eq!(
             required_tool_permission(&body("pm_report_interaction")),
             Some(McpToolPermission::Requires("PM_MCP_AGENT_REPORT"))
