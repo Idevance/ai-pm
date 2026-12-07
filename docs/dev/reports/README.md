@@ -5,6 +5,8 @@
 
 ## Reports
 
+- [PR48-REVIEW — PR #48 MCP trusted-human 与显式工具权限独立复核（2026-12-07）](PR48-REVIEW-mcp-trusted-human-independent-review-2026-12-07.md) — 固定 HEAD b135f3d6 复核：CI 4 job 全红=Kellnr 旧地址存量环境断裂（零测试证据）+本地离线单测发现 P1 测试编译破坏（policy_engine.rs:320 E0308）；SEC-01/SEC-02/POL-02 门禁逻辑经静态审查与本地单测验证 sound；结论 CHANGES REQUIRED。
+
 - [MERGE-FIX-DEV-TASK-016 — PR #42 合并冲突处理报告（2026-12-07）](MERGE-FIX-DEV-TASK-016-pr42-conflict-resolution-2026-12-07.md) — master(PR#43) 复现测试与 PR#42 修复语义同文件冲突的裁决记录；唯一冲突文件 sem_dispatch.rs 取已审查侧，F-02 四谓词/受理绑定/retry 语义与 6/6+33/33 测试核验。
 
 - [DEV-TASK-016 — SEM Submit / Run Claim 竞态修复报告](DEV-TASK-016-sem-submit-claim-race-fix-2026-12-07.md) — 生产 Claim fencing、受理绑定与确定性 PostgreSQL 回归测试。
