@@ -234,7 +234,7 @@ async fn dispatch_round_reuses_request_id_after_submit_failure(pool: PgPool) {
         .is_none());
     assert!(matches!(
         claim_task_run(&pool, _project_id, _task_id, "retry-mcp", Some("test"), &cfg()).await,
-        Err(RunDispatchError::NoRunnableRun)
+        Err(RunDispatchError::RunAlreadyClaimed)
     ));
 
     let second = dispatch_round(&pool, &port, &cfg()).await.unwrap();
@@ -512,7 +512,7 @@ async fn assert_claim_blocked_during_sem_submit(pool: PgPool, model_b: bool) {
                 &cfg(),
             )
             .await,
-            Err(RunDispatchError::NoRunnableRun)
+            Err(RunDispatchError::RunAlreadyClaimed)
         ));
     }
 
