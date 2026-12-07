@@ -304,8 +304,16 @@ pub trait InterviewContextBuilder: Send + Sync {
 
 /// 把原始小节装配成受预算约束的注入产物。纯函数，无 IO、无副作用。
 pub fn assemble(drafts: Vec<SectionDraft>) -> InterviewContext {
-    // 1) 强制固定顺序（§5.2），未知 key 排最后并保持输入顺序。
-    let mut ordered = drafts;
+    // 1) 强制固定顺序（§5.2），并在裁剪前过统一 Secret Gate（PDO-03C-FIX1）：
+    // 防止截断边界切碎历史凭据，同时让预算记账反映真实发送长度。
+    let mut ordered: Vec<SectionDraft> = drafts
+        .into_iter()
+        .map(|mut d| {
+            d.title = pm_application::secret_gate::redact(&d.title);
+            d.body = pm_application::secret_gate::redact(&d.body);
+            d
+        })
+        .collect();
     ordered.sort_by_key(|d| {
         SECTION_ORDER
             .iter()
@@ -399,8 +407,16 @@ pub fn assemble_chat(drafts: Vec<SectionDraft>) -> crate::chat_context::ChatCont
         CHAT_CAP_PROJECT_PROFILE, CHAT_CAP_REPOSITORY_FACTS, CHAT_TOTAL_BUDGET_CHARS,
     };
 
-    // 1) 固定顺序。
-    let mut ordered = drafts;
+    // 1) 固定顺序，并在裁剪前先过统一 Secret Gate（PDO-03C-FIX1 P1-1）：
+    // 防止截断边界把历史凭据切半导致后续正则漏检，同时让预算记账反映真实发送长度。
+    let mut ordered: Vec<SectionDraft> = drafts
+        .into_iter()
+        .map(|mut d| {
+            d.title = pm_application::secret_gate::redact(&d.title);
+            d.body = pm_application::secret_gate::redact(&d.body);
+            d
+        })
+        .collect();
     ordered.sort_by_key(|d| {
         CHAT_SECTION_ORDER
             .iter()

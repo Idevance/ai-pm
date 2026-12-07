@@ -44,6 +44,7 @@ use crate::discovery::{
     self, DiscoveryError, DiscoveryMessageView, SESSION_STATUS_COMPLETED,
     SESSION_STATUS_IN_PROGRESS, SESSION_STATUS_PAUSED,
 };
+use crate::secret_gate;
 
 /// 隐式判定开关环境变量（规则 3/4）。
 pub const ROUTER_ENV: &str = "AI_PM_CONVERSATION_ROUTER";
@@ -301,6 +302,10 @@ pub enum RouterError {
     SessionNotFound,
     #[error("{0}")]
     Validation(String),
+    /// PDO-03C Secret Gate 拒绝（错误文本只含分类码与偏移，不含命中原文）。
+    /// 拒绝发生在任何持久化与意图分类器调用之前。
+    #[error("message rejected by secret gate: {0}")]
+    SecretRejected(String),
     /// 状态冲突（上层 409）：静态码便于前端分支。
     #[error("{0}")]
     Conflict(&'static str),
@@ -313,6 +318,7 @@ impl From<ConversationError> for RouterError {
         match e {
             ConversationError::NotFound => RouterError::ConversationNotFound,
             ConversationError::Validation(m) => RouterError::Validation(m),
+            ConversationError::SecretRejected(s) => RouterError::SecretRejected(s),
             ConversationError::Db(m) => RouterError::Db(m),
         }
     }
@@ -324,6 +330,7 @@ impl From<DiscoveryError> for RouterError {
             DiscoveryError::SessionNotFound => RouterError::SessionNotFound,
             DiscoveryError::ProjectNotFound => RouterError::ConversationNotFound,
             DiscoveryError::Validation(m) => RouterError::Validation(m),
+            DiscoveryError::SecretRejected(s) => RouterError::SecretRejected(s),
             DiscoveryError::InvalidTransition { .. } => {
                 RouterError::Conflict("discovery_session_not_undoable")
             }
@@ -418,6 +425,10 @@ pub async fn send_message(
         .trim()
         .to_string();
     validate_content(&request.content, &content_type)?;
+    // PDO-03C Secret Gate（强制执行位置 ①，必须先于 decide / 意图分类器 /
+    // 任何落库）：命中凭据形态的用户消息在此拒绝，不写数据库、不调模型。
+    secret_gate::reject(&request.content)
+        .map_err(|e| RouterError::SecretRejected(e.to_string()))?;
     if let Some(m) = request.mode.as_deref() {
         if m != MODE_INTERVIEW {
             return Err(RouterError::Validation(format!(
@@ -479,6 +490,8 @@ pub async fn send_message(
         Plan::Chat => {
             let message = insert_message_in(
                 &mut tx,
+                project_id,
+                principal_id,
                 conversation_id,
                 "user",
                 &request.content,
@@ -754,6 +767,8 @@ async fn upgrade_in(
     }
     let boundary = insert_message_in(
         tx,
+        project_id,
+        principal_id,
         conversation_id,
         "system",
         HANDOFF_NOTICE,
@@ -871,6 +886,8 @@ pub async fn undo_handoff(
         .await?;
     let marker = insert_message_in(
         &mut tx,
+        project_id,
+        principal_id,
         conversation_id,
         "system",
         HANDOFF_UNDONE_NOTICE,

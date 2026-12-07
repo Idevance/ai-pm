@@ -364,7 +364,13 @@ impl ConversationReplyWorker {
         Ok(rows)
     }
 
-    fn build_messages(
+    /// Assemble the final model turns: static system prompt, optional
+    /// Secret-Gate-redacted injected context, and Secret-Gate-redacted history.
+    ///
+    /// Exposed as `pub` so integration tests (which compile the lib target
+    /// without the baseline-broken `pm-ai --lib` test target) can exercise the
+    /// exact assembly helper alongside full `reply_round()` wire tests.
+    pub fn build_messages(
         history: &[(String, String)],
         injected: Option<&str>,
     ) -> Vec<ConversationTurn> {
@@ -375,13 +381,19 @@ impl ConversationReplyWorker {
         ));
         // 注入作为**第二个 system 轮**紧跟基础系统提示：`<context>` 内一律
         // 按数据对待（防注入），标题即来源标注——事实引用须能落到某节。
+        // PDO-03C-FIX1（P1-1）：所有动态 injected context（项目画像、正式记录、
+        // 仓库事实、会话上下文条目/附件正文等）在进入最终模型 Prompt 前必须过
+        // 统一 Secret Gate 遮蔽，不依赖写入期 Gate。
         if let Some(context) = injected {
-            messages.push(ConversationTurn::new("system", context));
+            messages.push(ConversationTurn::new(
+                "system",
+                redact_injected_context(context),
+            ));
         }
         messages.extend(
-            history
-                .iter()
-                .map(|(role, content)| ConversationTurn::new(role, content.clone())),
+            redact_history(history)
+                .into_iter()
+                .map(|(role, content)| ConversationTurn::new(&role, content)),
         );
         messages
     }
@@ -471,6 +483,28 @@ impl ConversationReplyWorker {
         .await
         .map(|_| ())
     }
+}
+
+/// PDO-03C-FIX1 Secret Gate（P1-1，egress）：Chat 动态 injected context 统一遮蔽——
+/// 项目画像、项目正式记录、仓库事实、会话上下文条目/附件正文等来源可能携带
+/// 历史污染凭据，进入最终模型 Prompt 前必须经 `pm_application::secret_gate::redact`
+/// 替换为 `[REDACTED:<classification>]`，保留正常业务上下文与分节结构。
+pub fn redact_injected_context(context: &str) -> String {
+    pm_application::secret_gate::redact(context)
+}
+
+/// PDO-03C Secret Gate（egress，审计 C3C-A03）：历史逐轮遮蔽——ingress 门禁
+/// 上线前的存量污染行不得进入模型 Prompt；命中片段替换为
+/// `[REDACTED:<classification>]`，其余安全文本原样保留。
+///
+/// 独立成 `pub` 助手的原因：`build_messages` 是私有编排细节，而 pm-ai 的
+/// lib-test 目标存在基线存量断裂（`discovery_writeback` E0063，先于本分支），
+/// 遮蔽挂点须能被集成测试（只编译 lib 本体）独立验证。
+pub fn redact_history(history: &[(String, String)]) -> Vec<(String, String)> {
+    history
+        .iter()
+        .map(|(role, content)| (role.clone(), pm_application::secret_gate::redact(content)))
+        .collect()
 }
 
 /// Round-step failures. `NoProvider` carries the structured warn reason.

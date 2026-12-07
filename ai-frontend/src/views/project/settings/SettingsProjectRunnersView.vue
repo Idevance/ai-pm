@@ -104,7 +104,7 @@ async function load() {
   }
 }
 
-const metrics = computed(() => envMetrics(devices.value));
+const metrics = computed(() => envMetrics(filteredDevices.value));
 
 const STATUS_OPTIONS = computed<SelectOption[]>(() => [
   { value: "all", label: t("environments.filter.statusAll") },

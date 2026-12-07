@@ -16,7 +16,8 @@
 //! 鉴权与 K 路由同口径：全局 fail-closed 中间件链 + handler 内 `?project_id=` 必填与
 //! `require_project_visible`（非成员一律 404）。提案人可以是真人或 Key 调用方（AI
 //! 提议）；**审核只走 K4**，且只有真人（AI 无确认权）。引用里的 Platform 对象由
-//! `discussion_memory::resolve_refs` 校验项目 / 属主归属（会话消息属主私有）。
+//! `discussion_memory::resolve_refs` 校验项目 / 范围归属（PDO-03C 起：会话消息
+//! 引用资格 = 同 Product 一跳 scope，溯源随 locator 持久化）。
 
 use axum::{
     extract::{Extension, Path, Query, State},

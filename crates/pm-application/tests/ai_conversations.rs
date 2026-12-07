@@ -1,5 +1,7 @@
-//! Batch G：`ai_conversations::list_messages` 前向 keyset 游标 + 追加
-//! metadata 落库（D-4 会话存储的查询面清偿——「>500 条新尾部不可达」）。
+//! Batch G：`conversation_sharing::list_messages_in_scope` 前向 keyset 游标 +
+//! 追加 metadata 落库（D-4 会话存储的查询面清偿——「>500 条新尾部不可达」）。
+//! PDO-03C：消息读取统一走同 Product scope 入口（anchor=会话所属项目、
+//! viewer=属主且为成员）。
 //!
 //! 覆盖：after(+after_id) 组合键集的边界排序（同 created_at 由 id 决胜）、
 //! after-only 退化、before/after 互斥 400、after_id 缺 after 400、
@@ -7,12 +9,40 @@
 //! Batch H：`latest=true` 最新窗口（>limit 时返回**最新** limit 条、顺序仍
 //! ASC）、latest 与 before/after 任一同给 400。
 
-use pm_application::ai_conversations::{
-    append_message, create_conversation, list_messages, ConversationError,
-};
+use pm_application::ai_conversations::{append_message, create_conversation, ConversationError};
+use pm_application::conversation_sharing::list_messages_in_scope;
 use pm_domain::SYSTEM_TENANT;
 use sqlx::PgPool;
 use uuid::Uuid;
+
+/// PDO-03C 读取入口的本地简写（anchor=项目、viewer=属主成员）。
+#[allow(clippy::too_many_arguments)]
+async fn list_messages(
+    pool: &PgPool,
+    tenant_id: uuid::Uuid,
+    project_id: uuid::Uuid,
+    owner: uuid::Uuid,
+    conversation_id: uuid::Uuid,
+    before: Option<chrono::DateTime<chrono::Utc>>,
+    after: Option<chrono::DateTime<chrono::Utc>>,
+    after_id: Option<uuid::Uuid>,
+    limit: Option<i64>,
+    latest: bool,
+) -> Result<Vec<pm_application::ai_conversations::MessageView>, ConversationError> {
+    list_messages_in_scope(
+        pool,
+        tenant_id,
+        project_id,
+        owner,
+        conversation_id,
+        before,
+        after,
+        after_id,
+        limit,
+        latest,
+    )
+    .await
+}
 
 /// 系统租户下的最小项目（会话 FK 需要 core.project 行）。
 async fn seed_project(pool: &PgPool) -> Uuid {
@@ -35,6 +65,19 @@ async fn seed_project(pool: &PgPool) -> Uuid {
     .await
     .unwrap();
     project_id
+}
+
+/// 会话属主须为 anchor Project 成员（PDO-03C scope 读取入口谓词）。
+async fn seed_member(pool: &PgPool, project_id: Uuid, principal_id: Uuid) {
+    sqlx::query(
+        "INSERT INTO core.project_member (project_id, principal_id, tenant_id, role)          VALUES ($1, $2, $3, 'owner')",
+    )
+    .bind(project_id)
+    .bind(principal_id)
+    .bind(SYSTEM_TENANT)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 /// 会话属主 principal。
@@ -77,6 +120,7 @@ async fn seed_message_at(
 async fn forward_cursor_orders_ties_by_id(pool: PgPool) {
     let project = seed_project(&pool).await;
     let owner = seed_owner(&pool).await;
+    seed_member(&pool, project, owner).await;
     let conversation = create_conversation(&pool, SYSTEM_TENANT, project, owner, "cursor", None)
         .await
         .unwrap()
@@ -164,6 +208,7 @@ async fn forward_cursor_orders_ties_by_id(pool: PgPool) {
 async fn after_only_degenerates_to_timestamp_cursor(pool: PgPool) {
     let project = seed_project(&pool).await;
     let owner = seed_owner(&pool).await;
+    seed_member(&pool, project, owner).await;
     let conversation = create_conversation(&pool, SYSTEM_TENANT, project, owner, "cursor", None)
         .await
         .unwrap()
@@ -236,6 +281,7 @@ async fn after_only_degenerates_to_timestamp_cursor(pool: PgPool) {
 async fn cursor_combination_validation_errors(pool: PgPool) {
     let project = seed_project(&pool).await;
     let owner = seed_owner(&pool).await;
+    seed_member(&pool, project, owner).await;
     let conversation = create_conversation(&pool, SYSTEM_TENANT, project, owner, "cursor", None)
         .await
         .unwrap()
@@ -296,6 +342,7 @@ async fn cursor_combination_validation_errors(pool: PgPool) {
 async fn append_message_persists_metadata(pool: PgPool) {
     let project = seed_project(&pool).await;
     let owner = seed_owner(&pool).await;
+    seed_member(&pool, project, owner).await;
     let conversation = create_conversation(&pool, SYSTEM_TENANT, project, owner, "meta", None)
         .await
         .unwrap()
@@ -342,6 +389,7 @@ async fn append_message_persists_metadata(pool: PgPool) {
 async fn latest_window_returns_the_newest_tail_in_ascending_order(pool: PgPool) {
     let project = seed_project(&pool).await;
     let owner = seed_owner(&pool).await;
+    seed_member(&pool, project, owner).await;
     let conversation = create_conversation(&pool, SYSTEM_TENANT, project, owner, "latest", None)
         .await
         .unwrap()
@@ -418,6 +466,7 @@ async fn latest_window_returns_the_newest_tail_in_ascending_order(pool: PgPool) 
 async fn latest_validation_and_small_window(pool: PgPool) {
     let project = seed_project(&pool).await;
     let owner = seed_owner(&pool).await;
+    seed_member(&pool, project, owner).await;
     let conversation = create_conversation(&pool, SYSTEM_TENANT, project, owner, "latest", None)
         .await
         .unwrap()
