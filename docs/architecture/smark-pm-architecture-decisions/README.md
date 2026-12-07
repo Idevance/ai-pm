@@ -118,3 +118,10 @@ ART-02 第一轮结论：独立服务与复用 file-service 的方向成立，�
 - [ART-02D（并入 ART-02 报告第 14 节）](ART-02-artifact-service-pre-implementation-verification-v1.0.md)：核验四张 viz 表的 DDL/约束、应用层读写方、render_output 与 slot_config 的生产接线，以及历史 full-dev 行数快照。
 
 **ART-02D 结论：** Artifact 与 Approval 的读写路径已定位；render_output 写入函数存在但未发现生产调用方，slot_config 未发现应用层消费者。2026-11-15 的 full-dev PostgreSQL 历史快照中四表均为 0 行，但当前生产/目标环境实时行数仍 NOT VERIFIED。不得据此批准生产迁移或旧表退役。
+
+
+## 相关提案（非基线）
+
+以下文档是提案，未获批准，不属于本决策文档集的基线，不得作为实施依据：
+
+- [WorkItem 领域设计提案](docs/architecture/work-item-domain-design-proposal.md)（PROPOSAL，2026-12-07）：整理跨 Session 已确认的 WorkItem（Goal 下的工作管理单元）设计决策，并分析其与 PA-05 统一事项注册表（`core.work_item`）的概念冲突。冲突尚未裁决；解决须走正式架构决策流程，本决策文档集现行内容不受其影响。

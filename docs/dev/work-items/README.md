@@ -8,3 +8,7 @@
 - [DEV-WI-002 — Repository and Task Workspace Lifecycle](DEV-WI-002-repository-workspace-lifecycle.md) — 关联 DEV-REQ-002，组织 Repository / Worktree 生命周期及 Runner 授权回收机制的调查和设计工作。
 
 Work Item 是关联与活动聚合层，不是 Task 父容器；上述记录当前为 Proposed。
+
+## 现状与目标设计的差异（2026-12-07）
+
+项目负责人在 2026-12-07 跨 Session 讨论中确认了另一个概念的设计：WorkItem 作为 Goal 下的工作管理单元（组织 Task、承载授权边界、完成条件、Owner、依赖拓扑），见 [WorkItem 领域设计提案](docs/architecture/work-item-domain-design-proposal.md)（PROPOSAL，未批准）。该提案与本目录现行口径（Work Item = PA-05 注册表关系/Activity 层，不是 Task 父容器）存在未裁决的概念冲突；提案第 5 节专门分析此冲突。在正式裁决前，本目录现行定义继续有效，提案内容不构成实施依据。

@@ -11,6 +11,7 @@
 | 了解文档规则、状态和维护方法 | [文档治理规范](governance/documentation-governance.md) |
 | 了解项目整体架构原则 | [架构设计原则](architecture/smark-pm-architecture-decisions/00-design-principles.md) |
 | 查找已确认的 Cognivance 架构决策 | [架构决策总索引](architecture/smark-pm-architecture-decisions/README.md) |
+| 查看 WorkItem 领域设计提案（PROPOSAL，非基线，含与 PA-05 的冲突分析） | [WorkItem 领域设计提案](architecture/work-item-domain-design-proposal.md) |
 | 了解 AI 与人类的协作边界 | [PA-06](architecture/smark-pm-architecture-decisions/PA-06-agent-human-collaboration.md) |
 | 了解 Task / Run / Workflow / Product 执行编排 | [PA-07 执行编排基线](architecture/smark-pm-architecture-decisions/PA-07-task-execution-orchestration-cross-product-collaboration-v1.0.md) |
 | 了解 Agent Team、专业 Agent 与 Runner Runtime | [PA-07 Agent Team 与 Runtime](architecture/smark-pm-architecture-decisions/PA-07-agent-team-and-execution-runtime-v1.0.md) |
