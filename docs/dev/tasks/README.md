@@ -25,6 +25,10 @@ Task 一级类型：DISCOVERY、ANALYSIS、DESIGN、IMPLEMENTATION、VALIDATION�
 
 以上 Proposed Task 尚未派发。DEV-GOAL-001 当前授权允许调查与规划；每个 Task 的实际执行仍须遵守其明确的范围、仓库访问权限和 Harness 派发契约。没有创建实现 Task，也没有授权代码、协议、数据库或跨仓库变更。
 
+## PR #42 Final Merge Review
+
+- [DEV-TASK-018 — PR #42 冲突解决后最终独立审查](DEV-TASK-018-pr42-final-merge-review.md) — REVIEW；固定审查最终 HEAD `4fe0121527e2482d40f66b445902a050bc04b676`，不修改目标 PR，不执行合并。
+
 ## Existing Tasks
 
 - [DEV-TASK-001 — AI-PM 当前状态与差距调查](DEV-TASK-001-current-state-discovery.md) — DISCOVERY；当前进行中。
