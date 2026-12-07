@@ -1,6 +1,6 @@
 # Harness Task Dispatch Contract
 
-- Status: Active standard for AI-PM project-management practice
+- Status: Proposed — not yet effective; becomes Active only after PR #40 is merged and the project owner explicitly confirms activation.
 - Applies to: Tasks delegated to external execution Harnesses such as Codex, Claude Code, Trae, DSH or OpenCode
 - Authority: A dispatch document communicates an existing Task and its authorization; it does not create or enlarge authorization by itself.
 
@@ -49,13 +49,18 @@ Provide the minimum authoritative context needed to execute:
 
 Do not ask the Harness to rediscover known context unnecessarily. Do not present assumptions as facts.
 
-### 2.4 Scope and Non-goals
+### 2.4 Scope, Non-goals, Risk and Impact
 
 Define:
 - included files, components, systems, environments and operations;
 - explicit exclusions;
 - whether changes are allowed and which change classes are allowed;
-- whether commits, pushes, PR creation/update, merge, deployment or release are allowed.
+- whether commits, pushes, PR creation/update, merge, deployment or release are allowed;
+- material risks and plausible failure modes;
+- expected impact, affected users/systems/data and blast radius;
+- reversibility, rollback or recovery approach, including any irreversible effects.
+
+For low-risk work, concise statements such as “no production impact” or “fully reversible by reverting this documentation commit” are acceptable when accurate. Do not omit the assessment merely because the Task is documentation-only.
 
 Prefer an explicit file/system boundary when practical. “Fix whatever is needed” is not an acceptable scope boundary.
 
@@ -167,6 +172,7 @@ A Task is ready for dispatch only when:
 - its objective and deliverables are unambiguous;
 - inputs and starting state are sufficiently identified;
 - scope, authorization and stop conditions are explicit;
+- risks, impact and reversibility are assessed at a level proportionate to the work;
 - acceptance criteria are testable;
 - evidence and report requirements are defined;
 - dependencies and required environment are known or have a safe discovery step;
@@ -187,7 +193,7 @@ The required contract sections remain consistent; the execution and evidence det
 
 ## 5. Reusable Dispatch Template
 
-Copy and complete this template for each Harness dispatch:
+The following is a concrete, copyable template that satisfies the minimum structure in §2.1–§2.10. Tailor its detail to the Task Type, but do not remove material authorization, risk or evidence information.
 
 ```markdown
 # Harness Task — <Task ID>: <Title>
@@ -208,12 +214,21 @@ Copy and complete this template for each Harness dispatch:
 ## 3. Inputs and Context
 <Authoritative files, prior findings, known facts, assumptions, unknowns and dependencies>
 
-## 4. Scope and Non-goals
+## 4. Scope, Non-goals, Risk and Impact
 ### In scope
 - ...
 
 ### Out of scope
 - ...
+
+### Risks and impact
+- Risks / failure modes:
+- Affected systems / users / data and blast radius:
+
+### Reversibility and recovery
+- Reversible effects:
+- Rollback / recovery:
+- Irreversible effects, if any:
 
 ## 5. Authorization and Safety Boundaries
 ### Allowed
@@ -240,25 +255,32 @@ Copy and complete this template for each Harness dispatch:
 
 ## 9. Delivery Report
 ### Harness Execution Report
-- Task / Repository / Branch / HEAD:
-- Worktree / PR status:
-- Environment:
+- Task ID / title:
+- Repository / target:
+- Branch / base / final HEAD:
+- Worktree status:
+- PR / issue status:
+- Execution environment:
 
 ### Results
-| Criterion | Result | Evidence |
+| Acceptance criterion | Result | Evidence |
 |---|---|---|
 
 ### Commands and Validation
-| Command | Executed | Exit code | Result |
+| Command / check | Executed | Exit code | Result |
 |---|---|---|---|
 
 ### Scope Compliance
-- Files changed:
+- Production files changed:
+- Test files changed:
+- Documentation/configuration/schema changes:
 - Commits / pushes / PR actions:
-- Scope deviations:
+- Other changes:
 
 ### Deviations and Limitations
-- ...
+- Deviations from the plan:
+- Blockers / skipped checks:
+- Remaining risks / unresolved questions:
 
 ### Final Status
 PASS / BLOCKED / FAILED / SCOPE_VIOLATION
@@ -279,4 +301,5 @@ PASS / BLOCKED / FAILED / SCOPE_VIOLATION
 
 ## 7. Change history
 
-- 2026-12-07 — Initial standard established from the DEV-TASK-007 Harness dispatch format.
+- 2026-12-07 — Initial standard distilled from the Harness dispatch structure used for DEV-TASK-007; see [the Task record](../tasks/DEV-TASK-007-sem-submit-claim-race-validation.md), [the evidence report](../reports/DEV-TASK-007-sem-submit-claim-race-2026-12-07.md) and [PR #38](https://github.com/luqizheng/ai-pm/pull/38).
+- 2026-12-07 — Independent review remediation: added explicit risk/impact/reversibility requirements; aligned the reusable template with the delivery-report minimum; corrected lifecycle status and source provenance.
