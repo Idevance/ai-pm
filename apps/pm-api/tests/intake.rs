@@ -139,7 +139,22 @@ async fn idempotency_key_replays_without_side_effects(pool: PgPool) {
 async fn submit_to_non_member_project_is_404(pool: PgPool) {
     let member_project = seed_project(&pool, "ITK-C1").await;
     let stranger_project = seed_project(&pool, "ITK-C2").await;
-    common::join_dev(&pool, member_project).await; // dev-off 只加入 member_project
+    // TEAM-COLLAB 边界：stranger 项目归属另一 Team（dev-off 在 FIXTURE_TEAM 内，
+    // 仅移除 project_member 行不再构成可见性边界）。
+    let other_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'itk-other') RETURNING id",
+    )
+    .bind(SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE core.project SET team_id = $2 WHERE id = $1")
+        .bind(stranger_project)
+        .bind(other_team)
+        .execute(&pool)
+        .await
+        .unwrap();
+    common::join_dev(&pool, member_project).await;
 
     let app = router(pool.clone());
     let response = app
