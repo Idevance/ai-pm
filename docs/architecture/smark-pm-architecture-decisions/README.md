@@ -125,5 +125,5 @@ ART-02 第一轮结论：独立服务与复用 file-service 的方向成立，�
 
 - [ADR-IDE-001](ADR-IDE-001-ai-pm-repository-boundaries-v1.0.md) proposes moving the single-consumer SEM and Artifact client SDK crates into the AI-PM Cargo Workspace while retaining separate crate boundaries.
 - The frontend remains in the AI-PM repository but receives independent build, test, CI and deployment-artifact boundaries.
-- SEM and Artifact remain independent service repositories. The Artifact client package-name discrepancy between the Owner's shorthand (`idevance-artifact-sdk`) and current PR #49 (`idevance-artifact-client`) is explicitly unresolved pending Owner clarification.
+- SEM and Artifact remain independent service repositories. The Owner confirmed `idevance-artifact-client` as the Artifact client package name; `idevance-artifact-sdk` must not be used.
 - ADR status is Proposed; task registration and documentation PR merge do not approve or activate implementation.
