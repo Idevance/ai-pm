@@ -18,7 +18,7 @@
 
 ## Current Status
 
-`Discovery in progress`. Artifact README 描述独立元数据/不可变版本服务，文件正文由 LMMS File Service / RustFS 管理；AI-PM manifest 声明 cognivance-artifact-client 0.1（kellnr）。当前有两个 Open Draft PR（worker heartbeat 生命周期修复、复杂度边界文档）。Artifact plan 记录内网发布路径，并提示 v* tag workflow 存在公网镜像/latest 发布风险。详见 DEV-TASK-004。
+`Discovery in progress`. Artifact README 描述独立元数据/不可变版本服务，文件正文由 LMMS File Service / RustFS 管理；AI-PM manifest 声明 idevance-artifact-client 0.1（kellnr）。当前有两个 Open Draft PR（worker heartbeat 生命周期修复、复杂度边界文档）。Artifact plan 记录内网发布路径，并提示 v* tag workflow 存在公网镜像/latest 发布风险。详见 DEV-TASK-004。
 
 ## Evidence / Follow-up
 

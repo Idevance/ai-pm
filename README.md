@@ -1,17 +1,18 @@
-# Cognivance
+# Idevance
 
 > **Intelligence that moves ideas forward.** — 让智能推动构想走向实现。
 
-AI 原生智能决策与知识管理平台（Rust + PostgreSQL）。Cognivance 生态三仓库：
+AI 原生智能决策与知识管理平台（Rust + PostgreSQL）。Idevance 生态三仓库：
 
 | 项目 | 职责 |
 |---|---|
-| Cognivance（本仓库，内部名 cognivance） | 智能决策、知识管理、项目管理与 AI 协作平台 |
-| Cognivance SEM（cognivance-sem） | 执行管理、Agent、Worker、Runner 与任务调度 |
-| Cognivance Artifact Service（cognivance-artifact-service） | 工程制品、可视化及 Artifact 服务 |
+| Idevance（本仓库，远端 `Idevance/ai-pm`） | 智能决策、知识管理、项目管理与 AI 协作平台 |
+| Idevance SEM（`Idevance/sem`） | 执行管理、Agent、Worker、Runner 与任务调度 |
+| Idevance Artifact Service（`Idevance/artifact-service`） | 工程制品、可视化及 Artifact 服务 |
 
-> 按 WP-COGNIVANCE-REBRAND-01 约定，GitHub 仓库名暂为 `luqizheng/ai-pm`（原名 smark-pm），
-> 仓库身份（名称/远端/分支/历史/Tag）不改动；仓库内部品牌与技术标识已统一为 Cognivance 体系。
+> 2026-12-08 仓库远端统一迁移至 Idevance org；生态对外 Rust SDK crate 命名统一为
+> `idevance-{product}-{domain}`（`idevance-sem-sdk` / `idevance-sem-protocol` /
+> `idevance-artifact-client`，内网 Kellnr 发布后本仓库同步切换依赖）。
 
 Cargo Workspace，含 5 个核心库 crate（crates/）与 3 个服务（apps/）。
 

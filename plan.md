@@ -12,8 +12,8 @@
 | 链路 | 本次内测协议（沿用既有实现） | 与 LMMS `service-jwt` 差异 |
 |---|---|---|
 | `ai-pm` / `artifact-service` → `file-service` | **LMMS `token-service` `POST /tokens/service-jwt`** | 原生服务级授权 `(owner, aud, tid)` |
-| `ai-pm` → `artifact-api` | `cognivance-artifact-client`（AI-PM RS256 委托 JWT + `/.well-known/jwks.json` 验签） | 携带操作级 claims（`project_id`、`artifact_id`、`actions`、`request_hash`） |
-| `ai-pm` → `sem-server` | `cognivance-sem-sdk`（Ed25519 请求/响应双向签名） | 双向防重放与响应验签，不走 JWT |
+| `ai-pm` → `artifact-api` | `idevance-artifact-client`（AI-PM RS256 委托 JWT + `/.well-known/jwks.json` 验签） | 携带操作级 claims（`project_id`、`artifact_id`、`actions`、`request_hash`） |
+| `ai-pm` → `sem-server` | `idevance-sem-sdk`（Ed25519 请求/响应双向签名） | 双向防重放与响应验签，不走 JWT |
 
 **后续演进登记（非本次内测阻断）**：
 - 若后续需要将 `artifact-service` / `sem-server` 的 S2S 凭证统一收口到 LMMS `token-service`，需在 LMMS `token-service` 扩展**支持业务自定义 claims / 操作绑定指纹的 delegation token 签发能力**（并同步演进 `artifact-api` 委托验证器切换为 LMMS JWKS 候选 A）；LMMS `api-gateway` 继续定位于北向用户流量入口，不强行代理内网东西向 S2S 流量。
@@ -24,7 +24,7 @@
 - [x] 新增显式开关 `ARTIFACT_ALLOW_INTERNAL_HTTP`（缺省 `false`），允许 Docker Compose 内网服务名使用 `http://pm-api:8090`、`http://token-service:8082`、`http://file-service:8082`，通过全部单测与测试编译校验。
 
 ### 3.2 `ai-pm` ↔ `smark-artifact-service` 端到端闭环
-- [x] `Cargo.toml` / `pm-infrastructure` 将旧名 `artifact-client` 切换至 Kellnr 规范名 `cognivance-artifact-client@0.1`。
+- [x] `Cargo.toml` / `pm-infrastructure` 将旧名 `artifact-client` 切换至 Kellnr 规范名 `idevance-artifact-client@0.1`。
 - [x] `pm-api` 挂载公开端点 `GET /.well-known/jwks.json`（免 Bearer 鉴权，导出 `ArtifactGateway` RS256 公钥）。
 - [x] `DelegatingArtifactPublisher` 补齐：
   - 从 `core.tenant.external_key` 解析并透传 `lmms_tid` 至委托 `Grant`；

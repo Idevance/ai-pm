@@ -342,7 +342,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "cognivance-artifact-client"
+name = "idevance-artifact-client"
 version = "0.1.0"
 source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
 checksum = "664651aed3eb5e66cf6b40699596357cc6dc34843747a310ea9aadbd69892109"
@@ -363,7 +363,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "cognivance-sem-protocol"
+name = "idevance-sem-protocol"
 version = "0.1.0"
 source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
 checksum = "211bcd2d353adbc725da53f5c8f4b9875bdc550358c4d6e143e9c39da68979a6"
@@ -374,14 +374,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "cognivance-sem-sdk"
+name = "idevance-sem-sdk"
 version = "0.1.0"
 source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
 checksum = "b2b5a23274eff2a9565f5bb8c0e225b1d0be41741ed6a27ce7717e5710a1589d"
 dependencies = [
  "base64 0.22.1",
  "chrono",
- "cognivance-sem-protocol",
+ "idevance-sem-protocol",
  "ed25519-dalek",
  "rand 0.8.8",
  "reqwest",
@@ -1944,9 +1944,9 @@ version = "1.0.0"
 dependencies = [
  "async-trait",
  "chrono",
- "cognivance-artifact-client",
- "cognivance-sem-protocol",
- "cognivance-sem-sdk",
+ "idevance-artifact-client",
+ "idevance-sem-protocol",
+ "idevance-sem-sdk",
  "digua_common_jwt",
  "digua_file_sdk",
  "kb-pc-contracts",
