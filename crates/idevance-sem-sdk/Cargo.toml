@@ -1,6 +1,6 @@
 [package]
 name = "idevance-sem-sdk"
-description = "Supported Rust client for the Cognivance Platform to SEM operations (Draft skeleton; see docs/architecture/sem-sdk-public-api-design-draft.md on PR #4)."
+description = "Supported Rust client for Idevance Platform-to-SEM execution operations."
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
