@@ -1,8 +1,19 @@
 import { expect, test } from "@playwright/test";
 
 import { api } from "./team/stack";
-import { buildOwner, createProjectFor, psql, signInVia, type TestOwner } from "./p0/fixtures";
-import { asAiPrincipal, asApiKeyPrincipal, registerMockProvider, waitFor } from "./p0/helpers";
+import {
+  buildOwner,
+  createProjectFor,
+  psql,
+  signInVia,
+  type TestOwner
+} from "./p0/fixtures";
+import {
+  asAiPrincipal,
+  asApiKeyPrincipal,
+  registerMockProvider,
+  waitFor
+} from "./p0/helpers";
 
 /**
  * P0-03 · Project AI-PM 核心能力（规格 13 号，阶段 B）
@@ -29,42 +40,68 @@ test("P0-008a 无外部工具 → 会话创建/消息落库/项目关联/刷新�
   project = await createProjectFor(owner, "E2EAI9201", "e2e-ai-pm-no-tools");
 
   // §2.1 前置：仓库/Runner 均为空（能力面不依赖外部工具）
-  const repos = await api("GET", `/v1/pm/projects/${project.id}/repositories`, owner.token);
+  const repos = await api(
+    "GET",
+    `/v1/pm/projects/${project.id}/repositories`,
+    owner.token
+  );
   expect(repos.status).toBe(200);
   expect(repos.body.items?.length ?? 0).toBe(0);
 
   // UI：打开 AI-PM 助手
   await signInVia(context, owner.sub, owner.tid);
   await page.goto(`/project/assistant?project_id=${project.id}`);
-  await expect(page.getByPlaceholder(/继续追问/).first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByPlaceholder(/继续追问/).first()).toBeVisible({
+    timeout: 20_000
+  });
 
   // 发消息（POST 恒 role=user）
   const prompt = "请说明这个项目目前可以开展哪些项目管理工作";
-  await page.getByPlaceholder(/继续追问/).first().fill(prompt);
+  await page
+    .getByPlaceholder(/继续追问/)
+    .first()
+    .fill(prompt);
   await page.keyboard.press("Enter");
 
   // 后端证据：会话关联 project + 消息落库（轮询等 UI POST 落库）
-  const convId = await waitFor(async () => {
-    const sessions = await api("GET", `/v1/pm/projects/${project.id}/conversations`, owner.token);
-    expect(sessions.status).toBe(200);
-    const list = Array.isArray(sessions.body) ? sessions.body : sessions.body.items;
-    return (list[0]?.id as string) ?? null;
-  }, 30_000, 1000, "conversation created");
+  const convId = await waitFor(
+    async () => {
+      const sessions = await api(
+        "GET",
+        `/v1/pm/projects/${project.id}/conversations`,
+        owner.token
+      );
+      expect(sessions.status).toBe(200);
+      const list = Array.isArray(sessions.body)
+        ? sessions.body
+        : sessions.body.items;
+      return (list[0]?.id as string) ?? null;
+    },
+    30_000,
+    1000,
+    "conversation created"
+  );
 
-  const userMsg = await waitFor(async () => {
-    const res = await api(
-      "GET",
-      `/v1/pm/projects/${project.id}/conversations/${convId}/messages`,
-      owner.token
-    );
-    expect(res.status).toBe(200);
-    const list = Array.isArray(res.body) ? res.body : res.body.items;
-    return (
-      list.find(
-        (m: { role: string; content: string }) => m.role === "user" && m.content.includes(prompt)
-      ) ?? null
-    );
-  }, 30_000, 1000, "user message persisted");
+  const userMsg = await waitFor(
+    async () => {
+      const res = await api(
+        "GET",
+        `/v1/pm/projects/${project.id}/conversations/${convId}/messages`,
+        owner.token
+      );
+      expect(res.status).toBe(200);
+      const list = Array.isArray(res.body) ? res.body : res.body.items;
+      return (
+        list.find(
+          (m: { role: string; content: string }) =>
+            m.role === "user" && m.content.includes(prompt)
+        ) ?? null
+      );
+    },
+    30_000,
+    1000,
+    "user message persisted"
+  );
   expect(userMsg.role).toBe("user");
 
   // 刷新后仍在
@@ -77,9 +114,14 @@ test("P0-008b 配置 provider + worker → 会话出现 assistant 真实回复",
   await registerMockProvider(owner, project.id);
 
   // 建会话 + 发消息（API 直发，与 008a 同链）
-  const conv = await api("POST", `/v1/pm/projects/${project.id}/conversations`, owner.token, {
-    title: "008b reply chain"
-  });
+  const conv = await api(
+    "POST",
+    `/v1/pm/projects/${project.id}/conversations`,
+    owner.token,
+    {
+      title: "008b reply chain"
+    }
+  );
   expect(conv.status).toBe(201);
   const convId = conv.body.id as string;
   const sent = await api(
@@ -91,17 +133,24 @@ test("P0-008b 配置 provider + worker → 会话出现 assistant 真实回复",
   expect(sent.status).toBe(201);
 
   // 轮询 assistant 回复（worker 回复链，reply loop 默认 1s/轮）
-  const reply = await waitFor(async () => {
-    const msgs = await api(
-      "GET",
-      `/v1/pm/projects/${project.id}/conversations/${convId}/messages`,
-      owner.token
-    );
-    const list = Array.isArray(msgs.body) ? msgs.body : msgs.body.items;
-    return (list.find((m: { role: string }) => m.role === "assistant") as
-      | { role: string; content: string }
-      | undefined) ?? null;
-  }, 90_000, 2000, "assistant reply");
+  const reply = await waitFor(
+    async () => {
+      const msgs = await api(
+        "GET",
+        `/v1/pm/projects/${project.id}/conversations/${convId}/messages`,
+        owner.token
+      );
+      const list = Array.isArray(msgs.body) ? msgs.body : msgs.body.items;
+      return (
+        (list.find((m: { role: string }) => m.role === "assistant") as
+          | { role: string; content: string }
+          | undefined) ?? null
+      );
+    },
+    90_000,
+    2000,
+    "assistant reply"
+  );
   expect(reply.content.length).toBeGreaterThan(0);
 });
 
@@ -125,16 +174,23 @@ test("P0-009 分析链 → mock provider 结构化结果 + 提案待确认 + 零
   expect([200, 201, 202]).toContain(event.status);
 
   // 等 analysis_run 终态（worker 领取 ai_analysis job；provider 已由 008b 注册）
-  const run = await waitFor(() => {
-    const rows = psql(
-      `SELECT status || '|' || COALESCE(failure_code, '') || '|' || model_name
+  const run = await waitFor(
+    () => {
+      const rows = psql(
+        `SELECT status || '|' || COALESCE(failure_code, '') || '|' || model_name
          FROM ai.analysis_run WHERE project_id = '${project.id}'
         ORDER BY created_at DESC LIMIT 1`
-    );
-    if (!rows) return null;
-    const [status, failure, model] = rows.split("|");
-    return status === "completed" || status === "failed" ? { status, failure, model } : null;
-  }, 280_000, 3000, "analysis run terminal");
+      );
+      if (!rows) return null;
+      const [status, failure, model] = rows.split("|");
+      return status === "completed" || status === "failed"
+        ? { status, failure, model }
+        : null;
+    },
+    280_000,
+    3000,
+    "analysis run terminal"
+  );
   expect(run.status).toBe("completed");
   expect(run.failure).toBe("");
 
@@ -174,19 +230,34 @@ test("P0-009 分析链 → mock provider 结构化结果 + 提案待确认 + 零
 /** P0-010 · AI 建议人工确认：三道闸全拒 + 人工确认产生 Revision 2 */
 test("P0-010 提案停待确认；AI 身份 confirm 403（人工门）；api_key 403（可信上下文）；人工确认 superseded 旧版", async () => {
   // 前置：人工创建 REQ-001 并确认到 approved（真实链）
-  const req = await api("POST", `/v1/pm/projects/${project.id}/requirements`, owner.token, {
-    code: "REQ-010",
-    title: "任务管理",
-    markdown: "系统支持用户创建任务。"
-  });
+  const req = await api(
+    "POST",
+    `/v1/pm/projects/${project.id}/requirements`,
+    owner.token,
+    {
+      code: "REQ-010",
+      title: "任务管理",
+      markdown: "系统支持用户创建任务。"
+    }
+  );
   expect(req.status).toBe(201);
   const reqId = req.body.requirement.id as string;
-  const v1Draft = await api("POST", `/v1/pm/requirements/${reqId}/revisions`, owner.token, {
-    markdown: "系统支持用户创建任务。"
-  });
+  const v1Draft = await api(
+    "POST",
+    `/v1/pm/requirements/${reqId}/revisions`,
+    owner.token,
+    {
+      markdown: "系统支持用户创建任务。"
+    }
+  );
   const v1Id = v1Draft.body.revision.id as string;
   const v1Hash = v1Draft.body.revision.content_hash as string;
-  await api("POST", `/v1/pm/requirements/${reqId}/revisions/${v1Id}/submit`, owner.token, {});
+  await api(
+    "POST",
+    `/v1/pm/requirements/${reqId}/revisions/${v1Id}/submit`,
+    owner.token,
+    {}
+  );
   const v1Confirm = await api(
     "POST",
     `/v1/pm/requirements/${reqId}/revisions/${v1Id}/confirm`,
@@ -196,10 +267,15 @@ test("P0-010 提案停待确认；AI 身份 confirm 403（人工门）；api_key
   expect(v1Confirm.status).toBe(200);
 
   // AI 建议链：新修订 submit → pending_confirmation（提案态；正式内容不动）
-  const draft2 = await api("POST", `/v1/pm/requirements/${reqId}/revisions`, owner.token, {
-    markdown: "系统支持用户创建任务，管理员可将任务分配给指定团队成员。",
-    summary: "补充任务分配能力"
-  });
+  const draft2 = await api(
+    "POST",
+    `/v1/pm/requirements/${reqId}/revisions`,
+    owner.token,
+    {
+      markdown: "系统支持用户创建任务，管理员可将任务分配给指定团队成员。",
+      summary: "补充任务分配能力"
+    }
+  );
   expect(draft2.status).toBe(201);
   const v2Id = draft2.body.revision.id as string;
   const v2Hash = draft2.body.revision.content_hash as string;
@@ -242,7 +318,11 @@ test("P0-010 提案停待确认；AI 身份 confirm 403（人工门）；api_key
   expect(keyAttempt.status).toBe(403);
 
   // 两次拒绝后终态不变
-  const unchanged = await api("GET", `/v1/pm/requirements/${reqId}`, owner.token);
+  const unchanged = await api(
+    "GET",
+    `/v1/pm/requirements/${reqId}`,
+    owner.token
+  );
   expect(unchanged.body.requirement.current_revision_id).toBe(v1Id);
   expect(unchanged.body.requirement.current_content_hash).toBe(v1Hash);
 

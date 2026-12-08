@@ -4,7 +4,12 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { api } from "../team/stack";
-import { buildOwner, createProjectFor, psql, type TestOwner } from "../p0/fixtures";
+import {
+  buildOwner,
+  createProjectFor,
+  psql,
+  type TestOwner
+} from "../p0/fixtures";
 import {
   asAiPrincipal,
   asApiKeyPrincipal,
@@ -64,9 +69,26 @@ function reportRow(): {
     DB
   );
   if (!row) return null;
-  const [id, status, commit_sha, run_mode, since_commit, stage_detail, error_code, error_detail] =
-    row.split("|");
-  return { id, status, commit_sha, run_mode, since_commit, stage_detail, error_code, error_detail };
+  const [
+    id,
+    status,
+    commit_sha,
+    run_mode,
+    since_commit,
+    stage_detail,
+    error_code,
+    error_detail
+  ] = row.split("|");
+  return {
+    id,
+    status,
+    commit_sha,
+    run_mode,
+    since_commit,
+    stage_detail,
+    error_code,
+    error_detail
+  };
 }
 
 async function waitReportTerminal() {
@@ -91,7 +113,8 @@ test.beforeAll(async () => {
   repo = await createLocalRepoFixture(owner, projectId, "chain-repo", {
     "src/app.ts": "export const hello = (name: string) => `hello ${name}`;\n",
     "src/tasks.ts": "export const tasks = ['create', 'assign', 'track'];\n",
-    "README.md": "# chain fixture\n\nA deterministic repository for the P1 business chain.\n"
+    "README.md":
+      "# chain fixture\n\nA deterministic repository for the P1 business chain.\n"
   });
 });
 
@@ -188,7 +211,10 @@ test("S3 ProjC：draft lifecycle + repo_analysis 提案 + submitted + 钉扎 KB 
   // P3-11 双域分流：分析提案在 projc_proposals（pc.proposal 仅 identity 综合通道，
   // 分析链不再写 pc.proposal——2026-11-24 管线迁移）。
   const proposals = detail.body.projc_proposals ?? [];
-  expect(proposals.length, "analysis must draft one ProjC proposal").toBeGreaterThan(0);
+  expect(
+    proposals.length,
+    "analysis must draft one ProjC proposal"
+  ).toBeGreaterThan(0);
   proposalId = proposals[0].proposal_id as string;
   expect(proposals[0].status).toBe("submitted");
 
@@ -362,7 +388,9 @@ test("S4 人工：AI/api_key 决策 403；真人 confirm + approve；发布后�
         AND target_id = '${kbRevisionId}' ORDER BY created_at DESC LIMIT 1`,
     DB
   );
-  expect(publishAudit).toBe(`${ownerPrincipalId}|kb.document_revision.published`);
+  expect(publishAudit).toBe(
+    `${ownerPrincipalId}|kb.document_revision.published`
+  );
 });
 
 /** S5：close_report → ProjC 批量发布 + 版本快照 + 锚点固化。 */
@@ -415,11 +443,17 @@ test("S5 close：approved 提案批量发布、lifecycle→active、version+snap
       DB
     ).split(",")
   ).toContain("active");
-  expect(psql(`SELECT status FROM integration.repo_analysis_report WHERE id = '${reportId}'`, DB)).toBe(
-    "closed"
-  );
   expect(
-    psql(`SELECT last_analyzed_commit_sha FROM integration.project_repository WHERE id = '${repo.repositoryId}'`, DB)
+    psql(
+      `SELECT status FROM integration.repo_analysis_report WHERE id = '${reportId}'`,
+      DB
+    )
+  ).toBe("closed");
+  expect(
+    psql(
+      `SELECT last_analyzed_commit_sha FROM integration.project_repository WHERE id = '${repo.repositoryId}'`,
+      DB
+    )
   ).toBe(repo.head);
 
   // ProjC 只读浏览面（网关路由 /v1/projc/* → pm-api）可回读已发布对象。
@@ -460,7 +494,10 @@ test("S5 close：approved 提案批量发布、lifecycle→active、version+snap
 /** S6：重复 close —— 409；ProjC 版本数不增。 */
 test("S6 幂等：重复 close 不重执行（409；版本数不增）", async () => {
   const versionsBefore = Number(
-    psql(`SELECT count(*) FROM projc.cognition_version WHERE project_id = '${projectId}'`, DB)
+    psql(
+      `SELECT count(*) FROM projc.cognition_version WHERE project_id = '${projectId}'`,
+      DB
+    )
   );
 
   const again = await api(
@@ -472,12 +509,18 @@ test("S6 幂等：重复 close 不重执行（409；版本数不增）", async (
   expect(again.status).toBe(409);
 
   const versionsAfter = Number(
-    psql(`SELECT count(*) FROM projc.cognition_version WHERE project_id = '${projectId}'`, DB)
+    psql(
+      `SELECT count(*) FROM projc.cognition_version WHERE project_id = '${projectId}'`,
+      DB
+    )
   );
   expect(versionsAfter).toBe(versionsBefore);
-  expect(psql(`SELECT status FROM integration.repo_analysis_report WHERE id = '${reportId}'`, DB)).toBe(
-    "closed"
-  );
+  expect(
+    psql(
+      `SELECT status FROM integration.repo_analysis_report WHERE id = '${reportId}'`,
+      DB
+    )
+  ).toBe("closed");
 
   // 关闭后决策入口冻结（409）。
   const frozen = await api(
@@ -499,7 +542,11 @@ test.afterAll(() => {
         fixture_version: "fake-model-v1",
         tenant_id: owner.team.id,
         project_id: projectId,
-        report: { report_id: reportId, intake_id: intakeId, commit_sha: repo.head },
+        report: {
+          report_id: reportId,
+          intake_id: intakeId,
+          commit_sha: repo.head
+        },
         kb: { document_id: kbDocumentId, revision_id: kbRevisionId },
         proposal: { proposal_id: proposalId, origin_kind: "repo_analysis" },
         version: { version_id: versionId },

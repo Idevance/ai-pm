@@ -6,8 +6,19 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { api } from "./team/stack";
-import { buildOwner, createProjectFor, psql, signInVia, type TestOwner } from "./p0/fixtures";
-import { asAiPrincipal, asApiKeyPrincipal, confirmDraftRevision, submitKnowledgeProposal } from "./p0/helpers";
+import {
+  buildOwner,
+  createProjectFor,
+  psql,
+  signInVia,
+  type TestOwner
+} from "./p0/fixtures";
+import {
+  asAiPrincipal,
+  asApiKeyPrincipal,
+  confirmDraftRevision,
+  submitKnowledgeProposal
+} from "./p0/helpers";
 
 /**
  * P0-04 · Requirement 与 Knowledge 三层权威（规格 14 号，阶段 B）
@@ -25,9 +36,12 @@ let projectId: string;
 let knowledgeRoot: string;
 
 const git = (args: string[]) =>
-  execFileSync("git", ["-C", knowledgeRoot, ...args], { encoding: "utf8" }).trim();
+  execFileSync("git", ["-C", knowledgeRoot, ...args], {
+    encoding: "utf8"
+  }).trim();
 
-const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+const sha256 = (text: string) =>
+  createHash("sha256").update(text, "utf8").digest("hex");
 
 /** 找到 req-<uuid> 的投影文件（knowledge.rs：doc_key = `req-{uuid}`）。 */
 function requirementDocPath(reqId: string): string {
@@ -37,13 +51,20 @@ function requirementDocPath(reqId: string): string {
   const line = all
     .split(/\r?\n/)
     .filter(name => name.includes(`req-${reqId}`))[0];
-  expect(line, `projection file for req-${reqId} must exist in knowledge git`).toBeTruthy();
+  expect(
+    line,
+    `projection file for req-${reqId} must exist in knowledge git`
+  ).toBeTruthy();
   return line as string;
 }
 
 test.beforeAll(async () => {
   owner = await buildOwner("p0-kb-owner", 9301, "P0 KB Team", "p0-kb-team");
-  const project = await createProjectFor(owner, "E2EKB9301", "e2e-knowledge-authority");
+  const project = await createProjectFor(
+    owner,
+    "E2EKB9301",
+    "e2e-knowledge-authority"
+  );
   projectId = project.id;
   knowledgeRoot = process.env.P0_KNOWLEDGE_ROOT ?? "";
   if (!knowledgeRoot || !existsSync(knowledgeRoot))
@@ -56,11 +77,16 @@ test("P0-011 create→submit→confirm：投影文件/Git sha/PG 版本引用三
   page
 }) => {
   // create（仅 PG draft 行；R27：此时无文件无 commit）
-  const created = await api("POST", `/v1/pm/projects/${projectId}/requirements`, owner.token, {
-    code: "REQ-E2E-001",
-    title: "用户任务管理",
-    markdown: "# 用户任务管理\n\n系统支持团队成员创建任务。"
-  });
+  const created = await api(
+    "POST",
+    `/v1/pm/projects/${projectId}/requirements`,
+    owner.token,
+    {
+      code: "REQ-E2E-001",
+      title: "用户任务管理",
+      markdown: "# 用户任务管理\n\n系统支持团队成员创建任务。"
+    }
+  );
   expect(created.status).toBe(201);
   const reqId = created.body.requirement.id as string;
 
@@ -111,7 +137,9 @@ test("P0-011 create→submit→confirm：投影文件/Git sha/PG 版本引用三
   // ④ UI 读真 + 刷新一致
   await signInVia(context, owner.sub, owner.tid);
   await page.goto(`/project/requirements?project_id=${projectId}`);
-  await expect(page.locator(".req-row__title", { hasText: "用户任务管理" }).first()).toBeVisible({
+  await expect(
+    page.locator(".req-row__title", { hasText: "用户任务管理" }).first()
+  ).toBeVisible({
     timeout: 20_000
   });
 });
@@ -148,7 +176,9 @@ test("P0-012 Rev3 诞生旧版 superseded；陈旧哈希 confirm 409 且终态�
   expect(headAfter).not.toBe(headBefore);
   const prevContent = git(["show", `${prevSha}:${docPath}`]);
   expect(prevContent).toContain("系统支持团队成员创建任务。");
-  const newContent = git(["show", `${v3.contentHash && prevSha && headAfter}:${docPath}`]).length > 0;
+  const newContent =
+    git(["show", `${v3.contentHash && prevSha && headAfter}:${docPath}`])
+      .length > 0;
 
   // DB：current 指向新修订（approved）；旧修订 superseded
   const states = psql(
@@ -185,7 +215,8 @@ test("P0-013 知识提案停 redline/待确认；AI 身份 confirm 403（人工�
   const proposal = await submitKnowledgeProposal(owner, {
     projectId,
     docKey,
-    markdown: "# 任务管理规则\n\n1. 任务必须有明确负责人。\n2. 任务完成前必须人工确认。",
+    markdown:
+      "# 任务管理规则\n\n1. 任务必须有明确负责人。\n2. 任务完成前必须人工确认。",
     changeSummary: "P0-013 AI 建议（未确认）",
     createdBy: ownerId,
     redlineKind: "rewrite_delivered"
@@ -223,7 +254,11 @@ test("P0-013 知识提案停 redline/待确认；AI 身份 confirm 403（人工�
     "POST",
     `/v1/pm/documents/proposals/${proposalId}/confirm`,
     key.token,
-    { project_id: projectId, confirmed_by: ownerId, operation_id: `p0-013-key-${Date.now()}` }
+    {
+      project_id: projectId,
+      confirmed_by: ownerId,
+      operation_id: `p0-013-key-${Date.now()}`
+    }
   );
   expect(keyAttempt.status).toBe(403);
 
@@ -243,7 +278,11 @@ test("P0-013 知识提案停 redline/待确认；AI 身份 confirm 403（人工�
     "POST",
     `/v1/pm/documents/proposals/${proposalId}/confirm`,
     owner.token,
-    { project_id: projectId, confirmed_by: ownerId, operation_id: `p0-013-human-${Date.now()}` }
+    {
+      project_id: projectId,
+      confirmed_by: ownerId,
+      operation_id: `p0-013-human-${Date.now()}`
+    }
   );
   expect(confirmed.status).toBe(200);
   expect(git(["rev-parse", "HEAD"])).not.toBe(headBefore);
@@ -279,7 +318,11 @@ test("P0-014 删索引 → Markdown/Git/PG 不动 → reindex → 检索命中",
     "POST",
     `/v1/pm/documents/proposals/${proposalId}/confirm`,
     owner.token,
-    { project_id: projectId, confirmed_by: ownerId, operation_id: `p0-014-confirm-${Date.now()}` }
+    {
+      project_id: projectId,
+      confirmed_by: ownerId,
+      operation_id: `p0-014-confirm-${Date.now()}`
+    }
   );
   expect(confirmed.status).toBe(200);
 
@@ -356,7 +399,11 @@ test("P0-014 删索引 → Markdown/Git/PG 不动 → reindex → 检索命中",
   expect(git(["rev-parse", "HEAD"])).toBe(headBefore);
   expect(readFileSync(join(knowledgeRoot, docPath), "utf8")).toBe(fileBefore);
   expect(
-    Number(psql(`SELECT count(*) FROM ai.document_revision WHERE document_id = '${documentId}'`))
+    Number(
+      psql(
+        `SELECT count(*) FROM ai.document_revision WHERE document_id = '${documentId}'`
+      )
+    )
   ).toBe(Number(metaBeforeCount));
   // 派生索引已重建（可重建的证据）
   const indexRowsAfterRebuild = psql(

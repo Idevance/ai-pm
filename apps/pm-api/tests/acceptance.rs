@@ -39,6 +39,7 @@ async fn seed_project(pool: &PgPool, code: &str) -> Uuid {
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -412,6 +413,7 @@ async fn seed_workspace(pool: &PgPool) -> (Uuid, Uuid, Uuid, Uuid, Uuid, Uuid, U
             project_code: "ACC-OTHER".to_string(),
             project_name: "ACC-OTHER".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

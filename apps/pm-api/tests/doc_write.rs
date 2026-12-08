@@ -66,6 +66,7 @@ async fn submit_document_writes_file_commit_and_rows(pool: PgPool) {
             project_code: "DOC-1".to_string(),
             project_name: "doc project".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -140,6 +141,7 @@ async fn invalid_doc_type_is_rejected_before_writing(pool: PgPool) {
             project_code: "DOC-2".to_string(),
             project_name: "doc project".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

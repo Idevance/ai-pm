@@ -199,6 +199,7 @@ async fn legacy_bootstrap_marks_placeholder_customer(pool: PgPool) {
             project_code: "LEGACY-1".into(),
             project_name: "兼容路径".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

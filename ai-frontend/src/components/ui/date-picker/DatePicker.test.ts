@@ -17,10 +17,16 @@ describe("DatePicker", () => {
   });
 
   it("open=false 不渲染日历；open=true 渲染 6×7 网格与页脚", () => {
-    const closed = mount(DatePicker, { props: {}, global: { plugins: [i18n] } });
+    const closed = mount(DatePicker, {
+      props: {},
+      global: { plugins: [i18n] }
+    });
     expect(closed.find(".ui-datepicker__calendar").exists()).toBe(false);
 
-    const open = mount(DatePicker, { props: { open: true }, global: { plugins: [i18n] } });
+    const open = mount(DatePicker, {
+      props: { open: true },
+      global: { plugins: [i18n] }
+    });
     expect(open.text()).toContain("2026年11月");
     expect(open.text()).toContain("今天");
     expect(open.text()).toContain("清除");
@@ -49,7 +55,10 @@ describe("DatePicker", () => {
   });
 
   it("disabled 时字段禁用", () => {
-    const w = mount(DatePicker, { props: { disabled: true }, global: { plugins: [i18n] } });
+    const w = mount(DatePicker, {
+      props: { disabled: true },
+      global: { plugins: [i18n] }
+    });
     expect(
       w.find("button.ui-datepicker__field").attributes("disabled")
     ).toBeDefined();

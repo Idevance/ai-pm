@@ -54,11 +54,7 @@ export default async ({ mode }: ConfigEnv): Promise<UserConfigExport> => {
         clientFiles: ["./index.html", "./src/entry.ts", "./src/App.vue"]
       }
     },
-    plugins: [
-      ...getPluginsList(),
-      mockPlugin(useMock),
-      releaseMockGuard()
-    ],
+    plugins: [...getPluginsList(), mockPlugin(useMock), releaseMockGuard()],
     // https://cn.vitejs.dev/config/dep-optimization-options.html#dep-optimization-options
     optimizeDeps: {
       include,

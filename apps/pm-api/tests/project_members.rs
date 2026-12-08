@@ -193,8 +193,7 @@ async fn seed_project(pool: &PgPool, tenant_id: Uuid, code: &str) -> Uuid {
     .await
     .unwrap();
     sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name) \
-         VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) VALUES ($1, $2, $3, $4, '00000000-0000-0000-0000-000000007ea1') RETURNING id",
     )
     .bind(tenant_id)
     .bind(customer_id)

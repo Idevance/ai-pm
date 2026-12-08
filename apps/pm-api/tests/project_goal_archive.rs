@@ -96,6 +96,7 @@ async fn archived_project_rejects_new_goal_proposal(pool: PgPool) {
             project_code: "I4F-1".to_string(),
             project_name: "i4f".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -151,6 +152,7 @@ async fn archived_project_rejects_confirming_a_pending_goal_proposal(pool: PgPoo
             project_code: "I4F-2".to_string(),
             project_name: "i4f".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -218,6 +220,7 @@ async fn archived_project_keeps_goal_history_readable(pool: PgPool) {
             project_code: "I4F-3".to_string(),
             project_name: "i4f".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -273,6 +276,7 @@ async fn archive_racing_with_confirm_never_publishes_after_archive(pool: PgPool)
                 project_code: format!("I4F-4-{round}"),
                 project_name: "i4f".to_string(),
                 tenant_id: SYSTEM_TENANT,
+                team_id: pm_domain::FIXTURE_TEAM,
             },
         )
         .await
@@ -382,6 +386,7 @@ async fn rejected_writes_leave_no_publish_audit(pool: PgPool) {
             project_code: "I4F-5".to_string(),
             project_name: "i4f".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

@@ -67,6 +67,7 @@ async fn boot(pool: &PgPool, code: &str) -> Boot {
             project_code: code.to_string(),
             project_name: format!("{code} project"),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

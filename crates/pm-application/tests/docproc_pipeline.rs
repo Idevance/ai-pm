@@ -585,6 +585,7 @@ async fn kb_fixture(pool: &PgPool, tenant_id: Uuid) -> (Uuid, pm_application::ac
             project_code: format!("docproc-kb-{}", Uuid::new_v4()),
             project_name: "docproc-kb".to_string(),
             tenant_id,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

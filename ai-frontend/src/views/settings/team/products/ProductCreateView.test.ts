@@ -10,23 +10,22 @@ import { buildRoutes } from "@/router";
 import ProductCreateView from "./ProductCreateView.vue";
 
 /**
- * 创建流程页契约（P4-ORG UX 修订 / Figma C1→C2→C3）：
- *   - 三步向导：基本信息 → 首位 Owner（必选阻断）→ Review 提交；
+ * 创建流程页契约（TEAM-COLLAB Greenfield，2026-12-09 简化为 C1→C2）：
+ *   - 两步向导：基本信息 → Review 提交；
  *   - Product key = 只读派生预览（PA-07 §4.8，服务端权威生成）；
- *   - 提交载荷 = { name, first_owner_principal_id }，成功后深链产品概览；
- *   - 非 Team Owner 直接回列表。
+ *   - 提交载荷 = { name }——创建者即初始 Product Owner（责任记录，非读取 ACL）；
+ *   - 任意 Team Member 可进入（Team Owner-only 准入废止）。
  */
 const TEAM_ID = "00000000-0000-0000-0000-000000000010";
 const PRODUCT_ID = "00000000-0000-0000-0000-000000000020";
 
 const mountedWrappers: VueWrapper[] = [];
 
-const listTeamMembers = vi.fn();
 const createProduct = vi.fn();
 const fetchTeamContext = vi.fn();
 
 vi.mock("@/api/team", () => ({
-  listTeamMembers: (...args: unknown[]) => listTeamMembers(...args),
+  listTeamMembers: vi.fn(),
   fetchTeamContext: (...args: unknown[]) => fetchTeamContext(...args)
 }));
 
@@ -49,17 +48,6 @@ vi.mock("@/components/ui/toast", () => ({
   useToast: () => ({ toast: vi.fn() })
 }));
 
-function member(overrides: Record<string, unknown> = {}) {
-  return {
-    principal_id: "p-maya",
-    display_name: "Maya Chen",
-    role: "owner",
-    is_active: true,
-    created_at: "2026-06-08T00:00:00Z",
-    ...overrides
-  };
-}
-
 async function mountAt() {
   const router = createRouter({
     history: createMemoryHistory(),
@@ -80,7 +68,7 @@ function contextFor(role: "owner" | "member") {
     principal_id: "p-owner",
     display_name: "Alex Morgan",
     is_active: true,
-    is_admin: false,
+    is_admin: role === "owner",
     tenant_id: "00000000-0000-0000-0000-000000000099",
     team_role: role,
     team: {
@@ -112,21 +100,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   i18n.global.locale.value = "en";
   fetchTeamContext.mockResolvedValue(contextFor("owner"));
-  listTeamMembers.mockResolvedValue([
-    member(),
-    member({
-      principal_id: "p-jordan",
-      display_name: "Jordan Lee",
-      role: "member"
-    })
-  ]);
 });
 
 describe("ProductCreateView", () => {
-  it("derives the key preview from the name and advances to owner selection", async () => {
+  it("derives the key preview from the name and advances to review", async () => {
     const { wrapper } = await mountAt();
     expect(wrapper.find("[data-testid='create-steps']").exists()).toBe(true);
-    // C1：key 只读派生预览（PA-07 §4.8 架构决策覆盖设计稿输入框）。
+    // key 只读派生预览（PA-07 §4.8 架构决策覆盖设计稿输入框）。
     const nameInput = wrapper.find("[data-test='create-name'] input");
     await nameInput.setValue("World View");
     expect(
@@ -142,24 +122,15 @@ describe("ProductCreateView", () => {
       ).querySelector("input")!.disabled
     ).toBe(true);
     expect(wrapper.text()).toContain("Platform Engineering");
-    await wrapper.find("[data-test='create-next']").trigger("click");
+    await wrapper.find("[data-test='create-review']").trigger("click");
     await flushPromises();
-    // C2：未选 Owner 时 Review 阻断（C0 校验错态语义）。
-    expect(
-      (wrapper.find("[data-test='create-review']").element as HTMLButtonElement)
-        .disabled
-    ).toBe(true);
-    await wrapper
-      .find("[data-test='create-candidate-p-jordan']")
-      .trigger("click");
-    await flushPromises();
-    expect(
-      (wrapper.find("[data-test='create-review']").element as HTMLButtonElement)
-        .disabled
-    ).toBe(false);
+    // Review 复核明细（创建者即初始 Owner）。
+    const review = wrapper.find("[data-testid='create-review-details']");
+    expect(review.text()).toContain("WORLD-VIEW");
+    expect(review.text()).toContain("Alex Morgan");
   });
 
-  it("reviews the draft and submits { name, first_owner_principal_id }, then deep-links the overview", async () => {
+  it("submits { name } (creator becomes initial owner) and deep-links the overview", async () => {
     createProduct.mockResolvedValue({
       id: PRODUCT_ID,
       team_id: TEAM_ID,
@@ -173,24 +144,12 @@ describe("ProductCreateView", () => {
     await wrapper
       .find("[data-test='create-name'] input")
       .setValue("Notification service");
-    await wrapper.find("[data-test='create-next']").trigger("click");
-    await flushPromises();
-    await wrapper
-      .find("[data-test='create-candidate-p-maya']")
-      .trigger("click");
-    await flushPromises();
     await wrapper.find("[data-test='create-review']").trigger("click");
     await flushPromises();
-    // C3 复核明细。
-    const review = wrapper.find("[data-testid='create-review-details']");
-    expect(review.text()).toContain("NOTIFICATION-SERVICE");
-    expect(review.text()).toContain("Maya Chen");
-    expect(review.text()).toContain("Alex Morgan · Team Owner");
     await wrapper.find("[data-test='create-submit']").trigger("click");
     await settle();
     expect(createProduct).toHaveBeenCalledWith(TEAM_ID, {
-      name: "Notification service",
-      first_owner_principal_id: "p-maya"
+      name: "Notification service"
     });
     await waitForRoute(router, `/settings/team/products/${PRODUCT_ID}`);
     expect(router.currentRoute.value.path).toBe(
@@ -198,11 +157,13 @@ describe("ProductCreateView", () => {
     );
   });
 
-  it("redirects plain team members back to the list", async () => {
+  it("is accessible to plain team members (no owner-only redirect)", async () => {
     fetchTeamContext.mockResolvedValue(contextFor("member"));
-    const { router } = await mountAt();
+    const { wrapper, router } = await mountAt();
     await settle();
-    await waitForRoute(router, "/settings/team/products");
-    expect(router.currentRoute.value.path).toBe("/settings/team/products");
+    expect(router.currentRoute.value.path).toBe(
+      "/settings/team/products/create"
+    );
+    expect(wrapper.find("[data-test='create-name']").exists()).toBe(true);
   });
 });

@@ -20,6 +20,7 @@ fn req(code: &str, name: &str) -> BootstrapRequest {
         project_code: code.to_string(),
         project_name: name.to_string(),
         tenant_id: SYSTEM_TENANT,
+        team_id: pm_domain::FIXTURE_TEAM,
     }
 }
 

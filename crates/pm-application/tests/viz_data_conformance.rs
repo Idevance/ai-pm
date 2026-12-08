@@ -35,7 +35,7 @@ async fn seed_project(pool: &PgPool, seq: i64) -> (Uuid, Uuid, Uuid) {
     .await
     .unwrap();
     let project: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) VALUES ($1, $2, $3, $3, 'active') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, $3, $3, 'active', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
     )
     .bind(tenant)
     .bind(customer)
@@ -196,7 +196,7 @@ async fn cross_project_requirement_binding_is_detected(pool: PgPool) {
     .await
     .unwrap();
     let project_b: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) VALUES ($1, $2, 'P2-7102', 'P2', 'active') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, 'P2-7102', 'P2', 'active', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
     )
     .bind(tenant)
     .bind(customer)
@@ -283,7 +283,7 @@ async fn cross_project_task_dependency_is_detected(pool: PgPool) {
     .await
     .unwrap();
     let project_b: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) VALUES ($1, $2, 'P2-7104', 'P2', 'active') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, 'P2-7104', 'P2', 'active', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
     )
     .bind(tenant)
     .bind(customer)

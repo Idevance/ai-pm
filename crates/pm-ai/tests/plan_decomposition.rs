@@ -43,6 +43,7 @@ async fn fixture(pool: &PgPool, code: &str) -> Fx {
             project_code: code.to_string(),
             project_name: format!("s04-{code}"),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -885,6 +886,7 @@ async fn decomposition_requires_frozen_baseline(pool: PgPool) {
             project_code: "admit-other".to_string(),
             project_name: "admit-other".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

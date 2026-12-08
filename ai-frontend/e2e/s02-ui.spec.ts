@@ -21,7 +21,6 @@ test.beforeEach(() => {
   test.skip(true, "fixtures 演示态已随接真批退役；后继=真栈 E2E 另行立批");
 });
 
-
 const STORAGE = {
   prism_access_token: "qa-ui-e2e-access-token",
   prism_refresh_token: "qa-ui-e2e-refresh-token",
@@ -57,7 +56,11 @@ async function openRequirements(page: Page) {
 }
 
 /** 自定义 Select：点击触发器后在 portal 菜单中点选项（按 label 文本） */
-async function pickSelectOption(page: Page, ariaLabel: string, optionText: string) {
+async function pickSelectOption(
+  page: Page,
+  ariaLabel: string,
+  optionText: string
+) {
   await page.getByLabel(ariaLabel).click();
   await page.getByRole("option", { name: optionText }).click();
 }
@@ -103,7 +106,10 @@ test.describe("S02 UI · 需求工作区（RequirementsView / S02-UI-01）", () 
   test("U-04 视图密度切换（list/compact）", async ({ page }) => {
     await openRequirements(page);
     const list = page.getByLabel(LIST_ARIA);
-    await page.getByLabel("紧凑视图", { exact: false }).click().catch(() => undefined);
+    await page
+      .getByLabel("紧凑视图", { exact: false })
+      .click()
+      .catch(() => undefined);
     await expect(list).toBeVisible();
   });
 
@@ -135,7 +141,9 @@ test.describe("S02 UI · 需求工作区（RequirementsView / S02-UI-01）", () 
     await expect(page.getByText("已确认").first()).toBeVisible();
   });
 
-  test("U-07 Propose Revision（提交确认）→ 弹窗确认 → 修订抽屉", async ({ page }) => {
+  test("U-07 Propose Revision（提交确认）→ 弹窗确认 → 修订抽屉", async ({
+    page
+  }) => {
     await openRequirements(page);
     const list = page.getByLabel(LIST_ARIA);
     // req-002 为 confirmed（canPropose=true）；pending 状态的 REQ-001 正确隐藏 propose 按钮（状态机）
@@ -149,12 +157,16 @@ test.describe("S02 UI · 需求工作区（RequirementsView / S02-UI-01）", () 
     await expect(page.locator("body")).toContainText(/修订|revision/i);
   });
 
-  test("U-08 AI 红线：AI 动作只追加提案池，不直接改需求状态", async ({ page }) => {
+  test("U-08 AI 红线：AI 动作只追加提案池，不直接改需求状态", async ({
+    page
+  }) => {
     await openRequirements(page);
     const list = page.getByLabel(LIST_ARIA);
     await list.getByText("REQ-001").first().click();
     const before = await page.getByText("待确认").count();
-    const aiButton = page.getByRole("button", { name: /AI|智能|建议/i }).first();
+    const aiButton = page
+      .getByRole("button", { name: /AI|智能|建议/i })
+      .first();
     if (await aiButton.isVisible().catch(() => false)) {
       await aiButton.click().catch(() => undefined);
       const after = await page.getByText("待确认").count();
@@ -164,7 +176,9 @@ test.describe("S02 UI · 需求工作区（RequirementsView / S02-UI-01）", () 
 });
 
 test.describe("S02 UI · 子页面导航", () => {
-  test("U-09 历史查看：按钮打开页内修订抽屉 + 直访历史页路由", async ({ page }) => {
+  test("U-09 历史查看：按钮打开页内修订抽屉 + 直访历史页路由", async ({
+    page
+  }) => {
     await openRequirements(page);
     const list = page.getByLabel(LIST_ARIA);
     await list.getByText("REQ-001").first().click();

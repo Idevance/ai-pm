@@ -40,8 +40,7 @@ async fn seed_pc_fixture(pool: &PgPool, tag: &str) -> (Uuid, Uuid, Uuid) {
     .await
     .unwrap();
     let project: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (customer_id, code, name, tenant_id) \
-         VALUES ($1, $2, $2, $3) RETURNING id",
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, $2, $3, '00000000-0000-0000-0000-000000007ea1') RETURNING id",
     )
     .bind(customer)
     .bind(format!("b4a-{tag}"))
@@ -375,8 +374,7 @@ async fn projc_analyze_replay_is_idempotent_via_ledger(pool: PgPool) {
     .await
     .unwrap();
     let project: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (customer_id, code, name, tenant_id) \
-         VALUES ($1, $2, $2, $3) RETURNING id",
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, $2, $3, '00000000-0000-0000-0000-000000007ea1') RETURNING id",
     )
     .bind(customer)
     .bind("b4a-pj")

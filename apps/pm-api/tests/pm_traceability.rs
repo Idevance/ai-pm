@@ -44,6 +44,7 @@ async fn seed(pool: &PgPool, code: &str) -> Uuid {
             project_code: code.to_string(),
             project_name: format!("Project {code}"),
             tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -60,6 +61,7 @@ async fn seed_without_member(pool: &PgPool, code: &str) -> Uuid {
             project_code: code.to_string(),
             project_name: format!("Project {code}"),
             tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

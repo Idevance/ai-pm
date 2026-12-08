@@ -152,6 +152,7 @@ async fn decide_rejects_invalid_decision_and_empty_reason_with_400(pool: PgPool)
             project_code: "DEC-1".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -193,6 +194,7 @@ async fn decide_approve_executes_proposal_and_answers_contract_body(pool: PgPool
             project_code: "DEC-2".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -240,6 +242,7 @@ async fn decide_reject_vetoes_proposal_and_answers_contract_body(pool: PgPool) {
             project_code: "DEC-3".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -272,6 +275,7 @@ async fn decide_twice_conflicts_with_409(pool: PgPool) {
             project_code: "DEC-4".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -314,6 +318,7 @@ async fn create_task_defaults_and_contract_shape(pool: PgPool) {
             project_code: "TSK-1".into(),
             project_name: "t".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -357,14 +362,14 @@ async fn create_task_falls_back_to_global_human_when_project_has_no_members(pool
             project_code: "TSK-0".into(),
             project_name: "t".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
     .unwrap();
     let bare_project = uuid::Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO core.project (id, customer_id, code, name, tenant_id) \
-         VALUES ($1, $2, 'BARE-1', 'no members', $3)",
+        "INSERT INTO core.project (id, customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, 'BARE-1', 'no members', $3, '00000000-0000-0000-0000-000000007ea1')",
     )
     .bind(bare_project)
     .bind(boot.customer_id)
@@ -399,6 +404,7 @@ async fn create_task_validation_errors(pool: PgPool) {
             project_code: "TSK-2".into(),
             project_name: "t".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -439,6 +445,7 @@ async fn update_task_full_fields_with_optimistic_lock(pool: PgPool) {
             project_code: "TSK-3".into(),
             project_name: "t".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -558,6 +565,7 @@ async fn create_task_with_ai_role_version_persists_anchor(pool: PgPool) {
             project_code: "TSK-R1".into(),
             project_name: "t".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -616,6 +624,7 @@ async fn create_task_rejects_cross_project_ai_role_version(pool: PgPool) {
             project_code: "TSK-R2A".into(),
             project_name: "t".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -626,6 +635,7 @@ async fn create_task_rejects_cross_project_ai_role_version(pool: PgPool) {
             project_code: "TSK-R2B".into(),
             project_name: "t".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -672,6 +682,7 @@ async fn task_list_rows_carry_ai_role_version_id(pool: PgPool) {
             project_code: "TSK-R3".into(),
             project_name: "t".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

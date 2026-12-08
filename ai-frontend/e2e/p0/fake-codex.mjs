@@ -88,7 +88,14 @@ if (existsSync(runRoot)) {
     );
     execFileSync("git", ["-C", dir, "add", "-A"]);
     try {
-      git(dir, ["-c", "commit.gpgsign=false", "commit", "-q", "-m", `feat: fake delivery ${runId}`]);
+      git(dir, [
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-q",
+        "-m",
+        `feat: fake delivery ${runId}`
+      ]);
     } catch {
       // 无变更可提交（幂等重放）：保留工作区现状，仍按当前 HEAD 上报。
     }
@@ -107,7 +114,9 @@ writeFileSync(
 
 // 等释放（交付提交要在租约有效期内完成）。
 const releasePath = join(runRoot, "fake-release");
-const releaseTimeoutMs = Number(process.env.FAKE_RELEASE_TIMEOUT_MS ?? "180000");
+const releaseTimeoutMs = Number(
+  process.env.FAKE_RELEASE_TIMEOUT_MS ?? "180000"
+);
 const deadline = Date.now() + releaseTimeoutMs;
 while (!existsSync(releasePath) && Date.now() < deadline) {
   await new Promise(resolve => setTimeout(resolve, 200));

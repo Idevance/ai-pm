@@ -128,6 +128,7 @@ async fn seed_tenant_a(pool: &PgPool, app: Router) -> TenantCtx {
             project_code: "L2-A1".to_string(),
             project_name: "l2 tenant a".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -170,6 +171,7 @@ async fn seed_tenant_b(pool: &PgPool, app: Router) -> TenantCtx {
             project_code: "L2-B1".to_string(),
             project_name: "l2 tenant b".to_string(),
             tenant_id,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

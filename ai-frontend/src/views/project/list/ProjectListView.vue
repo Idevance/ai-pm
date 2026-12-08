@@ -33,8 +33,8 @@ import ProjectGrid from "./components/ProjectGrid.vue";
  *   - 过滤只用域支持的生命周期（all / active / archived），placeholder 归入进行中；
  *   - 仓库只做摘要展示（多仓库 / 无主仓库 / 零仓库均可），不做仓库管理；
  *   - 删除为不可逆操作，必须经 ConfirmationDialog 显式确认；归档可逆、直接执行。
- *   - 删除走真实 DELETE /v1/pm/projects/{id}（后端软删终态）；归档/恢复接
- *     close/reopen API（列表「已归档」档位 = 后端 closed；守卫=Product Owner）。
+ *   - 删除走真实 DELETE /v1/pm/projects/{id}（后端软删终态，守卫=owning Team Owner）；归档/恢复接
+ *     close/reopen API（列表「已归档」档位 = 后端 closed；守卫=owning Team Owner）。
  */
 interface Props {
   /** 数据加载器（测试注入；缺省按 VITE_USE_MOCK 选真实接口或 fixtures） */
@@ -162,7 +162,7 @@ async function onAction(kind: ProjectActionKind, id: string): Promise<void> {
     return;
   }
   if (kind === "archive" || kind === "restore") {
-    // 归档/恢复接真实生命周期 API（close/reopen，守卫=Product Owner）；
+    // 归档/恢复接真实生命周期 API（close/reopen，守卫=owning Team Owner）；
     // 成功才本地置状态，失败保留原状态并弹错误 toast。
     if (lifecycleBusy.value) return;
     lifecycleBusy.value = true;

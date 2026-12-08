@@ -7,8 +7,8 @@ use std::sync::Mutex;
 
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::run_dispatch::{
-    claim_once, claim_task_run, dispatch_round, release_terminal_round, sync_round,
-    DispatchMode, RunDispatchConfig, RunDispatchError,
+    claim_once, claim_task_run, dispatch_round, release_terminal_round, sync_round, DispatchMode,
+    RunDispatchConfig, RunDispatchError,
 };
 use pm_application::run_executor::cancel_run;
 use pm_application::sem_execution::{
@@ -17,8 +17,8 @@ use pm_application::sem_execution::{
 };
 use pm_domain::SYSTEM_TENANT;
 use sqlx::PgPool;
-use uuid::Uuid;
 use tokio::sync::oneshot;
+use uuid::Uuid;
 
 /// 脚本化 mock：submit 按 script 依次出栈；每次调用记录 (execution_id, request_id)。
 struct MockSemPort {
@@ -101,6 +101,7 @@ async fn seed_eligible_run(pool: &PgPool, code: &str) -> (Uuid, Uuid, Uuid) {
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -233,7 +234,15 @@ async fn dispatch_round_reuses_request_id_after_submit_failure(pool: PgPool) {
         .unwrap()
         .is_none());
     assert!(matches!(
-        claim_task_run(&pool, _project_id, _task_id, "retry-mcp", Some("test"), &cfg()).await,
+        claim_task_run(
+            &pool,
+            _project_id,
+            _task_id,
+            "retry-mcp",
+            Some("test"),
+            &cfg()
+        )
+        .await,
         Err(RunDispatchError::RunAlreadyClaimed)
     ));
 
@@ -412,7 +421,6 @@ async fn cancel_run_cancels_queued_sem_run_and_sweep_sends_unbound_release(pool:
     assert_eq!(releases[0].expected_binding_epoch, None);
 }
 
-
 /// Deterministic gate: dispatch has committed sem_request_id before this mock is entered.
 /// The submit remains pending until the test explicitly releases it.
 struct BlockingSemPort {
@@ -421,10 +429,7 @@ struct BlockingSemPort {
 }
 
 impl BlockingSemPort {
-    fn new(
-        started: oneshot::Sender<(Uuid, Uuid)>,
-        release: oneshot::Receiver<()>,
-    ) -> Self {
+    fn new(started: oneshot::Sender<(Uuid, Uuid)>, release: oneshot::Receiver<()>) -> Self {
         Self {
             started: Mutex::new(Some(started)),
             release: Mutex::new(Some(release)),
@@ -439,13 +444,16 @@ impl SemExecutionPort for BlockingSemPort {
         request: SemExecutionRequest,
     ) -> Result<SemExecutionAcceptance, SemPortError> {
         let started = self.started.lock().unwrap().take().expect("started sender");
-        let release = self.release.lock().unwrap().take().expect("release receiver");
+        let release = self
+            .release
+            .lock()
+            .unwrap()
+            .take()
+            .expect("release receiver");
         started
             .send((request.execution_id, request.request_id))
             .expect("test must still be waiting for submit entry");
-        release
-            .await
-            .expect("test must release blocked SEM submit");
+        release.await.expect("test must release blocked SEM submit");
         acceptance(request.execution_id)
     }
 
@@ -466,16 +474,21 @@ impl SemExecutionPort for BlockingSemPort {
 }
 
 async fn assert_claim_blocked_during_sem_submit(pool: PgPool, model_b: bool) {
-    let (project_id, task_id, run_id) =
-        seed_eligible_run(&pool, if model_b { "SEM-FENCE-B" } else { "SEM-FENCE-A" }).await;
+    let (project_id, task_id, run_id) = seed_eligible_run(
+        &pool,
+        if model_b {
+            "SEM-FENCE-B"
+        } else {
+            "SEM-FENCE-A"
+        },
+    )
+    .await;
     let (started_tx, started_rx) = oneshot::channel();
     let (release_tx, release_rx) = oneshot::channel();
     let port = BlockingSemPort::new(started_tx, release_rx);
 
     let dispatch_pool = pool.clone();
-    let dispatch = tokio::spawn(async move {
-        dispatch_round(&dispatch_pool, &port, &cfg()).await
-    });
+    let dispatch = tokio::spawn(async move { dispatch_round(&dispatch_pool, &port, &cfg()).await });
 
     // This signal occurs only after sem_request_id is committed and the external
     // submit call has started. The race window is held open without sleeps.
@@ -516,7 +529,14 @@ async fn assert_claim_blocked_during_sem_submit(pool: PgPool, model_b: bool) {
         ));
     }
 
-    let (reserved_status, reserved_executor, reserved_request_id, lease_owner, lease_generation, has_lease_expiry): (
+    let (
+        reserved_status,
+        reserved_executor,
+        reserved_request_id,
+        lease_owner,
+        lease_generation,
+        has_lease_expiry,
+    ): (
         String,
         Option<String>,
         Option<Uuid>,
@@ -539,12 +559,11 @@ async fn assert_claim_blocked_during_sem_submit(pool: PgPool, model_b: bool) {
     assert_eq!(lease_generation, 0);
     assert!(!has_lease_expiry);
 
-    let task_status: String =
-        sqlx::query_scalar("SELECT status FROM delivery.task WHERE id = $1")
-            .bind(task_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let task_status: String = sqlx::query_scalar("SELECT status FROM delivery.task WHERE id = $1")
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(task_status, "ready");
 
     let claim_audit: i64 = sqlx::query_scalar(
@@ -572,18 +591,15 @@ async fn assert_claim_blocked_during_sem_submit(pool: PgPool, model_b: bool) {
     let submitted = dispatch.await.unwrap().unwrap();
     assert_eq!(submitted, 1);
 
-    let (final_status, final_executor, final_request_id): (
-        String,
-        Option<String>,
-        Option<Uuid>,
-    ) = sqlx::query_as(
-        "SELECT status, executor_kind, sem_request_id \
+    let (final_status, final_executor, final_request_id): (String, Option<String>, Option<Uuid>) =
+        sqlx::query_as(
+            "SELECT status, executor_kind, sem_request_id \
            FROM delivery.task_run WHERE id = $1",
-    )
-    .bind(run_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(final_status, "queued");
     assert_eq!(final_executor.as_deref(), Some("sem"));
     assert_eq!(final_request_id, Some(request_id));

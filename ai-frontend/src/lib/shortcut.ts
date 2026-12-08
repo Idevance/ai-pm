@@ -15,8 +15,10 @@ export function detectModKey(platform?: string): ModKey {
     platform ??
     (typeof navigator === "undefined"
       ? ""
-      : (navigator as Navigator & { userAgentData?: { platform?: string } })
-          .userAgentData?.platform ?? navigator.platform ?? "");
+      : ((navigator as Navigator & { userAgentData?: { platform?: string } })
+          .userAgentData?.platform ??
+        navigator.platform ??
+        ""));
   return /mac|iphone|ipad|ipod/i.test(raw) ? "⌘" : "Ctrl";
 }
 

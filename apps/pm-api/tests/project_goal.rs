@@ -48,6 +48,7 @@ async fn goal_is_created_with_project_and_is_unique(pool: PgPool) {
             project_code: "GOAL-1".to_string(),
             project_name: "goal".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -109,6 +110,7 @@ async fn goal_modification_requires_proposal_and_human_confirmation(pool: PgPool
             project_code: "GOAL-2".to_string(),
             project_name: "goal".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -223,6 +225,7 @@ async fn goal_proposal_with_stale_base_is_rejected(pool: PgPool) {
             project_code: "GOAL-3".to_string(),
             project_name: "goal".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

@@ -374,7 +374,7 @@ settings:
       transferConfirmDescription: "{name} becomes the project owner; the previous
         owner steps down to member."
       transferredToast: Ownership transferred
-      authNote: Membership goes through the Product Member authorization surface
+      authNote: Project membership is a responsibility and assignment record (TEAM-COLLAB); ordinary read/collaboration follows owning-Team membership. Principal activation lives in the Team admin surface.
         (P4-ORG); principal activation lives in Team admin and is not duplicated
         here.
     roles:

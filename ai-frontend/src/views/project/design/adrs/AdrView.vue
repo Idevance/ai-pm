@@ -489,5 +489,4 @@ async function submitCreate() {
   display: flex;
   gap: var(--space-2);
 }
-
 </style>

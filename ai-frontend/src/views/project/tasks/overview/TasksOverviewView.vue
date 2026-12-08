@@ -316,11 +316,7 @@ function decideInsight(id: string, decision: "accepted" | "rejected") {
       </section>
 
       <div class="ov-chips" data-testid="ov-chips">
-        <Button
-          variant="ghost"
-          size="sm"
-          @click="goBacklog({})"
-        >
+        <Button variant="ghost" size="sm" @click="goBacklog({})">
           {{ t("s04.tasks.overview.chipAll") }}
         </Button>
         <Button
@@ -394,7 +390,13 @@ function decideInsight(id: string, decision: "accepted" | "rejected") {
                 <span class="ov-table__title">{{ task.title }}</span>
               </td>
               <td><TaskStatusChip :status="task.status" /></td>
-              <td>{{ t(`s04.tasks.overview.execKind${executionKind(task).charAt(0).toUpperCase()}${executionKind(task).slice(1)}`) }}</td>
+              <td>
+                {{
+                  t(
+                    `s04.tasks.overview.execKind${executionKind(task).charAt(0).toUpperCase()}${executionKind(task).slice(1)}`
+                  )
+                }}
+              </td>
               <td>
                 {{
                   task.assigneeId
@@ -414,7 +416,11 @@ function decideInsight(id: string, decision: "accepted" | "rejected") {
             {{ t("s04.tasks.overview.recentCompletedTitle") }}
             <span class="ov-card__count">{{ completedCount }}</span>
           </h2>
-          <Button variant="ghost" size="sm" @click="goBacklog({ status: 'completed' })">
+          <Button
+            variant="ghost"
+            size="sm"
+            @click="goBacklog({ status: 'completed' })"
+          >
             {{ t("s04.tasks.overview.chipCompleted") }}
           </Button>
         </header>
@@ -442,7 +448,13 @@ function decideInsight(id: string, decision: "accepted" | "rejected") {
                 <span class="ov-table__id">{{ task.code }}</span>
                 <span class="ov-table__title">{{ task.title }}</span>
               </td>
-              <td>{{ t(`s04.tasks.overview.execKind${executionKind(task).charAt(0).toUpperCase()}${executionKind(task).slice(1)}`) }}</td>
+              <td>
+                {{
+                  t(
+                    `s04.tasks.overview.execKind${executionKind(task).charAt(0).toUpperCase()}${executionKind(task).slice(1)}`
+                  )
+                }}
+              </td>
               <td>{{ formatDateTime(task.updatedAt) }}</td>
             </tr>
           </tbody>

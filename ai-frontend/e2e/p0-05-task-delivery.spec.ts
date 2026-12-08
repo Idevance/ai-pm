@@ -64,13 +64,20 @@ async function callMcpTool(
     body = JSON.parse(raw) as Record<string, unknown>;
   } catch {
     const dataLine = raw.split(/\r?\n/).find(line => line.startsWith("data:"));
-    if (!dataLine) throw new Error(`MCP ${name} returned invalid response: ${raw}`);
+    if (!dataLine)
+      throw new Error(`MCP ${name} returned invalid response: ${raw}`);
     body = JSON.parse(dataLine.slice(5).trim()) as Record<string, unknown>;
   }
-  const result = body.result as { isError?: boolean; content?: Array<{ text?: string }> } | undefined;
-  const detail = (result?.content ?? []).map(item => item.text ?? "").join("\n");
+  const result = body.result as
+    | { isError?: boolean; content?: Array<{ text?: string }> }
+    | undefined;
+  const detail = (result?.content ?? [])
+    .map(item => item.text ?? "")
+    .join("\n");
   if (!response.ok || result?.isError) {
-    throw new Error(`MCP ${name} failed: HTTP ${response.status} ${detail || raw}`);
+    throw new Error(
+      `MCP ${name} failed: HTTP ${response.status} ${detail || raw}`
+    );
   }
 }
 
@@ -90,7 +97,11 @@ const readBaselines = (runId: string) =>
 const normalizePath = (value: string): string => value.replace(/\\/g, "/");
 
 const matchBaseline = (
-  baselines: Array<{ repositoryId: string; workspacePath: string; baseCommit: string }>,
+  baselines: Array<{
+    repositoryId: string;
+    workspacePath: string;
+    baseCommit: string;
+  }>,
   dir: string
 ) => {
   const wanted = normalizePath(dir);
@@ -111,7 +122,11 @@ let repoA1: LocalRepo;
 
 test.beforeAll(async () => {
   owner = await buildOwner("p0-run-owner", 9401, "P0 Run Team", "p0-run-team");
-  const project = await createProjectFor(owner, "E2ERUN9401", "e2e-task-delivery");
+  const project = await createProjectFor(
+    owner,
+    "E2ERUN9401",
+    "e2e-task-delivery"
+  );
   projectId = project.id;
   repoA1 = await createLocalRepoFixture(owner, projectId, "repo-a1", {
     "src/main.rs": "fn main() {}\n"
@@ -121,7 +136,12 @@ test.beforeAll(async () => {
 /** P0-015 · Task 创建与项目关联（计划物化链；无直接建 Task REST） */
 test("P0-015 计划物化 → task(draft) 归属正确；跨项目主体读/写 404", async () => {
   const { taskIdByPlanKey } = await materializePlan(owner, projectId, [
-    { key: "t1", title: "实现任务创建", acceptance_criteria: ["创建 API 可用"], priority: "high" }
+    {
+      key: "t1",
+      title: "实现任务创建",
+      acceptance_criteria: ["创建 API 可用"],
+      priority: "high"
+    }
   ]);
   const taskId = taskIdByPlanKey.t1;
   expect(taskId).toBeTruthy();
@@ -129,7 +149,9 @@ test("P0-015 计划物化 → task(draft) 归属正确；跨项目主体读/写 
   // 详情读面 + 归属 + 初始 draft
   const detail = await api("GET", `/v1/pm/tasks/${taskId}`, owner.token);
   expect(detail.status).toBe(200);
-  expect((detail.body.task?.title ?? detail.body.title)).toContain("实现任务创建");
+  expect(detail.body.task?.title ?? detail.body.title).toContain(
+    "实现任务创建"
+  );
   const dbState = psql(
     `SELECT status || '/' || (SELECT count(*) FROM core.project_member pm
         WHERE pm.project_id = delivery.task.project_id AND pm.role = 'owner')
@@ -140,11 +162,18 @@ test("P0-015 计划物化 → task(draft) 归属正确；跨项目主体读/写 
   expect(Number(ownerRows)).toBe(1);
 
   // 跨项目隔离：Team B 主体读 Task A → 404（require_project_visible）
-  const ownerB = await buildOwner("p0-run-owner-b", 9402, "P0 Run Team B", "p0-run-team-b");
+  const ownerB = await buildOwner(
+    "p0-run-owner-b",
+    9402,
+    "P0 Run Team B",
+    "p0-run-team-b"
+  );
   const stranger = signTokenWith(ownerB.sub, ownerB.tid, {});
   const crossRead = await api("GET", `/v1/pm/tasks/${taskId}`, stranger);
   expect(crossRead.status).toBe(404);
-  const crossWrite = await api("PATCH", `/v1/pm/tasks/${taskId}`, stranger, { title: "hijack" });
+  const crossWrite = await api("PATCH", `/v1/pm/tasks/${taskId}`, stranger, {
+    title: "hijack"
+  });
   expect(crossWrite.status).toBe(404);
   const intact = psql(`SELECT title FROM delivery.task WHERE id = '${taskId}'`);
   expect(intact).toContain("实现任务创建");
@@ -159,9 +188,14 @@ test("P0-016 绑仓任务 mark-ready → run 成功链；重复 mark-ready 幂�
   const taskId = taskIdByPlanKey["t-exec"];
   await bindTaskRepositories(owner, taskId, [repoA1.repositoryId]);
 
-  const ready = await api("POST", `/v1/pm/projects/${projectId}/tasks/mark-ready`, owner.token, {
-    task_ids: [taskId]
-  });
+  const ready = await api(
+    "POST",
+    `/v1/pm/projects/${projectId}/tasks/mark-ready`,
+    owner.token,
+    {
+      task_ids: [taskId]
+    }
+  );
   expect(ready.status).toBe(200);
   expect(ready.body.result.ready).toContain(taskId);
 
@@ -175,15 +209,22 @@ test("P0-016 绑仓任务 mark-ready → run 成功链；重复 mark-ready 幂�
   // 放行执行脚本 → Run 收尾
   releaseRun(runId);
 
-  const run = await waitFor(() => {
-    const rows = psql(
-      `SELECT id || '|' || status || '|' || attempt_no FROM delivery.task_run
+  const run = await waitFor(
+    () => {
+      const rows = psql(
+        `SELECT id || '|' || status || '|' || attempt_no FROM delivery.task_run
         WHERE task_id = '${taskId}' ORDER BY created_at DESC LIMIT 1`
-    );
-    if (!rows) return null;
-    const [id, status, attempt] = rows.split("|");
-    return status === "succeeded" ? { id, status, attempt: Number(attempt) } : null;
-  }, 240_000, 2000, "run succeeded").catch(error => {
+      );
+      if (!rows) return null;
+      const [id, status, attempt] = rows.split("|");
+      return status === "succeeded"
+        ? { id, status, attempt: Number(attempt) }
+        : null;
+    },
+    240_000,
+    2000,
+    "run succeeded"
+  ).catch(error => {
     const diag = psql(
       `SELECT 'run=' || status || ':' || attempt_no || ':' || dispatch_attempts || ':' ||
               COALESCE(release_reason, '') || ':' || COALESCE(next_dispatch_at::text, '')
@@ -196,17 +237,26 @@ test("P0-016 绑仓任务 mark-ready → run 成功链；重复 mark-ready 幂�
             FROM delivery.task WHERE project_id = '${projectId}'
         ORDER BY 1`
     );
-    throw new Error(`${String(error)} | diagnostics: ${diag.replace(/\n/g, " | ")}`);
+    throw new Error(
+      `${String(error)} | diagnostics: ${diag.replace(/\n/g, " | ")}`
+    );
   });
   expect(run.attempt).toBe(1);
 
-  const taskStatus = psql(`SELECT status FROM delivery.task WHERE id = '${taskId}'`);
+  const taskStatus = psql(
+    `SELECT status FROM delivery.task WHERE id = '${taskId}'`
+  );
   expect(["running", "submitted", "reviewing"]).toContain(taskStatus); // 成功后等交付/评审，不回落
 
   // 防重复：同一任务再次 mark-ready → skipped（非 draft/ready），不产生第二个活跃 Run
-  const again = await api("POST", `/v1/pm/projects/${projectId}/tasks/mark-ready`, owner.token, {
-    task_ids: [taskId]
-  });
+  const again = await api(
+    "POST",
+    `/v1/pm/projects/${projectId}/tasks/mark-ready`,
+    owner.token,
+    {
+      task_ids: [taskId]
+    }
+  );
   expect(again.status).toBe(200);
   expect(again.body.result.skipped).toContain(taskId);
   const activeRuns = psql(
@@ -227,11 +277,16 @@ test("P0-016B 执行失败 → 失败 Run 被重试链接管（新 attempt 入�
   // worktree commit 在只读目录会失败？改为直接断言「非零退出 → 重试链」的
   // 通用语义：把 fake-result 写失败路径由 FAKE_EXIT 控制，这里用
   // 「绑一个 worker 无法 clone 的仓库」制造 StartFailed 退避链。
-  const broken = await api("POST", `/v1/pm/projects/${projectId}/repositories`, owner.token, {
-    name: "repo-broken",
-    url: "git@local:repo-broken.git",
-    role: "main"
-  });
+  const broken = await api(
+    "POST",
+    `/v1/pm/projects/${projectId}/repositories`,
+    owner.token,
+    {
+      name: "repo-broken",
+      url: "git@local:repo-broken.git",
+      role: "main"
+    }
+  );
   expect(broken.status).toBe(201);
   // 仓库 URL 指向不存在的路径 → 镜像 clone 必失败（executor start 阶段）。
   // head_commit_sha 必须给值：可领取性判定第 6 条要求「基线可解析」，
@@ -244,20 +299,30 @@ test("P0-016B 执行失败 → 失败 Run 被重试链接管（新 attempt 入�
   );
   await bindTaskRepositories(owner, taskId, [broken.body.id as string]);
 
-  const ready = await api("POST", `/v1/pm/projects/${projectId}/tasks/mark-ready`, owner.token, {
-    task_ids: [taskId]
-  });
+  const ready = await api(
+    "POST",
+    `/v1/pm/projects/${projectId}/tasks/mark-ready`,
+    owner.token,
+    {
+      task_ids: [taskId]
+    }
+  );
   expect(ready.status).toBe(200);
 
   // worker 领取 → start 失败（clone 不可达）→ executor_start_failed failure 行 + 退避重试
-  const failure = await waitFor(() => {
-    const rows = psql(
-      `SELECT count(*) FROM delivery.task_run_failure f
+  const failure = await waitFor(
+    () => {
+      const rows = psql(
+        `SELECT count(*) FROM delivery.task_run_failure f
         JOIN delivery.task_run r ON r.id = f.run_id
        WHERE r.task_id = '${taskId}' AND f.reason_code IN ('executor_start_failed', 'exit_code', 'exit_code_lost')`
-    );
-    return Number(rows) > 0 ? rows : null;
-  }, 120_000, 3000, "start failure recorded");
+      );
+      return Number(rows) > 0 ? rows : null;
+    },
+    120_000,
+    3000,
+    "start failure recorded"
+  );
   expect(Number(failure)).toBeGreaterThan(0);
   const attempts = psql(
     `SELECT count(*) FROM delivery.task_run WHERE task_id = '${taskId}'`
@@ -274,12 +339,20 @@ test("P0-017 run events 含 run_finished；commands/commits 读面 200", async (
   );
   expect(runId).toBeTruthy();
 
-  const events = await api("GET", `/v1/pm/task-runs/${runId}/events`, owner.token);
+  const events = await api(
+    "GET",
+    `/v1/pm/task-runs/${runId}/events`,
+    owner.token
+  );
   expect(events.status).toBe(200);
   const eventText = JSON.stringify(events.body);
   expect(eventText).toContain("run_finished");
 
-  const commands = await api("GET", `/v1/pm/task-runs/${runId}/commands`, owner.token);
+  const commands = await api(
+    "GET",
+    `/v1/pm/task-runs/${runId}/commands`,
+    owner.token
+  );
   expect(commands.status).toBe(200);
 
   // 审计：run_finished 落账
@@ -303,10 +376,16 @@ test("P0-018 服务层交付 → manifest commit 行 + delivered；未交付任�
       LIMIT 1`
   );
   expect(missingTaskId).toBeTruthy();
-  const missing = await api("GET", `/v1/pm/tasks/${missingTaskId}/delivery`, owner.token);
+  const missing = await api(
+    "GET",
+    `/v1/pm/tasks/${missingTaskId}/delivery`,
+    owner.token
+  );
   expect(missing.status).toBe(200);
   for (const item of missing.body.items) {
-    expect(["missing", "never_submitted", "no_contract"]).toContain(item.delivery_state);
+    expect(["missing", "never_submitted", "no_contract"]).toContain(
+      item.delivery_state
+    );
   }
 
   // 018A：新建任务 → Run 进入 running（租约有效）→ 服务层提交交付 → 放行收尾
@@ -315,9 +394,14 @@ test("P0-018 服务层交付 → manifest commit 行 + delivered；未交付任�
   ]);
   const taskId = taskIdByPlanKey["t-deliver"];
   await bindTaskRepositories(owner, taskId, [repoA1.repositoryId]);
-  const ready = await api("POST", `/v1/pm/projects/${projectId}/tasks/mark-ready`, owner.token, {
-    task_ids: [taskId]
-  });
+  const ready = await api(
+    "POST",
+    `/v1/pm/projects/${projectId}/tasks/mark-ready`,
+    owner.token,
+    {
+      task_ids: [taskId]
+    }
+  );
   expect(ready.status).toBe(200);
 
   const { runId, fake } = await waitForRunningRun(taskId);
@@ -344,14 +428,24 @@ test("P0-018 服务层交付 → manifest commit 行 + delivered；未交付任�
   releaseRun(runId);
 
   // 交付读面：delivered + commit 行 + 任务 running → submitted
-  const after = await api("GET", `/v1/pm/tasks/${taskId}/delivery`, owner.token);
+  const after = await api(
+    "GET",
+    `/v1/pm/tasks/${taskId}/delivery`,
+    owner.token
+  );
   expect(after.status).toBe(200);
-  expect(after.body.items.every((item: { delivery_state: string }) => item.delivery_state === "delivered")).toBe(true);
+  expect(
+    after.body.items.every(
+      (item: { delivery_state: string }) => item.delivery_state === "delivered"
+    )
+  ).toBe(true);
   const commits = psql(
     `SELECT count(*) FROM delivery.task_repository_commit WHERE task_run_id = '${runId}'`
   );
   expect(Number(commits)).toBe(1);
-  const taskStatus = psql(`SELECT status FROM delivery.task WHERE id = '${taskId}'`);
+  const taskStatus = psql(
+    `SELECT status FROM delivery.task WHERE id = '${taskId}'`
+  );
   expect(["submitted", "reviewing"]).toContain(taskStatus);
 });
 
@@ -363,20 +457,31 @@ test("P0-019 交付触发 review → 人工 approved；重复裁决 409；api_ke
   );
   expect(taskId).toBeTruthy();
 
-  const approvals = await waitFor(async () => {
-    // 列表端点要求 project_id 查询参数（apps/pm-api/src/pm_reviews.rs:56）
-    const list = await api("GET", `/v1/pm/review-approvals?project_id=${projectId}`, owner.token);
-    if (list.status !== 200) return null;
-    const items = (list.body.items ?? []).filter(
-      (item: { task_id?: string }) => !item.task_id || item.task_id === taskId
-    );
-    return items.length > 0 ? items : null;
-  }, 90_000, 2000, "review approval");
+  const approvals = await waitFor(
+    async () => {
+      // 列表端点要求 project_id 查询参数（apps/pm-api/src/pm_reviews.rs:56）
+      const list = await api(
+        "GET",
+        `/v1/pm/review-approvals?project_id=${projectId}`,
+        owner.token
+      );
+      if (list.status !== 200) return null;
+      const items = (list.body.items ?? []).filter(
+        (item: { task_id?: string }) => !item.task_id || item.task_id === taskId
+      );
+      return items.length > 0 ? items : null;
+    },
+    90_000,
+    2000,
+    "review approval"
+  );
 
   const approvalId = approvals[0].id as string;
 
   // C1：api_key 主体裁决 → 403（真人门：review 决策是治理命令）
-  const apiKeyToken = signTokenWith("p0-review-key", owner.tid, { purpose: "api_key" });
+  const apiKeyToken = signTokenWith("p0-review-key", owner.tid, {
+    purpose: "api_key"
+  });
   const keyDecide = await api(
     "POST",
     `/v1/pm/review-approvals/${approvalId}/decision`,
@@ -390,7 +495,11 @@ test("P0-019 交付触发 review → 人工 approved；重复裁决 409；api_ke
     "POST",
     `/v1/pm/review-approvals/${approvalId}/decision`,
     owner.token,
-    { project_id: projectId, decision: "approved", reason: "P0-019 人工审核通过" }
+    {
+      project_id: projectId,
+      decision: "approved",
+      reason: "P0-019 人工审核通过"
+    }
   );
   expect(decided.status).toBe(200);
 
@@ -404,7 +513,9 @@ test("P0-019 交付触发 review → 人工 approved；重复裁决 409；api_ke
   expect(repeat.status).toBe(409);
 
   // 任务推进 completed（C1 通路）；审计含 review 决策
-  const taskStatus = psql(`SELECT status FROM delivery.task WHERE id = '${taskId}'`);
+  const taskStatus = psql(
+    `SELECT status FROM delivery.task WHERE id = '${taskId}'`
+  );
   expect(taskStatus).toBe("completed");
 });
 
@@ -418,10 +529,18 @@ test("P0-020 双仓任务 → 双 commit 落 manifest；runs/{id}/commits 双向
     { key: "t-multi", title: "跨仓实现", acceptance_criteria: ["两仓均有提交"] }
   ]);
   const taskId = taskIdByPlanKey["t-multi"];
-  await bindTaskRepositories(owner, taskId, [repoA1.repositoryId, repoA2.repositoryId]);
-  await api("POST", `/v1/pm/projects/${projectId}/tasks/mark-ready`, owner.token, {
-    task_ids: [taskId]
-  });
+  await bindTaskRepositories(owner, taskId, [
+    repoA1.repositoryId,
+    repoA2.repositoryId
+  ]);
+  await api(
+    "POST",
+    `/v1/pm/projects/${projectId}/tasks/mark-ready`,
+    owner.token,
+    {
+      task_ids: [taskId]
+    }
+  );
 
   // Run 进入 running（租约有效）→ 提交双仓交付 → 放行 → 收尾
   const { runId, fake } = await waitForRunningRun(taskId);
@@ -441,7 +560,9 @@ test("P0-020 双仓任务 → 双 commit 落 manifest；runs/{id}/commits 双向
         base_commit: baseline.baseCommit,
         commit_sha: repo.sha,
         changed_files: 1,
-        tests: [{ name: "e2e/smoke", passed: true, evidence_ref: "fake://smoke" }]
+        tests: [
+          { name: "e2e/smoke", passed: true, evidence_ref: "fake://smoke" }
+        ]
       };
     }),
     summary: "P0-020 双仓交付"
@@ -449,27 +570,43 @@ test("P0-020 双仓任务 → 双 commit 落 manifest；runs/{id}/commits 双向
   expect(submitted.outcome, submitted.raw).toBe("accepted");
   releaseRun(runId);
 
-  await waitFor(() => {
-    const rows = psql(
-      `SELECT id FROM delivery.task_run
+  await waitFor(
+    () => {
+      const rows = psql(
+        `SELECT id FROM delivery.task_run
         WHERE task_id = '${taskId}' AND outcome = 'succeeded' LIMIT 1`
-    );
-    return rows || null;
-  }, 120_000, 2000, "multi-repo run succeeded");
+      );
+      return rows || null;
+    },
+    120_000,
+    2000,
+    "multi-repo run succeeded"
+  );
 
   // manifest 两行 + runs/{id}/commits 读面 + git 直验
   const manifest = psql(
     `SELECT count(*) FROM delivery.task_repository_commit WHERE task_run_id = '${runId}'`
   );
   expect(Number(manifest)).toBe(2);
-  const commitsRead = await api("GET", `/v1/pm/task-runs/${runId}/commits`, owner.token);
+  const commitsRead = await api(
+    "GET",
+    `/v1/pm/task-runs/${runId}/commits`,
+    owner.token
+  );
   expect(commitsRead.status).toBe(200);
   const commitText = JSON.stringify(commitsRead.body);
   for (const repo of fake.repos) {
     expect(commitText).toContain(repo.sha);
     const shown = execFileSync(
       "git",
-      ["-C", join(process.env.P0_WORKSPACE_ROOT ?? "", runId, repo.dir), "show", "--stat", "--format=%H", repo.sha],
+      [
+        "-C",
+        join(process.env.P0_WORKSPACE_ROOT ?? "", runId, repo.dir),
+        "show",
+        "--stat",
+        "--format=%H",
+        repo.sha
+      ],
       { encoding: "utf8" }
     );
     expect(shown).toContain(repo.sha);
@@ -488,19 +625,35 @@ test("P0-021 running 中取消 → cancelled；终态后迟到交付被拒；wai
   // 执行脚本会等释放文件才退出（见文件头「释放协议」）→ Run 会停在 running，
   // 取消窗口天然存在；**必须等 Run 真正活跃**再取消：排队中的 Run 不可取消
   // （cancel 返回 409 且状态保持 queued）。
-  await api("POST", `/v1/pm/projects/${projectId}/tasks/mark-ready`, owner.token, {
-    task_ids: [taskId]
-  });
+  await api(
+    "POST",
+    `/v1/pm/projects/${projectId}/tasks/mark-ready`,
+    owner.token,
+    {
+      task_ids: [taskId]
+    }
+  );
   const { runId: foundRunId } = await waitForRunningRun(taskId);
 
-  const cancelled = await api("POST", `/v1/pm/task-runs/${foundRunId}/cancel`, owner.token, {});
+  const cancelled = await api(
+    "POST",
+    `/v1/pm/task-runs/${foundRunId}/cancel`,
+    owner.token,
+    {}
+  );
   expect([200, 409]).toContain(cancelled.status); // 409 = 已被 fake 快速跑完（先到先得），同样合法
-  const finalStatus = await waitFor(() => {
-    const status = psql(`SELECT status FROM delivery.task_run WHERE id = '${foundRunId}'`);
-    return status === "cancelled" || status === "succeeded" ? status : null;
-  }, 60_000, 500, "run terminal after cancel");
+  const finalStatus = await waitFor(
+    () => {
+      const status = psql(
+        `SELECT status FROM delivery.task_run WHERE id = '${foundRunId}'`
+      );
+      return status === "cancelled" || status === "succeeded" ? status : null;
+    },
+    60_000,
+    500,
+    "run terminal after cancel"
+  );
   expect(["cancelled", "succeeded"]).toContain(finalStatus);
-
 
   // 迟到交付：对终态 Run 提交（lease 已清）→ 服务层拒绝（ fencing / 条件 UPDATE 先到先得）
   if (finalStatus === "cancelled") {
@@ -528,9 +681,17 @@ test("P0-021 running 中取消 → cancelled；终态后迟到交付被拒；wai
   }
 
   // ACP 读面：waiting / agents 200（当前无等待项也是合法一致态）
-  const waiting = await api("GET", `/v1/pm/projects/${projectId}/waiting`, owner.token);
+  const waiting = await api(
+    "GET",
+    `/v1/pm/projects/${projectId}/waiting`,
+    owner.token
+  );
   expect(waiting.status).toBe(200);
-  const agents = await api("GET", `/v1/pm/projects/${projectId}/agents`, owner.token);
+  const agents = await api(
+    "GET",
+    `/v1/pm/projects/${projectId}/agents`,
+    owner.token
+  );
   expect(agents.status).toBe(200);
 });
 
@@ -590,9 +751,7 @@ test("P0-022 Human Intervention 页面提交答复 → response 落库并下发 
     );
 
     await signInVia(page.context(), owner.sub, owner.tid);
-    await page.goto(
-      `/project/execution/intervention?project_id=${projectId}`
-    );
+    await page.goto(`/project/execution/intervention?project_id=${projectId}`);
     const interaction = page.getByTestId(`hi-interaction-${interactionId}`);
     await expect(interaction).toBeVisible({ timeout: 30_000 });
     await interaction
@@ -637,5 +796,3 @@ test("P0-022 Human Intervention 页面提交答复 → response 落库并下发 
     releaseRun(runId);
   }
 });
-
-

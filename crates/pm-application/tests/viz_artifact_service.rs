@@ -120,7 +120,7 @@ async fn ensure_project(pool: &PgPool) -> (Uuid, Uuid) {
         .execute(pool)
         .await
         .expect("insert customer");
-    sqlx::query("INSERT INTO core.project (id, tenant_id, customer_id, code, name, status) VALUES ($1, $2, $3, 'P1', '测试项目', 'active')")
+    sqlx::query("INSERT INTO core.project (id, tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, $3, 'P1', '测试项目', 'active', '00000000-0000-0000-0000-000000007ea1')")
         .bind(project)
         .bind(tenant)
         .bind(customer)

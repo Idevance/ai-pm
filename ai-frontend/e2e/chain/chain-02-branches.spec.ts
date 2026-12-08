@@ -5,7 +5,12 @@ import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { api } from "../team/stack";
-import { buildOwner, createProjectFor, psql, type TestOwner } from "../p0/fixtures";
+import {
+  buildOwner,
+  createProjectFor,
+  psql,
+  type TestOwner
+} from "../p0/fixtures";
 import { createLocalRepoFixture, waitFor, type LocalRepo } from "../p0/helpers";
 
 /**
@@ -97,7 +102,16 @@ function commitFile(repo: LocalRepo, file: string, content: string): string {
   execFileSync("git", ["-C", repo.hostDir, "add", "-A"], { env });
   execFileSync(
     "git",
-    ["-C", repo.hostDir, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "increment"],
+    [
+      "-C",
+      repo.hostDir,
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-q",
+      "-m",
+      "increment"
+    ],
     { env }
   );
   const head = execFileSync("git", ["-C", repo.hostDir, "rev-parse", "HEAD"], {
@@ -113,23 +127,36 @@ function commitFile(repo: LocalRepo, file: string, content: string): string {
 }
 
 test.beforeAll(async () => {
-  owner = await buildOwner("chain-branch-owner", 9402, "Chain Branch Team", "chain-branch-team");
+  owner = await buildOwner(
+    "chain-branch-owner",
+    9402,
+    "Chain Branch Team",
+    "chain-branch-team"
+  );
   const project = await createProjectFor(owner, "CHAIN9402", "chain-branches");
   projectId = project.id;
 });
 
 /** B1：close 残留——未审批 ProjC 提案 withdrawn、KB draft rejected、零版本。 */
 test("B1 close 残留：projc_withdrawn + rejected_kb=true，不产生正式版本", async () => {
-  const repo = await createLocalRepoFixture(owner, projectId, "chain-branch-b1", {
-    "README.md": "# branch b1\n"
-  });
+  const repo = await createLocalRepoFixture(
+    owner,
+    projectId,
+    "chain-branch-b1",
+    {
+      "README.md": "# branch b1\n"
+    }
+  );
   const started = await analyze(owner.token, repo.repositoryId);
   expect(started.status).toBe(202);
   const analyzed = await waitTerminal(projectId, repo.repositoryId);
   expect(analyzed.status).toBe("analyzed");
 
   const versionsBefore = Number(
-    psql(`SELECT count(*) FROM projc.cognition_version WHERE project_id = '${projectId}'`, DB)
+    psql(
+      `SELECT count(*) FROM projc.cognition_version WHERE project_id = '${projectId}'`,
+      DB
+    )
   );
   const close = await api(
     "POST",
@@ -159,21 +186,36 @@ test("B1 close 残留：projc_withdrawn + rejected_kb=true，不产生正式版�
     )
   ).toBeGreaterThanOrEqual(1);
   const versionsAfter = Number(
-    psql(`SELECT count(*) FROM projc.cognition_version WHERE project_id = '${projectId}'`, DB)
+    psql(
+      `SELECT count(*) FROM projc.cognition_version WHERE project_id = '${projectId}'`,
+      DB
+    )
   );
   expect(versionsAfter).toBe(versionsBefore);
 
   writeFileSync(
-    join(process.cwd(), "..", "test-case", "evidence", "chain", "branch-b1-close-residual.json"),
+    join(
+      process.cwd(),
+      "..",
+      "test-case",
+      "evidence",
+      "chain",
+      "branch-b1-close-residual.json"
+    ),
     JSON.stringify({ report: analyzed, close: close.body }, null, 2)
   );
 });
 
 /** B2：增量链 —— 新 commit + incremental → 锚点=上一份关闭报告的 commit。 */
 test("B2 增量链：run_mode=incremental，since_commit=上一关闭报告锚点", async () => {
-  const repo = await createLocalRepoFixture(owner, projectId, "chain-branch-b2", {
-    "README.md": "# branch b2\n"
-  });
+  const repo = await createLocalRepoFixture(
+    owner,
+    projectId,
+    "chain-branch-b2",
+    {
+      "README.md": "# branch b2\n"
+    }
+  );
 
   const first = await analyze(owner.token, repo.repositoryId);
   expect(first.status).toBe(202);
@@ -207,16 +249,28 @@ test("B2 增量链：run_mode=incremental，since_commit=上一关闭报告锚�
   expect(closed2.status).toBe(200);
 
   writeFileSync(
-    join(process.cwd(), "..", "test-case", "evidence", "chain", "branch-b2-incremental.json"),
+    join(
+      process.cwd(),
+      "..",
+      "test-case",
+      "evidence",
+      "chain",
+      "branch-b2-incremental.json"
+    ),
     JSON.stringify({ first: analyzed1, anchor, second: analyzed2 }, null, 2)
   );
 });
 
 /** B3：无锚点 incremental → 退 full（since_commit 空）。 */
 test("B3 无锚点增量：降级为 full（since_commit 为空）", async () => {
-  const repo = await createLocalRepoFixture(owner, projectId, "chain-branch-b3", {
-    "README.md": "# branch b3 (no anchor)\n"
-  });
+  const repo = await createLocalRepoFixture(
+    owner,
+    projectId,
+    "chain-branch-b3",
+    {
+      "README.md": "# branch b3 (no anchor)\n"
+    }
+  );
   const started = await analyze(owner.token, repo.repositoryId, "incremental");
   expect(started.status).toBe(202);
   const analyzed = await waitTerminal(projectId, repo.repositoryId);
@@ -234,9 +288,14 @@ test("B3 无锚点增量：降级为 full（since_commit 为空）", async () =>
 
 /** B4：失败恢复——仓库不可达 → 报告 failed（error_code/stage_detail 可见）。 */
 test("B4 失败恢复：报告 failed + error_code/stage_detail；intake 任务 FAILED", async () => {
-  const repo = await createLocalRepoFixture(owner, projectId, "chain-branch-b4", {
-    "README.md": "# branch b4\n"
-  });
+  const repo = await createLocalRepoFixture(
+    owner,
+    projectId,
+    "chain-branch-b4",
+    {
+      "README.md": "# branch b4\n"
+    }
+  );
   psql(
     `UPDATE integration.project_repository
         SET url = 'file:///definitely-missing-chain-repo-9402'
@@ -270,7 +329,18 @@ test("B4 失败恢复：报告 failed + error_code/stage_detail；intake 任务 
   expect(retry.status).toBe(202);
 
   writeFileSync(
-    join(process.cwd(), "..", "test-case", "evidence", "chain", "branch-b4-failure.json"),
-    JSON.stringify({ failed, intake_task_states: taskStates, retry_status: retry.status }, null, 2)
+    join(
+      process.cwd(),
+      "..",
+      "test-case",
+      "evidence",
+      "chain",
+      "branch-b4-failure.json"
+    ),
+    JSON.stringify(
+      { failed, intake_task_states: taskStates, retry_status: retry.status },
+      null,
+      2
+    )
   );
 });

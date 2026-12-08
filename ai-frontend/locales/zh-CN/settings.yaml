@@ -338,7 +338,7 @@ settings:
       transferConfirmTitle: 确认转移项目所有权？
       transferConfirmDescription: "{name} 将成为新的项目 Owner；原 Owner 降级为 member。"
       transferredToast: 所有权已转移
-      authNote: 成员资格走 Product Member 授权面（P4-ORG）；主体激活/停用在 Team 管理面，不在此复制。
+      authNote: 项目成员资格是责任与分工记录（TEAM-COLLAB）——普通读取与协作跟随 owning Team 成员关系；主体激活/停用在 Team 管理面，不在此复制。
     roles:
       lead: 负责人
       developer: 开发者

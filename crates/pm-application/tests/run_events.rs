@@ -42,6 +42,7 @@ async fn seed(pool: &PgPool, code: &str) -> Fx {
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -344,6 +345,7 @@ async fn cancel_run_emits_finished_event(pool: PgPool) {
             project_code: "EV-03".to_string(),
             project_name: "EV-03".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

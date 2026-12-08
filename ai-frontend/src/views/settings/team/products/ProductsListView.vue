@@ -163,7 +163,6 @@ onMounted(async () => {
           }}
         </span>
         <Button
-          v-if="isOwner"
           variant="primary"
           size="sm"
           data-test="products-create"
@@ -229,14 +228,13 @@ onMounted(async () => {
         {{ $t("team.products.discoveryDetail") }}
       </Alert>
 
-      <!-- 身份脚注（P1） -->
+      <!-- 身份脚注（P1）：TEAM-COLLAB——普通读写协作 Team 成员平权；
+           Owner 语义仅剩责任/生命周期记录。 -->
       <p class="tp-foot" data-testid="products-identity-note">
         {{
           $t("team.products.identityFootnote", {
             identity: identityLabel,
-            authority: isOwner
-              ? $t("team.products.identityAuthorityOwner")
-              : $t("team.products.identityAuthorityMember")
+            authority: $t("team.products.identityAuthorityShared")
           })
         }}
       </p>

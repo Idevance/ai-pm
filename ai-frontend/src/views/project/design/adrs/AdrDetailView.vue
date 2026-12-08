@@ -514,7 +514,11 @@ async function submitLink() {
         </Card>
 
         <!-- 关联表单（仅 draft 修订；design=最新修订锚定 / requirement=当前正式版）-->
-        <Card v-if="showLinkForm && draftRevision" class="adr-form" data-testid="adr-link-form">
+        <Card
+          v-if="showLinkForm && draftRevision"
+          class="adr-form"
+          data-testid="adr-link-form"
+        >
           <template #header>
             {{
               linkKind === "design"
@@ -880,5 +884,4 @@ async function submitLink() {
 .adr-link-select {
   min-width: 260px;
 }
-
 </style>

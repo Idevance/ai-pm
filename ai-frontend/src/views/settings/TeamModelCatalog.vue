@@ -153,7 +153,9 @@ async function toggleModel(row: LlmModelRow) {
       expected_revision: row.revision,
       enabled: !row.enabled
     });
-    models.value = models.value.map(item => (item.id === row.id ? fresh : item));
+    models.value = models.value.map(item =>
+      item.id === row.id ? fresh : item
+    );
   } catch (error) {
     toast.toast({
       variant: "danger",
@@ -325,7 +327,11 @@ onMounted(load);
           </tr>
         </thead>
         <tbody>
-          <tr v-for="row in models" :key="row.id" :data-test="`catalog-row-${row.model_id}`">
+          <tr
+            v-for="row in models"
+            :key="row.id"
+            :data-test="`catalog-row-${row.model_id}`"
+          >
             <td>
               {{ row.display_name }}
               <code class="catalog__model-id">{{ row.model_id }}</code>
@@ -345,7 +351,11 @@ onMounted(load);
                   :data-test="`catalog-toggle-${row.model_id}`"
                   @change="toggleModel(row)"
                 />
-                {{ row.enabled ? t("settings.team.ai.catalog.on") : t("settings.team.ai.catalog.off") }}
+                {{
+                  row.enabled
+                    ? t("settings.team.ai.catalog.on")
+                    : t("settings.team.ai.catalog.off")
+                }}
               </label>
             </td>
             <td>

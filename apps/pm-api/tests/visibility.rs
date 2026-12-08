@@ -128,8 +128,7 @@ async fn seed_project(
     member: Uuid,
 ) -> Uuid {
     let project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
-         VALUES ($1, $2, $3, $3, 'planning') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, $3, $3, 'planning', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
     )
     .bind(tenant_id)
     .bind(customer_id)

@@ -25,6 +25,7 @@ async fn seed(pool: &PgPool, code: &str) -> (Uuid, Uuid, Uuid) {
             project_code: code.to_string(),
             project_name: format!("Project {code}"),
             tenant_id,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

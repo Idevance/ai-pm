@@ -1,7 +1,13 @@
 import { expect, test } from "@playwright/test";
 
 import { api } from "./team/stack";
-import { buildOwner, createProjectFor, psql, type TestOwner, type TestProject } from "./p0/fixtures";
+import {
+  buildOwner,
+  createProjectFor,
+  psql,
+  type TestOwner,
+  type TestProject
+} from "./p0/fixtures";
 
 /**
  * P1-03 · SEC-054 Personal Home 列表权限（docs/e2e-spec/19 号 P1-03，**Must**）

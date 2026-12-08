@@ -137,6 +137,7 @@ async fn query_token_streams_published_audit_events(pool: PgPool) {
             project_code: "SSE-1".to_string(),
             project_name: "sse".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -207,6 +208,7 @@ async fn audit_insert_fires_pm_audit_notification(pool: PgPool) {
             project_code: "SSE-1".to_string(),
             project_name: "sse project".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

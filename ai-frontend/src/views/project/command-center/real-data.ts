@@ -137,7 +137,8 @@ function buildHealth(
   // 需求进度：真人 confirm 定稿（revision approved）占比——草案/待确认不算进度。
   const reqTotal = work?.requirement_total ?? 0;
   const reqApproved = work?.requirement_approved ?? 0;
-  const reqPercent = reqTotal > 0 ? Math.round((reqApproved / reqTotal) * 100) : 0;
+  const reqPercent =
+    reqTotal > 0 ? Math.round((reqApproved / reqTotal) * 100) : 0;
   // 总体进度 = 需求进度与任务进度的简单均值（口径透明，不伪造）。
   const overallPercent = Math.round((reqPercent + percent) / 2);
 

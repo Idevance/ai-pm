@@ -26,6 +26,7 @@ async fn seed(pool: &PgPool, analysis_mode: &str, truncated: bool) -> Fx {
             project_code: "DKON".to_string(),
             project_name: "dk-onboarding".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

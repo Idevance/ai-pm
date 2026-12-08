@@ -44,8 +44,7 @@ const {
   cancel: resetDraft
 } = useDemoForm(() => ({
   name: "Cognivance Delivery",
-  description:
-    "Downstream delivery engineering for the Cognivance platform."
+  description: "Downstream delivery engineering for the Cognivance platform."
 }));
 
 const archiveOpen = ref(false);

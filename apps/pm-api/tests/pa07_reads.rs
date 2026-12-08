@@ -90,6 +90,7 @@ async fn task_revisions_timeline_marks_active_and_stale_runs(pool: PgPool) {
             project_code: "PA07-R".into(),
             project_name: "pa07".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -178,6 +179,7 @@ async fn project_products_lists_linked_products_with_task_counts(pool: PgPool) {
             project_code: "PA07-P".into(),
             project_name: "pa07".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -235,6 +237,7 @@ async fn project_products_invisible_project_404s(pool: PgPool) {
             project_code: "PA07-P2".into(),
             project_name: "pa07".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -257,6 +260,7 @@ async fn product_tasks_lists_linked_tasks_with_code_and_deps(pool: PgPool) {
             project_code: "PA07-T".into(),
             project_name: "pa07".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -312,6 +316,7 @@ async fn product_tasks_non_member_404s(pool: PgPool) {
             project_code: "PA07-T2".into(),
             project_name: "pa07".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

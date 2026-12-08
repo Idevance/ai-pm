@@ -1,12 +1,17 @@
 import { http } from "@/api/base";
 import type { Paged, Project } from "./types";
 
-/** `POST /v1/pm/projects`：建项目并自动落 5 人编制；传 customer_id 挂到已有客户上。 */
+/**
+ * `POST /v1/pm/projects`：建项目（TEAM-COLLAB：owning Team 必填；任意有效
+ * Team Member 可创建，创建者即初始 Project Owner——责任记录，非读取 ACL）；
+ * 传 customer_id 挂到已有客户上。多 Team 用户须显式选择 Team。
+ */
 export function createProject(body: {
   code: string;
   name: string;
   description?: string;
   customer_id?: string;
+  team_id: string;
 }) {
   return http.post<Project>("/v1/pm/projects", body);
 }
@@ -20,6 +25,7 @@ export function listProjects(
 /** `GET /v1/pm/projects/{id}`：项目详情（P1 Settings General）。 */
 export interface ProjectInfo {
   id: string;
+  team_id: string;
   customer_id: string;
   customer_name: string | null;
   code: string;
@@ -35,7 +41,7 @@ export function getProjectInfo(projectId: string) {
   return http.get<ProjectInfo>(`/v1/pm/projects/${projectId}`);
 }
 
-/** `PATCH /v1/pm/projects/{id}`：基本信息（名称/描述）；守卫=生命周期管理者。 */
+/** `PATCH /v1/pm/projects/{id}`：普通元数据编辑（名称/描述）；owning Team 有效成员即可。 */
 export function updateProjectInfo(
   projectId: string,
   body: { name: string; description?: string | null }
@@ -43,7 +49,7 @@ export function updateProjectInfo(
   return http.patch<ProjectInfo>(`/v1/pm/projects/${projectId}`, body);
 }
 
-/** `POST /v1/pm/projects/{id}/close`：关闭项目（危险操作；Product Owner）。 */
+/** `POST /v1/pm/projects/{id}/close`：关闭项目（受保护操作；owning Team Owner）。 */
 export function closeProject(projectId: string, reason?: string) {
   return http.post<{ project_id: string; status: string }>(
     `/v1/pm/projects/${projectId}/close`,
@@ -51,7 +57,7 @@ export function closeProject(projectId: string, reason?: string) {
   );
 }
 
-/** `POST /v1/pm/projects/{id}/reopen`：重开已关闭项目（同一守卫）。 */
+/** `POST /v1/pm/projects/{id}/reopen`：重开已关闭项目（同一 Team Owner 守卫）。 */
 export function reopenProject(projectId: string) {
   return http.post<{ project_id: string; status: string }>(
     `/v1/pm/projects/${projectId}/reopen`,

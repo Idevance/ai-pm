@@ -225,6 +225,7 @@ async fn c35_admin_activates_then_the_same_token_can_write_with_real_actor(pool:
             project_code: "ACT-1".to_string(),
             project_name: "activation".to_string(),
             tenant_id,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -321,6 +322,7 @@ async fn c38_actor_is_the_caller_not_the_project_owner(pool: PgPool) {
             project_code: "OWN-1".to_string(),
             project_name: "owner".to_string(),
             tenant_id,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -384,6 +386,7 @@ async fn c37_browser_and_api_key_tokens_resolve_to_one_principal(pool: PgPool) {
             project_code: "KEY-1".to_string(),
             project_name: "keys".to_string(),
             tenant_id,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -495,6 +498,7 @@ async fn c42_off_mode_injects_dev_off_principal_and_audits_it(pool: PgPool) {
             project_code: "OFF-1".to_string(),
             project_name: "off".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

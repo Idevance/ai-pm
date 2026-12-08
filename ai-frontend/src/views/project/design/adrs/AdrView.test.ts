@@ -142,7 +142,9 @@ describe("AdrView", () => {
     const { wrapper, router } = await mountView();
 
     await wrapper.find('[data-testid="adrs-create"]').trigger("click");
-    await wrapper.find('[data-testid="adr-create-title"] input').setValue("缓存决策");
+    await wrapper
+      .find('[data-testid="adr-create-title"] input')
+      .setValue("缓存决策");
     await wrapper
       .find('[data-testid="adr-create-question"] input')
       .setValue("是否引入分布式缓存？");
@@ -165,7 +167,9 @@ describe("AdrView", () => {
     const { wrapper } = await mountView();
 
     await wrapper.find('[data-testid="adrs-create"]').trigger("click");
-    await wrapper.find('[data-testid="adr-create-title"] input').setValue("只有标题");
+    await wrapper
+      .find('[data-testid="adr-create-title"] input')
+      .setValue("只有标题");
     await wrapper.find('[data-testid="adr-create-submit"]').trigger("click");
     await flushPromises();
 

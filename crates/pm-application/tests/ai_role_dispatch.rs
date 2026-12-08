@@ -129,8 +129,7 @@ async fn seed_human_only_project(pool: &PgPool, external_key: &str, code: &str) 
     .await
     .unwrap();
     let project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
-         VALUES ($1, $2, $3, $3, 'planning') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, $3, $3, 'planning', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
     )
     .bind(tenant_id)
     .bind(customer_id)
@@ -184,6 +183,7 @@ async fn resolves_qualified_dev_agent_for_developer_role(pool: PgPool) {
             project_code: "D2A-1".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -221,6 +221,7 @@ async fn returns_none_when_role_row_is_disabled(pool: PgPool) {
             project_code: "D2A-3".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -253,6 +254,7 @@ async fn returns_none_for_requirement_analyst_role(pool: PgPool) {
             project_code: "D2A-4".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -276,6 +278,7 @@ async fn prefers_idle_candidate_then_smallest_principal_id(pool: PgPool) {
             project_code: "D2A-5".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -329,6 +332,7 @@ async fn returns_none_for_version_anchored_to_another_project(pool: PgPool) {
             project_code: "D2A-6A".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -339,6 +343,7 @@ async fn returns_none_for_version_anchored_to_another_project(pool: PgPool) {
             project_code: "D2A-6B".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -369,6 +374,7 @@ async fn registry_resolves_without_matching_member_role(pool: PgPool) {
             project_code: "CAP-R1".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -410,6 +416,7 @@ async fn legacy_map_still_resolves_when_registry_is_empty(pool: PgPool) {
             project_code: "CAP-R2".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -440,6 +447,7 @@ async fn revoked_capability_row_does_not_resolve(pool: PgPool) {
             project_code: "CAP-R3".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -475,6 +483,7 @@ async fn manual_capability_row_resolves_requirement_analyst(pool: PgPool) {
             project_code: "CAP-R5".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -535,6 +544,7 @@ async fn bootstrap_capability_seeding_is_idempotent_and_never_revives(pool: PgPo
             project_code: "CAP-R6A".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -557,6 +567,7 @@ async fn bootstrap_capability_seeding_is_idempotent_and_never_revives(pool: PgPo
             project_code: "CAP-R6B".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -585,6 +596,7 @@ async fn bootstrap_capability_seeding_is_idempotent_and_never_revives(pool: PgPo
             project_code: "CAP-R6C".into(),
             project_name: "d".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

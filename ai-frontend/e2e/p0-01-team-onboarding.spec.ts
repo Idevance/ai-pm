@@ -148,11 +148,19 @@ test("P0-003 UI 建团 → API 邀请 → 受邀者 UI 接受 → owner/member �
   await page.goto("/onboarding");
   await page.getByTestId("onboarding-choice-create").click();
   await expect(page).toHaveURL(/\/onboarding\/create$/);
-  await page.getByTestId("onboarding-team-name").locator("input").fill("P0-003 团队");
-  await page.getByTestId("onboarding-team-slug").locator("input").fill("p0-003-team");
+  await page
+    .getByTestId("onboarding-team-name")
+    .locator("input")
+    .fill("P0-003 团队");
+  await page
+    .getByTestId("onboarding-team-slug")
+    .locator("input")
+    .fill("p0-003-team");
   await page.getByTestId("onboarding-create-submit").click();
   await expect(page).toHaveURL(/\/onboarding\/invite/, { timeout: 20_000 });
-  await expect(page.getByTestId("onboarding-created-banner")).toContainText("P0-003 团队");
+  await expect(page.getByTestId("onboarding-created-banner")).toContainText(
+    "P0-003 团队"
+  );
 
   // ② Owner 身份（API 双证据；P4-ORG Phase 2：Team 锚 = team_id）
   const ownerMe = await api("GET", "/v1/pm/me", ownerToken);
@@ -175,9 +183,13 @@ test("P0-003 UI 建团 → API 邀请 → 受邀者 UI 接受 → owner/member �
   // ④ 受邀者 UI 接受（R57：同 tid 不同 sub——跨 tid 被服务端硬拒）
   await signInVia(context, memberSub, tid);
   await page.goto(`/invitation/accept?token=${invitationToken}&type=invite`);
-  await expect(page.getByTestId("accept-confirm")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("accept-confirm")).toBeVisible({
+    timeout: 20_000
+  });
   await page.getByTestId("accept-confirm").click();
-  await expect(page.getByTestId("accept-result")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("accept-result")).toBeVisible({
+    timeout: 20_000
+  });
 
   // ⑤ 终态 API 断言：受邀者已入团为 member
   const memberMe = await api("GET", "/v1/pm/me", memberToken);

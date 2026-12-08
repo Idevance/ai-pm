@@ -47,6 +47,7 @@ async fn seed_world(pool: &PgPool, code: &str) -> (Uuid, Uuid) {
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -427,17 +428,16 @@ async fn seed_product_owner_link(pool: &PgPool, project_id: Uuid) -> Uuid {
     product_id
 }
 
-/// DR-PA-05②（2026-11-21 裁决）：close/reopen 守卫 = 关联 Products 的任意有效
-/// Product Owner。矩阵：Product Owner 可关可重开；无 Product Owner 身份者 404
-/// （存在性隐藏）；重复 close 409；reopen 非 closed 409；Link 撤回即失权。
+/// TEAM-COLLAB（2026-12-09）：close/reopen/delete 守卫 = **owning Team 的
+/// Team Owner**（受保护生命周期操作）。矩阵：Team Owner 可关可重开；
+/// Team Member（非 Owner）与无 Team 行者一律失权（存在性隐藏）；
+/// 重复 close 409。
 #[sqlx::test(migrations = "../../migrations")]
-async fn close_reopen_guard_matrix_product_owner(pool: PgPool) {
+async fn close_reopen_guard_matrix_team_owner(pool: PgPool) {
     let (project_id, _owner) = seed_world(&pool, "LC-1").await;
-    // P4-ORG Phase 5：close 守卫 = 关联 Products 的 Product Owner（fixture 对准调用者）。
-    seed_product_owner_link(&pool, project_id).await;
     let app = pm_api::routes::router(pool.clone());
 
-    // 无 Product 关联的第二主体失权断言（dev-off 单身份模式下 outsider 场景
+    // 无 Team 成员行的第二主体失权断言（dev-off 单身份模式下 outsider 场景
     // 无法经 HTTP 表达——json_request 恒为 dev-off 身份，其拒绝由守卫函数覆盖）。
     let outsider: Uuid = sqlx::query_scalar(
         "INSERT INTO core.principal (kind, display_name, is_active)          VALUES ('human', 'lc-outsider', true) RETURNING id",
@@ -445,19 +445,40 @@ async fn close_reopen_guard_matrix_product_owner(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let outsider_allowed = pm_application::archive::is_project_lifecycle_manager(
-        &pool,
-        SYSTEM_TENANT,
-        project_id,
-        outsider,
+    let outsider_allowed =
+        pm_application::authz::is_project_team_owner(&pool, SYSTEM_TENANT, project_id, outsider)
+            .await
+            .unwrap();
+    assert!(!outsider_allowed, "outsider must not be a team owner");
+
+    // Team Member（非 Owner）失权断言：FIXTURE_TEAM 内 member 行不获受保护权。
+    let member: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.principal (kind, display_name, is_active)          VALUES ('human', 'lc-member', true) RETURNING id",
     )
+    .fetch_one(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(pm_domain::FIXTURE_TEAM)
+    .bind(member)
+    .bind(SYSTEM_TENANT)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let member_allowed =
+        pm_application::authz::is_project_team_owner(&pool, SYSTEM_TENANT, project_id, member)
+            .await
+            .unwrap();
     assert!(
-        !outsider_allowed,
-        "outsider must not be a lifecycle manager"
+        !member_allowed,
+        "plain team member must not hold protected lifecycle authority"
     );
-    let owner_allowed = pm_application::archive::is_project_lifecycle_manager(
+
+    // Team Owner（dev-off = FIXTURE_TEAM Owner 夹具锚）守卫判定为真。
+    let owner_allowed = pm_application::authz::is_project_team_owner(
         &pool,
         SYSTEM_TENANT,
         project_id,
@@ -467,7 +488,7 @@ async fn close_reopen_guard_matrix_product_owner(pool: PgPool) {
     .unwrap();
     assert!(
         owner_allowed,
-        "product owner (dev-off caller) must be a lifecycle manager"
+        "owning team owner (dev-off caller) must hold lifecycle authority"
     );
 
     // Owner 走 API 关闭 → 200 closed。
@@ -500,37 +521,7 @@ async fn close_reopen_guard_matrix_product_owner(pool: PgPool) {
     assert_eq!(st, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], json!("ALREADY_CLOSED"));
 
-    // （后续 Link 撤回/恢复步骤在 closed 态验证重开路径。）
-
-    // Link 撤回即失权（多来源并集：撤掉唯一来源）。
-    sqlx::query(
-        "UPDATE core.product_project_link SET withdrawn_at = now(), withdrawn_by = $2 \
-          WHERE project_id = $1",
-    )
-    .bind(project_id)
-    .bind(pm_api::auth::DEV_OFF_PRINCIPAL)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let owner_allowed = pm_application::archive::is_project_lifecycle_manager(
-        &pool,
-        SYSTEM_TENANT,
-        project_id,
-        pm_api::auth::DEV_OFF_PRINCIPAL,
-    )
-    .await
-    .unwrap();
-    assert!(!owner_allowed, "withdrawn link must remove the source");
-
-    // Link 恢复（重建关联）→ 重开成功。
-    sqlx::query(
-        "UPDATE core.product_project_link SET withdrawn_at = NULL, withdrawn_by = NULL \
-          WHERE project_id = $1",
-    )
-    .bind(project_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    // Owner 重开 → 200 active。
     let (st, body) = body_json(
         app.clone()
             .oneshot(request(
@@ -636,8 +627,20 @@ async fn delete_project_soft_delete_terminal_state(pool: PgPool) {
         pm_api::support::project_visible(
             &pool,
             project_id,
-            SYSTEM_TENANT,
-            pm_api::auth::DEV_OFF_PRINCIPAL
+            &pm_api::auth::AuthedPrincipal {
+                principal_id: pm_api::auth::DEV_OFF_PRINCIPAL,
+                identity_id: None,
+                display_name: "dev-off".into(),
+                is_active: true,
+                tenant_id: SYSTEM_TENANT,
+                team_role: pm_domain::TeamRole::Owner,
+                is_admin: true,
+                auth_mode: "off".into(),
+                provider: "dev-off".into(),
+                claims_tenant_key: "-".into(),
+                subject: "dev-off".into(),
+                client: None,
+            },
         )
         .await
         .unwrap(),
@@ -683,24 +686,48 @@ async fn delete_project_soft_delete_terminal_state(pool: PgPool) {
     assert_eq!(body["code"], json!("NOT_CLOSED"));
 }
 
-/// 无 Product Owner 身份者删除 → 404（存在性隐藏，与 close 同一守卫语义）。
+/// TEAM-COLLAB：守卫函数矩阵——Team Member（非 Owner）与 outsider 对删除
+/// 无授权（存在性隐藏）；Owner 删除路径由 delete_project_soft_delete_terminal_state
+/// HTTP 用例覆盖（dev-off = FIXTURE_TEAM Owner）。
 #[sqlx::test(migrations = "../../migrations")]
 async fn delete_project_guard_hides_from_non_owner(pool: PgPool) {
     let (project_id, _owner) = seed_world(&pool, "DEL-2").await;
-    // 不播种 Product Owner Link——调用者（dev-off）无生命周期管理身份。
-    let app = router(pool.clone());
-    let (status, body) = body_json(
-        app.clone()
-            .oneshot(request(
-                "DELETE",
-                &format!("/v1/pm/projects/{project_id}"),
-                Some(json!({})),
-            ))
-            .await
-            .unwrap(),
+    // Team Member（非 Owner）→ 无受保护删除权。
+    let member: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.principal (kind, display_name, is_active)          VALUES ('human', 'del-member', true) RETURNING id",
     )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(pm_domain::FIXTURE_TEAM)
+    .bind(member)
+    .bind(SYSTEM_TENANT)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let member_allowed =
+        pm_application::authz::is_project_team_owner(&pool, SYSTEM_TENANT, project_id, member)
+            .await
+            .unwrap();
+    assert!(!member_allowed, "team member must not delete the project");
+
+    // 无 Team 行的 outsider 同样失权。
+    let outsider: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.principal (kind, display_name, is_active)          VALUES ('human', 'del-outsider', true) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let outsider_allowed =
+        pm_application::authz::is_project_team_owner(&pool, SYSTEM_TENANT, project_id, outsider)
+            .await
+            .unwrap();
+    assert!(!outsider_allowed, "outsider must not delete the project");
+
     let db_status: String = sqlx::query_scalar("SELECT status FROM core.project WHERE id = $1")
         .bind(project_id)
         .fetch_one(&pool)

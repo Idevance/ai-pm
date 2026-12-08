@@ -103,8 +103,7 @@ async fn seed_world(pool: &sqlx::PgPool) -> Seed {
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO core.project (id, customer_id, code, name, tenant_id) \
-         VALUES ($1, $2, 'FIXTURE', 'Scenario Project', $3)",
+        "INSERT INTO core.project (id, customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, 'FIXTURE', 'Scenario Project', $3, '00000000-0000-0000-0000-000000007ea1')",
     )
     .bind(project_id())
     .bind(customer_id)
@@ -1342,6 +1341,7 @@ async fn s9_task_context_from_wrong_project_is_not_found(pool: sqlx::PgPool) {
             project_code: "S9-OTHER".to_string(),
             project_name: "other project".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

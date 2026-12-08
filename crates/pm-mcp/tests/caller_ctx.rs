@@ -43,6 +43,7 @@ async fn seed_fixture(pool: &PgPool) -> Fx {
             project_code: "CC-A".into(),
             project_name: "CC-A".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -53,6 +54,7 @@ async fn seed_fixture(pool: &PgPool) -> Fx {
             project_code: "CC-B".into(),
             project_name: "CC-B".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -461,8 +463,8 @@ async fn c178_missing_executor_errors_instead_of_falling_back(pool: PgPool) {
         .await
         .unwrap();
     let empty_project: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
-         SELECT tenant_id, customer_id, 'CC-EMPTY', 'empty', 'planning' \
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) \
+         SELECT tenant_id, customer_id, 'CC-EMPTY', 'empty', 'planning', team_id \
          FROM core.project WHERE id = $1 RETURNING id",
     )
     .bind(fx.project_a)

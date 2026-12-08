@@ -1,4 +1,9 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type Page
+} from "@playwright/test";
 
 /**
  * Visualization P1 · Live 交互图真栈 E2E（AC-P1-2 / AC-P1-6）。
@@ -21,7 +26,8 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
 const GATEWAY = process.env.VIZ_GATEWAY ?? "http://127.0.0.1:3000";
 const USERNAME = process.env.VIZ_USERNAME ?? "leo";
 const PASSWORD = process.env.VIZ_PASSWORD ?? "Checkpoint@123456";
-const PROJECT_ID = process.env.VIZ_PROJECT_ID ?? "764906ca-6e6f-47b7-98a2-abc6d6233d10";
+const PROJECT_ID =
+  process.env.VIZ_PROJECT_ID ?? "764906ca-6e6f-47b7-98a2-abc6d6233d10";
 
 interface LoginResult {
   access_token: string;
@@ -51,7 +57,10 @@ async function injectSession(page: Page, session: LoginResult) {
     ([access, refresh, userId, username, nickname]) => {
       window.localStorage.setItem("prism_access_token", access!);
       window.localStorage.setItem("prism_refresh_token", refresh!);
-      window.localStorage.setItem("prism_expires_at", String(Date.now() + 3_600_000));
+      window.localStorage.setItem(
+        "prism_expires_at",
+        String(Date.now() + 3_600_000)
+      );
       window.localStorage.setItem(
         "prism_user",
         JSON.stringify({
@@ -83,7 +92,10 @@ async function openVisualizations(page: Page) {
 }
 
 /** Live 响应里不允许出现 draft 关系（AC-P1-6 前端面）。 */
-async function assertNoDraftEdges(request: APIRequestContext, session: LoginResult) {
+async function assertNoDraftEdges(
+  request: APIRequestContext,
+  session: LoginResult
+) {
   const res = await request.get(
     `/api/v1/pm/visualizations/projects/${PROJECT_ID}/live/trace-graph`,
     { headers: { Authorization: `Bearer ${session.access_token}` } }
@@ -95,7 +107,11 @@ async function assertNoDraftEdges(request: APIRequestContext, session: LoginResu
   const relations = (body.data?.edges ?? []).map(e => e.relation);
   for (const relation of relations) {
     expect(
-      ["design.covers_requirement", "task.implements_requirement", "derived_trace"].includes(relation),
+      [
+        "design.covers_requirement",
+        "task.implements_requirement",
+        "derived_trace"
+      ].includes(relation),
       `未 active 的关系不应出现在 Live 响应：${relation}`
     ).toBe(true);
   }
@@ -131,11 +147,15 @@ test("Live 响应不含未 active 关系（AC-P1-6）", async ({ page }) => {
   await assertNoDraftEdges(page.request, session);
 });
 
-test("渲染降级路径：渲染器异常时表格兜底（AC-P1-5 e2e 面）", async ({ page }) => {
+test("渲染降级路径：渲染器异常时表格兜底（AC-P1-5 e2e 面）", async ({
+  page
+}) => {
   const session = await apiLogin(page);
   await injectSession(page, session);
   // 拦截 G6 adapter 模块请求模拟加载失败 → LiveGraphView 应降级表格而非崩页
-  await page.route("**/src/lib/viz/renderers/g6Adapter.ts*", route => route.abort());
+  await page.route("**/src/lib/viz/renderers/g6Adapter.ts*", route =>
+    route.abort()
+  );
   await openVisualizations(page);
   await expect(page.getByTestId("live-graph-degraded")).toBeVisible();
   await expect(page.getByTestId("viz-spec-table")).toBeVisible();

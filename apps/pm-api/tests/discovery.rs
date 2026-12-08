@@ -397,8 +397,7 @@ async fn non_member_and_cross_tenant_projects_return_404(pool: PgPool) {
     .await
     .unwrap();
     let other_project: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name) \
-         VALUES ($1, $2, 'DISC-WEB-OTHER', 'other') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) VALUES ($1, $2, 'DISC-WEB-OTHER', 'other', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
     )
     .bind(other_tenant)
     .bind(other_customer)
@@ -422,8 +421,7 @@ async fn non_member_and_cross_tenant_projects_return_404(pool: PgPool) {
     );
 
     let member_only: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name) \
-         VALUES ((SELECT tenant_id FROM core.customer WHERE id = $1 LIMIT 1), $1, 'MEMBER-ONLY', 'x') \
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) VALUES ((SELECT tenant_id FROM core.customer WHERE id = $1 LIMIT 1, '00000000-0000-0000-0000-000000007ea1'), $1, 'MEMBER-ONLY', 'x') \
          RETURNING id",
     )
     .bind(other_customer)

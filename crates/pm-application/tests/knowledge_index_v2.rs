@@ -56,6 +56,7 @@ async fn boot_project(pool: &PgPool, code: &str) -> Boot {
             project_code: code.to_string(),
             project_name: format!("{code} project"),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -1260,6 +1261,7 @@ async fn k22_search_is_scoped_by_tenant(pool: PgPool) {
                 project_code: code.to_string(),
                 project_name: format!("{code} project"),
                 tenant_id: tenant,
+                team_id: pm_domain::FIXTURE_TEAM,
             },
         )
         .await

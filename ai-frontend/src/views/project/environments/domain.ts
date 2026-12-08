@@ -186,10 +186,7 @@ export function filterDevices(
     } else {
       // 已吊销设备默认不出现在列表（仅「已吊销」档按需查看）。
       if (device.status === "revoked") return false;
-      if (
-        filters.status !== "all" &&
-        device.readiness !== filters.status
-      ) {
+      if (filters.status !== "all" && device.readiness !== filters.status) {
         return false;
       }
     }

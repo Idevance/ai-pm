@@ -77,6 +77,7 @@ async fn seed(pool: &PgPool, code: &str) -> Uuid {
             project_code: code.to_string(),
             project_name: format!("Project {code}"),
             tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -232,6 +233,7 @@ async fn non_member_governance_and_ai_gates(pool: PgPool) {
             project_code: "REQ-OUT2".to_string(),
             project_name: "Outsider 2".to_string(),
             tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

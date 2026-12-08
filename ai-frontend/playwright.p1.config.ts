@@ -21,10 +21,16 @@ export default defineConfig({
   workers: 1,
   reporter: [
     ["list"],
-    ["json", { outputFile: "../test-case/evidence/p1/playwright-results.json" }],
+    [
+      "json",
+      { outputFile: "../test-case/evidence/p1/playwright-results.json" }
+    ],
     [
       "html",
-      { outputFolder: "../test-case/evidence/p1/playwright-report", open: "never" }
+      {
+        outputFolder: "../test-case/evidence/p1/playwright-report",
+        open: "never"
+      }
     ]
   ],
   outputDir: "../test-case/evidence/p1/playwright-artifacts",

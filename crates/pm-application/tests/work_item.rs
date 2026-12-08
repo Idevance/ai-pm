@@ -36,8 +36,7 @@ async fn seed_world(pool: &PgPool) -> (Uuid, Uuid, Uuid) {
         .unwrap();
     let project_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO core.project (id, customer_id, code, name, tenant_id) \
-         VALUES ($1, $2, 'PA05', 'PA-05 Project', $3)",
+        "INSERT INTO core.project (id, customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, 'PA05', 'PA-05 Project', $3, '00000000-0000-0000-0000-000000007ea1')",
     )
     .bind(project_id)
     .bind(customer_id)

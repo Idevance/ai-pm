@@ -13,7 +13,7 @@
 
 use pm_application::actor::AuditActor;
 use pm_application::authz::{
-    require_project_member, resolve_project_executor, AuthzError, ExecutorKind,
+    require_project_member, resolve_project_executor, AuthzError, CallerScope, ExecutorKind,
 };
 use pm_application::caller::{CallerContext, ClientChannel, DeviceClaim, HumanActor};
 use rmcp::service::RequestContext;
@@ -54,7 +54,11 @@ pub fn caller_from_ctx(ctx: &RequestContext<RoleServer>) -> Result<CallerContext
     })
 }
 
-/// 仅做真人成员校验（不取执行主体）——供只读与 discovery 类工具使用。
+/// 仅做可访问性校验（不取执行主体）——供只读与 discovery 类工具使用。
+///
+/// TEAM-COLLAB：按调用人 `auth_mode` 分流——交互人类 JWT 走 owning Team 口径
+/// （人类用自己的身份经 MCP 检索时保持其 Team 范围）；Agent/设备凭据/服务通道
+/// （`client_credential` / `api_key`）仍限显式成员行，不继承 Team-wide 面。
 pub async fn ensure_member(
     pool: &PgPool,
     caller: &CallerContext,
@@ -65,6 +69,7 @@ pub async fn ensure_member(
         caller.human.principal_id,
         caller.human.tenant_id,
         project_id,
+        CallerScope::from_auth_mode(&caller.human.auth_mode),
     )
     .await
     .map_err(|e| match e {
@@ -76,9 +81,9 @@ pub async fn ensure_member(
     })
 }
 
-/// 成员校验 + 执行主体解析 → 项目级审计身份。
+/// 可访问性校验 + 执行主体解析 → 项目级审计身份。
 ///
-/// 顺序固定：先用**真人**校验成员资格（非成员 404），再解析执行主体。
+/// 顺序固定：先按通道口径校验可访问性（不可见 404），再解析执行主体。
 pub async fn authorize(
     pool: &PgPool,
     caller: &CallerContext,
@@ -90,6 +95,7 @@ pub async fn authorize(
         caller.human.principal_id,
         caller.human.tenant_id,
         project_id,
+        CallerScope::from_auth_mode(&caller.human.auth_mode),
     )
     .await
     .map_err(|e| match e {

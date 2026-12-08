@@ -851,9 +851,9 @@ describe("AssistantView（会话接线）", () => {
     );
     const { wrapper } = await mountPage();
 
-    expect(
-      wrapper.find('[data-testid="interview-round-error"]').exists()
-    ).toBe(true);
+    expect(wrapper.find('[data-testid="interview-round-error"]').exists()).toBe(
+      true
+    );
     expect(
       wrapper.find('[data-testid="interview-round-error"]').text()
     ).toContain("no_provider: general_policy_missing");
@@ -1066,8 +1066,6 @@ describe("AssistantView（交互写回接线）", () => {
     expect(wrapper.text()).not.toContain("INT-");
   });
 });
-
-/* eslint-disable @typescript-eslint/no-explicit-any */
 
 // ────────────────────────────── R3/B01-01：AI 就绪探针横幅 ──────────────
 
