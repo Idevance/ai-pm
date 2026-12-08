@@ -22,7 +22,7 @@ The frontend has a different concern: it needs an independent toolchain, build, 
 - AI-PM PR #49 consumes `idevance-sem-sdk` and `idevance-artifact-client`, with temporary `[patch.crates-io]` Git source overrides pending upstream package publication.
 - SEM PR #36 introduces `idevance-sem-protocol` and `idevance-sem-sdk`.
 - Artifact Service PR #36 introduces `idevance-artifact-contract` and `idevance-artifact-client`.
-- The requested shorthand name `idevance-artifact-sdk` does not match the Artifact consumer crate name currently recorded in PR #49 (`idevance-artifact-client`). The implementation task must resolve this against the actual manifests and Owner naming intent before moving or renaming any package. No silent package rename is authorized by this ADR.
+- The Owner confirmed on 2026-12-08 that `idevance-artifact-client` is the correct Artifact client SDK package name. The shorthand `idevance-artifact-sdk` is incorrect and must not be used. No package rename is proposed or authorized.
 
 These are PR-branch facts, not claims that the PRs have merged or that packages have been published.
 
@@ -33,7 +33,7 @@ These are PR-branch facts, not claims that the PRs have merged or that packages 
 Move the AI-PM-consumed client SDK source crates into the AI-PM Cargo Workspace:
 
 - SEM client SDK: retain the package identity `idevance-sem-sdk`.
-- Artifact client SDK: preserve the currently verified package identity unless the Owner separately confirms a rename after the naming discrepancy in §1.1 is resolved.
+- Artifact client SDK: preserve the confirmed package identity `idevance-artifact-client`.
 
 Each SDK remains a separately named and separately tested Rust crate under `ai-pm/crates/`. The crates must not depend on `pm-api` or other application-layer internals. They expose only stable client/transport types and operations required by AI-PM.
 
@@ -88,7 +88,7 @@ The implementation must inventory the current registry state and dependency-reso
 - AI-PM becomes the source owner for its client SDK implementations; upstream API/protocol changes still require explicit compatibility work.
 - Workspace CI must avoid unnecessarily running every frontend/backend check for unrelated paths while retaining a reliable full integration gate.
 - A local path dependency can conceal registry packaging defects unless package metadata and publishability are checked separately.
-- The Artifact client crate's package-name discrepancy must be resolved before migration.
+- The Artifact client package identity is resolved as `idevance-artifact-client`; preserve it during migration.
 - Frontend contract generation/validation must have one authoritative source and must not drift from the backend API.
 
 ## 5. Required implementation gates
@@ -115,3 +115,4 @@ The implementation must inventory the current registry state and dependency-reso
 ## 7. Approval and change history
 
 - 2026-12-08 — Initial proposal drafted from Owner discussion. Proposed direction: client SDK crates move into the AI-PM Cargo Workspace; frontend remains in the AI-PM repository with independent build/CI/deployment boundaries. Owner approval of the formal ADR remains pending.
+- 2026-12-08 — Owner confirmed `idevance-artifact-client` as the correct Artifact client SDK package name; `idevance-artifact-sdk` is not to be used. DEV-TASK-025 updated accordingly.
