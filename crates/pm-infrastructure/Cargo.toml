@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-cognivance-artifact-client.workspace = true
+idevance-artifact-client.workspace = true
 cognivance-sem-protocol.workspace = true
 cognivance-sem-sdk.workspace = true
 url.workspace = true
