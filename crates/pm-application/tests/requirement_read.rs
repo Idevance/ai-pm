@@ -35,6 +35,16 @@ async fn fixture(pool: &PgPool, code: &str) -> Fx {
     )
     .await
     .unwrap();
+    // TEAM-COLLAB：合成 human 加 fixture-team 成员行（治理闸 = owning Team）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role)          VALUES ($1, $2, $3, 'owner') ON CONFLICT DO NOTHING",
+    )
+    .bind(pm_domain::FIXTURE_TEAM)
+    .bind(boot.human_id)
+    .bind(SYSTEM_TENANT)
+    .execute(pool)
+    .await
+    .unwrap();
     Fx {
         project_id: boot.project_id,
         human: AuditActor::principal(boot.human_id),
