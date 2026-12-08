@@ -82,14 +82,14 @@ wiremock = "0.6"
 # lmms 发版后，下游通过 crates.io 版本升级；不做源码级同步。
 # 所有依赖保持 default-features = false + tls-native，避免意外引入
 # rustls/aws-lc-sys 构建链并保持 reqwest 的 native-tls 后端一致。
-digua_common_jwt = { version = "1.9.0", registry = "kellnr", default-features = false, features = ["tls-native"] }
-digua_common_consul = { version = "1.9.0", registry = "kellnr", default-features = false, features = ["tls-native"] }
-digua_file_sdk = { version = "1.9.0", registry = "kellnr", default-features = false, features = ["tls-native"] }
+digua_common_jwt = { version = "1.9.0", default-features = false, features = ["tls-native"] }
+digua_common_consul = { version = "1.9.0", default-features = false, features = ["tls-native"] }
+digua_file_sdk = { version = "1.9.0", default-features = false, features = ["tls-native"] }
 # SEM 执行通道 SDK：源码随本仓迁移（crates/idevance-sem-sdk），上游
 # Idevance/sem PR #36 head 2708cf7b（sem-sdks-integration-guide §3 既定缝）。
 idevance-sem-sdk = { path = "crates/idevance-sem-sdk" }
-# 协议契约 DTO 保留上游 sem 仓库所有权（未随 SDK 迁移）。registry 尚未发行
-# （crates.io / 内网 kellnr 均无），暂由文末 [patch.crates-io] 按提交锁定解析，
+# 协议契约 DTO 保留上游 sem 仓库所有权（未随 SDK 迁移）。crates.io 尚未发行，
+# 暂由文末 [patch.crates-io] 按提交锁定解析，
 # 正式发行后改回纯 registry 依赖并删除对应 patch 项。
 idevance-sem-protocol = { version = "0.1" }
 # Artifact Service 消费 SDK（AI-PM 签发委托、AS 验签；ai-pm-sdk-integration.md）：
@@ -99,8 +99,8 @@ idevance-sem-protocol = { version = "0.1" }
 idevance-artifact-client = { path = "crates/idevance-artifact-client", default-features = false, features = ["tls-native"] }
 
 # ⚠️ 临时桥接：仅协议/契约 crate（SDK 本体已在仓内，不在此列）。二者是服务端
-# 拥有的权威上游，未随 SDK 迁入本仓，且尚未发行到任何 registry（crates.io 与
-# 内网 kellnr 均无），按上游 PR #36 head 提交锁定解析。正式发行后逐项删除。
+# 拥有的权威上游，未随 SDK 迁入本仓，且尚未发行到 crates.io，按上游 PR #36
+# head 提交锁定解析。正式发行后逐项删除。
 [patch.crates-io]
 idevance-sem-protocol = { git = "https://github.com/Idevance/sem", rev = "2708cf7bfc09503f381e795d5b768ddf32cab98d" }
 idevance-artifact-contract = { git = "https://github.com/Idevance/artifact-service", rev = "4adc89dab33e5b460d36ba7c3ea416008b4aabd2" }
