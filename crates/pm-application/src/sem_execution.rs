@@ -2,7 +2,7 @@
 //!
 //! 本模块只定义业务侧 port trait 与 DTO，**不含 SEM HTTP/协议类型**：
 //! 协议细节（签名、envelope、fencing token 形态）由 `pm-infrastructure`
-//! 的 [`crate` 层 adapter]（`sem_sdk_adapter`）用 `cognivance-sem-sdk` 转换。
+//! 的 [`crate` 层 adapter]（`sem_sdk_adapter`）用 `idevance-sem-sdk` 转换。
 //!
 //! 权威边界（CROSS-REPOSITORY-CODE-OWNERSHIP / SEM-AUTHORITY-BOUNDARY）：
 //! - SEM 只是执行消息传输与 Runner 运行时管理器，202 = SEM 持久化受理，

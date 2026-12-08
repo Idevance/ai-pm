@@ -17,12 +17,8 @@ RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.li
 ARG CARGO_PROXY=""
 ENV http_proxy=${CARGO_PROXY} \
     https_proxy=${CARGO_PROXY}
-# 仓库 cargo 配置：私有 registry（kellnr：digua_common_jwt / digua_file_sdk /
-# digua_common_consul 等 lmms 基座 crate）与 crates.io 镜像源（rsproxy）。
-# lmms 基座 crate 自 2026-11-09 起走 kellnr 发行版（仓内不再有 vendor/ 源码
-# 快照），所以构建期会真的去 kellnr 拉包——不带 .cargo 会报
-# "registry index was not found in any configuration: `kellnr`"。
-# ⚠️ 内网构建须能访问 192.168.2.12:16444（kellnr 匿名读可用）。
+# 仓库 Cargo 配置仅保留本地构建加速与平台工具链设置。
+# Digua 1.9.0 从公开 crates.io 解析；不依赖内网 Kellnr。
 COPY .cargo .cargo
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates

@@ -99,13 +99,49 @@ jobs:
             base="$(git rev-parse HEAD^)"
             head="HEAD"
           fi
-          mapfile -t files < <(git diff --name-only "$base" "$head" -- '*.rs')
+          mapfile -t files < <(git diff --diff-filter=ACMR --name-only "$base" "$head" -- '*.rs')
           if (("${#files[@]}" == 0)); then
             echo "No changed Rust files."
             exit 0
           fi
           echo "Checking ${#files[@]} changed Rust files."
-          rustfmt --edition 2021 --check --config skip_children=true,reorder_modules=false "${files[@]}"
+          python3 - "${files[@]}" <<'PY'
+          import json, os, subprocess, sys
+          meta = json.loads(subprocess.check_output(
+              ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+              text=True,
+          ))
+          root = os.path.abspath(meta["workspace_root"])
+          pkgs = sorted(
+              (
+                  (os.path.dirname(os.path.abspath(p["manifest_path"])), p["edition"])
+                  for p in meta["packages"]
+              ),
+              key=lambda item: len(item[0]),
+              reverse=True,
+          )
+          by_edition = {}
+          for rel in sys.argv[1:]:
+              abs_path = os.path.abspath(os.path.join(root, rel))
+              edition = "2021"
+              for pkg_dir, pkg_edition in pkgs:
+                  if abs_path == pkg_dir or abs_path.startswith(pkg_dir + os.sep):
+                      edition = pkg_edition
+                      break
+              by_edition.setdefault(edition, []).append(rel)
+          for edition in sorted(by_edition):
+              group = by_edition[edition]
+              print(f"rustfmt --edition {edition} ({len(group)} file(s))")
+              subprocess.check_call([
+                  "rustfmt",
+                  "--edition",
+                  edition,
+                  "--check",
+                  "--config",
+                  "skip_children=true,reorder_modules=false",
+                  *group,
+              ])
+          PY
 
   linux-test-archive:
     runs-on: ubuntu-latest

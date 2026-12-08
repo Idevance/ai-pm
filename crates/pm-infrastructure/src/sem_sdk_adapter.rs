@@ -1,4 +1,4 @@
-//! SEM 执行通道 adapter——用 `cognivance-sem-sdk` 实现
+//! SEM 执行通道 adapter——用 `idevance-sem-sdk` 实现
 //! `pm_application::sem_execution::SemExecutionPort`。
 //!
 //! 职责边界（`sem-sdks-integration-guide.md` §3.1）：
@@ -11,12 +11,12 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use cognivance_sem_protocol::{
+use idevance_sem_protocol::{
     BoundReleaseRequest, ExecutionReleaseRequest, ExecutionRequest, ExpectedBindingBound,
     ExpectedBindingUnbound, Prompt, ReleaseDisposition, RunnerRequirements, StopPolicy,
     StopPolicyMode, SupervisionMode, UnboundReleaseRequest,
 };
-use cognivance_sem_sdk::{
+use idevance_sem_sdk::{
     Ed25519RequestSigner, Ed25519ResponseVerifier, ExecutionRead, GetExecutionRequest,
     ReleaseExecutionRequest, SemClient, SemClientConfig, SemSdkError, StaticPeerKeys,
     SubmitExecutionRequest, TransportSecurity,
@@ -32,7 +32,7 @@ use pm_application::sem_execution::{
 /// bound release 的默认优雅停止窗口（秒）。
 const DEFAULT_GRACE_PERIOD_SECONDS: u16 = 30;
 
-/// `cognivance-sem-sdk` 客户端的 port 适配器。
+/// `idevance-sem-sdk` 客户端的 port 适配器。
 pub struct SemSdkAdapter {
     client: SemClient,
 }
