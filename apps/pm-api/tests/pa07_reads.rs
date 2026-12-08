@@ -329,3 +329,4 @@ async fn product_tasks_non_member_404s(pool: PgPool) {
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
+
