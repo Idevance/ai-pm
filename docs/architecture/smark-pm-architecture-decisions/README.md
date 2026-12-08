@@ -1,6 +1,6 @@
 # smark-pm 架构决策文档
 
-**文档集版本：** 1.4  
+**文档集版本：** 1.5  
 **基线日期：** 2026-11-24  
 **范围：** 共同设计原则、PA-03、PA-04、PA-05、PA-06、PA-07、ART-01
 
@@ -17,6 +17,7 @@
 | [PA-07-Agent Team 与执行 Runtime V1.0](PA-07-agent-team-and-execution-runtime-v1.0.md) | 单一逻辑 Project AI-PM、按需专业 Agent、多 Agent 并行、Workstream / Agent Work Unit、Runner / Harness / Session / Job / Process、MCP 通信边界和知识写入协调 |
 | [PA-07 开发实施规范 V1.0](PA-07-developer-implementation-specification-v1.0.md) | PA-07 的目标实施契约（schema 映射、数据模型、事务/API/事件契约、实施任务 IMP-001~019 与测试矩阵）；不代表对应功能已实现 |
 | [PA-07 实施产物索引](../pa-07-implementation/README.md) | IMP-001~003 核对/审计/当前状态与最终验收报告（2026-11-22 终验） |
+| [ADR-IDE-001 — AI-PM Repository, SDK and Frontend Boundaries](ADR-IDE-001-ai-pm-repository-boundaries-v1.0.md) | Proposed：AI-PM 内部 SDK crate 归属、前后端构建/部署边界；Artifact client 包名已由 Owner 确认为 `idevance-artifact-client`；等待 ADR 批准 |
 
 | [PA-07 开发实施规范 V1.0](PA-07-developer-implementation-specification-v1.0.md) | PA-07 的目标实施契约；不代表对应功能已实现 |
 
@@ -118,3 +119,11 @@ ART-02 第一轮结论：独立服务与复用 file-service 的方向成立，�
 - [ART-02D（并入 ART-02 报告第 14 节）](ART-02-artifact-service-pre-implementation-verification-v1.0.md)：核验四张 viz 表的 DDL/约束、应用层读写方、render_output 与 slot_config 的生产接线，以及历史 full-dev 行数快照。
 
 **ART-02D 结论：** Artifact 与 Approval 的读写路径已定位；render_output 写入函数存在但未发现生产调用方，slot_config 未发现应用层消费者。2026-11-15 的 full-dev PostgreSQL 历史快照中四表均为 0 行，但当前生产/目标环境实时行数仍 NOT VERIFIED。不得据此批准生产迁移或旧表退役。
+
+
+## IDE-001 — AI-PM Repository and Integration Boundaries
+
+- [ADR-IDE-001](ADR-IDE-001-ai-pm-repository-boundaries-v1.0.md) proposes moving the single-consumer SEM and Artifact client SDK crates into the AI-PM Cargo Workspace while retaining separate crate boundaries.
+- The frontend remains in the AI-PM repository but receives independent build, test, CI and deployment-artifact boundaries.
+- SEM and Artifact remain independent service repositories. The Owner confirmed `idevance-artifact-client` as the Artifact client package name; `idevance-artifact-sdk` must not be used.
+- ADR status is Proposed; task registration and documentation PR merge do not approve or activate implementation.
