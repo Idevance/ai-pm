@@ -42,9 +42,9 @@ IMP-014（Submit 长事务）、IMP-015（LLM token/cost budget）、IMP-017（D
 - 当前结果：静态盘点报告已提交；不是测试结果，也不声称验证了并发缺陷。
 
 ### PA08-01 — Registry portability (foundation) — VERIFIED
-- Workspace direct dependencies for `digua_common_jwt`, `digua_common_consul`, and `digua_file_sdk` use crates.io 1.7.0 with `default-features = false` and `tls-native`.
+- Workspace direct dependencies for `digua_common_jwt`, `digua_common_consul`, and `digua_file_sdk` use crates.io 1.9.0 with `default-features = false` and `tls-native`.
 - `.cargo/config.toml` no longer defines the Kellnr registry or rsproxy source replacement.
-- Cargo.lock source identifiers for all four Digua packages, including transitive `digua_http_client`, point to canonical crates.io; checksums match the published index.
+- Cargo.lock source identifiers for all four Digua packages, including transitive `digua_http_client`, are now set to canonical crates.io in the AI-PM #49 migration. Hosted CI must verify locked resolution and checksums against the published index.
 - Hosted verification: [GitHub Actions Run #4](https://github.com/luqizheng/ai-pm/actions/runs/44967203110) completed successfully. Locked metadata, all four registry-source checks, and `cargo check --workspace --locked` passed.
 - Follow-up CI portability: `.github/workflows/pa07-blast-radius.yml` was moved from the now-unavailable `self-hosted, internal-registry` labels to `ubuntu-latest` for both jobs. The prior queued runs were infrastructure-blocked, not test failures; the new Hosted regression run is [Run #25](https://github.com/luqizheng/ai-pm/actions/runs/44968929358). PostgreSQL integration still explicitly skips unless `AIPM_TEST_DATABASE_URL` is configured.
 
