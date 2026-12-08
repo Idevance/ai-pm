@@ -571,7 +571,7 @@ dependencies = [
 [[package]]
 name = "digua_common_consul"
 version = "1.9.0"
-source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
+source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34ae12891772e9ea158ceeda452b40e9b169b82569b8709613b230cc881b45fd"
 dependencies = [
  "once_cell",
@@ -587,7 +587,7 @@ dependencies = [
 [[package]]
 name = "digua_common_jwt"
 version = "1.9.0"
-source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
+source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f129b48392c48310b136fe39731ebd8fcc0d6b86a8298a08fe3745c2f8db7ee"
 dependencies = [
  "chrono",
@@ -603,7 +603,7 @@ dependencies = [
 [[package]]
 name = "digua_file_sdk"
 version = "1.9.0"
-source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
+source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "71138a483094d5a1918de0d9f9556b164645b5956cf87e2499b01134d021b690"
 dependencies = [
  "chrono",
@@ -618,7 +618,7 @@ dependencies = [
 [[package]]
 name = "digua_http_client"
 version = "1.9.0"
-source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
+source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69858a59e10ccedc23ddf0942a0a26e0dba107090ebcce42722f06feefa9e00e"
 dependencies = [
  "async-trait",
