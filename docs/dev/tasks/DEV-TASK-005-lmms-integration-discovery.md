@@ -16,7 +16,7 @@
 ## Scope
 
 1. 核对 LMMS 默认分支、tags/releases、Open PR、CI 和服务目录。
-2. 对照 AI-PM Cargo.toml、Cargo.lock、Kellnr 可用包、容器镜像和部署配置。
+2. 对照 AI-PM Cargo.toml、Cargo.lock、crates.io 可用包、容器镜像和部署配置。
 3. 追踪 digua_common_jwt、digua_common_consul、digua_file_sdk 等 SDK 的实际调用点。
 4. 核对 Token Service bootstrap/admin、JWT claims/JWKS、File Service upload/download 和 tenant identity。
 5. 核对 AI-PM/Artifact 的文件正文存储链与凭据边界。
@@ -46,7 +46,7 @@
 
 ## Initial evidence
 
-- AI-PM Cargo.toml declares digua_common_jwt, digua_common_consul and digua_file_sdk at 1.9.0 from Kellnr; Cargo.lock resolution has been confirmed in the linked-project landscape report.
+- AI-PM Cargo.toml declares digua_common_jwt, digua_common_consul and digua_file_sdk at 1.9.0. The SDK dependency source is being migrated from Kellnr to crates.io in AI-PM PR #49, based on the product owner's confirmation that Digua has been published publicly; hosted CI will validate the locked resolution.
 - AI-PM plan.md records LMMS 1.9.0 integration, with some SDK/deployment steps still pending.
 - LMMS ai-context snapshot is dated 2026-10-30, earlier than the AI-PM 1.9.0 integration record.
 - Earlier 1.8.6 discussion is historical context and must not override current manifest/lockfile/registry/deployed evidence.
