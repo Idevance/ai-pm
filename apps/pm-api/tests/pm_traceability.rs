@@ -352,7 +352,23 @@ async fn t_non_member_source_inputs_404(pool: PgPool) {
     let project_id = seed_without_member(&pool, "I3-E2").await;
     let rid = create_requirement(&pool, project_id, "REQ-I3-5").await;
 
-    // dev-off 是 outsider 项目成员、不是 project_id 项目成员 → 需求端点 404。
+    // TEAM-COLLAB 边界：project_id 项目归属另一 Team（dev-off 在 FIXTURE_TEAM
+    // 内，project_member 移除不再构成边界）→ 需求端点 404。
+    let other_team: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'i3e2-other') RETURNING id",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE core.project SET team_id = $2 WHERE id = $1")
+        .bind(project_id)
+        .bind(other_team)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // dev-off 是 outsider 项目成员、与 project_id 项目异 Team → 需求端点 404。
     let (status, _) = send(
         &pool,
         request(
