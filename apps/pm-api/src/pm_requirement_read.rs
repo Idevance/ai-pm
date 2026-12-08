@@ -39,13 +39,7 @@ async fn review_queue(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let queue =
         requirement_read::project_review_queue(&state.pool, caller.tenant_id, project_id).await?;
     Ok(Json(serde_json::json!(queue)))
@@ -57,13 +51,7 @@ async fn requirement_baseline(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let baseline =
         requirement_read::project_requirement_baseline(&state.pool, caller.tenant_id, project_id)
             .await?;
@@ -81,13 +69,7 @@ async fn requirement_impact(
         .requirement_project_id(caller.tenant_id, requirement_id)
         .await?
         .ok_or(crate::support::ApiError::NotFound("requirement not found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let impact =
         requirement_read::requirement_impact(&state.pool, caller.tenant_id, requirement_id).await?;
     Ok(Json(serde_json::json!(impact)))

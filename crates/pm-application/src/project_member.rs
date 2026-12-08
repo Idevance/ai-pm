@@ -626,8 +626,8 @@ fn db_err(err: sqlx::Error) -> ProjectMemberError {
 
 /// 供上层做「不可见即不存在」判定：调用人是否可见该项目成员列表。
 ///
-/// 口径与 `support::project_visible` 一致，但**额外允许租户 admin**——
-/// 租户 admin 是项目成员的管理者（设计稿 §2.3），必须能列出成员。
+/// TEAM-COLLAB 口径：owning Team 有效人类成员即可见（成员名册 = 责任/分工
+/// 信息，不再是权限边界）；租户 admin 分支保留（管理面兼容，D-1 语义）。
 pub async fn caller_can_see_members(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -650,8 +650,11 @@ pub async fn caller_can_see_members(
     let visible: Option<bool> = sqlx::query_scalar(
         "SELECT EXISTS ( \
              SELECT 1 FROM core.project p \
-             JOIN core.project_member m ON m.project_id = p.id \
-              WHERE p.id = $1 AND p.tenant_id = $2 AND m.principal_id = $3)",
+             JOIN core.team_member tm \
+               ON tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \
+             JOIN core.principal pr ON pr.id = tm.principal_id \
+              AND pr.kind = 'human' AND pr.is_active \
+              WHERE p.id = $1 AND p.tenant_id = $2 AND tm.principal_id = $3)",
     )
     .bind(project_id)
     .bind(tenant_id)

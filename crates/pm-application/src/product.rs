@@ -148,8 +148,9 @@ async fn audit(
 
 // ─────────────────────────────────────────────────────────── 创建
 
-/// 创建 Product（Team Owner 独占；PA §2：Team Owner 指定首位 Product Owner，
-/// 创建者/Team Owner 均不因组织身份自动成为 Product Owner）。
+/// 创建 Product（TEAM-COLLAB Greenfield：任意 owning Team 的**有效人类成员**
+/// 可创建；创建者即首位 Product Owner——责任/生命周期记录，不是读取 ACL；
+/// 原「Team Owner 独占 + 指定首位 Owner」废止）。
 /// 同事务：product 行 + product_member owner 行 + 审计。
 /// Product Key 基名派生（PA-07 §4.8）：name 中非 `[A-Za-z0-9]` 连续序列折叠
 /// 为单个 `-`，去首尾 `-` 后大写，截断 64。返回基名可能不足 2 字符（如 name
@@ -213,7 +214,6 @@ pub async fn create_product(
     team_id: Uuid,
     name: &str,
     description: Option<&str>,
-    first_owner_principal_id: Uuid,
 ) -> Result<ProductProfile, ProductError> {
     let name = name.trim();
     if name.is_empty() || name.len() > 120 {
@@ -221,7 +221,7 @@ pub async fn create_product(
     }
     let mut tx = pool.begin().await?;
 
-    // Team 锚与调用者身份（Team Owner 独占）。
+    // Team 锚与调用者资格：任意有效人类 Team Member 可创建（TEAM-COLLAB）。
     let team: Option<(Uuid,)> =
         sqlx::query_as("SELECT tenant_id FROM core.team WHERE id = $1 FOR UPDATE")
             .bind(team_id)
@@ -230,31 +230,20 @@ pub async fn create_product(
     let Some((tenant_id,)) = team else {
         return Err(ProductError::NotFound);
     };
-    let caller_role: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM core.team_member WHERE team_id = $1 AND principal_id = $2",
+    let caller_is_member: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.team_member tm \
+             JOIN core.principal p ON p.id = tm.principal_id \
+              AND p.kind = 'human' AND p.is_active \
+              WHERE tm.team_id = $1 AND tm.tenant_id = $2 AND tm.principal_id = $3)",
     )
     .bind(team_id)
-    .bind(actor_principal_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if caller_role.as_deref() != Some("owner") {
-        return Err(ProductError::Forbidden("team owner required"));
-    }
-
-    // 首位 Owner 必须是本 Tenant 的 active principal（OPEN-4：范围第一轮限本 Tenant）。
-    let owner_ok: Option<bool> = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM core.principal \
-          WHERE id = $1 AND is_active AND EXISTS (\
-               SELECT 1 FROM core.tenant_member tm WHERE tm.tenant_id = $2 AND tm.principal_id = core.principal.id))",
-    )
-    .bind(first_owner_principal_id)
     .bind(tenant_id)
+    .bind(actor_principal_id)
     .fetch_one(&mut *tx)
     .await?;
-    if owner_ok != Some(true) {
-        return Err(ProductError::Validation(
-            "first owner must be an active principal of this tenant",
-        ));
+    if caller_is_member != Some(true) {
+        return Err(ProductError::Forbidden("team member required"));
     }
 
     // Product Key（PA-07 §4.8）：服务层从 name 派生自动生成，创建后不可变；
@@ -281,12 +270,13 @@ pub async fn create_product(
     debug_assert_eq!(inserted.0, product_id);
     let updated_at = inserted.1;
 
+    // 创建者成为首位 Product Owner（责任/生命周期记录；非读取 ACL）。
     sqlx::query(
         "INSERT INTO core.product_member (product_id, principal_id, tenant_id, role, granted_by) \
          VALUES ($1, $2, $3, 'owner', $4)",
     )
     .bind(product_id)
-    .bind(first_owner_principal_id)
+    .bind(actor_principal_id)
     .bind(tenant_id)
     .bind(actor_principal_id)
     .execute(&mut *tx)
@@ -298,7 +288,7 @@ pub async fn create_product(
         actor,
         "product_member.added",
         "product_member",
-        first_owner_principal_id,
+        actor_principal_id,
         None,
         Some(json!({ "role": "owner", "via": "product_created", "product_id": product_id })),
     )
@@ -315,7 +305,7 @@ pub async fn create_product(
             "name": name,
             "key": product_key,
             "team_id": team_id,
-            "first_owner": first_owner_principal_id
+            "first_owner": actor_principal_id
         })),
     )
     .await?;
@@ -337,49 +327,38 @@ pub async fn create_product(
 
 // ─────────────────────────────────────────────────────────── 读
 
-/// Product 列表：Team Owner 全量；普通 Team Member 仅自己参与的（PA §6
-/// 信息路由思想——Membership 决定关注范围）。
+/// Product 列表（TEAM-COLLAB：owning Team 任意有效人类成员可见**全部** Team
+/// Product——Membership 不再是列表发现门槛）。
 pub async fn list_products(
     pool: &PgPool,
     team_id: Uuid,
     principal_id: Uuid,
 ) -> Result<Vec<ProductProfile>, ProductError> {
-    let caller_role: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM core.team_member WHERE team_id = $1 AND principal_id = $2",
+    let is_member: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.team_member tm \
+             JOIN core.principal p ON p.id = tm.principal_id \
+              AND p.kind = 'human' AND p.is_active \
+              WHERE tm.team_id = $1 AND tm.principal_id = $2)",
     )
     .bind(team_id)
     .bind(principal_id)
-    .fetch_optional(pool)
+    .fetch_one(pool)
     .await?;
-    let Some(role) = caller_role.as_deref() else {
+    if !is_member.unwrap_or(false) {
         return Err(ProductError::NotFound);
-    };
-    if role == "owner" {
-        let rows: Vec<ProductProfile> = sqlx::query_as(
-            "SELECT id, team_id, key, name, description, status, updated_at FROM core.product \
-              WHERE team_id = $1 ORDER BY created_at",
-        )
-        .bind(team_id)
-        .fetch_all(pool)
-        .await?;
-        Ok(rows)
-    } else {
-        let rows: Vec<ProductProfile> = sqlx::query_as(
-            "SELECT p.id, p.team_id, p.key, p.name, p.description, p.status, p.updated_at \
-               FROM core.product p \
-               JOIN core.product_member m ON m.product_id = p.id \
-              WHERE p.team_id = $1 AND m.principal_id = $2 \
-              ORDER BY p.created_at",
-        )
-        .bind(team_id)
-        .bind(principal_id)
-        .fetch_all(pool)
-        .await?;
-        Ok(rows)
     }
+    let rows: Vec<ProductProfile> = sqlx::query_as(
+        "SELECT id, team_id, key, name, description, status, updated_at FROM core.product \
+          WHERE team_id = $1 ORDER BY created_at",
+    )
+    .bind(team_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
 }
 
-/// Product 档案（Product Member 可读）。
+/// Product 档案（owning Team 有效人类成员可读）。
 pub async fn product_profile(
     pool: &PgPool,
     product_id: Uuid,
@@ -389,8 +368,11 @@ pub async fn product_profile(
         "SELECT p.id, p.team_id, p.key, p.name, p.description, p.status, p.updated_at \
            FROM core.product p \
           WHERE p.id = $1 AND EXISTS (\
-               SELECT 1 FROM core.product_member m \
-                WHERE m.product_id = p.id AND m.principal_id = $2)",
+               SELECT 1 FROM core.team_member tm \
+                JOIN core.principal pr ON pr.id = tm.principal_id \
+                 AND pr.kind = 'human' AND pr.is_active \
+                WHERE tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \
+                  AND tm.principal_id = $2)",
     )
     .bind(product_id)
     .bind(principal_id)
@@ -399,21 +381,26 @@ pub async fn product_profile(
     row.ok_or(ProductError::NotFound)
 }
 
-/// 名册（Product Member 可读）。
+/// 名册（owning Team 有效人类成员可读——Member 名册保留责任/分工语义）。
 pub async fn list_product_members(
     pool: &PgPool,
     product_id: Uuid,
     principal_id: Uuid,
 ) -> Result<Vec<ProductMemberRow>, ProductError> {
-    let is_member: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM core.product_member \
-          WHERE product_id = $1 AND principal_id = $2)",
+    let can_read: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.product p \
+             JOIN core.team_member tm \
+               ON tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \
+             JOIN core.principal pr ON pr.id = tm.principal_id \
+              AND pr.kind = 'human' AND pr.is_active \
+              WHERE p.id = $1 AND tm.principal_id = $2)",
     )
     .bind(product_id)
     .bind(principal_id)
     .fetch_one(pool)
     .await?;
-    if !is_member {
+    if !can_read.unwrap_or(false) {
         return Err(ProductError::NotFound);
     }
     let rows: Vec<ProductMemberRow> = sqlx::query_as(
@@ -954,7 +941,8 @@ pub async fn product_is_active(pool: &PgPool, product_id: Uuid) -> Result<bool, 
 // ─────────────────────────────────────────────────────────── Product↔Project Link
 
 /// 建立 Link（DR-PA-03④ 第一消费点：product abandoned → 拒绝）。
-/// 写权（第一轮）：Team Owner ∪ Product Owner。
+/// TEAM-COLLAB：owning Team 任意**有效人类成员**可建（原「Team Owner ∪ Product
+/// Owner」废止）；Link 双端必须同 owning Team 且同 Tenant（V1 不支持跨 Team 关联）。
 pub async fn create_product_link(
     pool: &PgPool,
     actor: &AuditActor,
@@ -978,39 +966,38 @@ pub async fn create_product_link(
         return Err(ProductError::Conflict("product_abandoned"));
     }
 
-    // project 存在性（同租户）。
+    // project 存在性（同租户）+ owning Team 配对：Link 双端必须同一 Team
+    //（TEAM-COLLAB：Link 不决定归属、不授予访问；跨 Team 关联 V1 不建）。
     let project_ok: Option<bool> = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM core.project WHERE id = $1 AND tenant_id = $2)",
+        "SELECT EXISTS (SELECT 1 FROM core.project \
+          WHERE id = $1 AND tenant_id = $2 \
+            AND team_id = (SELECT team_id FROM core.product WHERE id = $3))",
     )
     .bind(project_id)
     .bind(tenant_id)
+    .bind(product_id)
     .fetch_one(&mut *tx)
     .await?;
     if project_ok != Some(true) {
         return Err(ProductError::NotFound);
     }
 
-    // 写权：Team Owner ∪ Product Owner。
-    let team_owner: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM core.team_member tm \
-           JOIN core.team t ON t.id = tm.team_id \
-          WHERE t.id = (SELECT team_id FROM core.product WHERE id = $1) \
-            AND tm.principal_id = $2 AND tm.role = 'owner')",
+    // 写权：owning Team 有效人类成员。
+    let member_ok: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.team_member tm \
+             JOIN core.principal p ON p.id = tm.principal_id \
+              AND p.kind = 'human' AND p.is_active \
+              WHERE tm.team_id = (SELECT team_id FROM core.product WHERE id = $1) \
+                AND tm.tenant_id = $2 AND tm.principal_id = $3)",
     )
     .bind(product_id)
+    .bind(tenant_id)
     .bind(actor_principal_id)
     .fetch_one(&mut *tx)
     .await?;
-    let product_owner: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM core.product_member \
-          WHERE product_id = $1 AND principal_id = $2 AND role = 'owner')",
-    )
-    .bind(product_id)
-    .bind(actor_principal_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !team_owner && !product_owner {
-        return Err(ProductError::Forbidden("product_owner_required"));
+    if member_ok != Some(true) {
+        return Err(ProductError::Forbidden("team member required"));
     }
 
     let link_id: Uuid = sqlx::query_scalar(
@@ -1042,7 +1029,7 @@ pub async fn create_product_link(
     Ok(link_id)
 }
 
-/// 解除 Link（写权同建立）。
+/// 解除 Link（写权同建立：owning Team 有效人类成员）。
 pub async fn end_product_link(
     pool: &PgPool,
     actor: &AuditActor,
@@ -1061,24 +1048,20 @@ pub async fn end_product_link(
     let Some((product_id, tenant_id, team_id)) = row else {
         return Err(ProductError::NotFound);
     };
-    let team_owner: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM core.team_member \
-          WHERE team_id = $1 AND principal_id = $2 AND role = 'owner')",
+    let member_ok: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.team_member tm \
+             JOIN core.principal p ON p.id = tm.principal_id \
+              AND p.kind = 'human' AND p.is_active \
+              WHERE tm.team_id = $1 AND tm.tenant_id = $2 AND tm.principal_id = $3)",
     )
     .bind(team_id)
+    .bind(tenant_id)
     .bind(actor_principal_id)
     .fetch_one(&mut *tx)
     .await?;
-    let product_owner: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM core.product_member \
-          WHERE product_id = $1 AND principal_id = $2 AND role = 'owner')",
-    )
-    .bind(product_id)
-    .bind(actor_principal_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !team_owner && !product_owner {
-        return Err(ProductError::Forbidden("product_owner_required"));
+    if member_ok != Some(true) {
+        return Err(ProductError::Forbidden("team member required"));
     }
     // PA07-IMP-007：解除 Link 改软删（历史可追溯，与 task_product 同模式）；
     // 已撤回的行再 end → NotFound（读面不再展示）。
@@ -1107,21 +1090,26 @@ pub async fn end_product_link(
     Ok(())
 }
 
-/// Product 的 Link 列表（Product Member 可读）。
+/// Product 的 Link 列表（owning Team 有效人类成员可读）。
 pub async fn list_product_links(
     pool: &PgPool,
     product_id: Uuid,
     principal_id: Uuid,
 ) -> Result<Vec<ProductLinkRow>, ProductError> {
-    let is_member: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM core.product_member \
-          WHERE product_id = $1 AND principal_id = $2)",
+    let can_read: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.product p \
+             JOIN core.team_member tm \
+               ON tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \
+             JOIN core.principal pr ON pr.id = tm.principal_id \
+              AND pr.kind = 'human' AND pr.is_active \
+              WHERE p.id = $1 AND tm.principal_id = $2)",
     )
     .bind(product_id)
     .bind(principal_id)
     .fetch_one(pool)
     .await?;
-    if !is_member {
+    if !can_read.unwrap_or(false) {
         return Err(ProductError::NotFound);
     }
     let rows: Vec<ProductLinkRow> = sqlx::query_as(
@@ -1150,24 +1138,42 @@ pub struct ProjectProductRow {
 }
 
 /// 项目 → 产品方向读面（此前只有 product→project 方向）。
-/// 可见性：项目成员可见（产品经由 link/任务对项目成员天然可见；
-/// Team Owner / Product Member 管理面走既有 team/products 端点，不在此列）。
+/// 可见性（TEAM-COLLAB）：调用者对项目的可见性按通道分流（交互人类=owning
+/// Team 成员；显式通道=project_member 行）——谓词内联项目可见性。
 pub async fn list_project_products(
     pool: &PgPool,
     tenant_id: Uuid,
     project_id: Uuid,
     principal_id: Uuid,
+    trusted_human: bool,
 ) -> Result<Vec<ProjectProductRow>, ProductError> {
-    let visible: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM core.project WHERE id = $1 AND tenant_id = $2 \
-          AND EXISTS (SELECT 1 FROM core.project_member m \
-                       WHERE m.project_id = core.project.id AND m.principal_id = $3)",
-    )
-    .bind(project_id)
-    .bind(tenant_id)
-    .bind(principal_id)
-    .fetch_optional(pool)
-    .await?;
+    let visible: Option<Uuid> = if trusted_human {
+        sqlx::query_scalar(
+            "SELECT id FROM core.project WHERE id = $1 AND tenant_id = $2 \
+              AND EXISTS (SELECT 1 FROM core.team_member tm \
+                           JOIN core.principal pr ON pr.id = tm.principal_id \
+                            AND pr.kind = 'human' AND pr.is_active \
+                           WHERE tm.team_id = core.project.team_id \
+                             AND tm.tenant_id = core.project.tenant_id \
+                             AND tm.principal_id = $3)",
+        )
+        .bind(project_id)
+        .bind(tenant_id)
+        .bind(principal_id)
+        .fetch_optional(pool)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "SELECT id FROM core.project WHERE id = $1 AND tenant_id = $2 \
+              AND EXISTS (SELECT 1 FROM core.project_member m \
+                           WHERE m.project_id = core.project.id AND m.principal_id = $3)",
+        )
+        .bind(project_id)
+        .bind(tenant_id)
+        .bind(principal_id)
+        .fetch_optional(pool)
+        .await?
+    };
     if visible.is_none() {
         return Err(ProductError::NotFound);
     }
@@ -1205,21 +1211,26 @@ pub struct ProductTaskRow {
     pub created_at: chrono::DateTime<Utc>,
 }
 
-/// product → tasks 反查。可见性：Product Member（与 product_profile 同口径）。
+/// product → tasks 反查。可见性（TEAM-COLLAB）：owning Team 有效人类成员。
 pub async fn list_product_tasks(
     pool: &PgPool,
     product_id: Uuid,
     principal_id: Uuid,
 ) -> Result<Vec<ProductTaskRow>, ProductError> {
-    let is_member: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM core.product_member \
-          WHERE product_id = $1 AND principal_id = $2)",
+    let can_read: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.product p \
+             JOIN core.team_member tm \
+               ON tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \
+             JOIN core.principal pr ON pr.id = tm.principal_id \
+              AND pr.kind = 'human' AND pr.is_active \
+              WHERE p.id = $1 AND tm.principal_id = $2)",
     )
     .bind(product_id)
     .bind(principal_id)
     .fetch_one(pool)
     .await?;
-    if !is_member {
+    if !can_read.unwrap_or(false) {
         return Err(ProductError::NotFound);
     }
     let rows: Vec<ProductTaskRow> = sqlx::query_as(&format!(

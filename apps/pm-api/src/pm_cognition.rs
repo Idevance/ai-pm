@@ -55,13 +55,7 @@ async fn overview(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
 
     let runs = repo(&state)
         .recent_runs(caller.tenant_id, project_id, 20)
@@ -184,13 +178,7 @@ async fn identity_synthesis(
         }
         None => Uuid::new_v4(),
     };
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let actor = caller.audit_actor();
 
     let input = assemble_identity_input(&state.pool, project_id)
@@ -252,13 +240,7 @@ async fn start_run(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
 
     let (repo_versions, items) = derive_items(&state, caller.tenant_id, project_id).await?;
     let scope = json!({
@@ -302,13 +284,7 @@ async fn decide_item(
     Path((project_id, item_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<DecisionBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     // SEC-P1-1：正式决策 = 交互式真人主体（查库 kind='human'）；Agent/Service 可提案不可确认。
     require_human_decision_context(&state.pool, &caller).await?;
 
@@ -345,13 +321,7 @@ async fn knowledge(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
 
     let items = repo(&state)
         .active_knowledge(caller.tenant_id, project_id)

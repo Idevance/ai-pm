@@ -61,13 +61,7 @@ async fn list_handler(
         .ok_or(crate::support::ApiError::BadRequest(
             "project_id is required",
         ))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let rows = acceptance_read_repo(&state.pool)
         .project_approvals(project_id)
         .await?;
@@ -83,14 +77,7 @@ async fn decision_handler(
     // DR-PA-06 / PA06-IMP-001 G-04（2026-11-21）：审批裁决=验收动作，归人类
     // Product Member——显式人类 principal 门 + 项目可见性（原实现把可见性
     // 检查 `.ok()` 吞掉，本批次修复为真守卫）。
-    if let Err(err) = require_project_visible(
-        &state.pool,
-        body.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(err) = require_project_visible(&state.pool, body.project_id, &principal).await {
         return err.into_response();
     }
     if let Err(err) = require_human_principal(&state.pool, &principal).await {

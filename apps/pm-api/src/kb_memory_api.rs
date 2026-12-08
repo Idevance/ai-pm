@@ -83,13 +83,7 @@ async fn scope(
     query: &HashMap<String, String>,
 ) -> ApiResult<Uuid> {
     let project_id = require_project(query)?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     Ok(project_id)
 }
 

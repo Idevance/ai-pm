@@ -337,29 +337,15 @@ fn db_err(err: sqlx::Error) -> ArchiveError {
 
 // ─────────────────────────────────────────────────────────── 守卫与重开
 
-/// Project 生命周期管理守卫（DR-PA-05②，2026-11-21 人工裁决）：**关联 Products
-/// 的任意有效 Product Owner**。有效 = Link（withdrawn_at IS NULL）→ product_member
-/// （role='owner'）。Product Owner 身份不因 Product abandoned 撤销（PA §4），
-/// 但 Link 撤回即失去该来源（多来源并集语义）。
-pub async fn is_project_lifecycle_manager(
-    pool: &sqlx::PgPool,
-    tenant_id: Uuid,
-    project_id: Uuid,
-    principal_id: Uuid,
-) -> Result<bool, sqlx::Error> {
-    let ok: bool = sqlx::query_scalar(
-        "SELECT EXISTS (             SELECT 1 FROM core.product_project_link l              JOIN core.product_member pm ON pm.product_id = l.product_id               AND pm.principal_id = $2 AND pm.role = 'owner'              JOIN core.team t ON t.id = (SELECT team_id FROM core.product WHERE id = l.product_id)               AND t.tenant_id = $3             WHERE l.project_id = $1 AND l.withdrawn_at IS NULL)",
-    )
-    .bind(project_id)
-    .bind(principal_id)
-    .bind(tenant_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(ok)
-}
+// DR-PA-05②「关联 Products 的任意有效 Product Owner」守卫已废止（TEAM-COLLAB
+// Greenfield，2026-12-09）：Project close/delete/reopen = owning **Team Owner**
+// （受保护生命周期操作，见 `authz::is_project_team_owner`；project_lifecycle.rs
+// 执法）；普通元数据编辑 = owning Team 有效成员（project_info 面）。Product↔
+// Project Link 是业务关联，不是授权边。
 
-/// 重新开启项目（DR-PA-05：closed → active；仅 Project 生命周期管理守卫，
-/// 与 close 同一主体）。closed 期间无活跃 Run（close 已收口），无需清理。
+/// 重新开启项目（DR-PA-05：closed → active；守卫 = owning Team Owner，
+/// 与 close/delete 同一主体，执法点在 project_lifecycle.rs）。closed 期间无
+/// 活跃 Run（close 已收口），无需清理。
 pub async fn reopen_project(
     pool: &sqlx::PgPool,
     actor: &AuditActor,

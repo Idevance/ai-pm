@@ -401,6 +401,7 @@ pub async fn get_device(
             caller.principal_id,
             caller.tenant_id,
             binding.project_id,
+            crate::authz::CallerScope::from_auth_mode(&caller.auth_mode),
         )
         .await
         .is_ok();

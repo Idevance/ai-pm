@@ -241,61 +241,60 @@ pub fn customer_filter(params: &HashMap<String, String>) -> Option<Uuid> {
         .and_then(|v| Uuid::parse_str(v).ok())
 }
 
-/// 项目可见性（T-022）：同一个租户内，只有 `core.project_member` 里有调用者的
-/// 项目才可见；跨租户与「同租户非成员」一律按不存在处理。已删除项目
-/// （`status='deleted'` 软删终态）对所有人不可见——包括原成员。
+/// 项目可见性（TEAM-COLLAB Greenfield，2026-12-09）：按调用通道分流——
+/// - 交互人类会话（`interactive` / `off`）：owning **Team 的有效人类成员**即可见
+///   （Team-wide 读与普通协作；Product/Project Member 只是责任记录，不再是门槛）；
+/// - 其余通道（`api_key` / `client_credential` / `service` / `unknown`）：仅显式
+///   `core.project_member` 行——Agent、Runner、Service 与凭据通道不继承人类
+///   Team-wide 可见性。
+/// 同租户约束全程保持；跨租户与「他 Team 显式通道」一律按不存在处理。
+/// 已删除项目（`status='deleted'` 软删终态）对所有人不可见——包括原成员。
 pub async fn project_visible(
     pool: &sqlx::PgPool,
     project_id: Uuid,
-    tenant_id: Uuid,
-    principal_id: Uuid,
+    caller: &crate::auth::AuthedPrincipal,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
+    let scope = pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode);
+    let predicate = pm_application::authz::project_visibility_predicate(scope, "p.id", "$3");
+    let sql = format!(
         "SELECT EXISTS ( \
              SELECT 1 FROM core.project p \
-             JOIN core.project_member m ON m.project_id = p.id \
-              WHERE p.id = $1 AND p.tenant_id = $2 AND m.principal_id = $3 \
-                AND p.status <> 'deleted')",
-    )
-    .bind(project_id)
-    .bind(tenant_id)
-    .bind(principal_id)
-    .fetch_one(pool)
-    .await
+              WHERE p.id = $1 AND p.tenant_id = $2 AND p.status <> 'deleted' \
+                AND {predicate})"
+    );
+    sqlx::query_scalar(&sql)
+        .bind(project_id)
+        .bind(caller.tenant_id)
+        .bind(caller.principal_id)
+        .fetch_one(pool)
+        .await
 }
 
 /// 显式 `project_id` 过滤时的不存在语义：不可见即 404（不泄露存在性）。
 pub async fn require_project_visible(
     pool: &sqlx::PgPool,
     project_id: Uuid,
-    tenant_id: Uuid,
-    principal_id: Uuid,
+    caller: &crate::auth::AuthedPrincipal,
 ) -> ApiResult<()> {
-    if project_visible(pool, project_id, tenant_id, principal_id).await? {
+    if project_visible(pool, project_id, caller).await? {
         Ok(())
     } else {
         Err(ApiError::NotFound("project not found"))
     }
 }
 
-/// 任务级端点的项目边界：任务不存在 / 跨租户 / 调用者非项目成员一律 404，
+/// 任务级端点的项目边界：任务不存在 / 跨租户 / 调用者不可见一律 404，
 /// 返回任务所属 `project_id`（D4 交付清单与 T-070 验收证据端点共用同一口径）。
 pub async fn require_task_project(
     pool: &sqlx::PgPool,
     task_id: Uuid,
-    principal: &crate::auth::AuthedPrincipal,
+    caller: &crate::auth::AuthedPrincipal,
 ) -> ApiResult<Uuid> {
     let project_id = repos::guard_query_repo(pool)
-        .task_project_id(principal.tenant_id, task_id)
+        .task_project_id(caller.tenant_id, task_id)
         .await?
         .ok_or(ApiError::NotFound("task_not_found"))?;
-    require_project_visible(
-        pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(pool, project_id, caller).await?;
     Ok(project_id)
 }
 

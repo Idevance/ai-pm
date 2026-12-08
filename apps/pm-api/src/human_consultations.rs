@@ -105,13 +105,7 @@ async fn create_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Json(body): Json<CreateConsultationBody>,
 ) -> ApiResult<Response> {
-    require_project_visible(
-        &state.pool,
-        body.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, body.project_id, &principal).await?;
     let actor = principal.audit_actor();
     let id = human_consultation::create_consultation(
         &state.pool,
@@ -134,13 +128,7 @@ async fn list_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Query(params): Query<ListConsultationQuery>,
 ) -> ApiResult<Json<Vec<HumanConsultationRow>>> {
-    require_project_visible(
-        &state.pool,
-        params.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, params.project_id, &principal).await?;
     let rows = human_consultation::list_consultations(
         &state.pool,
         principal.tenant_id,
@@ -171,13 +159,7 @@ async fn require_consultation_visible(
     .await
     .map_err(|err| ApiError::Internal(err))?;
     let project_id = project_id.ok_or(ApiError::NotFound("consultation_not_found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     Ok(project_id)
 }
 

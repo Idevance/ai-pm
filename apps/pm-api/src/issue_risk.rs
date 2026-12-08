@@ -120,13 +120,7 @@ async fn create_issue_handler(
     Path(project_id): Path<Uuid>,
     Json(body): Json<IssueBody>,
 ) -> ApiResult<Response> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let id = issue_risk::create_issue(
         &state.pool,
         principal.tenant_id,
@@ -146,13 +140,7 @@ async fn list_issues_handler(
     Path(project_id): Path<Uuid>,
     Query(query): Query<ListQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let items = issue_risk::list_issues(
         &state.pool,
         principal.tenant_id,
@@ -204,13 +192,7 @@ async fn create_risk_handler(
     Path(project_id): Path<Uuid>,
     Json(body): Json<RiskBody>,
 ) -> ApiResult<Response> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let id = issue_risk::create_risk(
         &state.pool,
         principal.tenant_id,
@@ -231,13 +213,7 @@ async fn list_risks_handler(
     Path(project_id): Path<Uuid>,
     Query(query): Query<ListQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let items = issue_risk::list_risks(
         &state.pool,
         principal.tenant_id,
@@ -271,13 +247,7 @@ async fn create_blocker_handler(
     Path(project_id): Path<Uuid>,
     Json(body): Json<BlockerBody>,
 ) -> ApiResult<Response> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let id = issue_risk::create_blocker(
         &state.pool,
         principal.tenant_id,
@@ -297,13 +267,7 @@ async fn list_blockers_handler(
     Path(project_id): Path<Uuid>,
     Query(query): Query<ListQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let items = issue_risk::list_blockers(
         &state.pool,
         principal.tenant_id,

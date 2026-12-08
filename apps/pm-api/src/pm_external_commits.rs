@@ -92,12 +92,11 @@ fn external_commit_error(err: ExternalCommitError) -> Response {
         .into_response()
 }
 
-/// 提交行 → 项目可见性（租户 + 成员边界，对外入口 T-022 同款）。
+/// 提交行 → 项目可见性（TEAM-COLLAB：按调用通道分流，对外入口同款）。
 async fn commit_visible(
     pool: &sqlx::PgPool,
     commit_id: Uuid,
-    tenant_id: Uuid,
-    principal_id: Uuid,
+    caller: &AuthedPrincipal,
 ) -> Result<Uuid, Response> {
     let project_id: Uuid = sqlx::query_scalar::<_, Uuid>(
         "SELECT project_id FROM integration.external_commit WHERE id = $1",
@@ -119,7 +118,7 @@ async fn commit_visible(
         )
             .into_response()
     })?;
-    match crate::support::project_visible(pool, project_id, tenant_id, principal_id).await {
+    match crate::support::project_visible(pool, project_id, caller).await {
         Ok(true) => Ok(project_id),
         Ok(false) => Err((
             StatusCode::NOT_FOUND,
@@ -146,14 +145,7 @@ async fn discover_handler(
     Path(project_id): Path<Uuid>,
     body: Option<Json<DiscoverBody>>,
 ) -> Response {
-    match crate::support::project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    match crate::support::project_visible(&state.pool, project_id, &principal).await {
         Ok(true) => {}
         Ok(false) => {
             return (
@@ -196,14 +188,7 @@ async fn list_handler(
     Path(project_id): Path<Uuid>,
     Query(query): Query<ListQuery>,
 ) -> Response {
-    match crate::support::project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    match crate::support::project_visible(&state.pool, project_id, &principal).await {
         Ok(true) => {}
         Ok(false) => {
             return (
@@ -238,14 +223,7 @@ async fn detail_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(commit_id): Path<Uuid>,
 ) -> Response {
-    let project_id = match commit_visible(
-        &state.pool,
-        commit_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    let project_id = match commit_visible(&state.pool, commit_id, &principal).await {
         Ok(project_id) => project_id,
         Err(resp) => return resp,
     };
@@ -269,14 +247,7 @@ async fn analyze_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(commit_id): Path<Uuid>,
 ) -> Response {
-    if let Err(resp) = commit_visible(
-        &state.pool,
-        commit_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = commit_visible(&state.pool, commit_id, &principal).await {
         return resp;
     }
     let actor = principal.audit_actor();
@@ -305,14 +276,7 @@ async fn answer_handler(
     Path((commit_id, clarification_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<AnswerBody>,
 ) -> Response {
-    if let Err(resp) = commit_visible(
-        &state.pool,
-        commit_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = commit_visible(&state.pool, commit_id, &principal).await {
         return resp;
     }
     // 澄清答复 = 人类正式输入（PA-06 人类面通道执法）。
@@ -347,14 +311,7 @@ async fn decision_handler(
     Path(commit_id): Path<Uuid>,
     Json(body): Json<DecisionBody>,
 ) -> Response {
-    if let Err(resp) = commit_visible(
-        &state.pool,
-        commit_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = commit_visible(&state.pool, commit_id, &principal).await {
         return resp;
     }
     // 采纳决定 = 人类正式决定（发现 ≠ 采纳；AI 主体一律 403）。
@@ -377,14 +334,7 @@ async fn close_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(commit_id): Path<Uuid>,
 ) -> Response {
-    if let Err(resp) = commit_visible(
-        &state.pool,
-        commit_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = commit_visible(&state.pool, commit_id, &principal).await {
         return resp;
     }
     if let Err(err) = crate::support::require_human_principal(&state.pool, &principal).await {
@@ -402,14 +352,7 @@ async fn diff_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(commit_id): Path<Uuid>,
 ) -> Response {
-    if let Err(resp) = commit_visible(
-        &state.pool,
-        commit_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = commit_visible(&state.pool, commit_id, &principal).await {
         return resp;
     }
     match read_commit_diff(&state.pool, commit_id).await {

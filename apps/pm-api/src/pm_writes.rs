@@ -220,13 +220,7 @@ pub(crate) async fn mark_tasks_ready_handler(
     Json(body): Json<MarkTasksReadyRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     project_in_tenant(&state.pool, project_id, principal.tenant_id).await?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let outcome = pm_write::mark_task_batch_ready(
         &state.pool,
         &state.executor,

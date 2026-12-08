@@ -40,13 +40,7 @@ async fn require_design_visible(
         .design_project_id(principal.tenant_id, design_id)
         .await?
         .ok_or(ApiError::NotFound("design not found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     Ok(project_id)
 }
 
@@ -59,13 +53,7 @@ async fn require_adr_visible(
         .adr_project_id(principal.tenant_id, adr_id)
         .await?
         .ok_or(ApiError::NotFound("adr not found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     Ok(project_id)
 }
 
@@ -92,13 +80,7 @@ async fn list_designs(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let items = design::list_designs(&state.pool, caller.tenant_id, project_id).await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
@@ -109,13 +91,7 @@ async fn create_design(
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateDesignRequest>,
 ) -> ApiResult<(axum::http::StatusCode, Json<serde_json::Value>)> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let detail = design::create_design(
         &state.pool,
         caller.tenant_id,
@@ -352,13 +328,7 @@ async fn decide_approval(
         .approval_project_id(caller.tenant_id, approval_id)
         .await?
         .ok_or(ApiError::NotFound("approval not found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     ensure_trusted_context(&caller)?;
     let approval = design::decide_approval(
         &state.pool,
@@ -378,13 +348,7 @@ async fn list_adrs(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let items = design::list_adrs(&state.pool, caller.tenant_id, project_id).await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
@@ -395,13 +359,7 @@ async fn create_adr(
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateAdrRequest>,
 ) -> ApiResult<(axum::http::StatusCode, Json<serde_json::Value>)> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let detail = design::create_adr(
         &state.pool,
         caller.tenant_id,
@@ -568,13 +526,7 @@ async fn implementation_readiness(
     Path(project_id): Path<Uuid>,
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let requested: Vec<Uuid> = params
         .get("design_revision_ids")
         .map(|raw| {
@@ -616,13 +568,7 @@ async fn freeze_baseline(
     Path(project_id): Path<Uuid>,
     Json(body): Json<FreezeBaselineRequest>,
 ) -> ApiResult<(axum::http::StatusCode, Json<serde_json::Value>)> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     ensure_trusted_context(&caller)?;
     let baseline = design::freeze_baseline(
         &state.pool,
@@ -643,13 +589,7 @@ async fn list_baselines(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let items = design::list_baselines(&state.pool, caller.tenant_id, project_id).await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
@@ -660,13 +600,7 @@ async fn list_approvals(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let items = design::list_approvals(&state.pool, caller.tenant_id, project_id).await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
@@ -677,13 +611,7 @@ async fn design_workspace(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let workspace = design::design_workspace(&state.pool, caller.tenant_id, project_id).await?;
     Ok(Json(serde_json::json!(workspace)))
 }
@@ -694,13 +622,7 @@ async fn design_analysis(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let items = design::design_analysis(&state.pool, caller.tenant_id, project_id).await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
@@ -715,13 +637,7 @@ async fn baseline_tasks(
         .baseline_project_id(caller.tenant_id, baseline_id)
         .await?
         .ok_or(ApiError::NotFound("baseline not found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let items = design::baseline_tasks(&state.pool, caller.tenant_id, baseline_id).await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
@@ -735,13 +651,7 @@ async fn get_baseline(
         .baseline_project_id(caller.tenant_id, baseline_id)
         .await?
         .ok_or(ApiError::NotFound("baseline not found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let baseline = design::baseline_detail(&state.pool, caller.tenant_id, baseline_id).await?;
     Ok(Json(serde_json::json!({ "baseline": baseline })))
 }
@@ -757,13 +667,7 @@ async fn supersede_baseline(
         .baseline_project_id(caller.tenant_id, baseline_id)
         .await?
         .ok_or(ApiError::NotFound("baseline not found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     ensure_trusted_context(&caller)?;
     let baseline = design::supersede_baseline(
         &state.pool,

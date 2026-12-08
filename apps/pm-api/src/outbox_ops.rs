@@ -63,13 +63,7 @@ async fn dead_letters_handler(
     let project_id = query
         .project_id
         .ok_or_else(|| crate::support::ApiError::BadRequest("project_id is required"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let listing = outbox_ops::dead_letters(&state.pool, project_id, limit).await?;
     Ok(Json(serde_json::json!({
@@ -87,13 +81,7 @@ async fn replay_handler(
     let project_id = query
         .project_id
         .ok_or_else(|| crate::support::ApiError::BadRequest("project_id is required"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
 
     let outcome = outbox_ops::replay(&state.pool, project_id, event_id).await?;
     // 重放审计：成功与失败均记（失败尝试也是排障信息）。
@@ -136,13 +124,7 @@ async fn stats_handler(
     let project_id = query
         .project_id
         .ok_or_else(|| crate::support::ApiError::BadRequest("project_id is required"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let stats = outbox_ops::stats(&state.pool, project_id).await?;
     Ok(Json(
         serde_json::to_value(stats).unwrap_or_else(|_| serde_json::json!({})),

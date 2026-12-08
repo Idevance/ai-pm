@@ -109,7 +109,7 @@ async fn check_project(
     project_id: Option<Uuid>,
 ) -> Result<(), Response> {
     let Some(pid) = project_id else { return Ok(()) };
-    match crate::support::project_visible(pool, pid, caller.tenant_id, caller.principal_id).await {
+    match crate::support::project_visible(pool, pid, &caller).await {
         Ok(true) => Ok(()),
         Ok(false) => Err((
             StatusCode::NOT_FOUND,

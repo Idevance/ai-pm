@@ -1,13 +1,13 @@
 //! `/v1/pm/teams/{team_id}/products` 与 `/v1/pm/products/{product_id}/*`
-//! （P4-ORG Phase 3；PA 基线 §2/§3/§4/§5；DR-PA-01/02/03）：
-//! Product Membership 内部管理 + Owner 保护 + {active, abandoned} 生命周期
-//! + Product↔Project Link。
+//! （P4-ORG Phase 3 + TEAM-COLLAB Greenfield，2026-12-09）：
+//! Product 创建（任意有效 Team Member，创建者即首位 Owner）/ 读面 Team-wide /
+//! Membership 保留责任语义 / 生命周期 / Product↔Project Link（同 Team 双端）。
 //!
-//! 授权事实源 = `core.product_member.role`（owner|member）与 `core.team_member`
-//! （Team Owner 恢复性任命 / Owner 变更 OPEN-3 域）。跨 Team 一律 404。
+//! 授权事实源 = `core.team_member`（Team-wide 读写边界）+ `core.product_member`
+//! （仅 Owner 生命周期与恢复性任命）。跨 Team 一律 404。
 //!
 //! 稳定错误 code（`{code, message}` 或 `{message}` 契约）：
-//! team_owner_required / product_owner_required / not_a_product_member /
+//! team_member_required / team_owner_required / product_owner_required /
 //! last_owner / already_product_member / already_owner / already_member /
 //! product_member_not_found / product_abandoned / link_already_exists /
 //! product_lifecycle_noop。
@@ -89,9 +89,10 @@ fn api_err(err: ProductError) -> Response {
         }
         ProductError::Forbidden(m) => err_forbidden(&m),
         ProductError::RuleRejected(code, message) => match code.as_str() {
-            "not_a_product_member" | "team_owner_required" | "product_owner_required" => {
-                err_forbidden(&message)
-            }
+            "team_member_required"
+            | "not_a_product_member"
+            | "team_owner_required"
+            | "product_owner_required" => err_forbidden(&message),
             "product_member_not_found" => err_not_found(&message),
             // last_owner / already_* / 其他 → 409。
             _ => (
@@ -129,7 +130,6 @@ struct CreateProductBody {
     name: String,
     #[serde(default)]
     description: Option<String>,
-    first_owner_principal_id: Uuid,
 }
 
 async fn create_product_handler(
@@ -143,6 +143,7 @@ async fn create_product_handler(
     }
     let actor = caller.audit_actor();
     db_ok(
+        // TEAM-COLLAB：创建者即首位 Product Owner（责任记录），不再指定首位 Owner。
         product::create_product(
             &state.pool,
             &actor,
@@ -150,7 +151,6 @@ async fn create_product_handler(
             team_id,
             &body.name,
             body.description.as_deref(),
-            body.first_owner_principal_id,
         )
         .await,
         |p| (StatusCode::CREATED, Json(p)).into_response(),
@@ -185,28 +185,26 @@ async fn product_profile_handler(
 }
 
 /// `GET /v1/pm/projects/{project_id}/products`：项目关联产品（link 有效行 +
-/// 产品 profile + 本项目内关联任务计数）。项目成员可见。
+/// 产品 profile + 本项目内关联任务计数）。项目可见（TEAM-COLLAB Team 口径）。
 async fn project_products_handler(
     State(state): State<AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> Response {
-    if let Err(resp) = crate::support::require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await
+    if let Err(resp) =
+        crate::support::require_project_visible(&state.pool, project_id, &caller).await
     {
         return resp.into_response();
     }
+    let trusted_human = pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode)
+        == pm_application::authz::CallerScope::TrustedHuman;
     db_ok(
         product::list_project_products(
             &state.pool,
             caller.tenant_id,
             project_id,
             caller.principal_id,
+            trusted_human,
         )
         .await,
         |rows| Json(json!({ "items": rows })).into_response(),
@@ -214,7 +212,7 @@ async fn project_products_handler(
 }
 
 /// `GET /v1/pm/products/{product_id}/tasks`：产品关联任务反查（E 页 Tasks tab /
-/// Impact Summary；行含 PA-07 调度原料 deps_total/deps_met）。Product Member 可见。
+/// Impact Summary；行含 PA-07 调度原料 deps_total/deps_met）。Team 成员可见。
 async fn product_tasks_handler(
     State(state): State<AppState>,
     Extension(caller): Extension<AuthedPrincipal>,

@@ -173,13 +173,7 @@ fn require_project_param(query: &HashMap<String, String>) -> ApiResult<Uuid> {
 }
 
 async fn guard(state: &AppState, caller: &AuthedPrincipal, project_id: Uuid) -> ApiResult<()> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await
+    require_project_visible(&state.pool, project_id, &caller).await
 }
 
 /// 受理骨架统一落点：项目可见性校验通过后，占位端口答 501。
@@ -769,13 +763,7 @@ async fn pc_object_detail(
         .get("project_id")
         .and_then(|v| uuid::Uuid::parse_str(v).ok())
         .ok_or(ApiError::BadRequest("project_id is required"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let object_id =
         Uuid::parse_str(&object_id).map_err(|_| ApiError::NotFound("pc object not found"))?;
     let mut rows = kb_pc_query_repo(&state.pool)
@@ -802,13 +790,7 @@ async fn projc_object_detail(
         .get("project_id")
         .and_then(|v| uuid::Uuid::parse_str(v).ok())
         .ok_or(ApiError::BadRequest("project_id is required"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let object_id =
         Uuid::parse_str(&object_id).map_err(|_| ApiError::NotFound("projc object not found"))?;
     let mut rows = kb_pc_query_repo(&state.pool)
@@ -834,13 +816,7 @@ async fn list_projc_objects(
         .get("project_id")
         .and_then(|v| uuid::Uuid::parse_str(v).ok())
         .ok_or(ApiError::BadRequest("project_id is required"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let rows: Vec<pm_application::repo::kb_pc_query::PcObjectListRow> =
         kb_pc_query_repo(&state.pool)
             .list_projc_objects(project_id)
@@ -875,13 +851,7 @@ async fn list_pc_objects(
         .get("project_id")
         .and_then(|v| uuid::Uuid::parse_str(v).ok())
         .ok_or(ApiError::BadRequest("project_id is required"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let rows: Vec<pm_application::repo::kb_pc_query::PcObjectListRow> =
         kb_pc_query_repo(&state.pool)
             .list_pc_objects(project_id)
@@ -918,13 +888,7 @@ async fn list_pc_proposals(
         .get("project_id")
         .and_then(|v| uuid::Uuid::parse_str(v).ok())
         .ok_or(ApiError::BadRequest("project_id is required"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let status_filter = query.get("status").map(|s| s.trim().to_string());
     let rows: Vec<pm_application::repo::kb_pc_query::PcProposalListRow> =
         kb_pc_query_repo(&state.pool)

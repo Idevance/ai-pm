@@ -403,7 +403,6 @@ fn build_router(
         .merge(crate::files::router())
         // Document Processing（0016）：平台级文档上传/解析/产物/比较/导出。
         .merge(crate::docproc::router())
-        .merge(crate::pm_approvers::router())
         .merge(crate::pm_interactions::router())
         // 审计实时流（SSE）。EventSource 无法带 Authorization，token 走
         // `?access_token=`；auth 层只对本路径放行 query token。
@@ -653,7 +652,7 @@ async fn require_legacy_project_access(
     if caller.auth_mode == "off" {
         return Ok(());
     }
-    match require_project_visible(pool, project_id, caller.tenant_id, caller.principal_id).await {
+    match require_project_visible(pool, project_id, &caller).await {
         Ok(()) => Ok(()),
         Err(_) => Err((
             StatusCode::NOT_FOUND,

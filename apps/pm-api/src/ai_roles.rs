@@ -84,13 +84,7 @@ async fn require_read_access(
     principal: &AuthedPrincipal,
 ) -> ApiResult<()> {
     require_project_tenant(state, project_id, principal).await?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
+    require_project_visible(&state.pool, project_id, &principal).await
 }
 
 /// 写守卫：租户 owner/admin 或项目 owner（§12「Team Owner/Admin ✓」同款矩阵）。

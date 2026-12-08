@@ -29,6 +29,7 @@ use crate::routes::AppState;
 use crate::support::{
     paging, project_filter, repos::run_repo, require_project_visible, ApiError, ApiResult,
 };
+use pm_application::authz::CallerScope;
 use pm_application::repo::runs::{Page, RunRepo, TaskRunDetail};
 use serde_json::json;
 
@@ -59,13 +60,7 @@ async fn cleanup_needs_human(
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let project_id = project_filter(&params).ok_or(ApiError::NotFound("project_not_found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let limit = params
         .get("limit")
         .and_then(|v| v.parse::<i64>().ok())
@@ -227,13 +222,7 @@ async fn task_runs(
     let task_id = params.get("task_id").and_then(|v| Uuid::parse_str(v).ok());
     let run_kind = run_kind_filter(&params);
     if let Some(project_id) = project_id {
-        require_project_visible(
-            &state.pool,
-            project_id,
-            caller.tenant_id,
-            caller.principal_id,
-        )
-        .await?;
+        require_project_visible(&state.pool, project_id, &caller).await?;
     }
     let (items, total) = run_repo(&state.pool)
         .list_runs(
@@ -246,6 +235,7 @@ async fn task_runs(
                 size: page.size,
                 offset: page.offset,
             },
+            CallerScope::from_auth_mode(&caller.auth_mode),
         )
         .await?;
     Ok(Json(page.to_response(items, total)))
@@ -259,7 +249,12 @@ async fn task_run_detail(
 ) -> ApiResult<Json<TaskRunDetail>> {
     let repo = run_repo(&state.pool);
     let run = repo
-        .find_run_detail(caller.tenant_id, caller.principal_id, run_id)
+        .find_run_detail(
+            caller.tenant_id,
+            caller.principal_id,
+            run_id,
+            CallerScope::from_auth_mode(&caller.auth_mode),
+        )
         .await?
         .ok_or(ApiError::NotFound("run_not_found"))?;
     let repositories = repo.run_repositories(run_id).await?;
@@ -284,7 +279,12 @@ async fn task_run_events(
         .cloned();
     let repo = run_repo(&state.pool);
     if repo
-        .run_visible(caller.tenant_id, caller.principal_id, run_id)
+        .run_visible(
+            caller.tenant_id,
+            caller.principal_id,
+            run_id,
+            CallerScope::from_auth_mode(&caller.auth_mode),
+        )
         .await?
         .is_none()
     {
@@ -311,13 +311,7 @@ async fn task_runs_summary(
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let project_id = project_filter(&params).ok_or(ApiError::NotFound("project_not_found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let repo = run_repo(&state.pool);
     let row = repo.run_summary(caller.tenant_id, project_id).await?;
     let ev = repo.run_event_summary(caller.tenant_id, project_id).await?;

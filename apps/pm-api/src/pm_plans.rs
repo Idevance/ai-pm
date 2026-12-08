@@ -37,13 +37,7 @@ async fn require_plan_visible(
         .plan_project_id(principal.tenant_id, plan_id)
         .await?
         .ok_or(ApiError::NotFound("task plan not found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     Ok(project_id)
 }
 
@@ -54,13 +48,7 @@ async fn list_plans(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let items = task_plan::list_plans(&state.pool, caller.tenant_id, project_id).await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
@@ -71,13 +59,7 @@ async fn create_plan(
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreatePlanRequest>,
 ) -> ApiResult<(axum::http::StatusCode, Json<serde_json::Value>)> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let detail = task_plan::create_plan(
         &state.pool,
         caller.tenant_id,
@@ -168,13 +150,7 @@ async fn decompose(
     Path(project_id): Path<Uuid>,
     Json(body): Json<pm_ai::plan_decomposition::DecomposeRequest>,
 ) -> ApiResult<(axum::http::StatusCode, Json<serde_json::Value>)> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let outcome = pm_ai::plan_decomposition::decompose(
         &state.pool,
         caller.tenant_id,
