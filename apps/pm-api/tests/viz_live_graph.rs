@@ -85,7 +85,7 @@ async fn seed_scene(pool: &PgPool, seq: i64) -> (Uuid, Uuid, Uuid) {
     .await
     .unwrap();
     let project: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, $3, $3, 'active', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, $3, $3, 'active', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(tenant)
     .bind(customer)
@@ -207,7 +207,7 @@ async fn live_graph_cross_project_edges_do_not_leak(pool: PgPool) {
     .await
     .unwrap();
     let project2: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, 'P2-9203', 'P2', 'active', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, 'P2-9203', 'P2', 'active', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(tenant)
     .bind(customer)
@@ -381,7 +381,7 @@ async fn live_architecture_graph_cross_project_baseline_does_not_leak(pool: PgPo
     .await
     .unwrap();
     let project2: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, 'P2-9206', 'P2', 'active', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, 'P2-9206', 'P2', 'active', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(tenant)
     .bind(customer)

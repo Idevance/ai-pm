@@ -102,7 +102,7 @@ async fn finding_check_constraints_are_enforced(pool: PgPool) {
     .await
     .unwrap();
     let project: uuid::Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) VALUES ($1, $2, 'DISC-DDL', 'disc', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) VALUES ($1, $2, 'DISC-DDL', 'disc', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(tenant)
     .bind(customer)

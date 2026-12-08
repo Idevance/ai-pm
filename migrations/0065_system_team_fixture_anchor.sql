@@ -22,3 +22,31 @@ INSERT INTO core.team_member (team_id, principal_id, tenant_id, role, granted_by
 VALUES ('00000000-0000-0000-0000-000000007ea1', '00000000-0000-0000-0000-0000000000ff',
         '00000000-0000-0000-0000-000000000010', 'owner', NULL)
 ON CONFLICT DO NOTHING;
+
+-- ─────────────────────────────────────────────────────────────────────────
+-- 夹具惰性 Team 锚：任意租户内取（无则建）名为 'fixture-team' 的锚 Team。
+-- 仅供集成测试/本地种子直接 INSERT core.project 时解析同租户 owning Team；
+-- 生产代码不得调用。部分唯一索引仅约束 fixture 命名行（不影响业务命名空间），
+-- 使函数在并发夹具下依旧幂等。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_team_fixture_anchor_name
+    ON core.team (tenant_id, name) WHERE (name = 'fixture-team');
+
+CREATE OR REPLACE FUNCTION core.fixture_team_id(p_tenant uuid) RETURNS uuid
+LANGUAGE plpgsql AS $fn$
+DECLARE
+    t uuid;
+BEGIN
+    SELECT id INTO t FROM core.team
+      WHERE tenant_id = p_tenant AND name = 'fixture-team'
+      LIMIT 1;
+    IF t IS NOT NULL THEN
+        RETURN t;
+    END IF;
+    INSERT INTO core.team (tenant_id, name, description)
+    VALUES (p_tenant, 'fixture-team', 'per-tenant fixture anchor (dev/test only)')
+    ON CONFLICT (tenant_id, name) WHERE (name = 'fixture-team')
+    DO UPDATE SET updated_at = now()
+    RETURNING id INTO t;
+    RETURN t;
+END;
+$fn$;

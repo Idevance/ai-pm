@@ -72,7 +72,7 @@ async fn seed_other_tenant_project(pool: &PgPool) -> (Uuid, Uuid, Uuid) {
     .await
     .unwrap();
     let project: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) VALUES ($1, $2, 'DISC-OTHER', 'other', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) VALUES ($1, $2, 'DISC-OTHER', 'other', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(tenant)
     .bind(customer)

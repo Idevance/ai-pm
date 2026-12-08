@@ -75,7 +75,7 @@ async fn seed_project_with_team(pool: &PgPool, code: &str) -> (Uuid, Uuid) {
     .await
     .unwrap();
     let project: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, $2, $3, '00000000-0000-0000-0000-000000007ea1') RETURNING id",
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, $2, $3, core.fixture_team_id($3)) RETURNING id",
     )
     .bind(customer)
     .bind(code)
@@ -1386,13 +1386,20 @@ async fn project_bootstrap_seeds_product_singletons(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
+    let team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'kp2-team') RETURNING id",
+    )
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let outcome = bootstrap_project(
         &pool,
         BootstrapRequest {
             project_code: "KP2-SINGLE".into(),
             project_name: "北极星".into(),
             tenant_id: tenant,
-            team_id: pm_domain::FIXTURE_TEAM,
+            team_id: team,
         },
     )
     .await

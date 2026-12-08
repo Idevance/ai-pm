@@ -369,7 +369,7 @@ async fn create_task_falls_back_to_global_human_when_project_has_no_members(pool
     .unwrap();
     let bare_project = uuid::Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO core.project (id, customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, 'BARE-1', 'no members', $3, '00000000-0000-0000-0000-000000007ea1')",
+        "INSERT INTO core.project (id, customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, 'BARE-1', 'no members', $3, core.fixture_team_id($3))",
     )
     .bind(bare_project)
     .bind(boot.customer_id)

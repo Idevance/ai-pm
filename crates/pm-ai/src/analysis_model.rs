@@ -277,7 +277,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "INSERT INTO core.project (id, customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, 'SEL', 'Selection Project', $3, '00000000-0000-0000-0000-000000007ea1')",
+            "INSERT INTO core.project (id, customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, 'SEL', 'Selection Project', $3, core.fixture_team_id($3))",
         )
         .bind(project_id)
         .bind(customer_id)

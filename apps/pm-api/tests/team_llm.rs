@@ -579,7 +579,8 @@ async fn project_policy_set_get_and_inheritance(pool: PgPool) {
     .await
     .unwrap();
     let project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, 'P-LLM', 'P-LLM', 'planning', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) \
+         VALUES ($1, $2, 'P-LLM', 'P-LLM', 'planning', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(w.tenant_id)
     .bind(customer_id)
@@ -671,7 +672,8 @@ async fn project_policy_forbidden_for_plain_member(pool: PgPool) {
     .await
     .unwrap();
     let project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, 'P-X', 'P-X', 'planning', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) \
+         VALUES ($1, $2, 'P-X', 'P-X', 'planning', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(w.tenant_id)
     .bind(customer_id)
@@ -705,7 +707,8 @@ async fn resolution_role_chain_and_provider_constraint(pool: PgPool) {
     .await
     .unwrap();
     let project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, 'P-R', 'P-R', 'planning', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) \
+         VALUES ($1, $2, 'P-R', 'P-R', 'planning', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(w.tenant_id)
     .bind(customer_id)
@@ -861,7 +864,8 @@ async fn two_projects_may_share_one_provider(pool: PgPool) {
         .await
         .unwrap();
         let project_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, $3, $3, 'planning', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
+            "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) \
+             VALUES ($1, $2, $3, $3, 'planning', core.fixture_team_id($1)) RETURNING id",
         )
         .bind(w.tenant_id)
         .bind(customer_id)

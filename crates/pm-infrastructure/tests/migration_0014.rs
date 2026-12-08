@@ -50,7 +50,7 @@ async fn proposal_status_check_rejects_unknown_value(pool: PgPool) {
     .await
     .unwrap();
     let project: uuid::Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) VALUES ($1, 'V2-MIG', 'v2', $2, '00000000-0000-0000-0000-000000007ea1') RETURNING id",
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) VALUES ($1, 'V2-MIG', 'v2', $2, core.fixture_team_id($2)) RETURNING id",
     )
     .bind(customer)
     .bind(SYSTEM_TENANT)

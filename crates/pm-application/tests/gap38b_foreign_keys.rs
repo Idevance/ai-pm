@@ -38,7 +38,7 @@ async fn seed(pool: &PgPool, tag: &str) -> Uuid {
     .await
     .unwrap();
     let project: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, $2, $3, '00000000-0000-0000-0000-000000007ea1') RETURNING id",
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, $2, $3, core.fixture_team_id($3)) RETURNING id",
     )
     .bind(customer)
     .bind(format!("b38-{tag}"))

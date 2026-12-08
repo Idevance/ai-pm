@@ -235,7 +235,7 @@ async fn xt4_fk_and_executor_columns_are_enforced_by_the_database(pool: PgPool) 
     let mut projects = Vec::new();
     for (tenant, customer) in [(tenant_a, customer_a), (tenant_b, customer_b)] {
         let project: uuid::Uuid = sqlx::query_scalar(
-            "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) VALUES ($1, $2, 'SAME-CODE', 'same', '00000000-0000-0000-0000-000000007ea1') RETURNING id",
+            "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) VALUES ($1, $2, 'SAME-CODE', 'same', core.fixture_team_id($1)) RETURNING id",
         )
         .bind(tenant)
         .bind(customer)
@@ -247,7 +247,8 @@ async fn xt4_fk_and_executor_columns_are_enforced_by_the_database(pool: PgPool) 
 
     // FK-2：project 挂到别的租户的客户 → 组合外键拒绝。
     let cross_customer = sqlx::query(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) VALUES ($1, $2, 'CROSS', 'cross', '00000000-0000-0000-0000-000000007ea1')",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) \
+         VALUES ($1, $2, 'CROSS', 'cross', core.fixture_team_id($1))",
     )
     .bind(tenant_a)
     .bind(customer_b)
@@ -328,7 +329,8 @@ async fn tn8_outbox_idempotency_key_is_scoped_per_tenant(pool: PgPool) {
         .await
         .unwrap();
         let project: uuid::Uuid = sqlx::query_scalar(
-            "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) VALUES ($1, $2, $3, $3, '00000000-0000-0000-0000-000000007ea1') RETURNING id",
+            "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) \
+             VALUES ($1, $2, $3, $3, core.fixture_team_id($1)) RETURNING id",
         )
         .bind(tenant)
         .bind(customer)

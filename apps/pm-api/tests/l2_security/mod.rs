@@ -165,13 +165,21 @@ async fn seed_tenant_b(pool: &PgPool, app: Router) -> TenantCtx {
     .fetch_one(pool)
     .await
     .unwrap();
+    // TEAM-COLLAB：bootstrap 须引用本租户内的 Team（跨租户 Team 视为不存在）。
+    let team_b: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'l2-tenant-b') RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     let boot = bootstrap_project(
         pool,
         BootstrapRequest {
             project_code: "L2-B1".to_string(),
             project_name: "l2 tenant b".to_string(),
             tenant_id,
-            team_id: pm_domain::FIXTURE_TEAM,
+            team_id: team_b,
         },
     )
     .await

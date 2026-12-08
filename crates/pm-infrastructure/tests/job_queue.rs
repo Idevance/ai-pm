@@ -31,7 +31,7 @@ async fn seed_project(pool: &sqlx::PgPool) -> Seed {
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO core.project (id, customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, 'P1', 'Queue Project', $3, '00000000-0000-0000-0000-000000007ea1')",
+        "INSERT INTO core.project (id, customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, 'P1', 'Queue Project', $3, core.fixture_team_id($3))",
     )
     .bind(project_id)
     .bind(customer_id)
