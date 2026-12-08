@@ -27,7 +27,6 @@
 ```bash
 docker --version && docker compose version   # ≥ 29.x / v5.x（旧版见坑 3）
 docker ps                                    # 免 sudo 可用
-curl -sm 5 -o /dev/null -w '%{http_code}\n' http://192.168.2.12:16444/api/v1/crates/   # kellnr（构建期才需要，部署机可不通）
 ping -c1 192.168.2.16                        # 内网 GitLab 可达（本次未用 clone，走 tar）
 ```
 
@@ -50,9 +49,9 @@ docker build --target runtime-ai-pm-worker -t aipm/ai-pm-worker:0.1.0 .
 ```
 
 依赖说明（Dockerfile 已内置对策，勿动 `.dockerignore` / `COPY` 清单）：
-- `.cargo/`（kellnr + rsproxy 配置）必须进构建上下文，否则容器内 cargo 报 `registry index was not found: kellnr`；
+- `.cargo/` 保留本地构建加速与平台工具链配置；Cargo 依赖从公开 crates.io / 配置的公共镜像解析；
 - `skills/` 必须进（`apps/pm-api/build.rs` 打包白名单 zip，缺目录直接 panic）；
-- 容器内构建须可达 kellnr `192.168.2.12:16444`（匿名读）与 rsproxy；
+- 容器内构建须可达 crates.io 或配置的公共 Cargo 镜像；不再要求访问内网 Kellnr；
 - `rust:1-slim`（trixie/GLIBC 2.41）与 runtime `debian:trixie-slim` 同大版本——已配好，不要改回 bookworm。
 
 ## 三. 开发机：打包传输
