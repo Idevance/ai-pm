@@ -1,13 +1,13 @@
 # ADR-IDE-001 — AI-PM Repository, SDK and Frontend Boundaries
 
-- Status: **Proposed — Owner approval pending**
+- Status: **Approved — Owner approved on 2026-12-08**
 - Date: 2026-12-08
 - Decision owner: Product / Architecture Owner
 - Scope: `Idevance/ai-pm` repository structure and its integration boundaries with Idevance SEM and Artifact
 - Related implementation baseline: [AI-PM PR #49](https://github.com/Idevance/ai-pm/pull/49), [SEM PR #36](https://github.com/Idevance/sem/pull/36), [Artifact Service PR #36](https://github.com/Idevance/artifact-service/pull/36)
 - Related development tasks: [DEV-TASK-024 — SEM SDK](https://github.com/Idevance/dev-ai-om/blob/main/docs/dev/tasks/DEV-TASK-024-sem-sdk-workspace-consolidation.md), [DEV-TASK-025 — Artifact client SDK](https://github.com/Idevance/dev-ai-om/blob/main/docs/dev/tasks/DEV-TASK-025-artifact-sdk-workspace-consolidation.md), [DEV-TASK-026 — Frontend boundary](https://github.com/Idevance/dev-ai-om/blob/main/docs/dev/tasks/DEV-TASK-026-frontend-build-delivery-boundary.md)
 
-> This is a proposed architecture decision. Creating this record or merging its documentation PR does not approve the decision or authorize implementation, merge, publication, deployment, or release.
+> Owner approval recorded on 2026-12-08. This approval authorizes implementation of DEV-TASK-024 and DEV-TASK-025 only. It does not authorize PR merge, package publication, tagging, release, deployment, or production rollout. DEV-TASK-026 remains inactive.
 
 ## 1. Context
 
@@ -116,3 +116,4 @@ The implementation must inventory the current registry state and dependency-reso
 
 - 2026-12-08 — Initial proposal drafted from Owner discussion. Proposed direction: client SDK crates move into the AI-PM Cargo Workspace; frontend remains in the AI-PM repository with independent build/CI/deployment boundaries. Owner approval of the formal ADR remains pending.
 - 2026-12-08 — Owner confirmed `idevance-artifact-client` as the correct Artifact client SDK package name; `idevance-artifact-sdk` is not to be used. DEV-TASK-025 updated accordingly.
+- 2026-12-08 — Owner approved ADR-IDE-001 and explicitly activated DEV-TASK-024 (SEM client SDK workspace consolidation) and DEV-TASK-025 (Artifact client SDK workspace consolidation). DEV-TASK-026 remains Proposed / inactive. Approval does not authorize PR merge, publication, tagging, release, deployment, or production rollout.
