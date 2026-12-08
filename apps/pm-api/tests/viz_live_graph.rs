@@ -76,6 +76,16 @@ async fn seed_scene(pool: &PgPool, seq: i64) -> (Uuid, Uuid, Uuid) {
     .execute(pool)
     .await
     .unwrap();
+    // TEAM-COLLAB：owner 加 fixture-team 成员行（普通可见性边界 = owning Team）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES (core.fixture_team_id($1), $2, $1, 'owner') ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant)
+    .bind(principal)
+    .execute(pool)
+    .await
+    .unwrap();
     let customer: Uuid = sqlx::query_scalar(
         "INSERT INTO core.customer (tenant_id, code, name, status) VALUES ($1, $2, $2, 'active') RETURNING id",
     )
