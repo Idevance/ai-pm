@@ -116,19 +116,20 @@ impl AcceptanceReadRepo for PgAcceptanceReadRepo {
         principal_id: Uuid,
         project_id: Option<Uuid>,
         page: Page,
+        scope: pm_application::authz::CallerScope,
     ) -> Result<(Vec<ArtifactRow>, i64), sqlx::Error> {
-        let items: Vec<ArtifactRow> = sqlx::query_as(
+        let items: Vec<ArtifactRow> = sqlx::query_as(&format!(
             "SELECT rv.id, rv.requirement_id, r.code AS requirement_code, \
                     r.title AS requirement_title, rv.version, rv.state, rv.content_hash, \
                     rv.created_at, rv.approved_by \
              FROM delivery.requirement_revision rv \
              JOIN delivery.requirement r ON r.id = rv.requirement_id \
              WHERE rv.tenant_id = $5 \
-               AND EXISTS (SELECT 1 FROM core.project_member m \
-                            WHERE m.project_id = rv.project_id AND m.principal_id = $4) \
+               AND {} \
                AND ($1::uuid IS NULL OR rv.project_id = $1) \
              ORDER BY rv.created_at DESC, rv.version DESC LIMIT $2 OFFSET $3",
-        )
+            pm_application::authz::project_visibility_predicate(scope, "rv.project_id", "$4")
+        ))
         .bind(project_id)
         .bind(page.size)
         .bind(page.offset)
@@ -136,13 +137,13 @@ impl AcceptanceReadRepo for PgAcceptanceReadRepo {
         .bind(tenant_id)
         .fetch_all(&self.pool)
         .await?;
-        let total: i64 = sqlx::query_scalar(
+        let total: i64 = sqlx::query_scalar(&format!(
             "SELECT count(*) FROM delivery.requirement_revision rv \
              WHERE rv.tenant_id = $3 \
-               AND EXISTS (SELECT 1 FROM core.project_member m \
-                            WHERE m.project_id = rv.project_id AND m.principal_id = $2) \
+               AND {} \
                AND ($1::uuid IS NULL OR rv.project_id = $1)",
-        )
+            pm_application::authz::project_visibility_predicate(scope, "rv.project_id", "$2")
+        ))
         .bind(project_id)
         .bind(principal_id)
         .bind(tenant_id)
