@@ -146,6 +146,17 @@ async fn seed_tenant_a(pool: &PgPool, app: Router) -> TenantCtx {
         boot.human_id,
     )
     .await;
+    // TEAM-COLLAB：human 加 fixture-team 成员行（TrustedHuman 可见性边界）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'owner') ON CONFLICT DO NOTHING",
+    )
+    .bind(pm_domain::FIXTURE_TEAM)
+    .bind(boot.human_id)
+    .bind(SYSTEM_TENANT)
+    .execute(pool)
+    .await
+    .unwrap();
     TenantCtx {
         tenant_id: SYSTEM_TENANT,
         tid: 1,
@@ -185,6 +196,17 @@ async fn seed_tenant_b(pool: &PgPool, app: Router) -> TenantCtx {
     .await
     .unwrap();
     insert_identity(pool, tenant_id, &boot.human_id.to_string(), boot.human_id).await;
+    // TEAM-COLLAB：human 加 tenant B 真实 Team 成员行。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'owner') ON CONFLICT DO NOTHING",
+    )
+    .bind(team_b)
+    .bind(boot.human_id)
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
     TenantCtx {
         tenant_id,
         tid: 2,

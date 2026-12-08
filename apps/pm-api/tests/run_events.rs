@@ -191,6 +191,20 @@ async fn events_list_orders_filters_and_hides_non_members(pool: PgPool) {
 
     // 非成员 404（另一个项目不 join dev-off）。
     let other = seed_project(&pool, "RVEV-1-OUTSIDER", false).await;
+    // TEAM-COLLAB 边界：不 join 的项目归另一 Team（join 行不再是可见性边界）。
+    let other_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'rvev1-other') RETURNING id",
+    )
+    .bind(SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE core.project SET team_id = $2 WHERE id = $1")
+        .bind(other)
+        .bind(other_team)
+        .execute(&pool)
+        .await
+        .unwrap();
     let other_task = seed_task(&pool, other, "hidden").await;
     let hidden_run: Uuid = sqlx::query_scalar(
         "INSERT INTO delivery.task_run (project_id, task_id, attempt_no, status, tenant_id) \
@@ -269,6 +283,20 @@ async fn summary_aggregates_runs_and_events_per_project(pool: PgPool) {
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     let outsider = seed_project(&pool, "RVEV-2-OUTSIDER", false).await;
+    // TEAM-COLLAB 边界：不 join 的项目归另一 Team（join 行不再是可见性边界）。
+    let out_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'rvev2-out') RETURNING id",
+    )
+    .bind(SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE core.project SET team_id = $2 WHERE id = $1")
+        .bind(outsider)
+        .bind(out_team)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (status, _) = body_json(
         router(pool.clone())
             .oneshot(get(&format!(

@@ -87,6 +87,16 @@ async fn seed_member(pool: &PgPool, tenant_id: Uuid, sub: &str) -> Uuid {
     .execute(pool)
     .await
     .unwrap();
+    // TEAM-COLLAB：主体加 fixture-team 成员行（普通可见性边界 = owning Team）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES (core.fixture_team_id($1), $2, $1, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant_id)
+    .bind(principal)
+    .execute(pool)
+    .await
+    .unwrap();
     principal
 }
 
@@ -416,7 +426,15 @@ async fn c57_non_member_gets_404(pool: PgPool) {
     let project = seed_project(&pool, tenant, customer, "P1", alice).await;
     let task = seed_task(&pool, project, "hidden", "draft").await;
     let upstream = seed_task(&pool, project, "upstream", "draft").await;
-    let _ = bob;
+    // TEAM-COLLAB 边界：bob 移出 fixture-team（跨 Team outsider → 404）。
+    sqlx::query(
+        "DELETE FROM core.team_member tm USING core.team t           WHERE tm.team_id = t.id AND t.tenant_id = $1 AND tm.principal_id = $2",
+    )
+    .bind(tenant)
+    .bind(bob)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let app = router_with_auth_config(pool.clone(), test_jwks(), AuthConfig::default());
     let bob_token = token_for("bob", 1);
