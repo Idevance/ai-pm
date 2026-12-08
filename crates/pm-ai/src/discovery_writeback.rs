@@ -1377,6 +1377,8 @@ mod tests {
             key: key.to_string(),
             title: format!("任务 {key}"),
             description: None,
+            goal: None,
+            deliverables: vec![],
             acceptance_criteria: acceptance.iter().map(|s| s.to_string()).collect(),
             depends_on: deps.iter().map(|s| s.to_string()).collect(),
             role_ref: None,
