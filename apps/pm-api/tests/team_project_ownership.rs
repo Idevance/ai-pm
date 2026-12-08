@@ -83,15 +83,25 @@ async fn seed_other_tenant_world(pool: &PgPool) -> (Uuid, Uuid, Uuid, Uuid) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn bootstrap_requires_existing_team_in_tenant(pool: PgPool) {
-    // Team 不存在（随机 uuid）→ TeamNotFound。
-    let err = bootstrap_project(
+    // TEAM-COLLAB：真实调用者路径（Principal）要求 owning Team 存在且调用者是
+    // 其有效人类成员。合成 owner 夹具路径对不存在 Team 惰性回退
+    // core.fixture_team_id(tenant)（另见 bootstrap_read）。
+    let caller: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.principal (kind, display_name, is_active) \
+         VALUES ('human', 'no-team-caller', true) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let err = bootstrap_project_owned(
         &pool,
         BootstrapRequest {
             project_code: "NO-TEAM".into(),
             project_name: "No Team".into(),
             tenant_id: SYSTEM_TENANT,
-            team_id: Uuid::new_v4(),
+            team_id: pm_domain::FIXTURE_TEAM,
         },
+        caller.into(),
     )
     .await
     .unwrap_err();
@@ -104,8 +114,9 @@ async fn bootstrap_requires_existing_team_in_tenant(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn bootstrap_rejects_cross_tenant_team(pool: PgPool) {
     let (other_tenant, _principal, other_team, _owner) = seed_other_tenant_world(&pool).await;
-    // 本租户上下文 + 他租户 Team → 服务资格核验拒绝（跨租户 Team 视为不存在）。
-    let err = bootstrap_project(
+    // 真实调用者（dev-off，FIXTURE_TEAM Owner）+ 他租户 Team → 资格核验拒绝
+    // （跨租户 Team 视为不存在）。
+    let err = bootstrap_project_owned(
         &pool,
         BootstrapRequest {
             project_code: "XT-TEAM".into(),
@@ -113,6 +124,7 @@ async fn bootstrap_rejects_cross_tenant_team(pool: PgPool) {
             tenant_id: SYSTEM_TENANT,
             team_id: other_team,
         },
+        pm_api::auth::DEV_OFF_PRINCIPAL.into(),
     )
     .await
     .unwrap_err();

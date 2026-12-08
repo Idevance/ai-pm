@@ -57,6 +57,16 @@ async fn seed_pc_fixture(pool: &PgPool, tag: &str) -> (Uuid, Uuid, Uuid) {
     .execute(pool)
     .await
     .unwrap();
+    // TEAM-COLLAB：LEAD 加 fixture-team 成员行（治理闸 = owning Team 成员）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES (core.fixture_team_id($1), $2, $1, 'owner') ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant)
+    .bind(LEAD)
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO core.project_member (tenant_id, project_id, principal_id, role) \
          VALUES ($1, $2, $3, 'owner') ON CONFLICT DO NOTHING",
