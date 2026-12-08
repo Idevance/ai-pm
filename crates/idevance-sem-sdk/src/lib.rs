@@ -1,9 +1,8 @@
 //! Supported Rust client for AI-PM → SEM (Platform→SEM operations).
 //!
-//! Status: **DRAFT SKELETON** — the D-12 API design (`sem-sdk-public-api-design-draft.md`
-//! on smark-sem PR #4) and the D-04 signing profile are still under review;
-//! nothing here is ratified and the wire models may change with the protocol
-//! baseline.
+//! Status: supported client implementation. The public API and signing behavior
+//! are defined by the SEM-owned protocol baseline and covered by this crate's
+//! wire-level and cryptographic tests.
 //!
 //! V1 surface (three operations, no more):
 //! - [`SemClient::submit_execution`] — `POST /internal/sem/v1/executions`
