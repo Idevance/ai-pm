@@ -409,7 +409,7 @@ async fn seed_workspace(pool: &PgPool) -> (Uuid, Uuid, Uuid, Uuid, Uuid, Uuid, U
     // 第二个项目：归属**另一 Team**（TEAM-COLLAB：交互人类可见边界 =
     // owning Team；dev-off 仅 FIXTURE_TEAM 成员 → 对本项目 404 不泄露存在性）。
     let other_team: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.team (tenant_id, name) VALUES (, 'acc-other-team') RETURNING id",
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'acc-other-team') RETURNING id",
     )
     .bind(SYSTEM_TENANT)
     .fetch_one(pool)
