@@ -46,7 +46,7 @@ async fn create_customer_with_short(
     name: &str,
     short_name: Option<&str>,
 ) -> Value {
-    let mut payload = json!({ "code": code, "name": name });
+    let mut payload = json!({ "code": code, "name": name, "team_id": pm_domain::FIXTURE_TEAM });
     if let Some(short) = short_name {
         payload["short_name"] = json!(short);
     }
@@ -88,7 +88,7 @@ async fn duplicate_code_conflicts(pool: PgPool) {
         .oneshot(send(
             "POST",
             "/v1/pm/customers",
-            json!({ "code": "BANK-SH", "name": "另一家银行" }),
+            json!({ "code": "BANK-SH", "name": "另一家银行", "team_id": pm_domain::FIXTURE_TEAM }),
         ))
         .await
         .unwrap();
@@ -103,7 +103,7 @@ async fn blank_code_is_rejected(pool: PgPool) {
         .oneshot(send(
             "POST",
             "/v1/pm/customers",
-            json!({ "code": "   ", "name": "某银行" }),
+            json!({ "code": "   ", "name": "某银行", "team_id": pm_domain::FIXTURE_TEAM }),
         ))
         .await
         .unwrap();
@@ -139,7 +139,7 @@ async fn project_binds_to_existing_customer(pool: PgPool) {
             .oneshot(send(
                 "POST",
                 "/v1/pm/projects",
-                json!({ "code": code, "name": code, "customer_id": customer_id }),
+                json!({ "code": code, "name": code, "customer_id": customer_id, "team_id": pm_domain::FIXTURE_TEAM }),
             ))
             .await
             .unwrap();
@@ -177,7 +177,7 @@ async fn unknown_customer_is_rejected(pool: PgPool) {
         .oneshot(send(
             "POST",
             "/v1/pm/projects",
-            json!({ "code": "ORPHAN", "name": "孤儿项目", "customer_id": missing }),
+            json!({ "code": "ORPHAN", "name": "孤儿项目", "customer_id": missing, "team_id": pm_domain::FIXTURE_TEAM }),
         ))
         .await
         .unwrap();
@@ -238,7 +238,7 @@ async fn archived_customer_rejects_new_projects(pool: PgPool) {
         .oneshot(send(
             "POST",
             "/v1/pm/projects",
-            json!({ "code": "AFTER-ARCHIVE", "name": "归档后", "customer_id": customer_id }),
+            json!({ "code": "AFTER-ARCHIVE", "name": "归档后", "customer_id": customer_id, "team_id": pm_domain::FIXTURE_TEAM }),
         ))
         .await
         .unwrap();

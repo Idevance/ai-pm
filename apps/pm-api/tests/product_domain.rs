@@ -197,47 +197,91 @@ fn members_uri(product_id: Uuid) -> String {
 
 // ═══════════════════════════════════════════════════════════ 创建
 
+/// TEAM-COLLAB：任意有效 Team Member 可创建（创建者即首位 Owner——责任记录）；
+/// 非 Team 成员恒 403。
 #[sqlx::test(migrations = "../../migrations")]
-async fn create_requires_team_owner(pool: PgPool) {
-    let (app, _t, team_id, _owner) = team_world(pool.clone()).await;
-    let member = seed_member(
-        &app,
-        &pool,
-        team_id,
-        &token_for("usr-owner", 1),
-        "usr-member",
-    )
-    .await;
+async fn create_requires_team_membership(pool: PgPool) {
+    let (app, _t, team_id, owner_token) = {
+        let (app, _t, team_id, owner) = team_world(pool.clone()).await;
+        (app, _t, team_id, token_for("usr-owner", 1))
+    };
+    // Team Member（owner 授予 member 行）→ 201，且创建者落 Owner 行。
+    let member = seed_member(&app, &pool, team_id, &owner_token, "usr-member").await;
+    let member_token = token_for("usr-member", 1);
     let (st, body) = call(
         &app,
         "POST",
         &format!("/v1/pm/teams/{team_id}/products"),
-        &token_for("usr-member", 1),
-        Some(json!({
-            "name": "Bad",
-            "first_owner_principal_id": member,
-        })),
+        &member_token,
+        Some(json!({ "name": "By Member" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let product_id = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
+    let owner_role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM core.product_member \
+          WHERE product_id = $1 AND principal_id = $2",
+    )
+    .bind(product_id)
+    .bind(member)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(owner_role.as_deref(), Some("owner"));
+
+    // 已激活但**不在 Team 内**的主体 → 403（team member required）。
+    let outsider_token = token_for("usr-lone", 1);
+    let (_, me) = call(&app, "GET", "/v1/pm/me", &outsider_token, None).await;
+    let lone_id = Uuid::parse_str(me["principal_id"].as_str().unwrap()).unwrap();
+    let (st, body) = call(
+        &app,
+        "PATCH",
+        &format!("/v1/pm/principals/{lone_id}"),
+        &owner_token,
+        Some(json!({ "is_active": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let (st, body) = call(
+        &app,
+        "POST",
+        &format!("/v1/pm/teams/{team_id}/products"),
+        &outsider_token,
+        Some(json!({ "name": "Bad" })),
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(body["message"], json!("team owner required"));
+    assert_eq!(body["message"], json!("team member required"));
 }
 
+/// 旧契约字段 `first_owner_principal_id` 已删除：未知字段被忽略（serde 默认），
+/// 创建者即 Owner——保留本用例锁定「契约不再接受指定 Owner」的语义事实。
 #[sqlx::test(migrations = "../../migrations")]
-async fn create_rejects_first_owner_outside_tenant(pool: PgPool) {
-    let (app, _t, team_id, _owner) = team_world(pool).await;
+async fn create_ignores_legacy_first_owner_field(pool: PgPool) {
+    let (app, _t, team_id, owner_id) = team_world(pool.clone()).await;
     let (st, body) = call(
         &app,
         "POST",
         &format!("/v1/pm/teams/{team_id}/products"),
         &token_for("usr-owner", 1),
         Some(json!({
-            "name": "Bad",
+            "name": "Legacy Field",
             "first_owner_principal_id": Uuid::new_v4(),
         })),
     )
     .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let product_id = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
+    let owner_role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM core.product_member \
+          WHERE product_id = $1 AND principal_id = $2",
+    )
+    .bind(product_id)
+    .bind(owner_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(owner_role.as_deref(), Some("owner"), "creator becomes owner");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -364,9 +408,10 @@ async fn product_key_falls_back_when_name_not_derivable(pool: PgPool) {
 // ═══════════════════════════════════════════════════════════ Membership 内部管理
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn team_member_is_not_auto_product_member(pool: PgPool) {
+async fn team_member_reads_without_product_membership(pool: PgPool) {
     let w = product_world(pool.clone()).await;
-    // outsider 是 Team Member 但没有 Product Membership：档案与名册均不可见。
+    // TEAM-COLLAB：usr-out 是 Team Member 但没有 Product Membership——档案与
+    // 名册 Team-wide 可读；product_member 行仍不含他（责任记录不自动扩散）。
     let (st, _) = call(
         &w.app,
         "GET",
@@ -375,8 +420,8 @@ async fn team_member_is_not_auto_product_member(pool: PgPool) {
         None,
     )
     .await;
-    assert_eq!(st, StatusCode::NOT_FOUND);
-    let (st, _) = call(
+    assert_eq!(st, StatusCode::OK);
+    let (st, body) = call(
         &w.app,
         "GET",
         &members_uri(w.product_id),
@@ -384,8 +429,15 @@ async fn team_member_is_not_auto_product_member(pool: PgPool) {
         None,
     )
     .await;
-    assert_eq!(st, StatusCode::NOT_FOUND);
-    // Team Member 列表过滤：只见自己参与的（空）。
+    assert_eq!(st, StatusCode::OK);
+    let roster = body["items"].as_array().unwrap();
+    assert!(
+        !roster
+            .iter()
+            .any(|m| m["principal_id"] == json!(w.outsider_id.to_string())),
+        "no automatic product_member row for team members"
+    );
+    // Team-wide 列表：Team Member 可见 Team 全部 Product（含他人创建的）。
     let (st, body) = call(
         &w.app,
         "GET",
@@ -395,7 +447,7 @@ async fn team_member_is_not_auto_product_member(pool: PgPool) {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["items"].as_array().unwrap().len(), 0);
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

@@ -41,7 +41,7 @@ async fn seed_project(pool: &PgPool) -> Uuid {
         app.oneshot(json_request(
             "POST",
             "/v1/pm/projects",
-            json!({ "code": format!("DISC-{}", Uuid::new_v4().simple()), "name": "发现" }),
+            json!({ "code": format!("DISC-{}", Uuid::new_v4().simple()), "name": "发现", "team_id": pm_domain::FIXTURE_TEAM }),
         ))
         .await
         .unwrap(),
