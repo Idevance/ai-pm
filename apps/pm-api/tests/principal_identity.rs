@@ -88,10 +88,14 @@ async fn lmms_tid1_tenant(pool: &PgPool) -> Uuid {
 /// 迁移 `0015` 已种子 `ai-pm-dispatch`（kind='service'），因此 `kind='human'`
 /// 的计数才是「是否 provision 了新主体」的判据。
 async fn human_principals(pool: &PgPool) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM core.principal WHERE kind = 'human'")
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    // 0065 夹具锚常驻 dev-off（human）；本计数用于判定「新主体 provisioning」，
+    // 故排除夹具锚行。
+    sqlx::query_scalar(
+        "SELECT count(*) FROM core.principal           WHERE kind = 'human' AND id <> '00000000-0000-0000-0000-0000000000ff'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 async fn identities(pool: &PgPool) -> i64 {
@@ -219,17 +223,6 @@ async fn c34_inactive_principal_is_fail_closed_on_mcp(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn c35_admin_activates_then_the_same_token_can_write_with_real_actor(pool: PgPool) {
     let tenant_id = lmms_tid1_tenant(&pool).await;
-    let begin = bootstrap_project(
-        &pool,
-        BootstrapRequest {
-            project_code: "ACT-1".to_string(),
-            project_name: "activation".to_string(),
-            tenant_id,
-            team_id: ensure_fixture_team(&pool, tenant_id).await,
-        },
-    )
-    .await
-    .unwrap();
     let config = first_admin("usr-admin");
     let app = router_with_auth_config(pool.clone(), test_jwks(), config);
     let admin_token = browser_token("usr-admin", json!(["tenant_admin"]));
@@ -246,6 +239,8 @@ async fn c35_admin_activates_then_the_same_token_can_write_with_real_actor(pool:
     // P4-ORG Phase 2：first_admin 只落预登记行，is_admin 事实源 = team_member
     // ——认领建团后即为 Team Owner。
     assert_eq!(me["is_admin"], json!(false));
+    // TEAM-COLLAB：先认领建团（每租户一队），bootstrap 以该真实 Team 为 owning
+    // Team——避免 fixture-team 占用租户唯一建团名额导致认领 409。
     let team_resp = app
         .clone()
         .oneshot(request(
@@ -259,6 +254,18 @@ async fn c35_admin_activates_then_the_same_token_can_write_with_real_actor(pool:
     let team_status = team_resp.status();
     let team_body = body_json(team_resp).await;
     assert_eq!(team_status, StatusCode::CREATED, "{team_body}");
+    let claimed_team: Uuid = team_body["id"].as_str().unwrap().parse().unwrap();
+    let begin = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "ACT-1".to_string(),
+            project_name: "activation".to_string(),
+            tenant_id,
+            team_id: claimed_team,
+        },
+    )
+    .await
+    .unwrap();
     let me2 = body_json(
         app.clone()
             .oneshot(request("GET", "/v1/pm/me", &admin_token, None))
