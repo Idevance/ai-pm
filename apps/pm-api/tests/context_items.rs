@@ -78,7 +78,24 @@ async fn seed(pool: &PgPool, code: &str) -> (axum::Router, Uuid, Uuid) {
     .await
     .unwrap();
 
-    let fixture_team = ensure_fixture_team(pool, tenant_id).await;
+    let a = app(pool.clone());
+    // 首管理员激活（真人主体）。
+    let me = send(&a, req("GET", "/v1/pm/me", None)).await;
+    assert_eq!(me.0, StatusCode::OK, "activate: {}", me.1);
+    let human: Uuid = me.1["principal_id"].as_str().unwrap().parse().unwrap();
+    // TEAM-COLLAB：先认领建团（每租户一队），Project bootstrap 以该真实 Team
+    // 为 owning Team（synthetic 路径仅校验同租户存在性）。
+    let (team_status, team_body) = send(
+        &a,
+        req("POST", "/v1/pm/teams", Some(json!({ "name": "Ctx Team" }))),
+    )
+    .await;
+    assert_eq!(team_status, StatusCode::CREATED, "{team_body}");
+    let fixture_team: Uuid = team_body["id"]
+        .as_str()
+        .expect("team id in create response")
+        .parse()
+        .unwrap();
     let outcome = pm_application::bootstrap::bootstrap_project(
         pool,
         pm_application::bootstrap::BootstrapRequest {
@@ -91,20 +108,6 @@ async fn seed(pool: &PgPool, code: &str) -> (axum::Router, Uuid, Uuid) {
     .await
     .unwrap();
     let project_id = outcome.project_id;
-
-    let a = app(pool.clone());
-    // 首管理员激活（真人主体）并加入项目。
-    let me = send(&a, req("GET", "/v1/pm/me", None)).await;
-    assert_eq!(me.0, StatusCode::OK, "activate: {}", me.1);
-    let human: Uuid = me.1["principal_id"].as_str().unwrap().parse().unwrap();
-    // P4-ORG Phase 2：first_admin 只落预登记行，管理操作（激活他人）要求
-    // Team Owner——先认领建团。
-    let (team_status, team_body) = send(
-        &a,
-        req("POST", "/v1/pm/teams", Some(json!({ "name": "Ctx Team" }))),
-    )
-    .await;
-    assert_eq!(team_status, StatusCode::CREATED, "{team_body}");
     sqlx::query(
         "INSERT INTO core.project_member (tenant_id, project_id, principal_id, role) \
          SELECT tenant_id, $1, $2, 'owner' FROM core.project WHERE id = $1 \
