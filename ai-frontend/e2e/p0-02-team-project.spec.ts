@@ -50,9 +50,7 @@ test("P0-004 UI 建项目 → 跳 CC 带 project_id；tenant_id 归属 + 编制�
 
   // 表单（R13：占位符 exact 匹配——"例如 ATLAS" 是 "例如 Atlas Platform" 的忽略大小写子串）
   const form = page.locator("form.pc-page__form");
-  await form
-    .getByPlaceholder("例如 Atlas Platform", { exact: true })
-    .fill("e2e-project-a1");
+  await form.getByPlaceholder("例如 Atlas Platform", { exact: true }).fill("e2e-project-a1");
   await form.getByPlaceholder("例如 ATLAS", { exact: true }).fill("E2EPA19104");
   await form
     .getByPlaceholder("这个项目解决什么问题", { exact: false })
@@ -94,12 +92,7 @@ test("P0-004 UI 建项目 → 跳 CC 带 project_id；tenant_id 归属 + 编制�
   );
   expect(agentKinds).toBe("ai_pm,architect,developer,tester");
 
-  projectA1 = {
-    id: projectId,
-    code: "E2EPA19104",
-    name: "e2e-project-a1",
-    tenantId: ownerA.team.id
-  };
+  projectA1 = { id: projectId, code: "E2EPA19104", name: "e2e-project-a1", tenantId: ownerA.team.id };
 });
 
 /** P0-005 · 无 Git/Runner/外部工具仍立即进入 Command Center */
@@ -111,9 +104,7 @@ test("P0-005 零外部依赖 → CC 可用；AI 配置就绪；无阻断提示",
 
   await page.goto("/project/create");
   const form = page.locator("form.pc-page__form");
-  await form
-    .getByPlaceholder("例如 Atlas Platform", { exact: true })
-    .fill("e2e-command-center");
+  await form.getByPlaceholder("例如 Atlas Platform", { exact: true }).fill("e2e-command-center");
   await form.getByPlaceholder("例如 ATLAS", { exact: true }).fill("E2ECM19104");
   await form.locator("button[type='submit']").click();
   await expect(page).toHaveURL(/\/project\/command-center\?project_id=/, {
@@ -124,9 +115,7 @@ test("P0-005 零外部依赖 → CC 可用；AI 配置就绪；无阻断提示",
   // 初始化进度可见（R18：无 testid，用文本）
   await expect(page.getByText("项目初始化")).toBeVisible({ timeout: 20_000 });
   // 无强制配置仓库的阻断
-  await expect(page.getByText(/必须.*仓库|required.*repository/i)).toHaveCount(
-    0
-  );
+  await expect(page.getByText(/必须.*仓库|required.*repository/i)).toHaveCount(0);
 
   // CC Read Model 可读（未接任何仓库/Runner 仍 200）
   const cc = await api(
@@ -223,24 +212,11 @@ test("P0-006 初始化 8 事项 7 态派生一致；project_basics 恒 completed
 
 /** P0-007 · 同 Team 多项目 + 跨 Team 数据隔离（D8=404 / D9=200+空集） */
 test("P0-007 集合读过滤、单体读 404、跨项目写 404、原始数据不变", async () => {
-  const ownerB = await buildOwner(
-    "p0-owner-b",
-    9105,
-    "E2E Team B",
-    "e2e-team-b"
-  );
+  const ownerB = await buildOwner("p0-owner-b", 9105, "E2E Team B", "e2e-team-b");
 
   // 同 Team 第二项目 + 跨 Team 项目
-  const projectA2 = await createProjectFor(
-    ownerA,
-    "E2EPA29104",
-    "e2e-project-a2"
-  );
-  const projectB1 = await createProjectFor(
-    ownerB,
-    "E2EPB19105",
-    "e2e-project-b1"
-  );
+  const projectA2 = await createProjectFor(ownerA, "E2EPA29104", "e2e-project-a2");
+  const projectB1 = await createProjectFor(ownerB, "E2EPB19105", "e2e-project-b1");
 
   // A1 创建独有需求（R59：响应为 {requirement} 包裹）
   const created = await api(
@@ -297,11 +273,7 @@ test("P0-007 集合读过滤、单体读 404、跨项目写 404、原始数据�
   ).not.toContain(reqId);
 
   // 单体读跨 Team：404（D8：本仓口径，防存在性泄露）
-  const crossRead = await api(
-    "GET",
-    `/v1/pm/requirements/${reqId}`,
-    ownerB.token
-  );
+  const crossRead = await api("GET", `/v1/pm/requirements/${reqId}`, ownerB.token);
   expect(crossRead.status).toBe(404);
 
   // 跨项目写：404 且原始数据不变（D8；R59 修正 body：DraftRevisionRequest 必填 markdown）

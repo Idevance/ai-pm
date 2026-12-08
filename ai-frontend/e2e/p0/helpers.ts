@@ -1,24 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { createPrivateKey, sign } from "node:crypto";
-import {
-  existsSync,
-  mkdtempSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync
-} from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { api, signToken } from "../team/stack";
-import {
-  P0_DB,
-  P0_PG_PORT,
-  psql,
-  type PlanTaskSpec,
-  type TestOwner
-} from "./fixtures";
+import { P0_DB, P0_PG_PORT, psql, type PlanTaskSpec, type TestOwner } from "./fixtures";
 
 /**
  * P0 阶段 B~D 共享助手（worker 异步链等待 / 身份注入 / mock provider /
@@ -61,12 +49,9 @@ export function signTokenWith(
   claims: { permissions?: string[]; purpose?: string }
 ): string {
   const keys = resolve(HERE, "../../../apps/pm-api/tests/keys");
-  const b64url = (input: Buffer | string): string =>
-    Buffer.from(input).toString("base64url");
+  const b64url = (input: Buffer | string): string => Buffer.from(input).toString("base64url");
   const now = Math.floor(Date.now() / 1000);
-  const header = b64url(
-    JSON.stringify({ alg: "RS256", typ: "JWT", kid: "default" })
-  );
+  const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT", kid: "default" }));
   const payload = b64url(
     JSON.stringify({
       sub,
@@ -135,14 +120,9 @@ export async function asAiPrincipal(
   if (projectId) {
     // 授予方必须是项目管理者（真人 owner）——用 owner 令牌，不是 AI 主体自己的
     seedTeamMembership(owner, principalId);
-    const granted = await api(
-      "POST",
-      `/v1/pm/projects/${projectId}/members`,
-      owner.token,
-      {
-        principal_id: principalId
-      }
-    );
+    const granted = await api("POST", `/v1/pm/projects/${projectId}/members`, owner.token, {
+      principal_id: principalId
+    });
     // 200/201 = 授予成功；409 = 已是成员（幂等语义）
     if (![200, 201, 409].includes(granted.status))
       throw new Error(
@@ -157,8 +137,7 @@ export async function asAiPrincipal(
       WHERE id = (SELECT principal_id FROM me)
      RETURNING kind`
   );
-  if (updated !== "ai_pm")
-    throw new Error(`failed to flip principal kind: '${updated}'`);
+  if (updated !== "ai_pm") throw new Error(`failed to flip principal kind: '${updated}'`);
   return { token, principalId };
 }
 
@@ -178,14 +157,9 @@ export async function asApiKeyPrincipal(
   if (!principalId) throw new Error(`principal not provisioned for ${sub}`);
   if (projectId) {
     seedTeamMembership(owner, principalId);
-    const granted = await api(
-      "POST",
-      `/v1/pm/projects/${projectId}/members`,
-      owner.token,
-      {
-        principal_id: principalId
-      }
-    );
+    const granted = await api("POST", `/v1/pm/projects/${projectId}/members`, owner.token, {
+      principal_id: principalId
+    });
     if (![200, 201, 409].includes(granted.status))
       throw new Error(
         `grant project membership failed: ${granted.status} ${JSON.stringify(granted.body)}`
@@ -217,37 +191,25 @@ export async function registerMockProvider(
 ): Promise<{ providerId: string }> {
   const teamId = await teamIdOfOwner(owner);
   const endpoint = process.env.P0_MOCK_LLM_URL;
-  if (!endpoint)
-    throw new Error("P0_MOCK_LLM_URL missing (global-setup must run)");
+  if (!endpoint) throw new Error("P0_MOCK_LLM_URL missing (global-setup must run)");
   // 真 LLM 模式（P0_REAL_LLM_URL）下模型名来自 P0_LLM_MODEL（如 qwen2.5:3b）
   const modelName = process.env.P0_LLM_MODEL ?? "mock-e2e";
-  const created = await api(
-    "POST",
-    `/v1/pm/teams/${teamId}/llm-providers`,
-    owner.token,
-    {
-      name: "mock-e2e",
-      provider_type: "ollama", // 回环端点豁免（见函数注释）
-      endpoint,
-      configuration: { model: modelName },
-      api_key: "e2e-mock-key",
-      timeout_secs: 30
-    }
-  );
+  const created = await api("POST", `/v1/pm/teams/${teamId}/llm-providers`, owner.token, {
+    name: "mock-e2e",
+    provider_type: "ollama", // 回环端点豁免（见函数注释）
+    endpoint,
+    configuration: { model: modelName },
+    api_key: "e2e-mock-key",
+    timeout_secs: 30
+  });
   if (created.status !== 201)
-    throw new Error(
-      `provider create failed: ${created.status} ${JSON.stringify(created.body)}`
-    );
+    throw new Error(`provider create failed: ${created.status} ${JSON.stringify(created.body)}`);
   const providerId = created.body.id as string;
 
   // 状态门：启用 provider（status API；乐观锁 expected_revision，409 重试一次）
   let enabled = false;
   for (let attempt = 0; attempt < 3 && !enabled; attempt += 1) {
-    const list = await api(
-      "GET",
-      `/v1/pm/teams/${teamId}/llm-providers`,
-      owner.token
-    );
+    const list = await api("GET", `/v1/pm/teams/${teamId}/llm-providers`, owner.token);
     const row = (list.body.items ?? list.body ?? []).find(
       (item: { id: string }) => item.id === providerId
     );
@@ -263,33 +225,20 @@ export async function registerMockProvider(
     );
     if ([200, 201].includes(status.status)) enabled = true;
     else if (status.status !== 409)
-      throw new Error(
-        `provider enable failed: ${status.status} ${JSON.stringify(status.body)}`
-      );
+      throw new Error(`provider enable failed: ${status.status} ${JSON.stringify(status.body)}`);
   }
   if (!enabled) throw new Error("provider enable failed after retries");
 
-  const policyNow = await api(
-    "GET",
-    `/v1/pm/projects/${projectId}/ai-model-policies`,
-    owner.token
-  );
+  const policyNow = await api("GET", `/v1/pm/projects/${projectId}/ai-model-policies`, owner.token);
   // Phase 3A 视图：revision 在 provider_constraint_revision；无策略行时为
   // undefined，与 set_project_ai_policy 的 CAS「无行 = 1」同口径取 1。
   const policyRevision = policyNow.body?.provider_constraint_revision ?? 1;
-  const policy = await api(
-    "PUT",
-    `/v1/pm/projects/${projectId}/ai-model-policies`,
-    owner.token,
-    {
-      provider_id: providerId,
-      expected_revision: policyRevision
-    }
-  );
+  const policy = await api("PUT", `/v1/pm/projects/${projectId}/ai-model-policies`, owner.token, {
+    provider_id: providerId,
+    expected_revision: policyRevision
+  });
   if (![200, 201].includes(policy.status))
-    throw new Error(
-      `project policy bind failed: ${policy.status} ${JSON.stringify(policy.body)}`
-    );
+    throw new Error(`project policy bind failed: ${policy.status} ${JSON.stringify(policy.body)}`);
 
   // Phase 3A 模型解析四级链（team_llm_catalog::resolve_model_for_role）：
   // 项目覆盖 → Team Role 策略 → Team general 兜底 → general_policy_missing。
@@ -397,15 +346,9 @@ export async function createLocalRepoFixture(
     GIT_COMMITTER_EMAIL: "fixture@e2e.test"
   };
   const git = (args: string[]) =>
-    execFileSync("git", ["-C", hostDir, ...args], {
-      encoding: "utf8",
-      env: gitEnv
-    }).trim();
+    execFileSync("git", ["-C", hostDir, ...args], { encoding: "utf8", env: gitEnv }).trim();
   execFileSync("git", ["init", "-q", "-b", "main", hostDir]);
-  writeFileSync(
-    join(hostDir, "README.md"),
-    `# ${name}\n\nP0 E2E fixture repo.\n`
-  );
+  writeFileSync(join(hostDir, "README.md"), `# ${name}\n\nP0 E2E fixture repo.\n`);
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(dirname(join(hostDir, path)), { recursive: true });
     writeFileSync(join(hostDir, path), content);
@@ -414,21 +357,14 @@ export async function createLocalRepoFixture(
   git(["-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"]);
   const head = git(["rev-parse", "HEAD"]);
 
-  const created = await api(
-    "POST",
-    `/v1/pm/projects/${projectId}/repositories`,
-    owner.token,
-    {
-      name,
-      url: `git@local:${name}.git`,
-      role: "main",
-      default_branch: "main"
-    }
-  );
+  const created = await api("POST", `/v1/pm/projects/${projectId}/repositories`, owner.token, {
+    name,
+    url: `git@local:${name}.git`,
+    role: "main",
+    default_branch: "main"
+  });
   if (created.status !== 201)
-    throw new Error(
-      `repo create failed: ${created.status} ${JSON.stringify(created.body)}`
-    );
+    throw new Error(`repo create failed: ${created.status} ${JSON.stringify(created.body)}`);
   const repositoryId = created.body.id as string;
   const fileUrl = `file:///${hostDir.replace(/\\/g, "/").replace(/^\//, "")}`;
   psql(
@@ -472,19 +408,12 @@ export async function materializePlan(
   projectId: string,
   tasks: PlanTaskSpec[]
 ): Promise<{ taskIdByPlanKey: Record<string, string> }> {
-  const plan = await api(
-    "POST",
-    `/v1/pm/projects/${projectId}/task-plans`,
-    owner.token,
-    {
-      title: `P0 计划 ${projectId.slice(0, 8)}`,
-      tasks
-    }
-  );
+  const plan = await api("POST", `/v1/pm/projects/${projectId}/task-plans`, owner.token, {
+    title: `P0 计划 ${projectId.slice(0, 8)}`,
+    tasks
+  });
   if (plan.status !== 201)
-    throw new Error(
-      `plan create failed: ${plan.status} ${JSON.stringify(plan.body)}`
-    );
+    throw new Error(`plan create failed: ${plan.status} ${JSON.stringify(plan.body)}`);
   const planId = plan.body.plan.id as string;
   const revisionId = plan.body.revisions[0].id as string;
 
@@ -495,16 +424,9 @@ export async function materializePlan(
     {}
   );
   if (submitted.status !== 200)
-    throw new Error(
-      `plan submit failed: ${submitted.status} ${JSON.stringify(submitted.body)}`
-    );
+    throw new Error(`plan submit failed: ${submitted.status} ${JSON.stringify(submitted.body)}`);
 
-  const approval = await api(
-    "POST",
-    `/v1/pm/task-plans/${planId}/approvals`,
-    owner.token,
-    {}
-  );
+  const approval = await api("POST", `/v1/pm/task-plans/${planId}/approvals`, owner.token, {});
   if (approval.status !== 201)
     throw new Error(
       `plan approval request failed: ${approval.status} ${JSON.stringify(approval.body)}`
@@ -517,19 +439,12 @@ export async function materializePlan(
     { decision: "approve", reason: "P0 E2E 批准" }
   );
   if (decided.status !== 200)
-    throw new Error(
-      `plan decide failed: ${decided.status} ${JSON.stringify(decided.body)}`
-    );
+    throw new Error(`plan decide failed: ${decided.status} ${JSON.stringify(decided.body)}`);
 
-  const materialized = await api(
-    "POST",
-    `/v1/pm/task-plans/${planId}/materialize`,
-    owner.token,
-    {
-      plan_revision_id: revisionId,
-      task_keys: tasks.map(task => task.key)
-    }
-  );
+  const materialized = await api("POST", `/v1/pm/task-plans/${planId}/materialize`, owner.token, {
+    plan_revision_id: revisionId,
+    task_keys: tasks.map(task => task.key)
+  });
   if (materialized.status !== 200)
     throw new Error(
       `materialize failed: ${materialized.status} ${JSON.stringify(materialized.body)}`
@@ -540,33 +455,20 @@ export async function materializePlan(
   for (const item of materialized.body.created) {
     // 调度前置：承接人必须是 dev_agent（可领取性判定第 4 条，见
     // resolveExecutorPrincipal 注释）；真人承接会被判 no_executor_assignee。
-    const detail = await api(
-      "GET",
-      `/v1/pm/tasks/${item.task_id}`,
-      owner.token
-    );
+    const detail = await api("GET", `/v1/pm/tasks/${item.task_id}`, owner.token);
     if (detail.status !== 200)
-      throw new Error(
-        `task fetch failed: ${detail.status} ${JSON.stringify(detail.body)}`
-      );
+      throw new Error(`task fetch failed: ${detail.status} ${JSON.stringify(detail.body)}`);
     const task = detail.body.task ?? detail.body;
-    const patched = await api(
-      "PATCH",
-      `/v1/pm/tasks/${item.task_id}`,
-      owner.token,
-      {
-        title: task.title,
-        description: task.description ?? undefined,
-        assignee_id: executorId,
-        status: "draft",
-        priority: task.priority ?? "normal",
-        revision: task.revision
-      }
-    );
+    const patched = await api("PATCH", `/v1/pm/tasks/${item.task_id}`, owner.token, {
+      title: task.title,
+      description: task.description ?? undefined,
+      assignee_id: executorId,
+      status: "draft",
+      priority: task.priority ?? "normal",
+      revision: task.revision
+    });
     if (patched.status !== 200)
-      throw new Error(
-        `assignee patch failed: ${patched.status} ${JSON.stringify(patched.body)}`
-      );
+      throw new Error(`assignee patch failed: ${patched.status} ${JSON.stringify(patched.body)}`);
     taskIdByPlanKey[item.key] = item.task_id;
   }
   return { taskIdByPlanKey };
@@ -586,16 +488,11 @@ export async function createAndConfirmRequirement(
   title: string,
   markdown: string
 ): Promise<RequirementHandle> {
-  const created = await api(
-    "POST",
-    `/v1/pm/projects/${projectId}/requirements`,
-    owner.token,
-    {
-      code,
-      title,
-      markdown
-    }
-  );
+  const created = await api("POST", `/v1/pm/projects/${projectId}/requirements`, owner.token, {
+    code,
+    title,
+    markdown
+  });
   if (created.status !== 201)
     throw new Error(
       `requirement create failed: ${created.status} ${JSON.stringify(created.body)}`
@@ -612,19 +509,12 @@ export async function confirmDraftRevision(
   markdown: string,
   summary?: string
 ): Promise<RequirementHandle> {
-  const draft = await api(
-    "POST",
-    `/v1/pm/requirements/${reqId}/revisions`,
-    owner.token,
-    {
-      markdown,
-      summary
-    }
-  );
+  const draft = await api("POST", `/v1/pm/requirements/${reqId}/revisions`, owner.token, {
+    markdown,
+    summary
+  });
   if (draft.status !== 201)
-    throw new Error(
-      `revision create failed: ${draft.status} ${JSON.stringify(draft.body)}`
-    );
+    throw new Error(`revision create failed: ${draft.status} ${JSON.stringify(draft.body)}`);
   const revId = draft.body.revision.id as string;
   const hash = draft.body.revision.content_hash as string;
   const submitted = await api(
@@ -634,9 +524,7 @@ export async function confirmDraftRevision(
     {}
   );
   if (submitted.status !== 200)
-    throw new Error(
-      `revision submit failed: ${submitted.status} ${JSON.stringify(submitted.body)}`
-    );
+    throw new Error(`revision submit failed: ${submitted.status} ${JSON.stringify(submitted.body)}`);
   const confirmed = await api(
     "POST",
     `/v1/pm/requirements/${reqId}/revisions/${revId}/confirm`,
@@ -656,21 +544,11 @@ export async function bindTaskRepositories(
   taskId: string,
   repositoryIds: string[]
 ): Promise<void> {
-  const bound = await api(
-    "POST",
-    `/v1/pm/tasks/${taskId}/repositories`,
-    owner.token,
-    {
-      entries: repositoryIds.map(repositoryId => ({
-        repository_id: repositoryId,
-        write_access: true
-      }))
-    }
-  );
+  const bound = await api("POST", `/v1/pm/tasks/${taskId}/repositories`, owner.token, {
+    entries: repositoryIds.map(repositoryId => ({ repository_id: repositoryId, write_access: true }))
+  });
   if (![200, 201].includes(bound.status))
-    throw new Error(
-      `task repo bind failed: ${bound.status} ${JSON.stringify(bound.body)}`
-    );
+    throw new Error(`task repo bind failed: ${bound.status} ${JSON.stringify(bound.body)}`);
 }
 
 /**
@@ -699,18 +577,11 @@ export async function submitKnowledgeProposal(
     baseRevisionId?: string;
     operationId?: string;
   }
-): Promise<{
-  status: number;
-  outcome: string;
-  proposalId?: string;
-  body: Record<string, unknown>;
-}> {
+): Promise<{ status: number; outcome: string; proposalId?: string; body: Record<string, unknown> }> {
   const sourceRef = `projects/${input.projectId}/kb/${input.docKey}`;
-  const markdown =
-    input.markdown.includes("source_events:") ||
-    input.markdown.includes("projects/")
-      ? input.markdown
-      : `${input.markdown}\n\n来源：${sourceRef}\n`;
+  const markdown = input.markdown.includes("source_events:") || input.markdown.includes("projects/")
+    ? input.markdown
+    : `${input.markdown}\n\n来源：${sourceRef}\n`;
   const res = await api("POST", "/v1/pm/documents/proposals", owner.token, {
     project_id: input.projectId,
     doc_key: input.docKey,
@@ -741,8 +612,7 @@ export interface FakeResult {
 }
 
 /** Run 目录（workspace root 下的 run_id 目录）。 */
-const runDir = (runId: string): string =>
-  join(process.env.P0_WORKSPACE_ROOT ?? "", runId);
+const runDir = (runId: string): string => join(process.env.P0_WORKSPACE_ROOT ?? "", runId);
 
 /**
  * 等 Run 进入活跃态（claimed/running）且执行脚本已写出 fake-result.json。
@@ -754,26 +624,21 @@ export async function waitForRunningRun(
   taskId: string,
   timeoutMs = 120_000
 ): Promise<{ runId: string; fake: FakeResult }> {
-  return waitFor(
-    () => {
-      const rows = psql(
-        `SELECT id || '|' || status FROM delivery.task_run
+  return waitFor(() => {
+    const rows = psql(
+      `SELECT id || '|' || status FROM delivery.task_run
         WHERE task_id = '${taskId}' ORDER BY created_at DESC LIMIT 1`
-      );
-      if (!rows) return null;
-      const [runId, status] = rows.split("|");
-      if (status !== "running" && status !== "claimed") return null;
-      const resultPath = join(runDir(runId), "fake-result.json");
-      if (!existsSync(resultPath)) return null;
-      return {
-        runId,
-        fake: JSON.parse(readFileSync(resultPath, "utf8")) as FakeResult
-      };
-    },
-    timeoutMs,
-    1000,
-    "run running with fake result"
-  );
+    );
+    if (!rows) return null;
+    const [runId, status] = rows.split("|");
+    if (status !== "running" && status !== "claimed") return null;
+    const resultPath = join(runDir(runId), "fake-result.json");
+    if (!existsSync(resultPath)) return null;
+    return {
+      runId,
+      fake: JSON.parse(readFileSync(resultPath, "utf8")) as FakeResult
+    };
+  }, timeoutMs, 1000, "run running with fake result");
 }
 
 /**
@@ -817,16 +682,7 @@ export async function submitRunDelivery(job: {
   try {
     stdout = execFileSync(
       "cargo",
-      [
-        "run",
-        "-q",
-        "-p",
-        "pm-application",
-        "--example",
-        "submit_run_result",
-        "--",
-        jobPath
-      ],
+      ["run", "-q", "-p", "pm-application", "--example", "submit_run_result", "--", jobPath],
       {
         cwd: REPO_ROOT,
         encoding: "utf8",

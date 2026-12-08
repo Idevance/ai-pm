@@ -41,11 +41,7 @@ function psql(sql: string): void {
   );
 }
 
-async function waitHealthy(
-  child: ChildProcess,
-  url: string,
-  label: string
-): Promise<void> {
+async function waitHealthy(child: ChildProcess, url: string, label: string): Promise<void> {
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
     if (child.exitCode !== null)
@@ -85,20 +81,12 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   const realLlmUrl = process.env.P0_REAL_LLM_URL;
   const mockLlm = realLlmUrl
     ? null
-    : spawn(
-        process.execPath,
-        [join(HERE, "mock-llm.mjs"), String(MOCK_LLM_PORT)],
-        {
-          stdio: ["ignore", "ignore", "inherit"]
-        }
-      );
+    : spawn(process.execPath, [join(HERE, "mock-llm.mjs"), String(MOCK_LLM_PORT)], {
+        stdio: ["ignore", "ignore", "inherit"]
+      });
   const mockUrl = realLlmUrl ?? `http://127.0.0.1:${MOCK_LLM_PORT}`;
   let mockReady = false;
-  for (
-    let attempt = 0;
-    attempt < (realLlmUrl ? 10 : 40) && !mockReady;
-    attempt += 1
-  ) {
+  for (let attempt = 0; attempt < (realLlmUrl ? 10 : 40) && !mockReady; attempt += 1) {
     mockReady = await fetch(`${mockUrl}/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },

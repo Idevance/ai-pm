@@ -21,9 +21,7 @@ export default defineConfig({
     ["list"],
     [
       "json",
-      {
-        outputFile: "../test-case/evidence/e2e-flow/playwright-ui-results.json"
-      }
+      { outputFile: "../test-case/evidence/e2e-flow/playwright-ui-results.json" }
     ],
     [
       "html",

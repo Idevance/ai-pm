@@ -6,7 +6,12 @@ import {
   type Page
 } from "@playwright/test";
 
-import { api, browserSession, claimTeam, signToken } from "./team/stack";
+import {
+  api,
+  browserSession,
+  claimTeam,
+  signToken
+} from "./team/stack";
 
 /**
  * Team QA · UI E2E（TEAM-QA-B09-*，真实后端）
@@ -172,7 +177,11 @@ test.describe("Team QA · Onboarding 流程", () => {
 
     const token = signToken("ui-inviter", 105);
     const teamId = teamIdOf(await me("ui-inviter", 105));
-    const list = await api("GET", `/v1/pm/teams/${teamId}/invitations`, token);
+    const list = await api(
+      "GET",
+      `/v1/pm/teams/${teamId}/invitations`,
+      token
+    );
     expect(list.body).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -249,7 +258,11 @@ test.describe("Team QA · Onboarding 流程", () => {
     await expect(page.getByTestId("onboarding-issued")).toContainText(
       "deep@team-qa.test"
     );
-    const list = await api("GET", `/v1/pm/teams/${teamId}/invitations`, token);
+    const list = await api(
+      "GET",
+      `/v1/pm/teams/${teamId}/invitations`,
+      token
+    );
     expect(list.body).toHaveLength(1);
   });
 });
@@ -263,10 +276,15 @@ test.describe("Team QA · 接受邀请", () => {
   }) => {
     const { token } = await claimTeam("ui-host", 110, "Host Team");
     const teamId = teamIdOf(await me("ui-host", 110));
-    const inv = await api("POST", `/v1/pm/teams/${teamId}/invitations`, token, {
-      email: "guest@team-qa.test",
-      role: "member"
-    });
+    const inv = await api(
+      "POST",
+      `/v1/pm/teams/${teamId}/invitations`,
+      token,
+      {
+        email: "guest@team-qa.test",
+        role: "member"
+      }
+    );
     await signIn(context, "ui-guest", 110, "guest@team-qa.test");
     await page.goto(`/invitation/accept?token=${inv.body.token}&type=invite`);
     await expect(page.getByText("Host Team").first()).toBeVisible();
@@ -293,10 +311,15 @@ test.describe("Team QA · 接受邀请", () => {
   }) => {
     const { token } = await claimTeam("ui-host2", 111, "Revoker Team");
     const teamId = teamIdOf(await me("ui-host2", 111));
-    const inv = await api("POST", `/v1/pm/teams/${teamId}/invitations`, token, {
-      email: "late@team-qa.test",
-      role: "member"
-    });
+    const inv = await api(
+      "POST",
+      `/v1/pm/teams/${teamId}/invitations`,
+      token,
+      {
+        email: "late@team-qa.test",
+        role: "member"
+      }
+    );
     await api(
       "POST",
       `/v1/pm/teams/${teamId}/invitations/${inv.body.id}/revoke`,
@@ -314,10 +337,15 @@ test.describe("Team QA · 接受邀请", () => {
   }) => {
     const { token } = await claimTeam("ui-host3", 112, "Mail Team");
     const teamId = teamIdOf(await me("ui-host3", 112));
-    const inv = await api("POST", `/v1/pm/teams/${teamId}/invitations`, token, {
-      email: "right@team-qa.test",
-      role: "member"
-    });
+    const inv = await api(
+      "POST",
+      `/v1/pm/teams/${teamId}/invitations`,
+      token,
+      {
+        email: "right@team-qa.test",
+        role: "member"
+      }
+    );
     await signIn(context, "ui-wrong", 112, "wrong@team-qa.test");
     await page.goto(`/invitation/accept?token=${inv.body.token}&type=invite`);
     await page.getByTestId("accept-confirm").click();
@@ -452,7 +480,11 @@ test.describe("Team QA · 团队设置与角色", () => {
     await row.getByRole("button").click();
     await expect(row).toHaveCount(0);
 
-    const list = await api("GET", `/v1/pm/teams/${teamId}/invitations`, token);
+    const list = await api(
+      "GET",
+      `/v1/pm/teams/${teamId}/invitations`,
+      token
+    );
     expect(list.body).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -478,7 +510,11 @@ test.describe("Team QA · 团队设置与角色", () => {
       0
     );
 
-    const roster = await api("GET", `/v1/pm/teams/${teamId}/members`, token);
+    const roster = await api(
+      "GET",
+      `/v1/pm/teams/${teamId}/members`,
+      token
+    );
     const ids = (roster.body.items ?? roster.body).map(
       (m: any) => m.principal_id
     );

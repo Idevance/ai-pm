@@ -10,8 +10,7 @@ import { join, resolve } from "node:path";
 
 const REPO = resolve(import.meta.dirname, "../../..");
 const KEYS = join(REPO, "apps/pm-api/tests/keys");
-const BIN =
-  process.env.FLOW_E2E_PM_API_BIN ?? join(REPO, "target/debug/pm-api.exe");
+const BIN = process.env.FLOW_E2E_PM_API_BIN ?? join(REPO, "target/debug/pm-api.exe");
 const PG_CONTAINER = process.env.FLOW_E2E_PG_CONTAINER ?? "aipm-dev-postgres";
 const PG_PORT = process.env.FLOW_E2E_PG_PORT ?? "16433";
 const DB_NAME = process.env.FLOW_E2E_DB ?? "aipm_e2e_flow_ui";
@@ -30,9 +29,7 @@ psql(`DROP DATABASE IF EXISTS ${DB_NAME} WITH (FORCE)`);
 psql(`CREATE DATABASE ${DB_NAME}`);
 console.log(`[stack] db ${DB_NAME} recreated`);
 
-const jwk = createPublicKey(
-  readFileSync(join(KEYS, "public.pem"), "utf8")
-).export({
+const jwk = createPublicKey(readFileSync(join(KEYS, "public.pem"), "utf8")).export({
   format: "jwk"
 });
 const jwks = JSON.stringify({
@@ -66,8 +63,7 @@ const child = spawn(BIN, [], {
 
 const deadline = Date.now() + 90_000;
 while (Date.now() < deadline) {
-  if (child.exitCode !== null)
-    throw new Error(`pm-api exited early (${child.exitCode})`);
+  if (child.exitCode !== null) throw new Error(`pm-api exited early (${child.exitCode})`);
   try {
     const res = await fetch(`http://127.0.0.1:${PM_API_PORT}/health`);
     if (res.ok) break;
@@ -81,8 +77,6 @@ process.on("SIGINT", () => {
   child.kill();
   server.close();
   if (process.env.FLOW_E2E_KEEP_DB !== "1")
-    try {
-      psql(`DROP DATABASE IF EXISTS ${DB_NAME} WITH (FORCE)`);
-    } catch {}
+    try { psql(`DROP DATABASE IF EXISTS ${DB_NAME} WITH (FORCE)`); } catch {}
   process.exit(0);
 });

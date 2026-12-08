@@ -4,14 +4,7 @@ import { mkdtempSync, openSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import {
-  DB_NAME,
-  JWKS_PORT,
-  PM_API,
-  PG_CONTAINER,
-  PG_PORT,
-  jwksDocument
-} from "./stack";
+import { DB_NAME, JWKS_PORT, PM_API, PG_CONTAINER, PG_PORT, jwksDocument } from "./stack";
 
 /**
  * E2E 全流程 · UI 套件的独立后端栈（只为本套件存在，用毕即毁）：

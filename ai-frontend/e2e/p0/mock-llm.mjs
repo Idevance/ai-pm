@@ -85,13 +85,7 @@ createServer((req, res) => {
         id: "chatcmpl-mock",
         object: "chat.completion",
         model: "mock-e2e",
-        choices: [
-          {
-            index: 0,
-            message: { role: "assistant", content },
-            finish_reason: "stop"
-          }
-        ]
+        choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }]
       })
     );
   });

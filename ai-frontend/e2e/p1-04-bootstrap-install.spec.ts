@@ -54,15 +54,10 @@ test("TC-01/02 /install 目录 + 指引 + 未知 slug 兜底", async ({ request 
 });
 
 /** TC-P1-04-03 · manifest 结构与信任根边界 */
-test("TC-03 release-manifest：四 SKILL + 脚本 + SHA-256 + integrity_only", async ({
-  request
-}) => {
-  const res = await request.get(
-    `${PM_API}/install/packages/release-manifest.json`,
-    {
-      headers: { Authorization: `Bearer ${owner.token}` }
-    }
-  );
+test("TC-03 release-manifest：四 SKILL + 脚本 + SHA-256 + integrity_only", async ({ request }) => {
+  const res = await request.get(`${PM_API}/install/packages/release-manifest.json`, {
+    headers: { Authorization: `Bearer ${owner.token}` }
+  });
   expect(res.status()).toBe(200);
   const manifest = (await res.json()) as ReleaseManifest;
 
@@ -85,15 +80,10 @@ test("TC-03 release-manifest：四 SKILL + 脚本 + SHA-256 + integrity_only", a
 });
 
 /** TC-P1-04-04/05 · ZIP 下载 → 本地 SHA-256 与 manifest 一致 + 无凭证泄漏 */
-test("TC-04/05 zip 完整性（sha256 == manifest）且不含凭证样式串", async ({
-  request
-}) => {
-  const manifestRes = await request.get(
-    `${PM_API}/install/packages/release-manifest.json`,
-    {
-      headers: { Authorization: `Bearer ${owner.token}` }
-    }
-  );
+test("TC-04/05 zip 完整性（sha256 == manifest）且不含凭证样式串", async ({ request }) => {
+  const manifestRes = await request.get(`${PM_API}/install/packages/release-manifest.json`, {
+    headers: { Authorization: `Bearer ${owner.token}` }
+  });
   const manifest = (await manifestRes.json()) as ReleaseManifest;
 
   const zipRes = await request.get(

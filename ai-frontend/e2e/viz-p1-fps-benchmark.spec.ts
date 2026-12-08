@@ -36,8 +36,7 @@ test("V-1 帧率：150 节点交互 ≥ 50 fps", async ({ page }) => {
         const mod = await import("/src/lib/viz/renderers/g6Adapter.ts");
         const container = document.createElement("div");
         container.id = "viz-bench-root";
-        container.style.cssText =
-          "position:fixed;inset:0;width:1440px;height:900px;";
+        container.style.cssText = "position:fixed;inset:0;width:1440px;height:900px;";
         document.body.appendChild(container);
 
         // 分层 DAG：5 层 × 30 节点，层内全连相邻层（密度可调）
@@ -53,20 +52,14 @@ test("V-1 帧率：150 节点交互 ≥ 50 fps", async ({ page }) => {
             id: `e${i}`,
             from: `n${i}`,
             to: `n${i + 30}`,
-            relation:
-              i % 2 === 0 ? "task.depends_on_task" : "design.covers_requirement"
+            relation: i % 2 === 0 ? "task.depends_on_task" : "design.covers_requirement"
           });
         }
         // spec 形状与 Live 契约一致（layout_hint 驱动 dagre）
         const spec = {
           spec_version: "1.0",
           slot_key: "bench",
-          view: {
-            kind: "task-dag",
-            focus: [],
-            lenses: [],
-            layout_hint: "layered-lr"
-          },
+          view: { kind: "task-dag", focus: [], lenses: [], layout_hint: "layered-lr" },
           nodes,
           edges,
           meta: { budget: "balanced" }
@@ -90,18 +83,21 @@ test("V-1 帧率：150 节点交互 ≥ 50 fps", async ({ page }) => {
   if (box) {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   }
-  const sampling = page.evaluate(async sampleMs => {
-    const stamps: number[] = [];
-    let running = true;
-    const loop = (t: number) => {
-      stamps.push(t);
-      if (running) requestAnimationFrame(loop);
-    };
-    requestAnimationFrame(loop);
-    await new Promise(r => setTimeout(r, sampleMs));
-    running = false;
-    return stamps;
-  }, SAMPLE_MS);
+  const sampling = page.evaluate(
+    async sampleMs => {
+      const stamps: number[] = [];
+      let running = true;
+      const loop = (t: number) => {
+        stamps.push(t);
+        if (running) requestAnimationFrame(loop);
+      };
+      requestAnimationFrame(loop);
+      await new Promise(r => setTimeout(r, sampleMs));
+      running = false;
+      return stamps;
+    },
+    SAMPLE_MS
+  );
 
   // 交互轨迹：按 MODE 分流（hover 扫掠 / wheel 缩放）
   if (box) {
@@ -109,10 +105,7 @@ test("V-1 帧率：150 节点交互 ≥ 50 fps", async ({ page }) => {
       for (let round = 0; round < 6; round++) {
         await page.mouse.move(box.x + 10, box.y + box.height / 2);
         for (let x = 10; x < box.width - 10; x += 40) {
-          await page.mouse.move(
-            box.x + x,
-            box.y + box.height / 2 + (round % 2 === 0 ? 40 : -40)
-          );
+          await page.mouse.move(box.x + x, box.y + box.height / 2 + (round % 2 === 0 ? 40 : -40));
         }
         await page.waitForTimeout(200);
       }
@@ -126,13 +119,12 @@ test("V-1 帧率：150 节点交互 ≥ 50 fps", async ({ page }) => {
     }
   }
 
+
   const stamps = await sampling;
   const deltas: number[] = [];
-  for (let i = 1; i < stamps.length; i++)
-    deltas.push(stamps[i] - stamps[i - 1]);
+  for (let i = 1; i < stamps.length; i++) deltas.push(stamps[i] - stamps[i - 1]);
   deltas.sort((a, b) => a - b);
-  const percentile = (p: number) =>
-    deltas[Math.min(deltas.length - 1, Math.floor(deltas.length * p))];
+  const percentile = (p: number) => deltas[Math.min(deltas.length - 1, Math.floor(deltas.length * p))];
   const durationS = (stamps[stamps.length - 1] - stamps[0]) / 1000;
   const avgFps = stamps.length / durationS;
   const p50 = percentile(0.5);
@@ -154,8 +146,7 @@ test("V-1 帧率：150 节点交互 ≥ 50 fps", async ({ page }) => {
 
   // 采样窗口需足够帧数才有统计意义
   expect(stamps.length).toBeGreaterThan(100);
-  expect(
-    avgFps,
-    `150 节点交互帧率 ${avgFps.toFixed(1)} fps 应 ≥ ${FPS_THRESHOLD}`
-  ).toBeGreaterThanOrEqual(FPS_THRESHOLD);
+  expect(avgFps, `150 节点交互帧率 ${avgFps.toFixed(1)} fps 应 ≥ ${FPS_THRESHOLD}`).toBeGreaterThanOrEqual(
+    FPS_THRESHOLD
+  );
 });

@@ -1,17 +1,8 @@
 import { expect, test } from "@playwright/test";
 
 import { api } from "./team/stack";
-import {
-  buildOwner,
-  createProjectFor,
-  psql,
-  type TestOwner
-} from "./p0/fixtures";
-import {
-  registerMockProvider,
-  submitKnowledgeProposal,
-  waitFor
-} from "./p0/helpers";
+import { buildOwner, createProjectFor, psql, type TestOwner } from "./p0/fixtures";
+import { registerMockProvider, submitKnowledgeProposal, waitFor } from "./p0/helpers";
 
 /**
  * P0-07 · 知识学习、外部 Commit 采纳与统一协调（规格 17 号，阶段 D；8 案例）
@@ -28,11 +19,7 @@ let projectId: string;
 
 test.beforeAll(async () => {
   owner = await buildOwner("p0-kg-owner", 9601, "P0 KG Team", "p0-kg-team");
-  const project = await createProjectFor(
-    owner,
-    "E2EKG9601",
-    "e2e-knowledge-governance"
-  );
+  const project = await createProjectFor(owner, "E2EKG9601", "e2e-knowledge-governance");
   projectId = project.id;
   // 分析链需要真实 provider（mock LLM）；否则走 bootstrap 默认 fake 模型，
   // 产不出可追溯的 change_proposal（049a 的核心断言）。
@@ -59,19 +46,14 @@ test("P0-049a 分析链产出可追溯候选；幂等重放；正式知识零自
   expect([200, 201, 202]).toContain(event.status);
   const eventId = event.body.event_id as string;
 
-  const run = await waitFor(
-    () => {
-      const rows = psql(
-        `SELECT status FROM ai.analysis_run WHERE project_id = '${projectId}'
+  const run = await waitFor(() => {
+    const rows = psql(
+      `SELECT status FROM ai.analysis_run WHERE project_id = '${projectId}'
         ORDER BY created_at DESC LIMIT 1`
-      );
-      // R70：分析终态字面量是 `completed`（不是 `succeeded`——那是 Run 的词汇）
-      return rows === "completed" || rows === "failed" ? rows : null;
-    },
-    180_000,
-    2000,
-    "analysis terminal"
-  ).catch(error => {
+    );
+    // R70：分析终态字面量是 `completed`（不是 `succeeded`——那是 Run 的词汇）
+    return rows === "completed" || rows === "failed" ? rows : null;
+  }, 180_000, 2000, "analysis terminal").catch(error => {
     const diag = psql(
       `SELECT 'job=' || job_type || ':' || status
          FROM integration.job WHERE project_id = '${projectId}'
@@ -79,9 +61,7 @@ test("P0-049a 分析链产出可追溯候选；幂等重放；正式知识零自
        SELECT 'run=' || COALESCE(status, 'none')
          FROM ai.analysis_run WHERE project_id = '${projectId}'`
     );
-    throw new Error(
-      `${String(error)} | diagnostics: ${diag.replace(/\n/g, " | ")}`
-    );
+    throw new Error(`${String(error)} | diagnostics: ${diag.replace(/\n/g, " | ")}`);
   });
   expect(run).toBe("completed");
 
@@ -127,12 +107,7 @@ test("P0-050 来源与可信度机制存在且可观测（memory_ref/source 表�
     `SELECT string_agg(column_name, ',' ORDER BY column_name) FROM information_schema.columns
       WHERE table_schema = 'kb' AND table_name = 'memory_ref'`
   );
-  for (const col of [
-    "ref_role",
-    "target_domain",
-    "target_type",
-    "revision_missing_reason"
-  ]) {
+  for (const col of ["ref_role", "target_domain", "target_type", "revision_missing_reason"]) {
     expect(memoryRefCols).toContain(col);
   }
   const sourceCols = psql(
@@ -167,16 +142,11 @@ test("P0-053 统一协调：两提案同文档串行落账；base_revision_id �
   });
   expect([200, 201]).toContain(p1.status);
   expect(p1.outcome).toBe("redline_pending");
-  const c1 = await api(
-    "POST",
-    `/v1/pm/documents/proposals/${p1.proposalId}/confirm`,
-    owner.token,
-    {
-      project_id: projectId,
-      confirmed_by: ownerId,
-      operation_id: `p0-053-c1-${Date.now()}`
-    }
-  );
+  const c1 = await api("POST", `/v1/pm/documents/proposals/${p1.proposalId}/confirm`, owner.token, {
+    project_id: projectId,
+    confirmed_by: ownerId,
+    operation_id: `p0-053-c1-${Date.now()}`
+  });
   expect(c1.status).toBe(200);
   const baseRevisionId = psql(
     `SELECT id FROM ai.document_revision WHERE project_id = '${projectId}'
@@ -197,16 +167,11 @@ test("P0-053 统一协调：两提案同文档串行落账；base_revision_id �
   });
   expect([200, 201]).toContain(p2.status);
   expect(p2.outcome).toBe("redline_pending");
-  const c2 = await api(
-    "POST",
-    `/v1/pm/documents/proposals/${p2.proposalId}/confirm`,
-    owner.token,
-    {
-      project_id: projectId,
-      confirmed_by: ownerId,
-      operation_id: `p0-053-c2-${Date.now()}`
-    }
-  );
+  const c2 = await api("POST", `/v1/pm/documents/proposals/${p2.proposalId}/confirm`, owner.token, {
+    project_id: projectId,
+    confirmed_by: ownerId,
+    operation_id: `p0-053-c2-${Date.now()}`
+  });
   expect(c2.status).toBe(200);
 
   // p3 声明的基线已被 p2 推进 → 过期校验：提案面直接 409，不产生修订
@@ -255,24 +220,18 @@ test("P0-054 低质提案停 redline/待确认面；确认面人工门在（AI/a
   const ownerId = me.body.principal_id as string;
   // 极短/无实质内容提案 → 质量门禁介入（不依赖模型）：无来源锚、无标题、
   // 无引用锚 → 规则 2/6/8 三条失败 → 提案落 `rejected`（永不 published）。
-  const proposal = await api(
-    "POST",
-    "/v1/pm/documents/proposals",
-    owner.token,
-    {
-      project_id: projectId,
-      doc_key: `kg-p0-054-${Date.now()}`,
-      doc_type: "knowledge",
-      markdown: "。",
-      change_summary: "054 低质输入",
-      operation_id: `p0-054-p-${Date.now()}`,
-      created_by: ownerId
-    }
-  );
+  const proposal = await api("POST", "/v1/pm/documents/proposals", owner.token, {
+    project_id: projectId,
+    doc_key: `kg-p0-054-${Date.now()}`,
+    doc_type: "knowledge",
+    markdown: "。",
+    change_summary: "054 低质输入",
+    operation_id: `p0-054-p-${Date.now()}`,
+    created_by: ownerId
+  });
   expect([200, 201, 422]).toContain(proposal.status);
   if (proposal.status !== 422) {
-    const proposalId = (proposal.body.proposal_id ??
-      proposal.body.id) as string;
+    const proposalId = (proposal.body.proposal_id ?? proposal.body.id) as string;
     // 质量门落点：rejected（不是 confirmed/published）
     expect(proposal.body.outcome).toBe("rejected");
     const row = psql(
@@ -289,11 +248,7 @@ test("P0-054 低质提案停 redline/待确认面；确认面人工门在（AI/a
       "POST",
       `/v1/pm/documents/proposals/${proposalId}/confirm`,
       owner.token,
-      {
-        project_id: projectId,
-        confirmed_by: ownerId,
-        operation_id: `p0-054-c-${Date.now()}`
-      }
+      { project_id: projectId, confirmed_by: ownerId, operation_id: `p0-054-c-${Date.now()}` }
     );
     expect(confirm.status).toBe(409);
   }
@@ -355,8 +310,7 @@ test("P0-051 发现管道无实现 → NOT_IMPLEMENTED（不计 PASS）", async 
   expect(Number(watchSurface)).toBe(0); // 无管道的**反证**即为该案例的现状记录
   test.info().annotations.push({
     type: "NOT_IMPLEMENTED",
-    description:
-      "外部 Commit 自动发现/同步管道未实现（R54/D30）；归属验证语义已由 P0-020 覆盖。"
+    description: "外部 Commit 自动发现/同步管道未实现（R54/D30）；归属验证语义已由 P0-020 覆盖。"
   });
 });
 
@@ -377,17 +331,11 @@ test("P0-052 采纳闭环管道已实现 → 表面可观测；澄清语义锚�
     `SELECT string_agg(column_name, ',') FROM information_schema.columns
       WHERE table_schema = 'delivery' AND table_name = 'task_interaction'`
   );
-  for (const col of [
-    "event_id",
-    "previous_chain_id",
-    "continuation_generation",
-    "chain_open"
-  ]) {
+  for (const col of ["event_id", "previous_chain_id", "continuation_generation", "chain_open"]) {
     expect(interactionCols).toContain(col);
   }
   test.info().annotations.push({
     type: "IMPLEMENTED",
-    description:
-      "「发现→分析→澄清→采纳→关闭」管道已落地（0058；integration.external_commit / external_commit_clarification）；澄清语义锚点 delivery.task_interaction 保留可观测。"
+    description: "「发现→分析→澄清→采纳→关闭」管道已落地（0058；integration.external_commit / external_commit_clarification）；澄清语义锚点 delivery.task_interaction 保留可观测。"
   });
 });

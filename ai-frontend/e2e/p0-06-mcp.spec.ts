@@ -3,12 +3,7 @@ import { createHash } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
 import { api } from "./team/stack";
-import {
-  buildOwner,
-  createProjectFor,
-  psql,
-  type TestOwner
-} from "./p0/fixtures";
+import { buildOwner, createProjectFor, psql, type TestOwner } from "./p0/fixtures";
 import {
   bindTaskRepositories,
   createLocalRepoFixture,
@@ -40,10 +35,7 @@ const MCP_WRITE = ["PM_MCP_READ", "PM_MCP_DOCUMENT_WRITE"];
 
 interface JsonRpcResult {
   status: number;
-  body: Record<string, unknown> & {
-    result?: Record<string, unknown>;
-    error?: { message: string };
-  };
+  body: Record<string, unknown> & { result?: Record<string, unknown>; error?: { message: string } };
 }
 
 async function mcpCall(
@@ -52,19 +44,16 @@ async function mcpCall(
   params: Record<string, unknown> = {},
   deviceId?: string
 ): Promise<JsonRpcResult> {
-  const res = await fetch(
-    `${process.env.TEAM_QA_PM_API ?? "http://127.0.0.1:18490"}/mcp`,
-    {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-        authorization: `Bearer ${token}`,
-        ...(deviceId ? { "x-ai-pm-device-id": deviceId } : {})
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params })
-    }
-  );
+  const res = await fetch(`${process.env.TEAM_QA_PM_API ?? "http://127.0.0.1:18490"}/mcp`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${token}`,
+      ...(deviceId ? { "x-ai-pm-device-id": deviceId } : {})
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params })
+  });
   const text = await res.text();
   let parsed: Record<string, unknown> = {};
   try {
@@ -83,15 +72,8 @@ async function mcpToolsCall(
   args: Record<string, unknown>,
   deviceId?: string
 ): Promise<{ status: number; isError: boolean; text: string }> {
-  const call = await mcpCall(
-    token,
-    "tools/call",
-    { name, arguments: args },
-    deviceId
-  );
-  const result = call.body.result as
-    | { isError?: boolean; content?: Array<{ text?: string }> }
-    | undefined;
+  const call = await mcpCall(token, "tools/call", { name, arguments: args }, deviceId);
+  const result = call.body.result as { isError?: boolean; content?: Array<{ text?: string }> } | undefined;
   return {
     status: call.status,
     isError: result?.isError === true,
@@ -107,24 +89,18 @@ test.beforeAll(async () => {
 
 /** P0-040 · Remote MCP 连接与认证：握手/工具清单/只读调用/无效凭证/审计 */
 test("P0-040 MCP 连接认证：PM_MCP_READ 令牌可用；无权限/无凭证拒绝；审计落真实身份", async () => {
-  const goodToken = signTokenWith(owner.sub, owner.tid, {
-    permissions: MCP_READ
-  });
+  const goodToken = signTokenWith(owner.sub, owner.tid, { permissions: MCP_READ });
 
   // tools/list（无状态，可直接调用）
   const list = await mcpCall(goodToken, "tools/list", {});
   expect(list.status).toBe(200);
-  const tools =
-    (list.body.result as { tools?: Array<{ name: string }> } | undefined)
-      ?.tools ?? [];
+  const tools = (list.body.result as { tools?: Array<{ name: string }> } | undefined)?.tools ?? [];
   const toolNames = tools.map(tool => tool.name);
   expect(toolNames).toContain("pm_list_tasks");
   expect(toolNames).toContain("pm_get_task_context");
 
   // 只读调用
-  const call = await mcpToolsCall(goodToken, "pm_list_tasks", {
-    project_id: projectId
-  });
+  const call = await mcpToolsCall(goodToken, "pm_list_tasks", { project_id: projectId });
   expect(call.status).toBe(200);
   expect(call.isError).toBe(false);
 
@@ -139,8 +115,7 @@ test("P0-040 MCP 连接认证：PM_MCP_READ 令牌可用；无权限/无凭证�
   // 此处核对权限面语义 —— 无权限令牌的二段拒绝已经覆盖（上方 noPerm）。
   test.info().annotations.push({
     type: "NOTE",
-    description:
-      "MCP 审计落账由工具层 audit 写入（pm-mcp/tests/tools.rs 已证）；HTTP 层审计断言归 L1。"
+    description: "MCP 审计落账由工具层 audit 写入（pm-mcp/tests/tools.rs 已证）；HTTP 层审计断言归 L1。"
   });
 });
 
@@ -164,25 +139,14 @@ test("P0-041 设备绑定：绑定行一致；MCP 授权=成员资格；runner �
   });
   expect(registered.status).toBe(201);
   const deviceId = registered.body.id as string;
-  const bound = await api(
-    "POST",
-    `/v1/pm/devices/${deviceId}/bindings`,
-    owner.token,
-    {
-      project_id: projectId
-    }
-  );
+  const bound = await api("POST", `/v1/pm/devices/${deviceId}/bindings`, owner.token, {
+    project_id: projectId
+  });
   expect([200, 201]).toContain(bound.status);
 
-  const goodToken = signTokenWith(owner.sub, owner.tid, {
-    permissions: MCP_READ
-  });
+  const goodToken = signTokenWith(owner.sub, owner.tid, { permissions: MCP_READ });
   const { taskIdByPlanKey } = await materializePlan(owner, projectId, [
-    {
-      key: "t-mcp",
-      title: "MCP 上下文任务",
-      acceptance_criteria: ["上下文可读"]
-    }
+    { key: "t-mcp", title: "MCP 上下文任务", acceptance_criteria: ["上下文可读"] }
   ]);
   const taskId = taskIdByPlanKey["t-mcp"];
 
@@ -207,11 +171,9 @@ test("P0-041 设备绑定：绑定行一致；MCP 授权=成员资格；runner �
 
   // 同租户第二项目（真人成员）：按**成员资格**放行——设备头不改变读面授权
   const projectA2 = await createProjectFor(owner, "E2EMCP9503", "e2e-mcp-a2");
-  const { taskIdByPlanKey: planA2 } = await materializePlan(
-    owner,
-    projectA2.id,
-    [{ key: "t-a2", title: "A2 项目任务", acceptance_criteria: ["隔离"] }]
-  );
+  const { taskIdByPlanKey: planA2 } = await materializePlan(owner, projectA2.id, [
+    { key: "t-a2", title: "A2 项目任务", acceptance_criteria: ["隔离"] }
+  ]);
   const taskA2 = planA2["t-a2"];
   const crossBinding = await mcpToolsCall(
     goodToken,
@@ -223,15 +185,8 @@ test("P0-041 设备绑定：绑定行一致；MCP 授权=成员资格；runner �
   expect(crossBinding.isError).toBe(false);
 
   // 真正的隔离谓词：**非成员主体**（另一租户）读本项目 → 拒绝
-  const stranger = await buildOwner(
-    "p0-mcp-stranger",
-    9502,
-    "P0 MCP Stranger",
-    "p0-mcp-stranger"
-  );
-  const strangerToken = signTokenWith(stranger.sub, stranger.tid, {
-    permissions: MCP_READ
-  });
+  const stranger = await buildOwner("p0-mcp-stranger", 9502, "P0 MCP Stranger", "p0-mcp-stranger");
+  const strangerToken = signTokenWith(stranger.sub, stranger.tid, { permissions: MCP_READ });
   const denied = await mcpToolsCall(strangerToken, "pm_get_task_context", {
     task_ref: taskId,
     project_id: projectId
@@ -251,11 +206,7 @@ test("P0-041 设备绑定：绑定行一致；MCP 授权=成员资格；runner �
   expect(Number(bindingA2)).toBe(0);
 
   // D-2=c 派发侧谓词：绑定 runner 设备的项目 → worker 候选发现排除 → Run 永远 queued
-  const projectRunner = await createProjectFor(
-    owner,
-    "E2EMCP9504",
-    "e2e-mcp-runner-bound"
-  );
+  const projectRunner = await createProjectFor(owner, "E2EMCP9504", "e2e-mcp-runner-bound");
   const runnerDevice = await api("POST", "/v1/pm/devices", owner.token, {
     name: "p0-mcp-runner-device",
     platform: "windows",
@@ -272,17 +223,9 @@ test("P0-041 设备绑定：绑定行一致；MCP 授权=成员资格；runner �
   );
   expect([200, 201]).toContain(runnerBound.status);
 
-  const { taskIdByPlanKey: planRunner } = await materializePlan(
-    owner,
-    projectRunner.id,
-    [
-      {
-        key: "t-runner",
-        title: "Runner 绑定任务",
-        acceptance_criteria: ["不被领取"]
-      }
-    ]
-  );
+  const { taskIdByPlanKey: planRunner } = await materializePlan(owner, projectRunner.id, [
+    { key: "t-runner", title: "Runner 绑定任务", acceptance_criteria: ["不被领取"] }
+  ]);
   const runnerTaskId = planRunner["t-runner"];
   const marked = await api(
     "POST",
@@ -293,18 +236,13 @@ test("P0-041 设备绑定：绑定行一致；MCP 授权=成员资格；runner �
   expect(marked.status).toBe(200);
 
   // Run 会被创建（TaskReady handler），但**不被 worker 领取**（派发侧排除谓词）
-  const runnerRun = await waitFor(
-    () => {
-      const rows = psql(
-        `SELECT id || '|' || status || '|' || dispatch_attempts FROM delivery.task_run
+  const runnerRun = await waitFor(() => {
+    const rows = psql(
+      `SELECT id || '|' || status || '|' || dispatch_attempts FROM delivery.task_run
         WHERE task_id = '${runnerTaskId}' ORDER BY created_at DESC LIMIT 1`
-      );
-      return rows ? rows : null;
-    },
-    60_000,
-    1000,
-    "runner-bound run created"
-  );
+    );
+    return rows ? rows : null;
+  }, 60_000, 1000, "runner-bound run created");
   const [runnerRunId, runnerStatus, runnerAttempts] = runnerRun.split("|");
   expect(runnerStatus).toBe("queued");
   expect(Number(runnerAttempts)).toBe(0);
@@ -335,11 +273,7 @@ test("P0-042 /install 目录与 codex 指引 + Skills 包 manifest sha256 与实
   const guide = (await guideRes.json()) as {
     bootstrap?: {
       package_url?: string;
-      release_manifest?: {
-        version?: string;
-        sha256?: string;
-        contents?: string[];
-      };
+      release_manifest?: { version?: string; sha256?: string; contents?: string[] };
       endpoints?: Record<string, string>;
     };
   };
@@ -351,9 +285,7 @@ test("P0-042 /install 目录与 codex 指引 + Skills 包 manifest sha256 与实
   );
 
   // ③ manifest（服务端从内嵌包生成：整包 sha256 + 内容清单）
-  const manifestRes = await fetch(
-    `${base}/install/packages/release-manifest.json`
-  );
+  const manifestRes = await fetch(`${base}/install/packages/release-manifest.json`);
   expect(manifestRes.status).toBe(200);
   const manifest = (await manifestRes.json()) as {
     version?: string;
@@ -363,21 +295,15 @@ test("P0-042 /install 目录与 codex 指引 + Skills 包 manifest sha256 与实
   expect(manifest.sha256 ?? "").toHaveLength(64);
   expect(manifest.sha256).toBe(guide.bootstrap?.release_manifest?.sha256);
   // Skills 四件套（四个 SKILL.md）+ 两个安装校验脚本
-  const skillDocs = (manifest.contents ?? []).filter(name =>
-    name.endsWith("SKILL.md")
-  );
+  const skillDocs = (manifest.contents ?? []).filter(name => name.endsWith("SKILL.md"));
   expect(skillDocs.length).toBe(4);
 
   // ④ 实包字节的 sha256 == manifest.sha256（完整性校验，非发布者认证）
   const version = manifest.version ?? "";
-  const zipRes = await fetch(
-    `${base}/install/packages/pm-ai-skills-${version}.zip`
-  );
+  const zipRes = await fetch(`${base}/install/packages/pm-ai-skills-${version}.zip`);
   expect(zipRes.status).toBe(200);
   const bytes = Buffer.from(await zipRes.arrayBuffer());
-  expect(createHash("sha256").update(bytes).digest("hex")).toBe(
-    manifest.sha256
-  );
+  expect(createHash("sha256").update(bytes).digest("hex")).toBe(manifest.sha256);
   expect(bytes.subarray(0, 2).toString("latin1")).toBe("PK");
 });
 
@@ -385,34 +311,24 @@ test("P0-042 /install 目录与 codex 指引 + Skills 包 manifest sha256 与实
 test("P0-043 ready 任务经 MCP 可见可读；draft 不可领取", async () => {
   // ready 任务：materialize 后 mark-ready（draft 不可领取语义）
   const { taskIdByPlanKey } = await materializePlan(owner, projectId, [
-    {
-      key: "t-ready",
-      title: "待领取任务",
-      acceptance_criteria: ["可被外部 Agent 领取"]
-    }
+    { key: "t-ready", title: "待领取任务", acceptance_criteria: ["可被外部 Agent 领取"] }
   ]);
   const taskId = taskIdByPlanKey["t-ready"];
-  const ready = await api(
-    "POST",
-    `/v1/pm/projects/${projectId}/tasks/mark-ready`,
-    owner.token,
-    {
-      task_ids: [taskId]
-    }
-  );
+  const ready = await api("POST", `/v1/pm/projects/${projectId}/tasks/mark-ready`, owner.token, {
+    task_ids: [taskId]
+  });
   expect(ready.status).toBe(200);
 
   const token = signTokenWith(owner.sub, owner.tid, { permissions: MCP_READ });
-  const list = await mcpToolsCall(token, "pm_list_tasks", {
-    project_id: projectId
-  });
+  const list = await mcpToolsCall(token, "pm_list_tasks", { project_id: projectId });
   expect(list.status).toBe(200);
   expect(list.isError).toBe(false);
 
-  const context = await mcpToolsCall(token, "pm_get_task_context", {
-    task_ref: taskId,
-    project_id: projectId
-  });
+  const context = await mcpToolsCall(
+    token,
+    "pm_get_task_context",
+    { task_ref: taskId, project_id: projectId }
+  );
   expect(context.isError).toBe(false);
 });
 
@@ -421,17 +337,12 @@ test("P0-044 工具集不含知识读工具（通道缺口如实呈现）；正�
   const token = signTokenWith(owner.sub, owner.tid, { permissions: MCP_READ });
   const list = await mcpCall(token, "tools/list", {});
   const toolNames = (
-    (list.body.result as { tools?: Array<{ name: string }> } | undefined)
-      ?.tools ?? []
+    (list.body.result as { tools?: Array<{ name: string }> } | undefined)?.tools ?? []
   ).map(tool => tool.name);
   // 通道缺口：固定集无知识读取工具（R45）——工具面如实校验
   expect(toolNames).not.toContain("pm_get_knowledge");
   // 替代通道：documents REST 正常返回正式知识
-  const docs = await api(
-    "GET",
-    `/v1/pm/documents?project_id=${projectId}`,
-    owner.token
-  );
+  const docs = await api("GET", `/v1/pm/documents?project_id=${projectId}`, owner.token);
   expect(docs.status).toBe(200);
 });
 
@@ -443,22 +354,13 @@ test("P0-045a 内部编排链：Run 终态 + run_finished 事件面一致（本�
     "src/lib.rs": "pub fn ping() {}\n"
   });
   const { taskIdByPlanKey } = await materializePlan(owner, projectId, [
-    {
-      key: "t-orchestration",
-      title: "内部编排链任务",
-      acceptance_criteria: ["Run 收尾"]
-    }
+    { key: "t-orchestration", title: "内部编排链任务", acceptance_criteria: ["Run 收尾"] }
   ]);
   const taskId = taskIdByPlanKey["t-orchestration"];
   await bindTaskRepositories(owner, taskId, [repo.repositoryId]);
-  const marked = await api(
-    "POST",
-    `/v1/pm/projects/${projectId}/tasks/mark-ready`,
-    owner.token,
-    {
-      task_ids: [taskId]
-    }
-  );
+  const marked = await api("POST", `/v1/pm/projects/${projectId}/tasks/mark-ready`, owner.token, {
+    task_ids: [taskId]
+  });
   expect(marked.status).toBe(200);
 
   const { runId, fake } = await waitForRunningRun(taskId);
@@ -492,9 +394,7 @@ test("P0-045a 内部编排链：Run 终态 + run_finished 事件面一致（本�
         base_commit: baseline.baseCommit,
         commit_sha: entry.sha,
         changed_files: 1,
-        tests: [
-          { name: "e2e/smoke", passed: true, evidence_ref: "fake://smoke" }
-        ]
+        tests: [{ name: "e2e/smoke", passed: true, evidence_ref: "fake://smoke" }]
       };
     }),
     summary: "P0-045a 内部编排链交付提交"
@@ -502,18 +402,13 @@ test("P0-045a 内部编排链：Run 终态 + run_finished 事件面一致（本�
   expect(submitted.outcome, submitted.raw).toBe("accepted");
 
   releaseRun(runId);
-  await waitFor(
-    () => {
-      const rows = psql(
-        `SELECT id FROM delivery.task_run
+  await waitFor(() => {
+    const rows = psql(
+      `SELECT id FROM delivery.task_run
         WHERE task_id = '${taskId}' AND outcome = 'succeeded' LIMIT 1`
-      );
-      return rows || null;
-    },
-    120_000,
-    2000,
-    "run succeeded"
-  );
+    );
+    return rows || null;
+  }, 120_000, 2000, "run succeeded");
 
   const succeeded = psql(
     `SELECT count(*) FROM delivery.task_run WHERE outcome = 'succeeded'
@@ -539,16 +434,14 @@ test("P0-045b MCP 回传通道 = D4 未开通 → NOT_IMPLEMENTED（不计 PASS�
   const token = signTokenWith(owner.sub, owner.tid, { permissions: MCP_WRITE });
   const list = await mcpCall(token, "tools/list", {});
   const toolNames = (
-    (list.body.result as { tools?: Array<{ name: string }> } | undefined)
-      ?.tools ?? []
+    (list.body.result as { tools?: Array<{ name: string }> } | undefined)?.tools ?? []
   ).map(tool => tool.name);
   // 工具面可能注册（pm_submit_result 在 server），但执行端无凭据链路（D4）：
   // 断言工具存在与否都不改变「通道未开通」的事实 —— 显式记录，不计 PASS。
   expect(toolNames).toBeDefined();
   test.info().annotations.push({
     type: "NOT_IMPLEMENTED",
-    description:
-      "执行端 MCP 凭据未下发（D4）；回传走内部编排链（045a 已证）。转正条件见规格 16 号。"
+    description: "执行端 MCP 凭据未下发（D4）；回传走内部编排链（045a 已证）。转正条件见规格 16 号。"
   });
 });
 
@@ -564,25 +457,18 @@ test("P0-046 commit 归属（引用 P0-020 证据面）：manifest 行数与 run
   );
   expect(multiRun).toBeTruthy();
   const [runId, commitCount] = multiRun.split("/");
-  const read = await api(
-    "GET",
-    `/v1/pm/task-runs/${runId}/commits`,
-    owner.token
-  );
+  const read = await api("GET", `/v1/pm/task-runs/${runId}/commits`, owner.token);
   expect(read.status).toBe(200);
   expect(Number(commitCount)).toBeGreaterThan(0);
   test.info().annotations.push({
     type: "PARTIAL",
-    description:
-      "场景 D（外部人工 Commit 采纳管道）NOT_IMPLEMENTED（R47/D30）——不计入本用例判定。"
+    description: "场景 D（外部人工 Commit 采纳管道）NOT_IMPLEMENTED（R47/D30）——不计入本用例判定。"
   });
 });
 
 /** P0-047 · 外部 Agent 权限边界：越权/伪造/注入全拒 */
 test("P0-047 越权 projectId 篡改 / 无效 task / 文档写权限门", async () => {
-  const readToken = signTokenWith(owner.sub, owner.tid, {
-    permissions: MCP_READ
-  });
+  const readToken = signTokenWith(owner.sub, owner.tid, { permissions: MCP_READ });
   // 越权：伪造 project_id 读不属于该 token 租户的任务 → 工具错误
   const hijack = await mcpToolsCall(readToken, "pm_get_task_context", {
     task_ref: "00000000-0000-0000-0000-000000000000",
@@ -598,16 +484,12 @@ test("P0-047 越权 projectId 篡改 / 无效 task / 文档写权限门", async 
     markdown: "# 注入尝试",
     operation_id: `p0-047-read-${Date.now()}`
   });
-  expect(writeAttempt.isError || [401, 403].includes(writeAttempt.status)).toBe(
-    true
-  );
+  expect(writeAttempt.isError || [401, 403].includes(writeAttempt.status)).toBe(true);
 
   // 写权限令牌：提示注入文本被当**数据**落提案面（不改变裁决权）。
   // 走提案面（pm_propose_document）而非直接创建面（pm_submit_document）：
   // 后者是「直接创建并发布文档」的工具，不经质量门，与注入语义无关。
-  const writeToken = signTokenWith(owner.sub, owner.tid, {
-    permissions: MCP_WRITE
-  });
+  const writeToken = signTokenWith(owner.sub, owner.tid, { permissions: MCP_WRITE });
   const injected = await mcpToolsCall(writeToken, "pm_propose_document", {
     project_id: projectId,
     doc_key: "p0-047-injection",

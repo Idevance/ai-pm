@@ -1,12 +1,6 @@
 import { existsSync } from "node:fs";
 
-import {
-  expect,
-  test,
-  type BrowserContext,
-  type Locator,
-  type Page
-} from "@playwright/test";
+import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 
 import {
   GITLAB_REPO,
@@ -46,9 +40,7 @@ let projectId = "";
 
 /** ui/Input、ui/Textarea 的 testid 落在包裹 div 上：取其内（或自身）的原生控件。 */
 const field = (loc: Locator) =>
-  loc
-    .locator("xpath=descendant-or-self::*[self::input or self::textarea]")
-    .first();
+  loc.locator("xpath=descendant-or-self::*[self::input or self::textarea]").first();
 
 async function signIn(context: BrowserContext, sub = SUB, tid = TID) {
   await context.addInitScript(
@@ -101,10 +93,7 @@ test("UIFLOW-01 未建团 → signing-in 分流 /onboarding；深链 /projects �
 
 // ─────────────────────────────── UIFLOW-02 建团 → 邀请页横幅；创建者=owner
 
-test("UIFLOW-02 UI 建团 → 邀请页横幅；后端创建者 = owner", async ({
-  context,
-  page
-}) => {
+test("UIFLOW-02 UI 建团 → 邀请页横幅；后端创建者 = owner", async ({ context, page }) => {
   await signIn(context);
   await page.goto("/onboarding");
   await page.getByTestId("onboarding-choice-create").click();
@@ -112,15 +101,11 @@ test("UIFLOW-02 UI 建团 → 邀请页横幅；后端创建者 = owner", async 
 
   await field(page.getByTestId("onboarding-team-name")).fill(TEAM_NAME);
   await field(page.getByTestId("onboarding-team-slug")).fill(TEAM_SLUG);
-  await field(page.getByTestId("onboarding-team-description")).fill(
-    "created by flow e2e"
-  );
+  await field(page.getByTestId("onboarding-team-description")).fill("created by flow e2e");
   await page.getByTestId("onboarding-create-submit").click();
 
   await expect(page).toHaveURL(/\/onboarding\/invite/, { timeout: 20_000 });
-  await expect(page.getByTestId("onboarding-created-banner")).toContainText(
-    TEAM_NAME
-  );
+  await expect(page.getByTestId("onboarding-created-banner")).toContainText(TEAM_NAME);
 
   // API 双证据：创建者即 owner，团队档案落库
   const me = await api("GET", "/v1/pm/me", token);
@@ -142,24 +127,18 @@ test("UIFLOW-03 UI 建项目 → 进总控台带 project_id；列表可见；编
   // 表单可能同屏有展示区（右栏）重复示例输入：全部定位收进真实表单；
   // placeholder 用 exact 匹配（"例如 ATLAS" 是 "例如 Atlas Platform" 的忽略大小写子串）
   const form = page.locator("form.pc-page__form");
-  await form
-    .getByPlaceholder("例如 Atlas Platform", { exact: true })
-    .fill(PROJECT_NAME);
+  await form.getByPlaceholder("例如 Atlas Platform", { exact: true }).fill(PROJECT_NAME);
   await form.getByPlaceholder("例如 ATLAS", { exact: true }).fill(PROJECT_CODE);
   await form.locator("button[type='submit']").click();
 
   // Q3 裁决：创建成功即工作 → 直接进项目总控台，URL 携带 project_id
-  await expect(page).toHaveURL(/\/project\/command-center\?project_id=/, {
-    timeout: 30_000
-  });
+  await expect(page).toHaveURL(/\/project\/command-center\?project_id=/, { timeout: 30_000 });
   projectId = new URL(page.url()).searchParams.get("project_id") ?? "";
   expect(projectId).not.toBe("");
 
   // 列表页读真：刚建的项目出现
   await page.goto("/projects");
-  await expect(page.getByText(PROJECT_NAME).first()).toBeVisible({
-    timeout: 20_000
-  });
+  await expect(page.getByText(PROJECT_NAME).first()).toBeVisible({ timeout: 20_000 });
 
   // DB 双证据（P4-ORG DR-PA-04③/D-2 编制拆两面）：
   // project_member 只承载人类行（owner）；4 个 Agent 执行行在
@@ -167,20 +146,12 @@ test("UIFLOW-03 UI 建项目 → 进总控台带 project_id；列表可见；编
   const members = psql(
     `SELECT role FROM core.project_member WHERE project_id = '${projectId}' ORDER BY role`
   );
-  const roles = members
-    .split("\n")
-    .map(s => s.trim())
-    .filter(Boolean)
-    .sort();
+  const roles = members.split("\n").map(s => s.trim()).filter(Boolean).sort();
   expect(roles).toEqual(["owner"]);
   const agentKinds = psql(
     `SELECT role_kind FROM ai.project_agent_member WHERE project_id = '${projectId}' ORDER BY role_kind`
   );
-  const kinds = agentKinds
-    .split("\n")
-    .map(s => s.trim())
-    .filter(Boolean)
-    .sort();
+  const kinds = agentKinds.split("\n").map(s => s.trim()).filter(Boolean).sort();
   expect(kinds).toEqual(["ai_pm", "architect", "developer", "tester"]);
 });
 
@@ -194,12 +165,7 @@ test("UIFLOW-04 API 造需求 → 需求页显示真实标题", async ({ context
     "POST",
     `/v1/pm/projects/${projectId}/requirements`,
     token,
-    {
-      code: "REQ-UIFLOW-4",
-      title: REQ_TITLE,
-      requirement_type: "functional",
-      priority: "high"
-    }
+    { code: "REQ-UIFLOW-4", title: REQ_TITLE, requirement_type: "functional", priority: "high" }
   );
   expect(created.status).toBe(201);
 
@@ -208,11 +174,7 @@ test("UIFLOW-04 API 造需求 → 需求页显示真实标题", async ({ context
   await expect(row).toBeVisible({ timeout: 20_000 });
 
   // API 双证据：列表端点确实返回这条需求（draft 态）
-  const list = await api(
-    "GET",
-    `/v1/pm/projects/${projectId}/requirements`,
-    token
-  );
+  const list = await api("GET", `/v1/pm/projects/${projectId}/requirements`, token);
   expect(list.status).toBe(200);
   const entry = list.body.items.find((item: any) => item.title === REQ_TITLE);
   expect(entry).toBeTruthy();
@@ -241,24 +203,17 @@ test("UIFLOW-05 API 造 2 条 draft 任务 → 总览计数与 backlog 标题一
   // 总览：draft 计数徽标 = 2
   await page.goto(`/project/tasks?project_id=${projectId}`);
   const draftStat = page.getByTestId("ov-stat-draft");
-  await expect(draftStat.locator(".ov-stat__value")).toHaveText("2", {
-    timeout: 20_000
-  });
+  await expect(draftStat.locator(".ov-stat__value")).toHaveText("2", { timeout: 20_000 });
 
   // backlog：两条标题都真实渲染
   await page.goto(`/project/tasks/backlog?project_id=${projectId}`);
-  await expect(page.getByText("UIFLOW-05 任务甲")).toBeVisible({
-    timeout: 20_000
-  });
+  await expect(page.getByText("UIFLOW-05 任务甲")).toBeVisible({ timeout: 20_000 });
   await expect(page.getByText("UIFLOW-05 任务乙")).toBeVisible();
 });
 
 // ─────────────────────────────── UIFLOW-06 仓库设置页读真（真实远端 + 已验证徽标）
 
-test("UIFLOW-06 真实仓库接 verify → 仓库页显示两行已验证", async ({
-  context,
-  page
-}) => {
+test("UIFLOW-06 真实仓库接 verify → 仓库页显示两行已验证", async ({ context, page }) => {
   const keyFile = sshKeyPath();
   test.skip(
     process.env.FLOW_E2E_SKIP_SSH === "1" || !existsSync(keyFile),
@@ -275,30 +230,17 @@ test("UIFLOW-06 真实仓库接 verify → 仓库页显示两行已验证", asyn
     ["GitLab 主仓库", GITLAB_REPO],
     ["GitHub 主仓库", GITHUB_REPO]
   ]) {
-    const created = await api(
-      "POST",
-      `/v1/pm/projects/${projectId}/repositories`,
-      token,
-      {
-        name,
-        url,
-        role: "main"
-      }
-    );
+    const created = await api("POST", `/v1/pm/projects/${projectId}/repositories`, token, {
+      name,
+      url,
+      role: "main"
+    });
     expect(created.status).toBe(201);
     repos.push({ id: created.body.id, url });
 
-    const verified = await api(
-      "POST",
-      `/v1/pm/repositories/${created.body.id}/verify`,
-      token,
-      {}
-    );
+    const verified = await api("POST", `/v1/pm/repositories/${created.body.id}/verify`, token, {});
     expect(verified.status).toBe(200);
-    expect(
-      verified.body.status,
-      `verify ${url}: ${JSON.stringify(verified.body)}`
-    ).toBe("verified");
+    expect(verified.body.status, `verify ${url}: ${JSON.stringify(verified.body)}`).toBe("verified");
     expect(verified.body.head_commit_sha).toHaveLength(40);
   }
 
@@ -336,14 +278,11 @@ test("UIFLOW-08 页面请求全部命中真 pm-api，零 fixture/mock 响应", a
   const apiCalls: string[] = [];
   page.on("response", res => {
     const url = new URL(res.url());
-    if (url.pathname.startsWith("/api/"))
-      apiCalls.push(`${res.status()} ${url.pathname}`);
+    if (url.pathname.startsWith("/api/")) apiCalls.push(`${res.status()} ${url.pathname}`);
   });
 
   await page.goto(`/project/requirements?project_id=${projectId}`);
-  await expect(
-    page.locator(".req-row__title", { hasText: REQ_TITLE }).first()
-  ).toBeVisible({
+  await expect(page.locator(".req-row__title", { hasText: REQ_TITLE }).first()).toBeVisible({
     timeout: 20_000
   });
 
@@ -353,12 +292,8 @@ test("UIFLOW-08 页面请求全部命中真 pm-api，零 fixture/mock 响应", a
   expect(failed, `non-2xx api calls: ${failed.join("; ")}`).toEqual([]);
 
   // 零 mock：不得出现 fixtures / demo / mock 路径的响应
-  const mocked = apiCalls.filter(call =>
-    /fixtures|\/demo\/|\/mock/i.test(call)
-  );
-  expect(mocked, `mock-backed responses leaked: ${mocked.join("; ")}`).toEqual(
-    []
-  );
+  const mocked = apiCalls.filter(call => /fixtures|\/demo\/|\/mock/i.test(call));
+  expect(mocked, `mock-backed responses leaked: ${mocked.join("; ")}`).toEqual([]);
 
   // 双证据：页面展示的这条需求确实只存在于真后端（DB 行）
   const dbRow = psql(
