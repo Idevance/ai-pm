@@ -154,6 +154,16 @@ async fn seed(pool: &PgPool) -> Fixture {
     .execute(pool)
     .await
     .unwrap();
+    // TEAM-COLLAB：主体加 fixture-team 成员行（普通可见性边界 = owning Team）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES (core.fixture_team_id($1), $2, $1, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant)
+    .bind(alice)
+    .execute(pool)
+    .await
+    .unwrap();
     let customer: Uuid = sqlx::query_scalar(
         "INSERT INTO core.customer (tenant_id, code, name, status) \
          VALUES ($1, 'C', 'C', 'active') RETURNING id",
