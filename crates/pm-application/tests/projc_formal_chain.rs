@@ -81,6 +81,19 @@ async fn seed_project_with_lead(pool: &PgPool, code: &str) -> Uuid {
     .execute(pool)
     .await
     .unwrap();
+    // TEAM-COLLAB：LEAD/MEMBER 加 fixture-team 成员行（治理闸 = owning Team）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES (core.fixture_team_id($1), $2, $1, 'owner'), \
+                (core.fixture_team_id($1), $3, $1, 'member') \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant)
+    .bind(LEAD)
+    .bind(MEMBER)
+    .execute(pool)
+    .await
+    .unwrap();
     project
 }
 
@@ -221,7 +234,7 @@ async fn proposal_full_lifecycle_reject_and_withdraw(pool: PgPool) {
     submit_proposal(&pool, project, &lead, p2.proposal_id, None)
         .await
         .unwrap();
-    // 非提案人撤回：member（非 Lead 无授权）→ 403
+    // TEAM-COLLAB：非提案人但 owning Team 成员（member）→ 撤回放行。
     let member_withdraw = withdraw_proposal(
         &pool,
         project,
@@ -229,22 +242,10 @@ async fn proposal_full_lifecycle_reject_and_withdraw(pool: PgPool) {
         p2.proposal_id,
         None,
     )
-    .await;
-    assert!(
-        matches!(member_withdraw, Err(ProjcError::Forbidden(_))),
-        "{member_withdraw:?}"
-    );
-    // 提案人本人撤回 → withdrawn；再 withdraw 409
-    let withdrawn = withdraw_proposal(
-        &pool,
-        project,
-        &lead,
-        p2.proposal_id,
-        Some("改期".to_string()),
-    )
     .await
     .unwrap();
-    assert_eq!(withdrawn.status, "withdrawn");
+    assert_eq!(member_withdraw.status, "withdrawn");
+    // withdrawn 终态：再次 withdraw（无论谁）→ 409
     let again = withdraw_proposal(&pool, project, &lead, p2.proposal_id, None).await;
     assert!(matches!(again, Err(ProjcError::Conflict(_))), "{again:?}");
 
@@ -393,7 +394,9 @@ async fn formal_writes_fail_closed_for_ai_and_unauthorized(pool: PgPool) {
         "{ai_approve:?}"
     );
 
-    // 非授权真人（member 无 grant）approve → 403（A3 闸）
+    // TEAM-COLLAB（2026-12-09）：MEMBER 已是 owning Team 成员 → approve 放行
+    // （原「member 无 grant → 403」A3 双轨废止）。Team 外真人 403 分支由
+    // team_project_ownership 服务层闸覆盖。
     let member_approve = approve_proposal(
         &pool,
         project,
@@ -404,11 +407,9 @@ async fn formal_writes_fail_closed_for_ai_and_unauthorized(pool: PgPool) {
             expected_version_no: 0,
         },
     )
-    .await;
-    assert!(
-        matches!(member_approve, Err(ProjcError::Forbidden(_))),
-        "{member_approve:?}"
-    );
+    .await
+    .unwrap();
+    assert_eq!(member_approve.status, "approved");
 
     // Lead approve → approved；AI publish → 403
     approve_proposal(
@@ -437,23 +438,13 @@ async fn formal_writes_fail_closed_for_ai_and_unauthorized(pool: PgPool) {
         "{ai_publish:?}"
     );
 
-    // 显式 Approver 授权行放行非 Lead 真人（grant → approve 幂等重放 OK）
+    // TEAM-COLLAB：MEMBER 已是 owning Team 成员 → 直接放行（原 approver_grant
+    // 双轨废止，0064 删表）。
     let tenant: Uuid = sqlx::query_scalar("SELECT tenant_id FROM core.project WHERE id = $1")
         .bind(project)
         .fetch_one(&pool)
         .await
         .unwrap();
-    sqlx::query(
-        "INSERT INTO core.approver_grant (tenant_id, project_id, principal_id, granted_by) \
-         VALUES ($1, $2, $3, $4)",
-    )
-    .bind(tenant)
-    .bind(project)
-    .bind(MEMBER)
-    .bind(LEAD)
-    .execute(&pool)
-    .await
-    .unwrap();
     let member_replay = approve_proposal(
         &pool,
         project,

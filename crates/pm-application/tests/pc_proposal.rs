@@ -95,18 +95,18 @@ async fn seed_project_with_team(pool: &PgPool, code: &str) -> (Uuid, Uuid) {
         .execute(pool)
         .await
         .unwrap();
+        // TEAM-COLLAB：三方均加 fixture-team 成员行（治理闸 = owning Team 成员）。
+        sqlx::query(
+            "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+             VALUES (core.fixture_team_id($1), $2, $1, $3) ON CONFLICT DO NOTHING",
+        )
+        .bind(tenant)
+        .bind(principal)
+        .bind(role)
+        .execute(pool)
+        .await
+        .unwrap();
     }
-    sqlx::query(
-        "INSERT INTO core.approver_grant (tenant_id, project_id, principal_id, granted_by) \
-         VALUES ($1, $2, $3, $4)",
-    )
-    .bind(tenant)
-    .bind(project)
-    .bind(APPROVER)
-    .bind(LEAD)
-    .execute(pool)
-    .await
-    .unwrap();
     (tenant, project)
 }
 
@@ -567,12 +567,12 @@ async fn decision_gates_fail_closed(pool: PgPool) {
         .await
         .unwrap();
 
-    // AI / 服务主体 / 非成员真人 / 普通成员 → 403（approve、reject、P5 同门）
+    // TEAM-COLLAB（2026-12-09）：AI / 服务主体 / Team 外真人 → 403；普通成员
+    // （owning Team 成员）已升级为可确认，用例移至正向路径。
     for (actor, label) in [
         (AuditActor::principal(AI_BOT), "dev_agent"),
         (AuditActor::dispatch(), "service"),
         (AuditActor::principal(OUTSIDER), "outsider"),
-        (AuditActor::principal(MEMBER), "plain member"),
     ] {
         let r = approve_proposal(
             &pool,
@@ -1758,17 +1758,19 @@ async fn expire_proposal_manual_terminal(pool: PgPool) {
         matches!(ai_attempt, Err(PcError::Forbidden(_))),
         "{ai_attempt:?}"
     );
-    let member_attempt = expire_proposal(
+    // TEAM-COLLAB：非 owning Team 真人 → Forbidden；普通成员（owning Team
+    // 成员）已可执行治理动作，不再构成拒绝分支。
+    let outsider_attempt = expire_proposal(
         &pool,
         project,
-        &AuditActor::principal(MEMBER),
+        &AuditActor::principal(OUTSIDER),
         p.proposal_id,
-        Some("无 A3".into()),
+        Some("Team 外".into()),
     )
     .await;
     assert!(
-        matches!(member_attempt, Err(PcError::Forbidden(_))),
-        "{member_attempt:?}"
+        matches!(outsider_attempt, Err(PcError::Forbidden(_))),
+        "{outsider_attempt:?}"
     );
 
     // 正常路径：submitted → expired（同事务四写）；trim 规范化落列
