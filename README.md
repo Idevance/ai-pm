@@ -2,18 +2,17 @@
 
 > **Intelligence that moves ideas forward.** — 让智能推动构想走向实现。
 
-AI 原生智能决策与知识管理平台（Rust + PostgreSQL）。Idevance 生态三仓库：
+AI 原生智能决策与知识管理平台（Rust + PostgreSQL）。Idevance 是产品，包含五个独立 Project：
 
-| 项目 | 职责 |
-|---|---|
-| Idevance（本仓库，远端 `Idevance/ai-pm`） | 智能决策、知识管理、项目管理与 AI 协作平台 |
-| Idevance SEM（`Idevance/sem`） | 执行管理、Agent、Worker、Runner 与任务调度 |
-| Idevance Artifact Service（`Idevance/artifact-service`） | 工程制品、可视化及 Artifact 服务 |
+| Project | Repository | 职责 |
+|---|---|---|
+| AI-PM（本仓库） | `Idevance/ai-pm` | 产品/项目治理、需求、规划、AI 协作、交付审查与认知治理 |
+| SEM | `Idevance/sem` | 执行编排、Runner 身份/会话协调、派发与基础设施交付 |
+| Runner | `Idevance/window-runner`、`Idevance/linux-runner` | Windows/Linux 主机上的 Harness 进程启动、监督与生命周期证据 |
+| Artifact | `Idevance/artifact-service` | 制品元数据、不可变版本、委托与制品生命周期 |
+| LMMS | `Idevance/infra` | 模型管理与共享平台服务，包括 Token/JWT、IAM、通知、审计和文件服务 |
 
-> 2026-12-08 仓库远端统一迁移至 Idevance org；生态对外 Rust SDK crate 命名统一为
-> `idevance-{product}-{domain}`（`idevance-sem-sdk` / `idevance-sem-protocol` /
-> `idevance-artifact-client`，内网 Kellnr 发布后本仓库同步切换依赖）。
-
+`Idevance/dev-ai-om` 是产品认知与研发治理文档仓库，不是第六个 Project。MCP 是通信接口，不是执行运行时。
 Cargo Workspace，含 5 个核心库 crate（crates/）与 3 个服务（apps/）。
 
 ## 本地演示环境（账号密码）
