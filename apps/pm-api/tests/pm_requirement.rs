@@ -406,14 +406,21 @@ async fn reject_is_terminal_and_reason_recorded(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn non_member_and_cross_project_writes_are_404(pool: PgPool) {
-    // 项目不入 dev-off 成员（bootstrap 后不 join）。
+    // TEAM-COLLAB 边界：outsider 项目归属另一 Team（dev-off 在 FIXTURE_TEAM 内）。
+    let other_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'req-other') RETURNING id",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let outsider = bootstrap_project(
         &pool,
         BootstrapRequest {
             project_code: "REQ-OUT".to_string(),
             project_name: "Outsider".to_string(),
             tenant_id: pm_domain::SYSTEM_TENANT,
-            team_id: pm_domain::FIXTURE_TEAM,
+            team_id: other_team,
         },
     )
     .await
@@ -512,31 +519,11 @@ async fn lifecycle_governance_requires_lead_and_archive_is_terminal(pool: PgPool
     let project_id = seed(&pool, "REQ-GV").await;
     let (requirement_id, revision_id, hash) = submitted_revision(&pool, project_id, "REQ-1").await;
 
-    // 非 Lead 成员 → 403：把 dev-off 降为 member 后再试。
+    // TEAM-COLLAB（2026-12-09）：project_member 角色不再构成治理闸——owning
+    // Team 有效人类成员即可。dev-off 降为项目普通成员后仍可 withdraw（200）。
+    // Team 外真人 403 分支由服务层闸单测覆盖（team_project_ownership）。
     sqlx::query(
         "UPDATE core.project_member SET role = 'member' \
-         WHERE project_id = $1 AND principal_id = $2",
-    )
-    .bind(project_id)
-    .bind(pm_api::auth::DEV_OFF_PRINCIPAL)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let (status, _) = send(
-        &pool,
-        post_json(
-            &format!("/v1/pm/requirements/{requirement_id}/withdraw"),
-            serde_json::json!({}),
-        ),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::FORBIDDEN,
-        "withdraw requires project lead"
-    );
-    sqlx::query(
-        "UPDATE core.project_member SET role = 'owner' \
          WHERE project_id = $1 AND principal_id = $2",
     )
     .bind(project_id)

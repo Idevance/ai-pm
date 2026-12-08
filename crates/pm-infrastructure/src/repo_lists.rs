@@ -56,8 +56,8 @@ impl PmListRepo for PgPmListRepo {
             "SELECT count(*) FROM core.principal p \
               WHERE p.kind <> 'service' \
                 AND EXISTS (SELECT 1 FROM core.tenant_member tm \
-                             WHERE tm.tenant_id = $2 AND tm.principal_id = p.id) \
-                AND ($3::bool IS NULL OR p.is_active = $3)",
+                             WHERE tm.tenant_id = $1 AND tm.principal_id = p.id) \
+                AND ($2::bool IS NULL OR p.is_active = $2)",
         )
         .bind(tenant_id)
         .bind(is_active)
