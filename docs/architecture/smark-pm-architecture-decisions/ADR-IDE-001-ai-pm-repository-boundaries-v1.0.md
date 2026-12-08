@@ -17,7 +17,7 @@ Maintaining separate SDK source repositories when there is only one consumer add
 
 The frontend has a different concern: it needs an independent toolchain, build, test, CI and deployment artifact, but it does not currently have a demonstrated need for an independent source repository or release governance. Repository separation and build/deployment separation are distinct decisions.
 
-### 1.1 Current evidence and naming discrepancy
+### 1.1 Current evidence and confirmed package identity
 
 - AI-PM PR #49 consumes `idevance-sem-sdk` and `idevance-artifact-client`, with temporary `[patch.crates-io]` Git source overrides pending upstream package publication.
 - SEM PR #36 introduces `idevance-sem-protocol` and `idevance-sem-sdk`.
@@ -94,7 +94,7 @@ The implementation must inventory the current registry state and dependency-reso
 ## 5. Required implementation gates
 
 1. Verify the exact current default-branch and PR-head state of AI-PM, SEM and Artifact Service before moving files.
-2. Resolve the Artifact crate package-name discrepancy in §1.1.
+2. Preserve the Owner-confirmed Artifact client package identity `idevance-artifact-client` throughout migration.
 3. Confirm the SDK source crate contents, license, dependency graph, feature flags, public API, tests and release metadata.
 4. Move only the client SDK crates; preserve service-owned contract/protocol crates and server implementations in their authoritative repositories.
 5. Replace temporary Git source patches with workspace-local path dependencies only after the local crates compile and their consumer tests pass.
