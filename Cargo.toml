@@ -85,8 +85,18 @@ wiremock = "0.6"
 digua_common_jwt = { version = "1.9.0", registry = "kellnr", default-features = false, features = ["tls-native"] }
 digua_common_consul = { version = "1.9.0", registry = "kellnr", default-features = false, features = ["tls-native"] }
 digua_file_sdk = { version = "1.9.0", registry = "kellnr", default-features = false, features = ["tls-native"] }
-# SEM 执行通道 SDK 与协议 DTO（内网 kellnr；sem-sdks-integration-guide §3 既定缝）。
-idevance-sem-sdk = { version = "0.1", registry = "kellnr" }
-idevance-sem-protocol = { version = "0.1", registry = "kellnr" }
+# SEM 执行通道 SDK 与协议 DTO（sem-sdks-integration-guide §3 既定缝）。
+# 公开发行版走 crates.io（发布由 sem 仓库的 SDK 发布管线执行），不再依赖内网 kellnr。
+idevance-sem-sdk = { version = "0.1" }
+idevance-sem-protocol = { version = "0.1" }
 # Artifact Service 消费 SDK（AI-PM 签发委托、AS 验签；ai-pm-sdk-integration.md）。
-idevance-artifact-client = { version = "0.1", registry = "kellnr", default-features = false, features = ["tls-native"] }
+# 公开发行版走 crates.io（发布由 artifact-service 仓库的 release workflow 执行）。
+idevance-artifact-client = { version = "0.1", default-features = false, features = ["tls-native"] }
+
+# ⚠️ 临时桥接（idevance-sem-sdk / idevance-sem-protocol / idevance-artifact-client /
+# idevance-artifact-contract 正式发布到 crates.io 后删除本节）：SDK 尚未上 crates.io，
+# 先用源码仓库按提交锁定解析；发布后改为纯 registry 依赖。
+[patch.crates-io]
+idevance-artifact-client = { git = "https://github.com/Idevance/artifact-service", rev = "4adc89dab33e5b460d36ba7c3ea416008b4aabd2" }
+idevance-sem-sdk = { git = "https://github.com/Idevance/sem", rev = "5b5191441a341906be2375911d60dc4ed84cf7d8" }
+idevance-sem-protocol = { git = "https://github.com/Idevance/sem", rev = "5b5191441a341906be2375911d60dc4ed84cf7d8" }

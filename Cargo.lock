@@ -118,18 +118,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "artifact-contract"
-version = "0.1.0"
-source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
-checksum = "03af0298f956868ca5b704f6b6851c100e21e1c0ada898e1bea13e4fdfa6e410"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
 name = "assert-json-diff"
 version = "2.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -339,58 +327,6 @@ checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
 dependencies = [
  "crypto-common",
  "inout",
-]
-
-[[package]]
-name = "idevance-artifact-client"
-version = "0.1.0"
-source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
-checksum = "664651aed3eb5e66cf6b40699596357cc6dc34843747a310ea9aadbd69892109"
-dependencies = [
- "artifact-contract",
- "async-trait",
- "base64 0.22.1",
- "chrono",
- "jsonwebtoken",
- "reqwest",
- "rsa",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "idevance-sem-protocol"
-version = "0.1.0"
-source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
-checksum = "211bcd2d353adbc725da53f5c8f4b9875bdc550358c4d6e143e9c39da68979a6"
-dependencies = [
- "chrono",
- "serde",
- "uuid",
-]
-
-[[package]]
-name = "idevance-sem-sdk"
-version = "0.1.0"
-source = "sparse+http://192.168.2.12:16444/api/v1/crates/"
-checksum = "b2b5a23274eff2a9565f5bb8c0e225b1d0be41741ed6a27ce7717e5710a1589d"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "idevance-sem-protocol",
- "ed25519-dalek",
- "rand 0.8.8",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "url",
- "uuid",
 ]
 
 [[package]]
@@ -1340,6 +1276,66 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
+name = "idevance-artifact-client"
+version = "0.1.0"
+source = "git+https://github.com/Idevance/artifact-service?rev=4adc89dab33e5b460d36ba7c3ea416008b4aabd2#4adc89dab33e5b460d36ba7c3ea416008b4aabd2"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "idevance-artifact-contract",
+ "jsonwebtoken",
+ "reqwest",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "idevance-artifact-contract"
+version = "0.1.0"
+source = "git+https://github.com/Idevance/artifact-service?rev=4adc89dab33e5b460d36ba7c3ea416008b4aabd2#4adc89dab33e5b460d36ba7c3ea416008b4aabd2"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "idevance-sem-protocol"
+version = "0.1.0"
+source = "git+https://github.com/Idevance/sem?rev=5b5191441a341906be2375911d60dc4ed84cf7d8#5b5191441a341906be2375911d60dc4ed84cf7d8"
+dependencies = [
+ "chrono",
+ "serde",
+ "uuid",
+]
+
+[[package]]
+name = "idevance-sem-sdk"
+version = "0.1.0"
+source = "git+https://github.com/Idevance/sem?rev=5b5191441a341906be2375911d60dc4ed84cf7d8#5b5191441a341906be2375911d60dc4ed84cf7d8"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "ed25519-dalek",
+ "idevance-sem-protocol",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "idna"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1944,11 +1940,11 @@ version = "1.0.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "digua_common_jwt",
+ "digua_file_sdk",
  "idevance-artifact-client",
  "idevance-sem-protocol",
  "idevance-sem-sdk",
- "digua_common_jwt",
- "digua_file_sdk",
  "kb-pc-contracts",
  "pm-ai",
  "pm-application",

@@ -1377,6 +1377,9 @@ mod tests {
             key: key.to_string(),
             title: format!("任务 {key}"),
             description: None,
+            // 缺省语义与结构体注释一致：goal 回退 description，deliverables 回退验收口径。
+            goal: None,
+            deliverables: Vec::new(),
             acceptance_criteria: acceptance.iter().map(|s| s.to_string()).collect(),
             depends_on: deps.iter().map(|s| s.to_string()).collect(),
             role_ref: None,
