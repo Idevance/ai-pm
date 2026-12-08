@@ -5,7 +5,7 @@
 - Decision owner: Product / Architecture Owner
 - Scope: `Idevance/ai-pm` repository structure and its integration boundaries with Idevance SEM and Artifact
 - Related implementation baseline: [AI-PM PR #49](https://github.com/Idevance/ai-pm/pull/49), [SEM PR #36](https://github.com/Idevance/sem/pull/36), [Artifact Service PR #36](https://github.com/Idevance/artifact-service/pull/36)
-- Related development tasks: DEV-TASK-024, DEV-TASK-025, DEV-TASK-026 in `Idevance/dev-ai-om`
+- Related development tasks: [DEV-TASK-024 — SEM SDK](https://github.com/Idevance/dev-ai-om/blob/main/docs/dev/tasks/DEV-TASK-024-sem-sdk-workspace-consolidation.md), [DEV-TASK-025 — Artifact client SDK](https://github.com/Idevance/dev-ai-om/blob/main/docs/dev/tasks/DEV-TASK-025-artifact-sdk-workspace-consolidation.md), [DEV-TASK-026 — Frontend boundary](https://github.com/Idevance/dev-ai-om/blob/main/docs/dev/tasks/DEV-TASK-026-frontend-build-delivery-boundary.md)
 
 > This is a proposed architecture decision. Creating this record or merging its documentation PR does not approve the decision or authorize implementation, merge, publication, deployment, or release.
 
