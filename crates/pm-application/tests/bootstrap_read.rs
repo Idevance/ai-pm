@@ -135,11 +135,13 @@ async fn bootstrap_seeds_principals_members_config_and_bindings(pool: PgPool) {
     assert_eq!(tenant_agents, 3, "tenant must own exactly three dev agents");
     // 0015 幂等种入的平台 service principal（ai-pm-dispatch）不属于 bootstrap
     // 产物，统计时排除它。
-    let principal_count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM core.principal WHERE kind <> 'service'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    // 0065 夹具锚常驻 dev-off（human）——计数排除夹具行。
+    let principal_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM core.principal           WHERE kind <> 'service' AND id <> '00000000-0000-0000-0000-0000000000ff'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(
         principal_count, 5,
         "bootstrap must create exactly 5 principals"

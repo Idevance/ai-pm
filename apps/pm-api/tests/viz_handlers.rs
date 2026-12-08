@@ -148,6 +148,16 @@ async fn seed_member(pool: &PgPool, tenant_id: Uuid, sub: &str) -> Uuid {
     .execute(pool)
     .await
     .unwrap();
+    // TEAM-COLLAB：主体加 fixture-team 成员行（普通可见性边界 = owning Team）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES (core.fixture_team_id($1), $2, $1, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant_id)
+    .bind(principal)
+    .execute(pool)
+    .await
+    .unwrap();
     principal
 }
 
