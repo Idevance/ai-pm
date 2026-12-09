@@ -190,7 +190,11 @@ pub(crate) async fn create_task_handler(
     // 上移到通道面）。
     require_human_decision_context(&state.pool, &principal).await?;
     if let Some(project_id) = body.project_id {
-        project_in_tenant(&state.pool, project_id, principal.tenant_id).await?;
+        // DEV-TASK-038-SECURITY-04-R1 / R-04-02：仅租户存在性（project_in_tenant）
+        // 不够——须过统一 owning Team 可见性原语 `require_project_visible`
+        // （跨 Team / 跨租户 / 已删除一律 404，不泄露存在性）。无 project_id 的
+        // 请求不受影响（语义归服务层既有契约）。
+        require_project_visible(&state.pool, project_id, &principal).await?;
     }
     let actor = principal.audit_actor();
     let task = pm_write::create_task(&state.pool, body, &actor).await?;

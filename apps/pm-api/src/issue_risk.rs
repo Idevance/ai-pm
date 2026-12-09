@@ -5,6 +5,9 @@
 //! 统一人工决策通道门（DEV-TASK-038-SECURITY-04 / F-1：服务层 require_human
 //! 只拦非人类 principal，机器通道携人类 principal 由通道门 403；PA06-IMP-001
 //! A2 + PA-06-02 授权 Agent 的自主管理通道归 MCP 工具面，后续批次 C2）。
+//! DEV-TASK-038-SECURITY-04-R1 / R-04-03：ID 级写操作（resolve/cancel/
+//! mitigate/close/clear）在通道门前先做**服务端归属解析 + 项目可见性**
+//! （[`require_entity_write_context`]：实体 404 → 可见性 404 → 通道门 403）。
 //! 终态完整性由 DB CHECK 强制。
 
 use axum::{
@@ -21,9 +24,11 @@ use uuid::Uuid;
 
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
+use crate::support::repos::guard_query_repo;
 use crate::support::{
     require_human_decision_context, require_project_visible, ApiError, ApiResult,
 };
+use pm_application::repo::GuardQueryRepo;
 
 impl From<WorkDomainError> for ApiError {
     fn from(e: WorkDomainError) -> Self {
@@ -75,6 +80,23 @@ fn actor_of(principal: &AuthedPrincipal) -> AuditActor {
         auth_mode: None,
         claimed_device_id: None,
     }
+}
+
+/// DEV-TASK-038-SECURITY-04-R1 / R-04-03：ID 级写操作统一前置（resolve issue /
+/// cancel issue / mitigate risk / close risk / clear blocker 五入口同序）：
+/// ① 服务端归属解析（实体不存在/跨租户 → 404）→ ② owning Team 可见性
+/// （不可见 → 404，不泄露存在性）→ ③ 统一人工决策通道门（非交互真人 → 403）。
+/// 归属取 `GuardQueryRepo` 租户锚定查询（DB 事实，请求体无归属字段可伪造）；
+/// 全部拒绝发生在状态迁移与审计落账之前。
+async fn require_entity_write_context(
+    pool: &sqlx::PgPool,
+    entity_project_id: Option<Uuid>,
+    caller: &AuthedPrincipal,
+) -> ApiResult<()> {
+    let project_id = entity_project_id.ok_or(ApiError::NotFound("not_found"))?;
+    require_project_visible(pool, project_id, caller).await?;
+    require_human_decision_context(pool, caller).await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -162,9 +184,15 @@ async fn resolve_issue_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(issue_id): Path<Uuid>,
 ) -> ApiResult<Response> {
-    // F-1：同 create_issue_handler——统一人工决策通道门（服务层 require_human
-    // 只拦非人类 principal）。
-    require_human_decision_context(&state.pool, &principal).await?;
+    // R-04-03：ID 级写操作——实体归属 → 项目可见性 → 人工决策门（先于迁移/审计）。
+    require_entity_write_context(
+        &state.pool,
+        guard_query_repo(&state.pool)
+            .issue_project_id(principal.tenant_id, issue_id)
+            .await?,
+        &principal,
+    )
+    .await?;
     issue_risk::transition_issue(
         &state.pool,
         principal.tenant_id,
@@ -183,8 +211,15 @@ async fn cancel_issue_handler(
     Path(issue_id): Path<Uuid>,
     Json(body): Json<CancelBody>,
 ) -> ApiResult<Response> {
-    // F-1：同 create_issue_handler——统一人工决策通道门。
-    require_human_decision_context(&state.pool, &principal).await?;
+    // R-04-03：同 resolve_issue_handler。
+    require_entity_write_context(
+        &state.pool,
+        guard_query_repo(&state.pool)
+            .issue_project_id(principal.tenant_id, issue_id)
+            .await?,
+        &principal,
+    )
+    .await?;
     issue_risk::transition_issue(
         &state.pool,
         principal.tenant_id,
@@ -243,8 +278,16 @@ async fn risk_transition_handler(
     Path(risk_id): Path<Uuid>,
     to: &'static str,
 ) -> ApiResult<Response> {
-    // F-1：同 create_issue_handler——统一人工决策通道门。
-    require_human_decision_context(&state.pool, &principal).await?;
+    // R-04-03：ID 级写操作（mitigate / close 同入口）——实体归属 → 项目可见性
+    // → 人工决策门（先于迁移/审计）。
+    require_entity_write_context(
+        &state.pool,
+        guard_query_repo(&state.pool)
+            .risk_project_id(principal.tenant_id, risk_id)
+            .await?,
+        &principal,
+    )
+    .await?;
     issue_risk::transition_risk(
         &state.pool,
         principal.tenant_id,
@@ -300,8 +343,15 @@ async fn clear_blocker_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(blocker_id): Path<Uuid>,
 ) -> ApiResult<Response> {
-    // F-1：同 create_issue_handler——统一人工决策通道门。
-    require_human_decision_context(&state.pool, &principal).await?;
+    // R-04-03：同 resolve_issue_handler（实体归属 → 可见性 → 人工决策门）。
+    require_entity_write_context(
+        &state.pool,
+        guard_query_repo(&state.pool)
+            .blocker_project_id(principal.tenant_id, blocker_id)
+            .await?,
+        &principal,
+    )
+    .await?;
     issue_risk::clear_blocker(
         &state.pool,
         principal.tenant_id,

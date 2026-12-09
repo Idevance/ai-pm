@@ -96,7 +96,7 @@ impl From<pm_application::interaction::InteractionError> for ApiError {
 ///    | auth_mode | 判定 |
 ///    |---|---|
 ///    | `interactive` | 允许（继续 Human 与 owning Team membership 校验）|
-///    | `off` | 仅限显式配置的开发/测试信任域（`AI_PM_AUTH_MODE=off`；生产标记下拒绝启动，见 `auth::ensure_off_mode_allowed`）|
+///    | `off` | 仅限显式配置的开发/测试信任域（`AI_PM_AUTH_MODE=off`；`AI_PM_ENV` 须显式 dev/test，未设置/production/未知值拒绝启动，见 `auth::ensure_off_mode_allowed`）|
 ///    | `api_key` / `client_credential` / `service` / `unknown` | **一律 403** |
 ///    携带真人 JWT 的机器凭据不等于真人操作；`unknown` fail-closed，不为旧令牌兼容重开。
 /// ② 需 `core.principal.kind='human'`（**查库**，不信任 token 声明）——

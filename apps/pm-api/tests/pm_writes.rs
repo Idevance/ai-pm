@@ -354,8 +354,12 @@ async fn create_task_defaults_and_contract_shape(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn create_task_falls_back_to_global_human_when_project_has_no_members(pool: PgPool) {
-    // 兼容无 project_member 行的种子/导入数据：actor 回退到全局第一个 human。
+async fn create_task_team_wide_human_without_project_member_rows(pool: PgPool) {
+    // TEAM-COLLAB（R-04-02 后口径）：owning Team 有效人类成员无需显式
+    // `project_member` 行即可在其 Team 项目下建 Task（Team-wide 授权）。
+    // 项目挂在 FIXTURE_TEAM（System Team）下——dev-off 是 0065 种子的该 Team
+    // Owner；项目本身零 project_member 行。成员不可见项目（他 Team/跨租户）
+    // 的 404 矩阵见 tests/security_r4_regression.rs::r0402_*。
     let boot = bootstrap_project(
         &pool,
         BootstrapRequest {
@@ -369,11 +373,12 @@ async fn create_task_falls_back_to_global_human_when_project_has_no_members(pool
     .unwrap();
     let bare_project = uuid::Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO core.project (id, customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, 'BARE-1', 'no members', $3, core.fixture_team_id($3))",
+        "INSERT INTO core.project (id, customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, 'BARE-1', 'no members', $3, $4)",
     )
     .bind(bare_project)
     .bind(boot.customer_id)
     .bind(SYSTEM_TENANT)
+    .bind(pm_domain::FIXTURE_TEAM)
     .execute(&pool)
     .await
     .unwrap();
@@ -390,7 +395,7 @@ async fn create_task_falls_back_to_global_human_when_project_has_no_members(pool
     assert_eq!(
         response.status(),
         StatusCode::CREATED,
-        "memberless project must still accept creates"
+        "owning-Team human creates without project_member rows"
     );
     let task = body_json(response).await;
     assert_eq!(task["status"], json!("draft"));
@@ -432,9 +437,12 @@ async fn create_task_validation_errors(pool: PgPool) {
         ))
         .await
         .unwrap();
+    // R-04-02：create_task 项目边界统一走 require_project_visible——不存在/
+    // 跨租户/他 Team 项目一律 404 "project not found"（与其他可见性守卫端点
+    // 同口径，不泄露存在性）。
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let body = body_json(response).await;
-    assert_eq!(body["message"], json!("unknown project"));
+    assert_eq!(body["message"], json!("project not found"));
 }
 
 #[sqlx::test(migrations = "../../migrations")]

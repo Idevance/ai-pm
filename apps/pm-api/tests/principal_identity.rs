@@ -296,6 +296,19 @@ async fn c35_admin_activates_then_the_same_token_can_write_with_real_actor(pool:
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    // R-04-02：create_task 须过 owning Team 可见性——bob 加为 claimed_team
+    // 成员（本用例验证的是审计 actor 归因，不是可见性拒绝）。
+    let bob_uuid: Uuid = bob_id.parse().unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(claimed_team)
+    .bind(bob_uuid)
+    .bind(tenant_id)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     // 同一 token 重建任务 → 201，审计 actor = bob。
     let response = app
@@ -323,13 +336,14 @@ async fn c35_admin_activates_then_the_same_token_can_write_with_real_actor(pool:
 #[sqlx::test(migrations = "../../migrations")]
 async fn c38_actor_is_the_caller_not_the_project_owner(pool: PgPool) {
     let tenant_id = lmms_tid1_tenant(&pool).await;
+    let owning_team = ensure_fixture_team(&pool, tenant_id).await;
     let begin = bootstrap_project(
         &pool,
         BootstrapRequest {
             project_code: "OWN-1".to_string(),
             project_name: "owner".to_string(),
             tenant_id,
-            team_id: ensure_fixture_team(&pool, tenant_id).await,
+            team_id: owning_team,
         },
     )
     .await
@@ -337,6 +351,26 @@ async fn c38_actor_is_the_caller_not_the_project_owner(pool: PgPool) {
     // owner 是 bootstrap 造的 human；调用者用另一个（首管理员）身份。
     let app = router_with_auth_config(pool.clone(), test_jwks(), first_admin("usr-bob"));
     let token = browser_token("usr-bob", json!(["tenant_admin"]));
+    // R-04-02：create_task 须过 owning Team 可见性——bob 加为 owning Team
+    // 成员（本用例验证的是「actor=调用者而非项目 owner」，不是可见性拒绝）。
+    let me = body_json(
+        app.clone()
+            .oneshot(request("GET", "/v1/pm/me", &token, None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let bob_id: Uuid = me["principal_id"].as_str().unwrap().parse().unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(owning_team)
+    .bind(bob_id)
+    .bind(tenant_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     let response = app
         .oneshot(request(
             "POST",
@@ -387,13 +421,14 @@ async fn c36_concurrent_first_login_creates_one_principal(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn c37_browser_and_api_key_tokens_resolve_to_one_principal(pool: PgPool) {
     let tenant_id = lmms_tid1_tenant(&pool).await;
+    let owning_team = ensure_fixture_team(&pool, tenant_id).await;
     let begin = bootstrap_project(
         &pool,
         BootstrapRequest {
             project_code: "KEY-1".to_string(),
             project_name: "keys".to_string(),
             tenant_id,
-            team_id: ensure_fixture_team(&pool, tenant_id).await,
+            team_id: owning_team,
         },
     )
     .await
@@ -423,6 +458,23 @@ async fn c37_browser_and_api_key_tokens_resolve_to_one_principal(pool: PgPool) {
     assert_eq!(browser_me["auth_mode"], json!("interactive"));
     assert_eq!(api_me["auth_mode"], json!("api_key"));
     assert_eq!(identities(&pool).await, 1);
+    // R-04-02：create_task 须过 owning Team 可见性——bob 加为 owning Team
+    // 成员（本用例验证的是通道×主体归因，不是可见性拒绝）。
+    let bob_id: Uuid = browser_me["principal_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(owning_team)
+    .bind(bob_id)
+    .bind(tenant_id)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     // DEV-TASK-038-SECURITY-04 / F-1：REST 建任务是正式人类面入口——机器通道
     // （api_key）携人类 principal 一律 403（统一人工决策通道门），不得产生

@@ -13,7 +13,7 @@
 //! | interactive | Agent 主体（kind≠human）| 拒绝（查库 Human 门 403）|
 //! | api_key / service / unknown（含旧令牌推断）| 人类 principal | 一律 403 |
 //! | off | dev-off 人类（显式开发/测试配置）| 允许 |
-//! | off + AI_PM_ENV=production | — | 拒绝启动（auth.rs 单测）|
+//! | off + AI_PM_ENV 非 dev/test（含未设置/未知值）| — | 拒绝启动（auth.rs 单测）|
 //!
 //! 通道判定真源 = 鉴权层 `auth_mode`（`purpose` 声明或旧令牌推断），客户端不可
 //! 自报；测试用同一人类 principal（usr-lead，first-admin 激活）配不同通道令牌，
@@ -577,8 +577,8 @@ async fn redline_confirm_channel_matrix(pool: PgPool) {
 
 // ───────────────────────────────────────────── 矩阵⑥ off 模式（开发信任域）
 
-/// off + 人类（dev-only 显式配置）→ 允许；生产标记拒绝启动见 `auth.rs` 单测
-/// （off_mode_with_production_marker_refuses_to_start）。dev-off 锚在
+/// off + 人类（dev-only 显式配置）→ 允许；off 环境严格允许列表矩阵见
+/// `auth.rs` 单测（off_mode_env_matrix_is_strict_allowlist）。dev-off 锚在
 /// SYSTEM_TENANT（0065 夹具种子），故本用例按系统租户播种。
 #[sqlx::test(migrations = "../../migrations")]
 async fn off_mode_human_allowed_in_dev_config(pool: PgPool) {

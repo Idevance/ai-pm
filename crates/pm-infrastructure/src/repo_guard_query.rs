@@ -18,7 +18,7 @@ impl PgGuardQueryRepo {
 }
 
 /// 生成「SELECT project_id FROM {table} WHERE id = $1 AND tenant_id = $2」的
-/// 薄包装（六处同构唯一差异是表名）。
+/// 薄包装（九处同构唯一差异是表名）。
 async fn project_id_of(
     pool: &sqlx::PgPool,
     table: &str,
@@ -86,6 +86,30 @@ impl GuardQueryRepo for PgGuardQueryRepo {
         run_id: Uuid,
     ) -> Result<Option<Uuid>, sqlx::Error> {
         project_id_of(&self.pool, "delivery.task_run", tenant_id, run_id).await
+    }
+
+    async fn issue_project_id(
+        &self,
+        tenant_id: Uuid,
+        issue_id: Uuid,
+    ) -> Result<Option<Uuid>, sqlx::Error> {
+        project_id_of(&self.pool, "delivery.issue", tenant_id, issue_id).await
+    }
+
+    async fn risk_project_id(
+        &self,
+        tenant_id: Uuid,
+        risk_id: Uuid,
+    ) -> Result<Option<Uuid>, sqlx::Error> {
+        project_id_of(&self.pool, "delivery.risk", tenant_id, risk_id).await
+    }
+
+    async fn blocker_project_id(
+        &self,
+        tenant_id: Uuid,
+        blocker_id: Uuid,
+    ) -> Result<Option<Uuid>, sqlx::Error> {
+        project_id_of(&self.pool, "delivery.blocker", tenant_id, blocker_id).await
     }
 
     async fn project_exists(&self, tenant_id: Uuid, project_id: Uuid) -> Result<bool, sqlx::Error> {

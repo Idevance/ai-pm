@@ -190,6 +190,10 @@ pub(crate) struct ProposalBody {
 #[derive(Debug, Deserialize)]
 pub(crate) struct ConfirmRedlineBody {
     pub(crate) project_id: Uuid,
+    /// DEV-TASK-038-SECURITY-04-R1 / R-04-01：**无授权作用**——决策主体唯一
+    /// 真源是认证调用者（`principal.principal_id`），本字段仅为线兼容保留，
+    /// handler 一律忽略（含与认证主体不一致的值，不据此拒绝也不据此落账）。
+    #[allow(dead_code)] // 线兼容保留：反序列化接收但服务层不读（R-04-01）
     pub(crate) confirmed_by: Uuid,
     /// T-060：写入幂等键。
     pub(crate) operation_id: String,
@@ -198,6 +202,8 @@ pub(crate) struct ConfirmRedlineBody {
 #[derive(Debug, Deserialize)]
 pub(crate) struct VetoRevisionBody {
     pub(crate) project_id: Uuid,
+    /// DEV-TASK-038-SECURITY-04-R1 / R-04-01：无授权作用，同 [`ConfirmRedlineBody::confirmed_by`]。
+    #[allow(dead_code)] // 线兼容保留：反序列化接收但服务层不读（R-04-01）
     pub(crate) vetoed_by: Uuid,
     pub(crate) reason: String,
     /// T-060：写入幂等键。
@@ -294,8 +300,10 @@ pub(crate) async fn confirm_redline_handler(
     }
     // DEV-TASK-038-SECURITY-04 / F-1：红线确认是正式知识确认的人类面——调用者
     // 须过统一人工决策通道门（机器通道 Default Deny + 查库 Human 主体）。
-    // 范围注记：服务层校验作用于请求体传入的 confirmed_by（历史契约），调用者
-    // 与 confirmed_by 的一致性属独立发现，另行登记，不在本门范围。
+    // DEV-TASK-038-SECURITY-04-R1 / R-04-01：决策主体 = 认证调用者。请求体
+    // `confirmed_by` 无授权作用（见 DTO 注记），一律以 `principal.principal_id`
+    // 传入服务层——审计、`redline_confirmed_by` 与服务层 Human 校验均落在
+    // 认证主体上，绝不以请求体身份落账。
     if let Err(err) = require_human_decision_context(&state.pool, &principal).await {
         return err.into_response();
     }
@@ -305,7 +313,7 @@ pub(crate) async fn confirm_redline_handler(
         &root,
         proposal_id,
         body.project_id,
-        body.confirmed_by,
+        principal.principal_id,
         body.operation_id,
     )
     .await
@@ -325,7 +333,8 @@ pub(crate) async fn veto_revision_handler(
         return resp;
     }
     // DEV-TASK-038-SECURITY-04 / F-1：同 confirm_redline_handler——统一人工决策
-    // 通道门（vetoed_by 请求体一致性问题同上，另行登记）。
+    // 通道门。DEV-TASK-038-SECURITY-04-R1 / R-04-01：veto 决策主体同样取认证
+    // 调用者（`vetoed_by` 请求体字段无授权作用，见 DTO 注记）。
     if let Err(err) = require_human_decision_context(&state.pool, &principal).await {
         return err.into_response();
     }
@@ -335,7 +344,7 @@ pub(crate) async fn veto_revision_handler(
         &root,
         body.project_id,
         revision_id,
-        body.vetoed_by,
+        principal.principal_id,
         &body.reason,
         body.operation_id,
     )
