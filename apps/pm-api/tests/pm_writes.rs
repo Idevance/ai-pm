@@ -765,3 +765,280 @@ async fn task_list_rows_carry_ai_role_version_id(pool: PgPool) {
         "an unanchored task row must expose ai_role_version_id as null"
     );
 }
+
+// ─────────────────────────────────── F2：Task update 授权矩阵（DEV-TASK-030）
+//
+// 原缺陷：`PATCH /v1/pm/tasks/{id}` 只校验任务在调用者租户内（Tenant 级），
+// 同租户他 Team 的人类可编辑任意项目任务。修复后授权走
+// Task → Project（服务端解析）→ owning Team 可见性，按通道分流。
+
+use std::sync::Arc as StdArc;
+use std::time::Duration as StdDuration;
+
+use digua_common_jwt::{sign_token, JWKSCache};
+use pm_api::audit_stream::AuditFeed;
+use pm_api::auth::AuthConfig;
+use pm_api::routes::router_with_auth_config_and_feed;
+
+const PRIVATE_PEM_F2: &str = include_str!("keys/private.pem");
+const PUBLIC_PEM_F2: &str = include_str!("keys/public.pem");
+
+fn f2_jwks() -> StdArc<JWKSCache> {
+    StdArc::new(JWKSCache::from_pem(PUBLIC_PEM_F2).expect("test public key must parse"))
+}
+
+fn f2_sign(claims: serde_json::Value) -> String {
+    sign_token(PRIVATE_PEM_F2, &claims, StdDuration::from_secs(300)).expect("token must sign")
+}
+
+/// 交互人类（purpose=user_login）token。
+fn f2_human_token(tid: u64, subject: &str) -> String {
+    f2_sign(json!({ "sub": subject, "tid": tid, "purpose": "user_login" }))
+}
+
+/// API Key 机器凭据（purpose=api_key）token。
+fn f2_api_key_token(tid: u64, subject: &str) -> String {
+    f2_sign(json!({
+        "sub": subject, "tid": tid, "purpose": "api_key", "client_id": "key-f2"
+    }))
+}
+
+/// 带鉴权头的请求。
+fn f2_request(method: &str, uri: String, token: &str, body: Option<Value>) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"));
+    if let Some(body) = &body {
+        builder = builder.header("content-type", "application/json");
+        builder.body(Body::from(body.to_string())).unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    }
+}
+
+struct F2World {
+    task_id: Uuid,
+    project_id: Uuid,
+    principal_id: Uuid,
+    tenant_id: Uuid,
+    tid: u64,
+    subject: &'static str,
+}
+
+impl F2World {
+    fn task_id_of_project(&self) -> Uuid {
+        self.task_id
+    }
+}
+
+/// 建一个隔离租户（external_key = tid，与 JWT tid claim 配对）。
+async fn seed_f2_tenant(pool: &PgPool, tid: u64) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO core.tenant (provider, external_key, display_name) \
+         VALUES ('lmms', $1, 'f2 world') RETURNING id",
+    )
+    .bind(tid.to_string())
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// 在既有租户内造一个 world：人类主体 + identity 映射 + Team（可选成员行）+
+/// 该 Team 拥有的项目 + 项目内一条 draft 任务。
+async fn seed_f2_world(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    tid: u64,
+    subject: &'static str,
+    team_member: bool,
+) -> F2World {
+    let principal_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.principal (kind, display_name, is_active) \
+         VALUES ('human', $1, true) RETURNING id",
+    )
+    .bind(subject)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.principal_identity (provider, tenant_id, subject, principal_id) \
+         VALUES ('lmms', $1, $2, $3)",
+    )
+    .bind(tenant_id)
+    .bind(subject)
+    .bind(principal_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let team_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(format!("f2-team-{tid}-{subject}"))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    if team_member {
+        sqlx::query(
+            "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+             VALUES ($1, $2, $3, 'member')",
+        )
+        .bind(team_id)
+        .bind(principal_id)
+        .bind(tenant_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    let customer_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.customer (tenant_id, name, status) VALUES ($1, $2, 'active') RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(format!("f2-cust-{tid}-{subject}"))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let project_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) \
+         VALUES ($1, $2, $3, $3, 'planning', $4) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(customer_id)
+    .bind(format!("F2-{tid}-{subject}"))
+    .bind(team_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let task_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task (id, project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $2, 'F2 task', 'draft', 1, $3) RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(tenant_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    F2World {
+        task_id,
+        project_id,
+        principal_id,
+        tenant_id,
+        tid,
+        subject,
+    }
+}
+
+async fn f2_patch_task(
+    app: axum::Router,
+    task_id: Uuid,
+    token: &str,
+) -> axum::response::Response {
+    app.oneshot(f2_request(
+        "PATCH",
+        format!("/v1/pm/tasks/{task_id}"),
+        token,
+        Some(json!({
+            "revision": 1, "title": "f2 edit", "status": "ready", "priority": "normal"
+        })),
+    ))
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn update_task_same_team_human_is_allowed(pool: PgPool) {
+    // 正向对照：owning Team 有效人类成员可正常协作（Team-wide 语义不变）。
+    let tenant = seed_f2_tenant(&pool, 1).await;
+    let world = seed_f2_world(&pool, tenant, 1, "usr-a", true).await;
+    let app = router_with_auth_config_and_feed(
+        pool,
+        f2_jwks(),
+        AuthConfig::default(),
+        AuditFeed::new(),
+    );
+    let token = f2_human_token(world.tid, world.subject);
+    let response = f2_patch_task(app, world.task_id_of_project(), &token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn update_task_same_tenant_other_team_is_rejected(pool: PgPool) {
+    // 同租户双 Team：Team B 的成员不能编辑 Team A 项目任务（404 不泄露存在性）。
+    let tenant = seed_f2_tenant(&pool, 1).await;
+    let world_a = seed_f2_world(&pool, tenant, 1, "usr-a", true).await;
+    let world_b = seed_f2_world(&pool, tenant, 1, "usr-b", true).await;
+    let app = router_with_auth_config_and_feed(
+        pool,
+        f2_jwks(),
+        AuthConfig::default(),
+        AuditFeed::new(),
+    );
+    let token_b = f2_human_token(world_b.tid, world_b.subject);
+    let response = f2_patch_task(app, world_a.task_id_of_project(), &token_b).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn update_task_cross_tenant_is_rejected(pool: PgPool) {
+    // 跨租户拒绝（既有边界，矩阵完整性回归）。
+    let tenant_a = seed_f2_tenant(&pool, 1).await;
+    let tenant_x = seed_f2_tenant(&pool, 2).await;
+    let world_a = seed_f2_world(&pool, tenant_a, 1, "usr-a", true).await;
+    let world_x = seed_f2_world(&pool, tenant_x, 2, "usr-x", true).await;
+    let app = router_with_auth_config_and_feed(
+        pool,
+        f2_jwks(),
+        AuthConfig::default(),
+        AuditFeed::new(),
+    );
+    let token_x = f2_human_token(world_x.tid, world_x.subject);
+    let response = f2_patch_task(app, world_a.task_id_of_project(), &token_x).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn machine_credential_without_grant_cannot_update_task(pool: PgPool) {
+    // API Key 通道保持 ExplicitGrant：无显式 project_member 行 → 拒绝，
+    // 即使 principal 与 owning Team 成员同租户。
+    let tenant = seed_f2_tenant(&pool, 1).await;
+    let world = seed_f2_world(&pool, tenant, 1, "usr-a", true).await;
+    let key_world = seed_f2_world(&pool, tenant, 1, "usr-key", false).await;
+    let app = router_with_auth_config_and_feed(
+        pool,
+        f2_jwks(),
+        AuthConfig::default(),
+        AuditFeed::new(),
+    );
+    let token_key = f2_api_key_token(key_world.tid, key_world.subject);
+    let response = f2_patch_task(app, world.task_id_of_project(), &token_key).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn machine_credential_with_explicit_grant_follows_existing_policy(pool: PgPool) {
+    // 有效显式授权（core.project_member 行）→ 既有 ExplicitGrant 策略放行。
+    let tenant = seed_f2_tenant(&pool, 1).await;
+    let world = seed_f2_world(&pool, tenant, 1, "usr-a", true).await;
+    let key_world = seed_f2_world(&pool, tenant, 1, "usr-key", false).await;
+    sqlx::query(
+        "INSERT INTO core.project_member (project_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(world.project_id)
+    .bind(key_world.principal_id)
+    .bind(world.tenant_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let app = router_with_auth_config_and_feed(
+        pool,
+        f2_jwks(),
+        AuthConfig::default(),
+        AuditFeed::new(),
+    );
+    let token_key = f2_api_key_token(key_world.tid, key_world.subject);
+    let response = f2_patch_task(app, world.task_id_of_project(), &token_key).await;
+    assert_eq!(response.status(), StatusCode::OK);
+}

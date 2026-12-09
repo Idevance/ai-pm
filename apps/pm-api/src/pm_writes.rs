@@ -16,7 +16,9 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::repos::guard_query_repo;
-use crate::support::{require_human_principal, require_project_visible, ApiError, ApiResult};
+use crate::support::{
+    require_human_principal, require_project_visible, require_task_project, ApiError, ApiResult,
+};
 use pm_application::pm_write::{self, CreateTaskRequest, MarkTasksReadyRequest, UpdateTaskRequest};
 use pm_application::repo::GuardQueryRepo;
 use pm_application::supervision::{DecideRequest, Decision, SupervisionError};
@@ -42,17 +44,6 @@ async fn project_in_tenant(
         Ok(())
     } else {
         Err(ApiError::NotFound("unknown project"))
-    }
-}
-
-async fn task_in_tenant(pool: &sqlx::PgPool, task_id: Uuid, tenant_id: Uuid) -> ApiResult<()> {
-    if guard_query_repo(pool)
-        .task_exists(tenant_id, task_id)
-        .await?
-    {
-        Ok(())
-    } else {
-        Err(ApiError::NotFound("not found"))
     }
 }
 
@@ -200,7 +191,17 @@ pub(crate) async fn update_task_handler(
     Path(task_id): Path<Uuid>,
     Json(body): Json<UpdateTaskRequest>,
 ) -> ApiResult<Response> {
-    task_in_tenant(&state.pool, task_id, principal.tenant_id).await?;
+    // F2（TEAM-COLLAB-GREENFIELD-002 / DEV-TASK-030）：授权范围不再是 Tenant 级
+    // ——任务 → 项目（服务端标识解析）→ owning Team 可见性。交互人类须为 owning
+    // Team 的有效人类成员；API Key/Service/Agent 通道保持 ExplicitGrant
+    // （仅显式 `core.project_member` 行），不继承人类 Team-wide 协作面。
+    // 不可见（跨 Team / 跨租户 / 不存在）一律 404，不泄露存在性。
+    //
+    // 归属解析取服务端事实：`require_task_project` 只信 `delivery.task.project_id`
+    // （请求体无 Project/Team 字段，无法伪造归属）。V1 无 Project→Team 转移 API
+    // （0063 迁移注释明文），pre-check 与写事务之间 owning Team 不可变——
+    // 服务层 `update_task` 事务内以 `FOR UPDATE` 行锁兜底并发。
+    require_task_project(&state.pool, task_id, &principal).await?;
     let actor = principal.audit_actor();
     let task = pm_write::update_task(&state.pool, task_id, body, &actor).await?;
     Ok((StatusCode::OK, Json(task)).into_response())
