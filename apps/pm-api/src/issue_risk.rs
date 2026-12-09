@@ -2,8 +2,9 @@
 //! Blocker 领域对象（PA-05-01 收尾，2026-11-21 V1 最小集）。
 //!
 //! 守卫：项目可见性（require_project_visible，不可见 404 不泄露存在性）+
-//! 服务层人类 principal 门（PA06-IMP-001 A2，2026-11-21：REST=人类面显式
-//! 执法；PA-06-02 授权 Agent 的自主管理通道归 MCP 工具面，后续批次 C2）。
+//! 统一人工决策通道门（DEV-TASK-038-SECURITY-04 / F-1：服务层 require_human
+//! 只拦非人类 principal，机器通道携人类 principal 由通道门 403；PA06-IMP-001
+//! A2 + PA-06-02 授权 Agent 的自主管理通道归 MCP 工具面，后续批次 C2）。
 //! 终态完整性由 DB CHECK 强制。
 
 use axum::{
@@ -20,7 +21,9 @@ use uuid::Uuid;
 
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
-use crate::support::{require_project_visible, ApiError, ApiResult};
+use crate::support::{
+    require_human_decision_context, require_project_visible, ApiError, ApiResult,
+};
 
 impl From<WorkDomainError> for ApiError {
     fn from(e: WorkDomainError) -> Self {
@@ -121,6 +124,9 @@ async fn create_issue_handler(
     Json(body): Json<IssueBody>,
 ) -> ApiResult<Response> {
     require_project_visible(&state.pool, project_id, &principal).await?;
+    // DEV-TASK-038-SECURITY-04 / F-1：服务层 require_human 只拦非人类 principal，
+    // 机器通道携人类 principal 由本门 403（Default Deny，先于写入）。
+    require_human_decision_context(&state.pool, &principal).await?;
     let id = issue_risk::create_issue(
         &state.pool,
         principal.tenant_id,
@@ -156,6 +162,9 @@ async fn resolve_issue_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(issue_id): Path<Uuid>,
 ) -> ApiResult<Response> {
+    // F-1：同 create_issue_handler——统一人工决策通道门（服务层 require_human
+    // 只拦非人类 principal）。
+    require_human_decision_context(&state.pool, &principal).await?;
     issue_risk::transition_issue(
         &state.pool,
         principal.tenant_id,
@@ -174,6 +183,8 @@ async fn cancel_issue_handler(
     Path(issue_id): Path<Uuid>,
     Json(body): Json<CancelBody>,
 ) -> ApiResult<Response> {
+    // F-1：同 create_issue_handler——统一人工决策通道门。
+    require_human_decision_context(&state.pool, &principal).await?;
     issue_risk::transition_issue(
         &state.pool,
         principal.tenant_id,
@@ -193,6 +204,8 @@ async fn create_risk_handler(
     Json(body): Json<RiskBody>,
 ) -> ApiResult<Response> {
     require_project_visible(&state.pool, project_id, &principal).await?;
+    // F-1：同 create_issue_handler——统一人工决策通道门。
+    require_human_decision_context(&state.pool, &principal).await?;
     let id = issue_risk::create_risk(
         &state.pool,
         principal.tenant_id,
@@ -230,6 +243,8 @@ async fn risk_transition_handler(
     Path(risk_id): Path<Uuid>,
     to: &'static str,
 ) -> ApiResult<Response> {
+    // F-1：同 create_issue_handler——统一人工决策通道门。
+    require_human_decision_context(&state.pool, &principal).await?;
     issue_risk::transition_risk(
         &state.pool,
         principal.tenant_id,
@@ -248,6 +263,8 @@ async fn create_blocker_handler(
     Json(body): Json<BlockerBody>,
 ) -> ApiResult<Response> {
     require_project_visible(&state.pool, project_id, &principal).await?;
+    // F-1：同 create_issue_handler——统一人工决策通道门。
+    require_human_decision_context(&state.pool, &principal).await?;
     let id = issue_risk::create_blocker(
         &state.pool,
         principal.tenant_id,
@@ -283,6 +300,8 @@ async fn clear_blocker_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(blocker_id): Path<Uuid>,
 ) -> ApiResult<Response> {
+    // F-1：同 create_issue_handler——统一人工决策通道门。
+    require_human_decision_context(&state.pool, &principal).await?;
     issue_risk::clear_blocker(
         &state.pool,
         principal.tenant_id,

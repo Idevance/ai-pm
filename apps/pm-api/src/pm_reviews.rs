@@ -29,7 +29,7 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::repos::acceptance_read_repo;
-use crate::support::{require_human_principal, require_project_visible, ApiResult};
+use crate::support::{require_human_decision_context, require_project_visible, ApiResult};
 use pm_application::repo::acceptance_read::AcceptanceReadRepo;
 
 pub(crate) fn router() -> Router<AppState> {
@@ -80,7 +80,7 @@ async fn decision_handler(
     if let Err(err) = require_project_visible(&state.pool, body.project_id, &principal).await {
         return err.into_response();
     }
-    if let Err(err) = require_human_principal(&state.pool, &principal).await {
+    if let Err(err) = require_human_decision_context(&state.pool, &principal).await {
         return err.into_response();
     }
 

@@ -10,7 +10,7 @@
 //! - `GET  /v1/pm/external-commits/{id}/diff`               变更差异（有界）
 //!
 //! 硬约束落点：发现 ≠ 采纳（服务层状态机 + CHECK）；采纳/澄清答复走
-//! `require_human_principal`；知识更新只经 `state.knowledge` 根的提案管线。
+//! `require_human_decision_context`；知识更新只经 `state.knowledge` 根的提案管线。
 //! 错误体沿用 `support` 的 `{message}` 约定（未知码不回译，message 原样透传）。
 
 use axum::{
@@ -280,7 +280,8 @@ async fn answer_handler(
         return resp;
     }
     // 澄清答复 = 人类正式输入（PA-06 人类面通道执法）。
-    if let Err(err) = crate::support::require_human_principal(&state.pool, &principal).await {
+    if let Err(err) = crate::support::require_human_decision_context(&state.pool, &principal).await
+    {
         return err.into_response();
     }
     let actor = principal.audit_actor();
@@ -315,7 +316,8 @@ async fn decision_handler(
         return resp;
     }
     // 采纳决定 = 人类正式决定（发现 ≠ 采纳；AI 主体一律 403）。
-    if let Err(err) = crate::support::require_human_principal(&state.pool, &principal).await {
+    if let Err(err) = crate::support::require_human_decision_context(&state.pool, &principal).await
+    {
         return err.into_response();
     }
     let actor = principal.audit_actor();
@@ -337,7 +339,8 @@ async fn close_handler(
     if let Err(resp) = commit_visible(&state.pool, commit_id, &principal).await {
         return resp;
     }
-    if let Err(err) = crate::support::require_human_principal(&state.pool, &principal).await {
+    if let Err(err) = crate::support::require_human_decision_context(&state.pool, &principal).await
+    {
         return err.into_response();
     }
     let actor = principal.audit_actor();

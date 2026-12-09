@@ -406,6 +406,22 @@ fn is_self_service_path(path: &str) -> bool {
         || path == "/v1/pm/invitation-links/accept"
 }
 
+/// `AI_PM_ENV=production`：生产部署标记（DEV-TASK-038-SECURITY-04 / F-1）。
+pub const PRODUCTION_ENV: &str = "production";
+
+/// off 模式启动守卫（fail-to-start）：`AI_PM_AUTH_MODE=off` 只允许在开发/测试
+/// 环境运行。生产标记与 off 组合必须**拒绝启动**——不能让生产部署静默以
+/// dev-off Owner principal 免鉴权跑起来。
+///
+/// 其余组合（`jwks` + 任意 env、`off` + 空/开发 env）一律放行；未知 env 值
+/// 不拦（标记只认精确的 `production`，避免开发环境误配出无法启动的部署）。
+pub fn ensure_off_mode_allowed(auth_mode: &str, deploy_env: &str) -> Result<(), &'static str> {
+    if auth_mode == "off" && deploy_env == PRODUCTION_ENV {
+        return Err("AI_PM_AUTH_MODE=off is not allowed with AI_PM_ENV=production");
+    }
+    Ok(())
+}
+
 /// `AI_PM_AUTH_MODE=off`: inject the fixed `dev-off` principal instead of
 /// removing the gates. The row is materialised only for write requests so an
 /// empty test database keeps answering zero totals for `GET /v1/pm/principals`.
@@ -844,5 +860,26 @@ mod tests {
         let id = identity(c);
         assert_eq!(id.purpose.as_deref(), Some("42"));
         assert_eq!(id.auth_mode(), "unknown");
+    }
+
+    #[test]
+    fn off_mode_with_production_marker_refuses_to_start() {
+        // F-1 矩阵：off + 生产标记 → 拒绝启动（fail-to-start，不再仅告警）。
+        assert!(ensure_off_mode_allowed("off", "production").is_err());
+    }
+
+    #[test]
+    fn off_mode_without_production_marker_is_dev_only() {
+        // off + 无标记/开发标记 → 放行（本地开发/测试信任域）。
+        assert!(ensure_off_mode_allowed("off", "").is_ok());
+        assert!(ensure_off_mode_allowed("off", "dev").is_ok());
+        assert!(ensure_off_mode_allowed("off", "test").is_ok());
+    }
+
+    #[test]
+    fn jwks_mode_always_starts() {
+        // jwks（默认 fail-closed）+ 任意 env → 放行。
+        assert!(ensure_off_mode_allowed("jwks", "production").is_ok());
+        assert!(ensure_off_mode_allowed("jwks", "").is_ok());
     }
 }

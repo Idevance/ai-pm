@@ -25,7 +25,9 @@ use uuid::Uuid;
 
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
-use crate::support::{require_human_principal, require_project_visible, ApiError, ApiResult};
+use crate::support::{
+    require_human_decision_context, require_project_visible, ApiError, ApiResult,
+};
 
 impl From<ConsultationError> for ApiError {
     fn from(e: ConsultationError) -> Self {
@@ -181,7 +183,7 @@ async fn decide_handler(
     Json(body): Json<DecideBody>,
 ) -> ApiResult<Response> {
     require_consultation_visible(&state, id, &principal).await?;
-    require_human_principal(&state.pool, &principal).await?;
+    require_human_decision_context(&state.pool, &principal).await?;
     let actor = principal.audit_actor();
     // 决定人 = 当前调用主体（API 面不接受代填决定人）。
     human_consultation::decide_consultation(
@@ -203,7 +205,7 @@ async fn cancel_handler(
     Json(body): Json<CancelBody>,
 ) -> ApiResult<Response> {
     require_consultation_visible(&state, id, &principal).await?;
-    require_human_principal(&state.pool, &principal).await?;
+    require_human_decision_context(&state.pool, &principal).await?;
     let actor = principal.audit_actor();
     human_consultation::cancel_consultation(
         &state.pool,
@@ -223,7 +225,7 @@ async fn supersede_handler(
     Json(body): Json<SupersedeBody>,
 ) -> ApiResult<Response> {
     require_consultation_visible(&state, id, &principal).await?;
-    require_human_principal(&state.pool, &principal).await?;
+    require_human_decision_context(&state.pool, &principal).await?;
     let actor = principal.audit_actor();
     let new_id = human_consultation::supersede_consultation(
         &state.pool,

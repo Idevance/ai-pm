@@ -2,8 +2,8 @@
 //!
 //! 统一服务（`pm_application::task_plan` + `pm_ai::plan_decomposition`）的
 //! 薄适配：业务裁决零实现，只做（a）`require_project_visible` 成员闸、
-//! （b）确认类命令的可信交互上下文判定（`ensure_trusted_context`：api_key
-//! 拒绝——计划批准是真人命令，AI 无批准路径）、（c）错误映射。
+//! （b）确认类命令的统一人工决策通道门（`require_human_decision_context`：机器
+//! 通道 Default Deny——计划批准是真人命令，AI 无批准路径）、（c）错误映射。
 //!
 //! 权限矩阵（S4 提案 §5）：
 //! - AI 主体：创建计划/修订、发起拆解、改稿、提交审核、请求批准——全部允许
@@ -21,7 +21,9 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::repos::guard_query_repo;
-use crate::support::{ensure_trusted_context, require_project_visible, ApiError, ApiResult};
+use crate::support::{
+    require_human_decision_context, require_project_visible, ApiError, ApiResult,
+};
 use pm_application::repo::GuardQueryRepo;
 use pm_application::task_plan::{
     self, CreatePlanRequest, DraftPlanRevisionRequest, MaterializeRequest, SupersedePlanRequest,
@@ -260,7 +262,7 @@ async fn supersede_plan(
     Json(body): Json<SupersedePlanRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     require_plan_visible(&state, plan_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     let entry = task_plan::supersede_plan(
         &state.pool,
         caller.tenant_id,

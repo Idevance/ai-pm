@@ -32,7 +32,7 @@
 
 use std::sync::Arc;
 
-use crate::support::require_project_visible;
+use crate::support::{require_human_decision_context, require_project_visible};
 use axum::{
     extract::{Extension, Path, Query, State},
     http::StatusCode,
@@ -749,6 +749,11 @@ async fn veto_handler(
     {
         return resp;
     }
+    // DEV-TASK-038-SECURITY-04 / F-1：否决是监督三权力的「人类干预」面——
+    // 统一人工决策通道门（机器通道 Default Deny 403），先于任何状态迁移/审计。
+    if let Err(err) = require_human_decision_context(&state.pool, &caller).await {
+        return err.into_response();
+    }
     req.actor_id = caller.principal_id.into();
     req.actor = Some(caller.audit_actor());
     match veto(&state.pool, &state.executor, req).await {
@@ -828,6 +833,11 @@ async fn decide_handler(
     if let Err(resp) = require_legacy_project_access(&state.pool, project_id, &caller).await {
         return resp;
     }
+    // DEV-TASK-038-SECURITY-04 / F-1：红线审批裁决是「人类裁决」面——统一人工
+    // 决策通道门（机器通道 Default Deny 403），先于命令执行与审计落账。
+    if let Err(err) = require_human_decision_context(&state.pool, &caller).await {
+        return err.into_response();
+    }
     req.actor_id = caller.principal_id.into();
     req.actor = Some(caller.audit_actor());
     match decide_approval(&state.pool, &state.executor, req).await {
@@ -887,6 +897,12 @@ async fn freeze_handler(
     if let Err(resp) = require_legacy_project_access(&state.pool, req.project_id, &caller).await {
         return resp;
     }
+    // DEV-TASK-038-SECURITY-04 / F-1：冻结/解冻是监督三权力的「人类干预」面——
+    // 统一人工决策通道门（机器通道 Default Deny 403），先于自动化模式翻转与
+    // 干预/通知落账。
+    if let Err(err) = require_human_decision_context(&state.pool, &caller).await {
+        return err.into_response();
+    }
     match freeze(
         &state.pool,
         req.project_id,
@@ -916,6 +932,10 @@ async fn unfreeze_handler(
     // SEC-P0-4（同 freeze）：归属校验 + actor 只来自认证主体。
     if let Err(resp) = require_legacy_project_access(&state.pool, req.project_id, &caller).await {
         return resp;
+    }
+    // DEV-TASK-038-SECURITY-04 / F-1：同 freeze——统一人工决策通道门。
+    if let Err(err) = require_human_decision_context(&state.pool, &caller).await {
+        return err.into_response();
     }
     match unfreeze(
         &state.pool,

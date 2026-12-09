@@ -13,7 +13,7 @@
 //!
 //! 纪律：
 //! - 全端点先 `require_project_visible`（或 artifact→project→成员链）；
-//! - 写侧 `ensure_trusted_context`（机器凭据 403）；
+//! - 写侧统一人工决策通道门 `require_human_decision_context`（机器通道 403）；
 //! - 错误体只带 `{message}`（仓库惯例），`VizError` 映射 404/409/400/500。
 
 use axum::{
@@ -30,7 +30,7 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::{
-    ensure_trusted_context, paging, require_project_visible, ApiError, ApiResult,
+    paging, require_human_decision_context, require_project_visible, ApiError, ApiResult,
 };
 use pm_application::actor::AuditActor;
 use pm_application::repo::viz_read::VizReadRepo;
@@ -314,7 +314,7 @@ async fn create_artifact(
     Json(body): Json<CreateArtifactBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
     require_project_visible(&state.pool, project_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
 
     let computed_hash = sha256_json_hex(&body.spec);
     let spec_hash = body
@@ -366,7 +366,7 @@ async fn approval_request(
         .await
         .map_err(map_error)?;
     require_project_visible(&state.pool, artifact.project_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
 
     let approval_id = request_approval(&state.pool, artifact_id, &audit_actor(&caller))
         .await
@@ -395,7 +395,7 @@ async fn approval_decision(
         .await?
         .ok_or(ApiError::NotFound("visualization approval not found"))?;
     require_project_visible(&state.pool, project_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
 
     decide_approval(
         &state.pool,

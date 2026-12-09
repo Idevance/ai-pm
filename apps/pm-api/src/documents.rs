@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::repos::guard_query_repo;
+use crate::support::require_human_decision_context;
 use pm_application::repo::GuardQueryRepo;
 
 /// 租户 + 成员边界（对外入口，T-022）：跨租户或调用者不是项目成员的
@@ -291,6 +292,13 @@ pub(crate) async fn confirm_redline_handler(
     if let Err(resp) = project_in_tenant(&state.pool, body.project_id, &principal).await {
         return resp;
     }
+    // DEV-TASK-038-SECURITY-04 / F-1：红线确认是正式知识确认的人类面——调用者
+    // 须过统一人工决策通道门（机器通道 Default Deny + 查库 Human 主体）。
+    // 范围注记：服务层校验作用于请求体传入的 confirmed_by（历史契约），调用者
+    // 与 confirmed_by 的一致性属独立发现，另行登记，不在本门范围。
+    if let Err(err) = require_human_decision_context(&state.pool, &principal).await {
+        return err.into_response();
+    }
     let root = KnowledgeRoot::from_env();
     match pm_application::knowledge_proposal::confirm_redline_proposal(
         &state.pool,
@@ -315,6 +323,11 @@ pub(crate) async fn veto_revision_handler(
 ) -> Response {
     if let Err(resp) = project_in_tenant(&state.pool, body.project_id, &principal).await {
         return resp;
+    }
+    // DEV-TASK-038-SECURITY-04 / F-1：同 confirm_redline_handler——统一人工决策
+    // 通道门（vetoed_by 请求体一致性问题同上，另行登记）。
+    if let Err(err) = require_human_decision_context(&state.pool, &principal).await {
+        return err.into_response();
     }
     let root = KnowledgeRoot::from_env();
     match pm_application::knowledge_proposal::veto_revision(

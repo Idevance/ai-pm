@@ -71,8 +71,8 @@ pub fn sign_service(sub: &str, tid: i64) -> String {
     }))
 }
 
-/// API Key 形态 JWT（`purpose=api_key`）：业务可达，但 `ensure_trusted_context`
-/// 拒绝确认类动作。
+/// API Key 形态 JWT（`purpose=api_key`）：业务可达，但统一人工决策通道门
+/// `require_human_decision_context` 拒绝确认类动作。
 pub fn sign_api_key(sub: &str, tid: i64, permissions: &[&str]) -> String {
     sign_claims(json!({
         "sub": sub,

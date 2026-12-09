@@ -424,29 +424,54 @@ async fn c37_browser_and_api_key_tokens_resolve_to_one_principal(pool: PgPool) {
     assert_eq!(api_me["auth_mode"], json!("api_key"));
     assert_eq!(identities(&pool).await, 1);
 
-    for (token, expected) in [(&api_key, "api_key"), (&browser, "interactive")] {
-        assert_eq!(
-            app.clone()
-                .oneshot(request(
-                    "POST",
-                    "/v1/pm/tasks",
-                    token,
-                    Some(json!({ "project_id": begin.project_id, "title": "mode" })),
-                ))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::CREATED
-        );
-        let mode: Option<String> = sqlx::query_scalar(
-            "SELECT actor_auth_mode FROM governance.audit_log \
-              WHERE action = 'task.create' ORDER BY created_at DESC LIMIT 1",
-        )
-        .fetch_one(&pool)
+    // DEV-TASK-038-SECURITY-04 / F-1：REST 建任务是正式人类面入口——机器通道
+    // （api_key）携人类 principal 一律 403（统一人工决策通道门），不得产生
+    // task.create 审计行；交互式通道正常创建并按通道落审计。
+    let api_key_denied = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/v1/pm/tasks",
+            &api_key,
+            Some(json!({ "project_id": begin.project_id, "title": "mode" })),
+        ))
         .await
         .unwrap();
-        assert_eq!(mode.as_deref(), Some(expected));
-    }
+    assert_eq!(api_key_denied.status(), StatusCode::FORBIDDEN);
+    let mode: Option<String> = sqlx::query_scalar(
+        "SELECT actor_auth_mode FROM governance.audit_log \
+          WHERE action = 'task.create' ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        mode.as_deref(),
+        None,
+        "denied api_key attempt must not write a task.create audit row"
+    );
+
+    assert_eq!(
+        app.clone()
+            .oneshot(request(
+                "POST",
+                "/v1/pm/tasks",
+                &browser,
+                Some(json!({ "project_id": begin.project_id, "title": "mode" })),
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CREATED
+    );
+    let mode: Option<String> = sqlx::query_scalar(
+        "SELECT actor_auth_mode FROM governance.audit_log \
+          WHERE action = 'task.create' ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(mode.as_deref(), Some("interactive"));
 }
 
 // ------------------------------------------------------------- C40 / C42

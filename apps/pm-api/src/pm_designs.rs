@@ -2,8 +2,8 @@
 //!
 //! 统一服务（`pm_application::design`）的薄适配：业务裁决零实现，只做
 //! （a）`require_project_visible` 成员闸（DEF-01 六点的 REST 面）、
-//! （b）确认类命令的可信交互上下文判定（`ensure_trusted_context`：api_key
-//! 鉴权拒绝，§7.2 A*——AI 主体在此被拦，批准无旁路）、（c）错误映射。
+//! （b）确认类命令的统一人工决策通道门（`require_human_decision_context`：机器
+//! 通道 Default Deny，§7.2 A*——AI 主体在此被拦，批准无旁路）、（c）错误映射。
 //!
 //! 设计修改与设计审批是两件事（总体设计 §2/§5）：草稿/提交/评审/请求批准
 //! 不限主体（AI 允许，来源留痕 `source='ai'`）；decide / freeze / supersede /
@@ -21,7 +21,9 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::repos::design_guard_repo;
-use crate::support::{ensure_trusted_context, require_project_visible, ApiError, ApiResult};
+use crate::support::{
+    require_human_decision_context, require_project_visible, ApiError, ApiResult,
+};
 use pm_application::design::{
     self, AddFindingRequest, CreateAdrRequest, CreateDesignRequest, DecideApprovalRequest,
     DraftAdrRevisionRequest, DraftDesignRevisionRequest, FreezeBaselineRequest,
@@ -329,7 +331,7 @@ async fn decide_approval(
         .await?
         .ok_or(ApiError::NotFound("approval not found"))?;
     require_project_visible(&state.pool, project_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     let approval = design::decide_approval(
         &state.pool,
         caller.tenant_id,
@@ -468,7 +470,7 @@ async fn supersede_adr(
     Json(body): Json<SupersedeAdrRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     require_adr_visible(&state, adr_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     let entry = design::supersede_adr(
         &state.pool,
         caller.tenant_id,
@@ -487,7 +489,7 @@ async fn deprecate_adr(
     Path(adr_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     require_adr_visible(&state, adr_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     let entry =
         design::deprecate_adr(&state.pool, caller.tenant_id, adr_id, &caller.audit_actor()).await?;
     Ok(Json(serde_json::json!({ "adr": entry })))
@@ -501,7 +503,7 @@ async fn set_implementation_blocking(
     Json(body): Json<SetBlockingRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     require_adr_visible(&state, adr_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     let entry = design::set_adr_implementation_blocking(
         &state.pool,
         caller.tenant_id,
@@ -569,7 +571,7 @@ async fn freeze_baseline(
     Json(body): Json<FreezeBaselineRequest>,
 ) -> ApiResult<(axum::http::StatusCode, Json<serde_json::Value>)> {
     require_project_visible(&state.pool, project_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     let baseline = design::freeze_baseline(
         &state.pool,
         caller.tenant_id,
@@ -668,7 +670,7 @@ async fn supersede_baseline(
         .await?
         .ok_or(ApiError::NotFound("baseline not found"))?;
     require_project_visible(&state.pool, project_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     let baseline = design::supersede_baseline(
         &state.pool,
         caller.tenant_id,

@@ -46,7 +46,9 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::repos::kb_pc_query_repo;
-use crate::support::{ensure_trusted_context, require_project_visible, ApiError, ApiResult};
+use crate::support::{
+    require_human_decision_context, require_project_visible, ApiError, ApiResult,
+};
 use pm_application::repo::kb_pc_query::AnalysisTaskRow;
 use pm_application::repo::kb_pc_query::KbPcQueryRepo;
 
@@ -608,7 +610,7 @@ async fn p5_decide_proposal(
 ) -> ApiResult<Json<serde_json::Value>> {
     let project_id = require_project_param(&query)?;
     guard(&state, &caller, project_id).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     let proposal_id =
         Uuid::parse_str(&proposal_id).map_err(|_| ApiError::NotFound("proposal not found"))?;
     let body: DecisionBody = serde_json::from_value(body).map_err(|e| {
@@ -658,7 +660,7 @@ async fn projc_p5_decide_proposal(
 ) -> ApiResult<Json<serde_json::Value>> {
     let project_id = require_project_param(&query)?;
     guard(&state, &caller, project_id).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     let proposal_id =
         Uuid::parse_str(&proposal_id).map_err(|_| ApiError::NotFound("proposal not found"))?;
     let body: DecisionBody = serde_json::from_value(body).map_err(|e| {

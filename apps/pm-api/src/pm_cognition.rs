@@ -28,8 +28,7 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::{
-    ensure_trusted_context, require_human_decision_context, require_project_visible, ApiError,
-    ApiResult,
+    require_human_decision_context, require_project_visible, ApiError, ApiResult,
 };
 use pm_ai::identity_synthesis::LlmIdentitySynthesis;
 use pm_application::identity::{apply_identity_drafts, assemble_identity_input, IdentityError};
@@ -169,7 +168,7 @@ async fn identity_synthesis(
     Path(project_id): Path<Uuid>,
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     // round_id 调用方生成透传（GAP-02/D6.6 §4）：同一轮重试携带同 round_id →
     // 槽位键幂等；缺省=服务端生成（新轮）。
     let round_id = match query.get("round_id") {
