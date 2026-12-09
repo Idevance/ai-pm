@@ -568,8 +568,18 @@ async fn r0402_create_task_project_visibility(pool: PgPool) {
 /// 攻击路径：持实体 ID 直接调用 resolve/cancel/mitigate/close/clear——
 /// 修复前仅有人工决策门（无项目可见性），同租户 Team 外人类可迁移
 /// 不可见项目的实体状态。
-/// 五入口统一前置：服务端归属解析 404 → 可见性 404 → 人工决策门 403；
+/// 五入口统一前置：服务端归属解析 404 → 可见性 404 → 人工决策门 403 前置，
 /// 拒绝后无状态迁移、无 `core.work_item_activity` 落账。
+///
+/// 实际覆盖矩阵（SECURITY-04-R1 测试补充后的真实执行组合）：
+/// - 同 Team 人类（交互式）：issue resolve / risk mitigate / blocker clear → 2xx；
+/// - Team 外同租户人类（交互式，无 membership）：五入口全部 404；
+/// - 跨租户人类（交互式）：issue resolve / risk close / blocker clear → 404；
+/// - 机器通道（api_key / service / unknown-purpose / legacy-unknown，显式
+///   `project_member` 行）：issue resolve / risk mitigate / blocker clear → 403；
+/// - 幽灵 ID（owning Team 人类）：issue resolve / risk close / blocker clear → 404；
+/// - 全部拒绝路径：状态不变、`work_item_activity` 仅 create 各 1 条。
+/// 五入口×四类主体的全组合并未逐一执行，未列出的组合不在此声明。
 #[sqlx::test(migrations = "../../migrations")]
 async fn r0403_issue_risk_blocker_id_write_visibility(pool: PgPool) {
     let app = authed_app(pool.clone());
@@ -832,18 +842,73 @@ async fn r0403_issue_risk_blocker_id_write_visibility(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "cross-tenant risk: 404");
 
+    // 补充：跨租户 Blocker ID 写入 → 404，且无状态变化、无 activity。
+    let status = status_of(
+        app.clone(),
+        post_json(
+            &cross,
+            &format!("/v1/pm/blockers/{blocker2_id}/clear"),
+            serde_json::json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "cross-tenant blocker: 404");
+    let blocker_status: String =
+        sqlx::query_scalar("SELECT status FROM delivery.blocker WHERE id = $1")
+            .bind(blocker2_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        blocker_status, "open",
+        "cross-tenant blocker denial must not transition state"
+    );
+    assert_eq!(
+        activity_count(&pool, blocker2_id).await,
+        1,
+        "cross-tenant blocker denial must not append activities"
+    );
+
     // 机器通道（显式成员行可见性放行）→ 人工决策门 403。
+    // 补充：Risk / Blocker 机器通道写入 → 403，且无状态变化、无 activity。
     for (channel, token) in machine_tokens("usr-lead") {
-        let status = status_of(
-            app.clone(),
-            post_json(
-                &token,
-                &format!("/v1/pm/issues/{issue2_id}/resolve"),
-                serde_json::json!({}),
+        for (name, uri) in [
+            (
+                "resolve-issue",
+                format!("/v1/pm/issues/{issue2_id}/resolve"),
             ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{channel} must deny");
+            ("mitigate-risk", format!("/v1/pm/risks/{risk2_id}/mitigate")),
+            (
+                "clear-blocker",
+                format!("/v1/pm/blockers/{blocker2_id}/clear"),
+            ),
+        ] {
+            let status =
+                status_of(app.clone(), post_json(&token, &uri, serde_json::json!({}))).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{channel}/{name} must deny");
+        }
+    }
+    let machine_state: (String, String) = sqlx::query_as(
+        "SELECT \
+            (SELECT status FROM delivery.risk WHERE id = $1), \
+            (SELECT status FROM delivery.blocker WHERE id = $2)",
+    )
+    .bind(risk2_id)
+    .bind(blocker2_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        machine_state,
+        ("identified".into(), "open".into()),
+        "machine-channel denials must not transition risk/blocker state"
+    );
+    for (id, label) in [(risk2_id, "risk"), (blocker2_id, "blocker")] {
+        assert_eq!(
+            activity_count(&pool, id).await,
+            1,
+            "machine-channel {label} denial must not append activities"
+        );
     }
 
     // 不存在实体 → 统一 404（owning Team 人类）。
@@ -858,6 +923,30 @@ async fn r0403_issue_risk_blocker_id_write_visibility(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "nonexistent entity: 404");
+
+    // 补充：Risk / Blocker 幽灵 ID → 统一 404（owning Team 人类）。
+    let ghost_risk = Uuid::new_v4();
+    let status = status_of(
+        app.clone(),
+        post_json(
+            &browser,
+            &format!("/v1/pm/risks/{ghost_risk}/close"),
+            serde_json::json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "nonexistent risk: 404");
+    let ghost_blocker = Uuid::new_v4();
+    let status = status_of(
+        app.clone(),
+        post_json(
+            &browser,
+            &format!("/v1/pm/blockers/{ghost_blocker}/clear"),
+            serde_json::json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "nonexistent blocker: 404");
 
     // 拒绝副作用检查：零状态迁移、零新增活动落账（对比 ① 前基线）。
     let after_all: (String, String, String) = sqlx::query_as(
