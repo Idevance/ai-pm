@@ -41,6 +41,36 @@ fn test_caller(boot: &pm_application::bootstrap::BootstrapOutcome) -> CallerCont
     )
 }
 
+/// 人类确认走 interactive 通道（DEV-TASK-038-SECURITY-05：正式人工决策 =
+/// 可信交互人类会话；api_key / client_credential 等机器通道一律拒绝）。
+fn human_caller(boot: &pm_application::bootstrap::BootstrapOutcome) -> CallerContext {
+    CallerContext::new(
+        HumanActor {
+            principal_id: boot.human_id,
+            tenant_id: SYSTEM_TENANT,
+            identity_id: None,
+            client: Some("test".into()),
+            auth_mode: "interactive".into(),
+        },
+        DeviceClaim::absent(),
+    )
+}
+
+/// interactive 通道按 TrustedHuman 口径校验可见性（owning Team 有效人类成员）：
+/// bootstrap 只种 `project_member` 行，确认前补 `team_member` 行。
+async fn seed_human_team_member(pool: &PgPool, boot: &pm_application::bootstrap::BootstrapOutcome) {
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(pm_domain::FIXTURE_TEAM)
+    .bind(boot.human_id)
+    .bind(SYSTEM_TENANT)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 async fn archive(boot: &pm_application::bootstrap::BootstrapOutcome, pool: &PgPool) {
     close_project(
         pool,
@@ -157,6 +187,7 @@ async fn archived_project_rejects_confirming_a_pending_goal_proposal(pool: PgPoo
     )
     .await
     .unwrap();
+    seed_human_team_member(&pool, &boot).await;
     ensure_goal_document(&pool, &root, boot.project_id, boot.human_id)
         .await
         .unwrap();
@@ -183,7 +214,7 @@ async fn archived_project_rejects_confirming_a_pending_goal_proposal(pool: PgPoo
             confirmed_by: boot.human_id,
             operation_id: format!("i4f-confirm-{}", Uuid::new_v4()),
         },
-        &test_caller(&boot),
+        &human_caller(&boot),
     )
     .await;
     assert!(
@@ -281,6 +312,7 @@ async fn archive_racing_with_confirm_never_publishes_after_archive(pool: PgPool)
         )
         .await
         .unwrap();
+        seed_human_team_member(&pool, &boot).await;
         ensure_goal_document(&pool, &root, boot.project_id, boot.human_id)
             .await
             .unwrap();
@@ -294,7 +326,7 @@ async fn archive_racing_with_confirm_never_publishes_after_archive(pool: PgPool)
         let proposal_id: Uuid = Uuid::parse_str(proposal["proposal_id"].as_str().unwrap()).unwrap();
 
         // 并发：确认发布 ‖ 归档。
-        let caller = test_caller(&boot);
+        let caller = human_caller(&boot);
         let confirm = pm_mcp::tools::confirm_document_proposal(
             &pool,
             &root,

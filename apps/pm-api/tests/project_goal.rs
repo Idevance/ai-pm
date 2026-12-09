@@ -37,6 +37,36 @@ fn test_caller(boot: &pm_application::bootstrap::BootstrapOutcome) -> CallerCont
     )
 }
 
+/// 人类确认走 interactive 通道（DEV-TASK-038-SECURITY-05：正式人工决策 =
+/// 可信交互人类会话；api_key / client_credential 等机器通道一律拒绝）。
+fn human_caller(boot: &pm_application::bootstrap::BootstrapOutcome) -> CallerContext {
+    CallerContext::new(
+        HumanActor {
+            principal_id: boot.human_id,
+            tenant_id: SYSTEM_TENANT,
+            identity_id: None,
+            client: Some("test".into()),
+            auth_mode: "interactive".into(),
+        },
+        DeviceClaim::absent(),
+    )
+}
+
+/// interactive 通道按 TrustedHuman 口径校验可见性（owning Team 有效人类成员）：
+/// bootstrap 只种 `project_member` 行，确认前补 `team_member` 行。
+async fn seed_human_team_member(pool: &PgPool, boot: &pm_application::bootstrap::BootstrapOutcome) {
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(pm_domain::FIXTURE_TEAM)
+    .bind(boot.human_id)
+    .bind(SYSTEM_TENANT)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// I4-001/002 + Q1：ensure 建立 `project-goal` 文档（published 修订 1），
 /// 唯一性由 UNIQUE (project_id, doc_key) 保证；重复 ensure 幂等零新修订。
 #[sqlx::test(migrations = "../../migrations")]
@@ -115,6 +145,7 @@ async fn goal_modification_requires_proposal_and_human_confirmation(pool: PgPool
     )
     .await
     .unwrap();
+    seed_human_team_member(&pool, &boot).await;
     let caller = test_caller(&boot);
 
     // Q2（I4 §4.4）：Agent 可以提案初稿，但 **绝不自动发布**——Goal 提案强制
@@ -198,7 +229,7 @@ async fn goal_modification_requires_proposal_and_human_confirmation(pool: PgPool
             confirmed_by: boot.human_id,
             operation_id: format!("goal-confirm-{}", Uuid::new_v4()),
         },
-        &caller,
+        &human_caller(&boot),
     )
     .await
     .unwrap();
@@ -230,6 +261,7 @@ async fn goal_proposal_with_stale_base_is_rejected(pool: PgPool) {
     )
     .await
     .unwrap();
+    seed_human_team_member(&pool, &boot).await;
     let caller = test_caller(&boot);
     ensure_goal_document(&pool, &root, boot.project_id, boot.human_id)
         .await
@@ -269,7 +301,7 @@ async fn goal_proposal_with_stale_base_is_rejected(pool: PgPool) {
             confirmed_by: boot.human_id,
             operation_id: format!("goal-confirm-{}", Uuid::new_v4()),
         },
-        &caller,
+        &human_caller(&boot),
     )
     .await
     .unwrap();
