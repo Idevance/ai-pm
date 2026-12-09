@@ -28,8 +28,7 @@ products:
   identityTeamOwner: Team Owner
   identityTeamMember: 团队成员
   identityTeamMemberCreator: 团队成员（创建人即初始 Product Owner）
-  identityAuthorityOwner: 任意团队成员均可创建、读取与协作；Product Owner 仅为责任记录。
-  identityAuthorityMember: 任意团队成员均可创建、读取与协作；Product Owner 仅为责任记录。
+  identityAuthorityShared: 任意团队成员均可创建产品、读取与协作；Product Owner 仅为责任记录。
   identityFootnote: 当前身份：{identity} · {authority}
   # 生命周期（0044 四值化呈现）
   lifecycleNormal: 生效中
@@ -38,10 +37,9 @@ products:
   lifecycleArchived: 已放弃
   # 创建流程（C1→C2→C3）
   stepBasics: 基本信息
-  stepOwner: 首位 Owner
+  stepConfirmShort: 确认
   stepConfirm: 确认
   stepBasicsTitle: 新建产品
-  stepOwnerTitle: 选择首位 Owner
   stepReviewTitle: 复核产品
   basicsTitle: 产品基本信息
   fieldName: 产品名称 · 必填

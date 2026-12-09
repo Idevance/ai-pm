@@ -335,7 +335,7 @@ watch(() => settingsFrame.projectId.value, load);
 }
 
 .pg-card--danger {
-  border-color: var(--status-danger-border, var(--ws-border));
+  border-color: var(--ws-color-danger-border);
 }
 
 .pg-card__head {

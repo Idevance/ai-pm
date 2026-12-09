@@ -314,7 +314,7 @@ onMounted(async () => {
 .pc-card__title {
   margin: 0;
   font-family: var(--font-ui);
-  font-size: var(--font-size-section);
+  font-size: var(--ws-font-size-section);
   font-weight: var(--weight-semibold);
   color: var(--text-primary);
 }
