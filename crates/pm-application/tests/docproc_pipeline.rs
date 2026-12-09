@@ -579,13 +579,22 @@ fn docx_adapter_outline_via_outline_lvl() {
 async fn kb_fixture(pool: &PgPool, tenant_id: Uuid) -> (Uuid, pm_application::actor::AuditActor) {
     // KB 项目必须与 docproc 文档同租户——kb.document 的 (tenant_id, project_id)
     // FK 是租户边界的数据库层锚点（跨租户接入被库直接拒绝）。
+    // TEAM-COLLAB-GREENFIELD-002（V2）：bootstrap 不再惰性回退 fixture-team 锚
+    // ——夹具必须在租户内显式建 owning Team。
+    let team_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'docproc-kb-team') RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     let project_id = pm_application::bootstrap::bootstrap_project(
         pool,
         pm_application::bootstrap::BootstrapRequest {
             project_code: format!("docproc-kb-{}", Uuid::new_v4()),
             project_name: "docproc-kb".to_string(),
             tenant_id,
-            team_id: pm_domain::FIXTURE_TEAM,
+            team_id,
         },
     )
     .await

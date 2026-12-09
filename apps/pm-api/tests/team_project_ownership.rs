@@ -84,8 +84,8 @@ async fn seed_other_tenant_world(pool: &PgPool) -> (Uuid, Uuid, Uuid, Uuid) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn bootstrap_requires_existing_team_in_tenant(pool: PgPool) {
     // TEAM-COLLAB：真实调用者路径（Principal）要求 owning Team 存在且调用者是
-    // 其有效人类成员。合成 owner 夹具路径对不存在 Team 惰性回退
-    // core.fixture_team_id(tenant)（另见 bootstrap_read）。
+    // 其有效人类成员。V2（DEV-TASK-030）后合成 owner 夹具路径同样要求 Team
+    // 存在——fixture_team_id 惰性回退已移除（见 bootstrap_fixture_lockdown）。
     let caller: Uuid = sqlx::query_scalar(
         "INSERT INTO core.principal (kind, display_name, is_active) \
          VALUES ('human', 'no-team-caller', true) RETURNING id",
@@ -626,4 +626,46 @@ async fn owned_bootstrap_requires_caller_team_membership(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(role.as_deref(), Some("owner"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn production_project_creation_never_creates_fixture_team(pool: PgPool) {
+    // V2 回归（DEV-TASK-030）：生产建项路由（owned 路径）绝不创建
+    // 'fixture-team' 锚或 'owner-<code>' 合成主体——fixture 函数对运行时
+    // 代码不可达。
+    let app = router(pool.clone());
+    let response = app
+        .oneshot(request(
+            "POST",
+            "/v1/pm/projects",
+            Some(json!({
+                "code": "NO-FIXTURE-1",
+                "name": "No Fixture Team",
+                "team_id": FIXTURE_TEAM
+            })),
+        ))
+        .await
+        .unwrap();
+    let (status, body) = body_json(response).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let fixture_teams: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM core.team WHERE name = 'fixture-team'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        fixture_teams, 0,
+        "production route must not mint fixture teams"
+    );
+    let synthetic_owners: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM core.principal WHERE display_name LIKE 'owner-%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        synthetic_owners, 0,
+        "production route must not mint synthetic owners"
+    );
 }

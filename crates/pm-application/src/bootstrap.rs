@@ -260,9 +260,12 @@ async fn bootstrap_inner(
     // TEAM-COLLAB：Project 归属唯一 owning Team——Team 必须与租户同租户（跨租户
     // Team 视为不存在，不泄露存在性）；真实调用者路径还要求创建者是该 Team 的
     // **有效人类成员**（多 Team 用户须显式选 Team，服务端从认证上下文核验资格）。
-    // 合成 owner 路径（测试/导入夹具）只校验 Team 存在性——合成 principal 刚创建、
-    // 尚无 Team 成员行，责任 owner 由 project_member 行承载。
-    let mut effective_team = req.team_id;
+    //
+    // V2（TEAM-COLLAB-GREENFIELD-002 / DEV-TASK-030）：合成 owner 路径原先对
+    // 「Team 不存在」惰性回退 `core.fixture_team_id(tenant)`——这使运行时代码
+    // 成为夹具函数的合法调用方（可对任意租户铸造 fixture Team）。现移除该回退：
+    // 所有路径都要求 Team 事先存在于本租户（夹具测试自行用夹具 SQL 建 Team 或
+    // 用 SYSTEM_TENANT 的 FIXTURE_TEAM 锚），bootstrap 不再是 Tenant 引导 API。
     let team_exists: Option<bool> = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM core.team WHERE id = $1 AND tenant_id = $2)",
     )
@@ -272,17 +275,7 @@ async fn bootstrap_inner(
     .await
     .map_err(BootstrapError::Db)?;
     if team_exists != Some(true) {
-        if matches!(owner, ProjectOwner::Synthetic) {
-            // 合成 owner 路径（测试/导入夹具）：给定的夹具 Team 锚（FIXTURE_TEAM
-            // 属系统租户）在新租户不存在时，惰性解析该租户的 fixture-team 锚。
-            effective_team = sqlx::query_scalar("SELECT core.fixture_team_id($1)")
-                .bind(tenant_id)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(BootstrapError::Db)?;
-        } else {
-            return Err(BootstrapError::TeamNotFound(req.team_id));
-        }
+        return Err(BootstrapError::TeamNotFound(req.team_id));
     }
     if matches!(owner, ProjectOwner::Principal(_)) {
         let member_ok: Option<bool> = sqlx::query_scalar(
@@ -326,7 +319,7 @@ async fn bootstrap_inner(
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
     )
     .bind(tenant_id)
-    .bind(effective_team)
+    .bind(req.team_id)
     .bind(customer_id)
     .bind(&req.project_code)
     .bind(&req.project_name)
