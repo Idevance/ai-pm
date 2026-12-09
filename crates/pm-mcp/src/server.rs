@@ -199,7 +199,10 @@ impl PmMcpServer {
     #[tool(
         name = "pm_confirm_document_proposal",
         description = "Human confirmation of a red-line knowledge proposal; commits it to Git \
-                       and records redline_confirmed_by. Requires PM_MCP_DOCUMENT_WRITE."
+                       and records redline_confirmed_by. Requires an interactive human session \
+                       (machine channels — api_key / client_credential — are rejected, even \
+                       when the credential resolves to a human principal) and \
+                       PM_MCP_DOCUMENT_WRITE."
     )]
     pub async fn confirm_document_proposal(
         &self,
@@ -219,8 +222,10 @@ impl PmMcpServer {
     #[tool(
         name = "pm_veto_document_revision",
         description = "Veto a published knowledge revision within the veto window: Git revert + \
-                       revision rolled_back + pointer fallback + index re-follow + audit. Requires \
-                       PM_MCP_DOCUMENT_WRITE."
+                       revision rolled_back + pointer fallback + index re-follow + audit. \
+                       Requires an interactive human session (machine channels — api_key / \
+                       client_credential — are rejected, even when the credential resolves to \
+                       a human principal) and PM_MCP_DOCUMENT_WRITE."
     )]
     pub async fn veto_document_revision(
         &self,
