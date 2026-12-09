@@ -982,6 +982,16 @@ async fn confirmation_loop_publishes_versions_across_commits(pool: PgPool) {
     seed_principal(&pool).await;
     let project = seed_project(&pool, "CP1-G").await;
     sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         SELECT team_id, $2, tenant_id, 'member' FROM core.project WHERE id = $1 \
+         ON CONFLICT (team_id, principal_id) DO NOTHING",
+    )
+    .bind(project)
+    .bind(SEED_PRINCIPAL)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
         "INSERT INTO core.project_member (tenant_id, project_id, principal_id, role) \
          VALUES ((SELECT tenant_id FROM core.project WHERE id = $1), $1, $2, 'owner')",
     )
