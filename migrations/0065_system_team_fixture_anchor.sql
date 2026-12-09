@@ -1,5 +1,5 @@
 -- 0065: 系统租户夹具锚（SYSTEM_TENANT 先例的 TEAM-COLLAB 扩展）。
--- SYSTEM_TENANT（0x10）由 0019 幂等种子、为 dev-off（auth off 注入主体）与
+-- SYSTEM_TENANT（0x10）由 0001 基线种子（0001_baseline.sql:10131）、为 dev-off（auth off 注入主体）与
 -- 集成测试夹具共用（AGENTS.md Q6 / auth.rs DEV_OFF_PRINCIPAL）。本迁移在其
 -- 内播种唯一「System Team」+ dev-off 人类主体与 Owner 成员行，作为
 -- bootstrap / 直接夹具 INSERT 的默认 owning Team 锚。生产租户从不受影响

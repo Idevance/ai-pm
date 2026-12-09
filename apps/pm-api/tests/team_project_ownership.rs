@@ -399,7 +399,8 @@ async fn team_member_confirms_without_grant_or_membership(pool: PgPool) {
         "non-team human must fail the governance gate"
     );
 
-    // Agent 主体恒拒（kind 门在 SQL 内）。
+    // Agent 主体恒拒（kind 门在 SQL 内）：即使持有效 owning Team membership，
+    // 非 Human 身份仍 Forbidden（403）——拒绝只能来自 Human 身份门。
     let agent: Uuid = sqlx::query_scalar(
         "INSERT INTO core.principal (kind, display_name, is_active) \
          VALUES ('dev_agent', 'gov-agent', true) RETURNING id",
@@ -407,12 +408,42 @@ async fn team_member_confirms_without_grant_or_membership(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(FIXTURE_TEAM)
+    .bind(agent)
+    .bind(SYSTEM_TENANT)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // fixture 自证：Agent 的 owning Team 成员行确实存在（tenant/team/principal
+    // 关联正确），且主体仍为激活态非 Human——拒绝不可能是缺成员行所致。
+    let agent_has_membership: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.team_member tm \
+              JOIN core.principal pr ON pr.id = tm.principal_id \
+              WHERE tm.team_id = $1 AND tm.tenant_id = $2 AND tm.principal_id = $3 \
+                AND pr.kind <> 'human' AND pr.is_active)",
+    )
+    .bind(FIXTURE_TEAM)
+    .bind(SYSTEM_TENANT)
+    .bind(agent)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert!(
-        pm_application::approver::ensure_governance_authorized(&pool, boot.project_id, agent)
-            .await
-            .is_err(),
-        "agent principal must fail the governance gate"
+        agent_has_membership,
+        "fixture must give the non-human agent a valid owning-team membership"
     );
+    let err = pm_application::approver::ensure_governance_authorized(&pool, boot.project_id, agent)
+        .await
+        .expect_err("agent principal must fail the governance gate");
+    assert!(matches!(
+        err,
+        pm_application::pm_write::PmWriteError::Forbidden(_)
+    ));
 }
 
 #[sqlx::test(migrations = "../../migrations")]

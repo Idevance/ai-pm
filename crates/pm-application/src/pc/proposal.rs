@@ -12,7 +12,7 @@
 //! 门禁（fail-closed）：
 //! * create / submit = 提案面，AI 可达（Q2-C「AI 只能提案」）；V1 无 REST 入口——
 //!   分析链自动起草（[`propose_from_analysis`]）+ 服务层调用；
-//! * approve / reject = 真人 + A3（Lead OR `core.approver_grant` 生效行；AI/服务主体
+//! * approve / reject = 真人 + 治理授权（owning Team 有效人类成员；AI/服务主体
 //!   恒 403）；REST 侧另挂可信交互上下文（A*：API Key 403）；MCP 不暴露确认工具；
 //! * L3 冻结：submit（§10.3）与 approve（§18.1 ⑥ 双落点之确认入口，F-06）前置校验，
 //!   发布事务⑥兜底；reject 不受冻结约束（不改变正式认知）；
@@ -886,7 +886,7 @@ async fn submit_proposal_in(
 
 // ── approve / reject ────────────────────────────────────────────────────────
 
-/// 审批通过（submitted → approved）：真人 + A3 + L3 冻结前置 + 锚点三方比对。
+/// 审批通过（submitted → approved）：真人 + 治理授权 + L3 冻结前置 + 锚点三方比对。
 /// 只落审批事实；正式版本由 [`publish_version`]（或 [`decide_proposal`] 链式）产出。
 pub async fn approve_proposal(
     pool: &PgPool,
@@ -906,7 +906,7 @@ pub async fn approve_proposal(
     .await
 }
 
-/// 驳回（submitted → rejected）：真人 + A3 + 锚点比对（冻结不阻断驳回）。
+/// 驳回（submitted → rejected）：真人 + 治理授权 + 锚点比对（冻结不阻断驳回）。
 pub async fn reject_proposal(
     pool: &PgPool,
     project_id: Uuid,
@@ -934,7 +934,7 @@ async fn record_decision(
     input: DecisionInput,
 ) -> Result<ApprovalReceipt, PcError> {
     let tenant_id = project_tenant(pool, project_id).await?;
-    // 真人 + A3（事务外只读判定，与发布④同口径；H-11 已知窗口，§23 R-3）
+    // 真人 + 治理授权（事务外只读判定，与发布④同口径；H-11 已知窗口，§23 R-3）
     ensure_formal_authorized(pool, project_id, actor).await?;
 
     // 决策理由必填（GAP-05，D1.3 决策理由约束）：null/空/纯空白拒绝（Invalid）；
@@ -1146,7 +1146,7 @@ pub async fn decide_proposal(
 
 // ── withdraw ────────────────────────────────────────────────────────────────
 
-/// 撤回（draft/submitted → withdrawn；V1 从简）：提案人本人，或真人 + A3。
+/// 撤回（draft/submitted → withdrawn；V1 从简）：提案人本人，或真人 + 治理授权。
 /// pending 审批行保留原状（审批表只承载裁决事实，pending→终态必须有裁决人）——
 /// 撤回后由 `proposal.status = withdrawn` 判死，任何裁决入口均 409。
 pub async fn withdraw_proposal(
@@ -1231,8 +1231,8 @@ pub async fn withdraw_proposal(
 
 // ── expire（T-10，Q-12 模式 A，GAP-36）──────────────────────────────────────
 
-/// 过期（submitted → expired）：**人工触发终态**（Q-12 模式 A）。主体=作用域授权
-/// A3 授权人（真人，fail-closed，与 decide/发布④同口径；AI 主体在主体类型层即拒）；
+/// 过期（submitted → expired）：**人工触发终态**（Q-12 模式 A）。主体=作用域
+/// 治理授权人（真人，fail-closed，与 decide/发布④同口径；AI 主体在主体类型层即拒）；
 /// expired_reason 必填（§D2.2：null/空/纯空白拒绝，trim 存规范化值）；V1 无自动
 /// 到期/无巡检。并发契约=§D4.10 八保证（FOR UPDATE+获锁重检仅 submitted+
 /// rows_affected 双保险+同事务四写 status/expired_at/expired_reason/审计）；
@@ -1247,7 +1247,7 @@ pub async fn expire_proposal(
     reason: Option<String>,
 ) -> Result<ProposalReceipt, PcError> {
     let tenant_id = project_tenant(pool, project_id).await?;
-    // 真人 + A3（事务外只读判定，与 decide/发布④同口径；Q-12 模式 A）
+    // 真人 + 治理授权（事务外只读判定，与 decide/发布④同口径；Q-12 模式 A）
     ensure_formal_authorized(pool, project_id, actor).await?;
     // expired_reason 输入契约（§D2.2）：必填；trim；空/纯空白拒绝；存规范化值
     let reason = match reason.as_deref().map(str::trim) {
