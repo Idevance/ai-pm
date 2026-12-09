@@ -231,7 +231,6 @@ async fn ensure_fixture_team(pool: &sqlx::PgPool, tenant_id: Uuid) -> Uuid {
     team
 }
 
-
 async fn roles_of(app: &Router, token: &str, project_id: Uuid) -> Vec<Value> {
     let (status, body) = call(
         app,

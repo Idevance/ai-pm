@@ -140,8 +140,7 @@ async fn check_project(
 // - 不可见与不存在一律 404（不泄露存在性）。
 
 /// 文档可见性 EXISTS 谓词：项目文档走授权集；无项目文档仅上传者。
-const DOCUMENT_VISIBILITY_SQL: &str =
-    "((d.project_id IS NOT NULL AND {predicate}) \
+const DOCUMENT_VISIBILITY_SQL: &str = "((d.project_id IS NOT NULL AND {predicate}) \
       OR (d.project_id IS NULL AND d.created_by = $3))";
 
 async fn document_visible(
@@ -590,14 +589,9 @@ async fn list_documents_handler(
         principal_id: caller.principal_id,
         scope: pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode),
     };
-    let items = svc::list_documents(
-        &state.pool,
-        viewer,
-        q.project_id,
-        q.limit.unwrap_or(50),
-    )
-    .await
-    .map_err(|e| err_resp(&e))?;
+    let items = svc::list_documents(&state.pool, viewer, q.project_id, q.limit.unwrap_or(50))
+        .await
+        .map_err(|e| err_resp(&e))?;
     Ok(Json(json!({ "items": items })))
 }
 

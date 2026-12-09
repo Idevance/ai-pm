@@ -158,7 +158,9 @@ async fn db_composite_fk_blocks_cross_tenant_project_team_row(pool: PgPool) {
     .await;
     let err = attempted.unwrap_err();
     assert!(
-        err.as_database_error().map(|e| e.is_foreign_key_violation()).unwrap_or(false),
+        err.as_database_error()
+            .map(|e| e.is_foreign_key_violation())
+            .unwrap_or(false),
         "composite FK (tenant_id, team_id) must reject cross-tenant ownership: {err}"
     );
     let _ = other_tenant;
@@ -221,16 +223,14 @@ async fn team_member_reads_project_without_project_member_row(pool: PgPool) {
     // 同租户、其他 Team 的人类不可见（显式通道亦无 project_member 行）。
     let (other_tenant, other_principal, _other_team, _other_owner) =
         seed_other_tenant_world(&pool).await;
-    assert!(
-        !pm_application::authz::is_active_human_team_member(
-            &pool,
-            SYSTEM_TENANT,
-            FIXTURE_TEAM,
-            other_principal
-        )
-        .await
-        .unwrap()
-    );
+    assert!(!pm_application::authz::is_active_human_team_member(
+        &pool,
+        SYSTEM_TENANT,
+        FIXTURE_TEAM,
+        other_principal
+    )
+    .await
+    .unwrap());
     let _ = other_tenant;
 
     // HTTP 列表（dev-off 交互通道 = Team 口径）：项目可见且 team_id 带出。
@@ -284,9 +284,23 @@ async fn explicit_channel_without_membership_stays_blind(pool: PgPool) {
     .unwrap();
 
     // TrustedHuman 口径：可见。
-    require_visible(&pool, boot.project_id, member, pm_application::authz::CallerScope::TrustedHuman, true).await;
+    require_visible(
+        &pool,
+        boot.project_id,
+        member,
+        pm_application::authz::CallerScope::TrustedHuman,
+        true,
+    )
+    .await;
     // ExplicitGrant 口径（同一个人，凭据通道）：不可见。
-    require_visible(&pool, boot.project_id, member, pm_application::authz::CallerScope::ExplicitGrant, false).await;
+    require_visible(
+        &pool,
+        boot.project_id,
+        member,
+        pm_application::authz::CallerScope::ExplicitGrant,
+        false,
+    )
+    .await;
     // dev_agent 主体：即使写 project_member 之外的任何行，TrustedHuman 谓词内
     // kind='human' 恒假 → fail-closed。
     let agent: Uuid = sqlx::query_scalar(
@@ -296,7 +310,14 @@ async fn explicit_channel_without_membership_stays_blind(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    require_visible(&pool, boot.project_id, agent, pm_application::authz::CallerScope::TrustedHuman, false).await;
+    require_visible(
+        &pool,
+        boot.project_id,
+        agent,
+        pm_application::authz::CallerScope::TrustedHuman,
+        false,
+    )
+    .await;
 }
 
 async fn require_visible(
@@ -551,15 +572,10 @@ async fn product_link_requires_same_owning_team(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let err = product::create_product_link(
-        &pool,
-        &actor,
-        other_principal,
-        product.id,
-        other_project,
-    )
-    .await
-    .unwrap_err();
+    let err =
+        product::create_product_link(&pool, &actor, other_principal, product.id, other_project)
+            .await
+            .unwrap_err();
     assert!(
         matches!(err, product::ProductError::NotFound),
         "cross-team link must be rejected: {err:?}"
@@ -658,12 +674,11 @@ async fn production_project_creation_never_creates_fixture_team(pool: PgPool) {
         fixture_teams, 0,
         "production route must not mint fixture teams"
     );
-    let synthetic_owners: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM core.principal WHERE display_name LIKE 'owner-%'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let synthetic_owners: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM core.principal WHERE display_name LIKE 'owner-%'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(
         synthetic_owners, 0,
         "production route must not mint synthetic owners"

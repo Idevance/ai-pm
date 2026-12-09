@@ -281,7 +281,11 @@ async fn create_ignores_legacy_first_owner_field(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(owner_role.as_deref(), Some("owner"), "creator becomes owner");
+    assert_eq!(
+        owner_role.as_deref(),
+        Some("owner"),
+        "creator becomes owner"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]

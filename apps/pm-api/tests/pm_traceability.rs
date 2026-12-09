@@ -418,4 +418,3 @@ async fn t_archived_requirement_rejects_link(pool: PgPool) {
     .unwrap_err();
     assert!(matches!(err, PmWriteError::Conflict(_)));
 }
-

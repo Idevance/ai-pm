@@ -39,10 +39,7 @@ async fn bootstrap_without_existing_team_fails_closed(pool: PgPool) {
     )
     .await
     .unwrap_err();
-    assert!(matches!(
-        err,
-        BootstrapError::TeamNotFound(_)
-    ));
+    assert!(matches!(err, BootstrapError::TeamNotFound(_)));
 
     let fixture_teams: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM core.team WHERE tenant_id = $1 AND name = 'fixture-team'",
@@ -55,12 +52,11 @@ async fn bootstrap_without_existing_team_fails_closed(pool: PgPool) {
         fixture_teams, 0,
         "runtime bootstrap must not mint fixture teams"
     );
-    let synthetic_owners: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM core.principal WHERE display_name LIKE 'owner-%'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let synthetic_owners: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM core.principal WHERE display_name LIKE 'owner-%'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(synthetic_owners, 0, "failed bootstrap must roll back");
 }
 

@@ -71,7 +71,10 @@ async fn call(
     token: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let response = app.oneshot(request(method, uri, token, body)).await.unwrap();
+    let response = app
+        .oneshot(request(method, uri, token, body))
+        .await
+        .unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (
@@ -99,12 +102,7 @@ async fn seed_tenant(pool: &PgPool, tid: u64) -> Uuid {
 }
 
 /// 人类主体 + identity 映射 + Team（可选成员行）+ 该 Team 拥有的项目。
-async fn seed_actor(
-    pool: &PgPool,
-    tenant_id: Uuid,
-    subject: &str,
-    team_member: bool,
-) -> Actor {
+async fn seed_actor(pool: &PgPool, tenant_id: Uuid, subject: &str, team_member: bool) -> Actor {
     let principal_id: Uuid = sqlx::query_scalar(
         "INSERT INTO core.principal (kind, display_name, is_active) \
          VALUES ('human', $1, true) RETURNING id",
@@ -123,14 +121,13 @@ async fn seed_actor(
     .execute(pool)
     .await
     .unwrap();
-    let team_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.team (tenant_id, name) VALUES ($1, $2) RETURNING id",
-    )
-    .bind(tenant_id)
-    .bind(format!("f3-team-{subject}"))
-    .fetch_one(pool)
-    .await
-    .unwrap();
+    let team_id: Uuid =
+        sqlx::query_scalar("INSERT INTO core.team (tenant_id, name) VALUES ($1, $2) RETURNING id")
+            .bind(tenant_id)
+            .bind(format!("f3-team-{subject}"))
+            .fetch_one(pool)
+            .await
+            .unwrap();
     if team_member {
         sqlx::query(
             "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
@@ -222,12 +219,7 @@ async fn seed_job(pool: &PgPool, tenant_id: Uuid, version_id: Uuid, created_by: 
 }
 
 /// 产物。返回 artifact_id。
-async fn seed_artifact(
-    pool: &PgPool,
-    tenant_id: Uuid,
-    job_id: Uuid,
-    artifact_type: &str,
-) -> Uuid {
+async fn seed_artifact(pool: &PgPool, tenant_id: Uuid, job_id: Uuid, artifact_type: &str) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO docproc.artifact \
              (tenant_id, processing_job_id, artifact_type, storage_key, mime_type, checksum) \
@@ -244,12 +236,7 @@ async fn seed_artifact(
 }
 
 fn app(pool: &PgPool) -> axum::Router {
-    router_with_auth_config_and_feed(
-        pool.clone(),
-        jwks(),
-        Default::default(),
-        Default::default(),
-    )
+    router_with_auth_config_and_feed(pool.clone(), jwks(), Default::default(), Default::default())
 }
 
 // ── 列表边界 ─────────────────────────────────────────────────────────────
@@ -261,9 +248,23 @@ async fn list_documents_without_project_is_scoped_to_authorized_set(pool: PgPool
     let tenant = seed_tenant(&pool, 1).await;
     let a = seed_actor(&pool, tenant, "usr-a", true).await;
     let b = seed_actor(&pool, tenant, "usr-b", true).await;
-    let (doc_a_project, _) = seed_document(&pool, tenant, Some(a.project_id), a.principal_id, "doc-a-proj").await;
+    let (doc_a_project, _) = seed_document(
+        &pool,
+        tenant,
+        Some(a.project_id),
+        a.principal_id,
+        "doc-a-proj",
+    )
+    .await;
     let (doc_a_bare, _) = seed_document(&pool, tenant, None, a.principal_id, "doc-a-bare").await;
-    let (doc_b_project, _) = seed_document(&pool, tenant, Some(b.project_id), b.principal_id, "doc-b-proj").await;
+    let (doc_b_project, _) = seed_document(
+        &pool,
+        tenant,
+        Some(b.project_id),
+        b.principal_id,
+        "doc-b-proj",
+    )
+    .await;
 
     let app = app(&pool);
     let (status, body) = call(
@@ -278,7 +279,10 @@ async fn list_documents_without_project_is_scoped_to_authorized_set(pool: PgPool
     let ids = visible_ids(&body);
     assert!(ids.contains(&doc_a_project), "own project doc visible");
     assert!(ids.contains(&doc_a_bare), "own project-less doc visible");
-    assert!(!ids.contains(&doc_b_project), "other-team doc must not leak");
+    assert!(
+        !ids.contains(&doc_b_project),
+        "other-team doc must not leak"
+    );
 
     let (status, body) = call(
         app,
@@ -291,7 +295,10 @@ async fn list_documents_without_project_is_scoped_to_authorized_set(pool: PgPool
     assert_eq!(status, StatusCode::OK, "{body}");
     let ids = visible_ids(&body);
     assert!(ids.contains(&doc_b_project), "b sees own project doc");
-    assert!(!ids.contains(&doc_a_project), "a's project doc must not leak");
+    assert!(
+        !ids.contains(&doc_a_project),
+        "a's project doc must not leak"
+    );
     assert!(!ids.contains(&doc_a_bare), "a's bare doc must not leak");
 }
 
@@ -320,7 +327,10 @@ async fn list_documents_with_other_team_project_is_404(pool: PgPool) {
     let (status, _) = call(
         app,
         "GET",
-        format!("/v1/document-processing/documents?project_id={}", b.project_id),
+        format!(
+            "/v1/document-processing/documents?project_id={}",
+            b.project_id
+        ),
         &human_token(1, "usr-a"),
         None,
     )
@@ -334,7 +344,8 @@ async fn machine_channel_lists_only_explicit_grants(pool: PgPool) {
     // 补上 project_member 行 → 遵循既有 ExplicitGrant 策略。
     let tenant = seed_tenant(&pool, 1).await;
     let a = seed_actor(&pool, tenant, "usr-a", true).await;
-    let (doc_a_project, _) = seed_document(&pool, tenant, Some(a.project_id), a.principal_id, "doc-a").await;
+    let (doc_a_project, _) =
+        seed_document(&pool, tenant, Some(a.project_id), a.principal_id, "doc-a").await;
     let key_principal: Uuid = sqlx::query_scalar(
         "INSERT INTO core.principal (kind, display_name, is_active) \
          VALUES ('human', 'usr-key', true) RETURNING id",
@@ -402,7 +413,8 @@ async fn versions_of_other_team_document_are_404(pool: PgPool) {
     let tenant = seed_tenant(&pool, 1).await;
     let a = seed_actor(&pool, tenant, "usr-a", true).await;
     let b = seed_actor(&pool, tenant, "usr-b", true).await;
-    let (doc_a, _) = seed_document(&pool, tenant, Some(a.project_id), a.principal_id, "doc-a").await;
+    let (doc_a, _) =
+        seed_document(&pool, tenant, Some(a.project_id), a.principal_id, "doc-a").await;
     let _ = b;
     let app = app(&pool);
     let (status, _) = call(
@@ -450,7 +462,8 @@ async fn job_and_report_of_other_team_document_are_404(pool: PgPool) {
     let tenant = seed_tenant(&pool, 1).await;
     let a = seed_actor(&pool, tenant, "usr-a", true).await;
     let _b = seed_actor(&pool, tenant, "usr-b", true).await;
-    let (_, version_a) = seed_document(&pool, tenant, Some(a.project_id), a.principal_id, "doc-a").await;
+    let (_, version_a) =
+        seed_document(&pool, tenant, Some(a.project_id), a.principal_id, "doc-a").await;
     let job = seed_job(&pool, tenant, version_a, a.principal_id).await;
     let app = app(&pool);
     let token_b = human_token(1, "usr-b");
@@ -479,7 +492,8 @@ async fn create_job_on_other_team_document_is_404(pool: PgPool) {
     let tenant = seed_tenant(&pool, 1).await;
     let a = seed_actor(&pool, tenant, "usr-a", true).await;
     let b = seed_actor(&pool, tenant, "usr-b", true).await;
-    let (doc_b, _) = seed_document(&pool, tenant, Some(b.project_id), b.principal_id, "doc-b").await;
+    let (doc_b, _) =
+        seed_document(&pool, tenant, Some(b.project_id), b.principal_id, "doc-b").await;
     let _ = a;
     let app = app(&pool);
     let (status, _) = call(
@@ -500,7 +514,8 @@ async fn artifact_detail_requires_parent_visibility(pool: PgPool) {
     let tenant = seed_tenant(&pool, 1).await;
     let a = seed_actor(&pool, tenant, "usr-a", true).await;
     let _b = seed_actor(&pool, tenant, "usr-b", true).await;
-    let (_, version_a) = seed_document(&pool, tenant, Some(a.project_id), a.principal_id, "doc-a").await;
+    let (_, version_a) =
+        seed_document(&pool, tenant, Some(a.project_id), a.principal_id, "doc-a").await;
     let job = seed_job(&pool, tenant, version_a, a.principal_id).await;
     let artifact = seed_artifact(&pool, tenant, job, "markdown").await;
     let app = app(&pool);
@@ -514,7 +529,11 @@ async fn artifact_detail_requires_parent_visibility(pool: PgPool) {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "guessing artifact id must 404");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "guessing artifact id must 404"
+    );
 
     let (status, _) = call(
         app,
@@ -537,8 +556,10 @@ async fn compare_rejects_foreign_right_artifact(pool: PgPool) {
     let tenant = seed_tenant(&pool, 1).await;
     let a = seed_actor(&pool, tenant, "usr-a", true).await;
     let b = seed_actor(&pool, tenant, "usr-b", true).await;
-    let (_, version_a) = seed_document(&pool, tenant, Some(a.project_id), a.principal_id, "doc-a").await;
-    let (_, version_b) = seed_document(&pool, tenant, Some(b.project_id), b.principal_id, "doc-b").await;
+    let (_, version_a) =
+        seed_document(&pool, tenant, Some(a.project_id), a.principal_id, "doc-a").await;
+    let (_, version_b) =
+        seed_document(&pool, tenant, Some(b.project_id), b.principal_id, "doc-b").await;
     let job_a = seed_job(&pool, tenant, version_a, a.principal_id).await;
     let job_b = seed_job(&pool, tenant, version_b, b.principal_id).await;
     let left = seed_artifact(&pool, tenant, job_a, "markdown").await;
@@ -557,7 +578,11 @@ async fn compare_rejects_foreign_right_artifact(pool: PgPool) {
         })),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "foreign right artifact must 404");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "foreign right artifact must 404"
+    );
 
     // 正向对照：left+right 都是本 Team 产物 → 通过边界（后续语义行为不受本
     // 任务影响；compare 任务创建本身不依赖存储）。
@@ -582,7 +607,8 @@ async fn cancel_and_retry_require_parent_visibility(pool: PgPool) {
     let tenant = seed_tenant(&pool, 1).await;
     let a = seed_actor(&pool, tenant, "usr-a", true).await;
     let _b = seed_actor(&pool, tenant, "usr-b", true).await;
-    let (_, version_a) = seed_document(&pool, tenant, Some(a.project_id), a.principal_id, "doc-a").await;
+    let (_, version_a) =
+        seed_document(&pool, tenant, Some(a.project_id), a.principal_id, "doc-a").await;
     let job = seed_job(&pool, tenant, version_a, a.principal_id).await;
     let app = app(&pool);
     let token_b = human_token(1, "usr-b");

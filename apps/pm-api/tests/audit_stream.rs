@@ -59,8 +59,12 @@ async fn spawn_server(pool: &PgPool) -> (String, AuditFeed) {
     tokio::spawn(run_listener(pool.clone(), feed.clone()));
     // 显式注入入口：生产入口 `router_with_auth_and_feed` 现从环境装配
     // viz/artifact 通道，测试保持环境隔离（见 routes.rs 生产入口注释）。
-    let app =
-        router_with_auth_config_and_feed(pool.clone(), test_jwks(), AuthConfig::default(), feed.clone());
+    let app = router_with_auth_config_and_feed(
+        pool.clone(),
+        test_jwks(),
+        AuthConfig::default(),
+        feed.clone(),
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -146,7 +150,13 @@ async fn seed_tenant(pool: &PgPool, tid: u64) -> Uuid {
 
 /// F1 测试夹具：租户内完整世界 —— 人类主体 + identity 映射 + Team +
 /// 成员行（可选）+ 该 Team 拥有的项目。
-async fn seed_world(pool: &PgPool, tenant_id: Uuid, tid: u64, subject: &'static str, team_member: bool) -> World {
+async fn seed_world(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    tid: u64,
+    subject: &'static str,
+    team_member: bool,
+) -> World {
     let principal_id: Uuid = sqlx::query_scalar(
         "INSERT INTO core.principal (kind, display_name, is_active) \
          VALUES ('human', $1, true) RETURNING id",
@@ -165,14 +175,13 @@ async fn seed_world(pool: &PgPool, tenant_id: Uuid, tid: u64, subject: &'static 
     .execute(pool)
     .await
     .unwrap();
-    let team_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.team (tenant_id, name) VALUES ($1, $2) RETURNING id",
-    )
-    .bind(tenant_id)
-    .bind(format!("team-{tid}-{subject}"))
-    .fetch_one(pool)
-    .await
-    .unwrap();
+    let team_id: Uuid =
+        sqlx::query_scalar("INSERT INTO core.team (tenant_id, name) VALUES ($1, $2) RETURNING id")
+            .bind(tenant_id)
+            .bind(format!("team-{tid}-{subject}"))
+            .fetch_one(pool)
+            .await
+            .unwrap();
     if team_member {
         sqlx::query(
             "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
@@ -280,7 +289,11 @@ async fn query_token_streams_published_audit_events(pool: PgPool) {
     let tenant = seed_tenant(&pool, 1).await;
     let world = seed_world(&pool, tenant, 1, "usr-1", true).await;
     let (addr, feed) = spawn_server(&pool).await;
-    let mut stream = open_stream(&addr, &format!("?access_token={}", token_for(&world, AuthKind::Interactive))).await;
+    let mut stream = open_stream(
+        &addr,
+        &format!("?access_token={}", token_for(&world, AuthKind::Interactive)),
+    )
+    .await;
 
     let head = wait_for(&mut stream, "\r\n\r\n", Duration::from_secs(5)).await;
     assert!(
@@ -298,7 +311,10 @@ async fn query_token_streams_published_audit_events(pool: PgPool) {
     feed.publish(audit_event(world.project_id, "in-scope-1"));
 
     let frame = wait_for(&mut stream, "in-scope-1", Duration::from_secs(5)).await;
-    assert!(frame.contains("event: audit"), "missing event line: {frame}");
+    assert!(
+        frame.contains("event: audit"),
+        "missing event line: {frame}"
+    );
     let data_line = frame
         .lines()
         .find(|line| line.starts_with("data: "))
@@ -306,10 +322,7 @@ async fn query_token_streams_published_audit_events(pool: PgPool) {
     let payload: serde_json::Value =
         serde_json::from_str(data_line.trim_start_matches("data: ")).expect("json payload");
     assert_eq!(payload["action"], json!("task.create"));
-    assert_eq!(
-        payload["project_id"],
-        json!(world.project_id.to_string())
-    );
+    assert_eq!(payload["project_id"], json!(world.project_id.to_string()));
     assert!(
         !frame.contains(&unknown.to_string()),
         "unknown-project event must be dropped: {frame}"
@@ -325,7 +338,11 @@ async fn cross_tenant_event_is_never_delivered(pool: PgPool) {
     let tenant_y = seed_tenant(&pool, 2).await;
     let other = seed_world(&pool, tenant_y, 2, "usr-y", true).await;
     let (addr, feed) = spawn_server(&pool).await;
-    let mut stream = open_stream(&addr, &format!("?access_token={}", token_for(&own, AuthKind::Interactive))).await;
+    let mut stream = open_stream(
+        &addr,
+        &format!("?access_token={}", token_for(&own, AuthKind::Interactive)),
+    )
+    .await;
     wait_for(&mut stream, "\r\n\r\n", Duration::from_secs(5)).await;
 
     feed.publish(audit_event(other.project_id, "cross-tenant-1"));
@@ -350,7 +367,11 @@ async fn same_tenant_other_team_event_is_not_delivered(pool: PgPool) {
     assert_ne!(own.team_id, other_team.team_id, "different teams");
 
     let (addr, feed) = spawn_server(&pool).await;
-    let mut stream = open_stream(&addr, &format!("?access_token={}", token_for(&own, AuthKind::Interactive))).await;
+    let mut stream = open_stream(
+        &addr,
+        &format!("?access_token={}", token_for(&own, AuthKind::Interactive)),
+    )
+    .await;
     wait_for(&mut stream, "\r\n\r\n", Duration::from_secs(5)).await;
 
     feed.publish(audit_event(other_team.project_id, "other-team-1"));
@@ -372,7 +393,11 @@ async fn machine_channel_without_explicit_grant_gets_no_events(pool: PgPool) {
     let tenant = seed_tenant(&pool, 3).await;
     let world = seed_world(&pool, tenant, 3, "usr-key", false).await;
     let (addr, feed) = spawn_server(&pool).await;
-    let mut stream = open_stream(&addr, &format!("?access_token={}", token_for(&world, AuthKind::ApiKey))).await;
+    let mut stream = open_stream(
+        &addr,
+        &format!("?access_token={}", token_for(&world, AuthKind::ApiKey)),
+    )
+    .await;
     wait_for(&mut stream, "\r\n\r\n", Duration::from_secs(5)).await;
 
     feed.publish(audit_event(world.project_id, "no-grant-1"));

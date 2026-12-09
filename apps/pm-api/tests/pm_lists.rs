@@ -725,4 +725,3 @@ async fn task_list_exposes_pa07_scheduling_material(pool: PgPool) {
         "same priority → created_at DESC keeps newest first"
     );
 }
-

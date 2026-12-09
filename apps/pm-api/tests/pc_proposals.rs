@@ -978,4 +978,3 @@ async fn projc_objects_browse_list_detail_and_scoped(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
-

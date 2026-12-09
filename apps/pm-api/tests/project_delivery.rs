@@ -385,4 +385,3 @@ async fn invisible_project_is_404(pool: PgPool) {
     }
     let _ = project_id;
 }
-

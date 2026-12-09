@@ -89,7 +89,6 @@ async fn ensure_fixture_team(pool: &sqlx::PgPool, tenant_id: Uuid) -> Uuid {
     team
 }
 
-
 async fn seed_verified_repo(pool: &PgPool, project: Uuid) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO integration.project_repository \
@@ -682,12 +681,13 @@ async fn close_disposes_pending_items_and_releases_gate(pool: PgPool) {
 async fn list_and_detail_are_project_scoped(pool: PgPool) {
     let project = seed_project(&pool, SYSTEM_TENANT, "D5-D").await;
     // TEAM-COLLAB 边界：stranger 项目归属另一 Team（原「同租户非成员」前提废止）。
-    let other_team: Uuid =
-        sqlx::query_scalar("INSERT INTO core.team (tenant_id, name) VALUES ($1, 'd5-other') RETURNING id")
-            .bind(SYSTEM_TENANT)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let other_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'd5-other') RETURNING id",
+    )
+    .bind(SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let stranger: Uuid = sqlx::query_scalar(
         "INSERT INTO core.project (tenant_id, team_id, customer_id, code, name, status) \
          SELECT $1, $2, customer_id, 'D5-D2', 'D5-D2', 'planning' FROM core.project WHERE id = $3 \
@@ -791,12 +791,13 @@ async fn identity_synthesis_gates(pool: PgPool) {
     .unwrap();
     let project = seed_project(&pool, tenant_id, "D5-G").await;
     // TEAM-COLLAB 边界：stranger 项目归属另一 Team。
-    let other_team: Uuid =
-        sqlx::query_scalar("INSERT INTO core.team (tenant_id, name) VALUES ($1, 'd5g-other') RETURNING id")
-            .bind(tenant_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let other_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'd5g-other') RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let stranger: Uuid = sqlx::query_scalar(
         "INSERT INTO core.project (tenant_id, team_id, customer_id, code, name, status) \
          SELECT $1, $2, customer_id, 'D5-G2', 'D5-G2', 'planning' FROM core.project WHERE id = $3 \

@@ -871,14 +871,13 @@ async fn seed_f2_world(
     .execute(pool)
     .await
     .unwrap();
-    let team_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.team (tenant_id, name) VALUES ($1, $2) RETURNING id",
-    )
-    .bind(tenant_id)
-    .bind(format!("f2-team-{tid}-{subject}"))
-    .fetch_one(pool)
-    .await
-    .unwrap();
+    let team_id: Uuid =
+        sqlx::query_scalar("INSERT INTO core.team (tenant_id, name) VALUES ($1, $2) RETURNING id")
+            .bind(tenant_id)
+            .bind(format!("f2-team-{tid}-{subject}"))
+            .fetch_one(pool)
+            .await
+            .unwrap();
     if team_member {
         sqlx::query(
             "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
@@ -930,11 +929,7 @@ async fn seed_f2_world(
     }
 }
 
-async fn f2_patch_task(
-    app: axum::Router,
-    task_id: Uuid,
-    token: &str,
-) -> axum::response::Response {
+async fn f2_patch_task(app: axum::Router, task_id: Uuid, token: &str) -> axum::response::Response {
     app.oneshot(f2_request(
         "PATCH",
         format!("/v1/pm/tasks/{task_id}"),
@@ -952,12 +947,8 @@ async fn update_task_same_team_human_is_allowed(pool: PgPool) {
     // 正向对照：owning Team 有效人类成员可正常协作（Team-wide 语义不变）。
     let tenant = seed_f2_tenant(&pool, 1).await;
     let world = seed_f2_world(&pool, tenant, 1, "usr-a", true).await;
-    let app = router_with_auth_config_and_feed(
-        pool,
-        f2_jwks(),
-        AuthConfig::default(),
-        AuditFeed::new(),
-    );
+    let app =
+        router_with_auth_config_and_feed(pool, f2_jwks(), AuthConfig::default(), AuditFeed::new());
     let token = f2_human_token(world.tid, world.subject);
     let response = f2_patch_task(app, world.task_id_of_project(), &token).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -969,12 +960,8 @@ async fn update_task_same_tenant_other_team_is_rejected(pool: PgPool) {
     let tenant = seed_f2_tenant(&pool, 1).await;
     let world_a = seed_f2_world(&pool, tenant, 1, "usr-a", true).await;
     let world_b = seed_f2_world(&pool, tenant, 1, "usr-b", true).await;
-    let app = router_with_auth_config_and_feed(
-        pool,
-        f2_jwks(),
-        AuthConfig::default(),
-        AuditFeed::new(),
-    );
+    let app =
+        router_with_auth_config_and_feed(pool, f2_jwks(), AuthConfig::default(), AuditFeed::new());
     let token_b = f2_human_token(world_b.tid, world_b.subject);
     let response = f2_patch_task(app, world_a.task_id_of_project(), &token_b).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -987,12 +974,8 @@ async fn update_task_cross_tenant_is_rejected(pool: PgPool) {
     let tenant_x = seed_f2_tenant(&pool, 2).await;
     let world_a = seed_f2_world(&pool, tenant_a, 1, "usr-a", true).await;
     let world_x = seed_f2_world(&pool, tenant_x, 2, "usr-x", true).await;
-    let app = router_with_auth_config_and_feed(
-        pool,
-        f2_jwks(),
-        AuthConfig::default(),
-        AuditFeed::new(),
-    );
+    let app =
+        router_with_auth_config_and_feed(pool, f2_jwks(), AuthConfig::default(), AuditFeed::new());
     let token_x = f2_human_token(world_x.tid, world_x.subject);
     let response = f2_patch_task(app, world_a.task_id_of_project(), &token_x).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -1005,12 +988,8 @@ async fn machine_credential_without_grant_cannot_update_task(pool: PgPool) {
     let tenant = seed_f2_tenant(&pool, 1).await;
     let world = seed_f2_world(&pool, tenant, 1, "usr-a", true).await;
     let key_world = seed_f2_world(&pool, tenant, 1, "usr-key", false).await;
-    let app = router_with_auth_config_and_feed(
-        pool,
-        f2_jwks(),
-        AuthConfig::default(),
-        AuditFeed::new(),
-    );
+    let app =
+        router_with_auth_config_and_feed(pool, f2_jwks(), AuthConfig::default(), AuditFeed::new());
     let token_key = f2_api_key_token(key_world.tid, key_world.subject);
     let response = f2_patch_task(app, world.task_id_of_project(), &token_key).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -1032,12 +1011,8 @@ async fn machine_credential_with_explicit_grant_follows_existing_policy(pool: Pg
     .execute(&pool)
     .await
     .unwrap();
-    let app = router_with_auth_config_and_feed(
-        pool,
-        f2_jwks(),
-        AuthConfig::default(),
-        AuditFeed::new(),
-    );
+    let app =
+        router_with_auth_config_and_feed(pool, f2_jwks(), AuthConfig::default(), AuditFeed::new());
     let token_key = f2_api_key_token(key_world.tid, key_world.subject);
     let response = f2_patch_task(app, world.task_id_of_project(), &token_key).await;
     assert_eq!(response.status(), StatusCode::OK);

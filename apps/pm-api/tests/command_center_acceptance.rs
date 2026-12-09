@@ -361,12 +361,13 @@ async fn missing_data_is_distinguished_from_not_applicable_and_forbidden(pool: P
 
     // 无权限：跨 Team → 404（不泄露存在性），且**不是**「加载失败」语义。
     let (other_project, _other) = seed_project(&pool, "I5E-4-OTHER").await;
-    let other_team: Uuid =
-        sqlx::query_scalar("INSERT INTO core.team (tenant_id, name) VALUES ($1, 'i5e-other') RETURNING id")
-            .bind(SYSTEM_TENANT)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let other_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'i5e-other') RETURNING id",
+    )
+    .bind(SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     sqlx::query("UPDATE core.project SET team_id = $2 WHERE id = $1")
         .bind(other_project)
         .bind(other_team)
