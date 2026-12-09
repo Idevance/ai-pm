@@ -52,3 +52,28 @@ SELECT id, status, updated_at FROM integration.repo_analysis_report
 - 处置：`SELECT pg_terminate_backend(<阻塞方 pid>)` 前先辨明身份——**宁可回滚迁移
   （迁移文件每文件独立事务，重放幂等面见各迁移头注）也不要杀业务 close**；
   `close_report` 的分类事务毫秒级自愈，通常等数秒即可。
+
+---
+
+## 五、TEAM-COLLAB 迁移前置条件（0063 `core.project.team_id NOT NULL`，无回填）
+
+> 登记源：DEV-TASK-030（TEAM-COLLAB-GREENFIELD-002，2026-12-09）数据库红线条款。
+
+0063 在 Greenfield 决策下**直接落 NOT NULL、不做任何回填/双写/兼容层**：
+
+```sql
+ALTER TABLE core.project ADD COLUMN team_id uuid NOT NULL;
+```
+
+因此存在一条**显式授权前置条件**：
+
+- 任何**已存在 `core.project` 数据**的开发/测试数据库，在执行 0063 之前必须先取得
+  Owner 的**明确授权**进行重建或重置（有数据行时 `ADD COLUMN ... NOT NULL` 无缺省
+  值会直接失败——这不是 bug，是刻意不设回填的红线）。
+- **禁止**任何形式的自动重置、破坏性 DDL/DML、隐藏回填或数据清理——包括“顺手
+  DROP 再建”这类看似无害的本地操作，一律先问 Owner。
+- 全新空库（CI、`#[sqlx::test]` 每用例临时库）不受影响；**空库全绿不能证明升级
+  路径**——存量库升级属另行授权的迁移窗口，不在常规部署流程内。
+- 执行窗口同时遵守 §一/§二/§三 的 DDL 锁约束；0063/0066 均含 ACCESS EXCLUSIVE
+  级 DDL，必须停机窗口执行。
+
