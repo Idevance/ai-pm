@@ -877,7 +877,6 @@ async fn project_lifecycle_channel_matrix(pool: PgPool) {
     assert_eq!(status, StatusCode::NOT_FOUND, "cross-tenant project hidden");
 }
 
-
 // ───────────────────────────── DEV-TASK-050 Team-wide read channel boundaries
 
 async fn seed_read_project(pool: &PgPool, w: &TeamWorld, code: &str) -> Uuid {
@@ -928,11 +927,7 @@ async fn seed_read_product(pool: &PgPool, w: &TeamWorld) -> Uuid {
     product_id
 }
 
-async fn seed_product_only_activity(
-    pool: &PgPool,
-    w: &TeamWorld,
-    product_id: Uuid,
-) -> Uuid {
+async fn seed_product_only_activity(pool: &PgPool, w: &TeamWorld, product_id: Uuid) -> Uuid {
     let item_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO core.work_item (id, tenant_id, target_type, target_id, title, status, created_by) \
@@ -960,10 +955,7 @@ async fn seed_product_only_activity(
     .unwrap()
 }
 
-async fn response_of(
-    app: axum::Router,
-    req: Request<Body>,
-) -> (StatusCode, serde_json::Value) {
+async fn response_of(app: axum::Router, req: Request<Body>) -> (StatusCode, serde_json::Value) {
     let response = app.oneshot(req).await.unwrap();
     let status = response.status();
     let body = json_of(response).await;
@@ -985,7 +977,10 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
         .await
         .unwrap();
     let me = json_of(me).await;
-    assert_eq!(me["is_admin"], true, "fixture caller must exercise is_admin bypass case");
+    assert_eq!(
+        me["is_admin"], true,
+        "fixture caller must exercise is_admin bypass case"
+    );
 
     // Project roster: TrustedHuman sees owning-Team roster.
     let project_id = seed_read_project(&pool, &w, "DEV050-ROSTER").await;
@@ -1000,8 +995,15 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
     // row: all machine/unknown channels are hidden (404), despite is_admin=true.
     for (channel, token) in machine_tokens("usr-lead", 1) {
         let (status, body) = response_of(app.clone(), call(&token, "GET", &roster_uri)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{channel} must not inherit is_admin: {body}");
-        assert!(body.get("items").is_none(), "{channel} must disclose no roster fields");
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{channel} must not inherit is_admin: {body}"
+        );
+        assert!(
+            body.get("items").is_none(),
+            "{channel} must disclose no roster fields"
+        );
     }
 
     // Add an explicit target-Project row. ExplicitGrant can now see this exact
@@ -1018,14 +1020,21 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
     .unwrap();
     for (channel, token) in machine_tokens("usr-lead", 1) {
         let (status, body) = response_of(app.clone(), call(&token, "GET", &roster_uri)).await;
-        assert_eq!(status, StatusCode::OK, "{channel} explicit Project grant: {body}");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{channel} explicit Project grant: {body}"
+        );
         let rows = body["items"].as_array().expect("roster items");
         let owner_row = rows
             .iter()
             .find(|row| row["principal_id"] == w.owner_pid.to_string())
             .expect("explicitly granted principal appears in roster");
         for field in ["principal_id", "display_name", "role", "kind", "is_active"] {
-            assert!(owner_row.get(field).is_some(), "roster field {field} must be present");
+            assert!(
+                owner_row.get(field).is_some(),
+                "roster field {field} must be present"
+            );
         }
     }
 
@@ -1062,61 +1071,110 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "cross-tenant Project remains hidden");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "cross-tenant Project remains hidden"
+    );
 
     // Product Feed and Product-only Activity: Product Member is deliberately
     // present but is not a Product-scope grant for ExplicitGrant.
     let product_id = seed_read_product(&pool, &w).await;
     let product_feed_uri = format!("/v1/pm/feeds/products/{product_id}");
-    let (status, body) = response_of(app.clone(), call(&owner_token, "GET", &product_feed_uri)).await;
-    assert_eq!(status, StatusCode::OK, "interactive Team Owner reads Product feed: {body}");
-    let (status, body) = response_of(app.clone(), call(&member_token, "GET", &product_feed_uri)).await;
-    assert_eq!(status, StatusCode::OK, "interactive owning-Team Member reads Product feed without Product Member row: {body}");
+    let (status, body) =
+        response_of(app.clone(), call(&owner_token, "GET", &product_feed_uri)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "interactive Team Owner reads Product feed: {body}"
+    );
+    let (status, body) =
+        response_of(app.clone(), call(&member_token, "GET", &product_feed_uri)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "interactive owning-Team Member reads Product feed without Product Member row: {body}"
+    );
 
     let activity_id = seed_product_only_activity(&pool, &w, product_id).await;
     let activity_uri = format!("/v1/pm/feeds/activities/{activity_id}");
-    let work_item_id: Uuid = sqlx::query_scalar(
-        "SELECT item_id FROM core.work_item_activity WHERE id = $1",
-    )
-    .bind(activity_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let work_item_id: Uuid =
+        sqlx::query_scalar("SELECT item_id FROM core.work_item_activity WHERE id = $1")
+            .bind(activity_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let work_item_uri = format!("/v1/pm/work-items/{work_item_id}");
-    let (status, body) = response_of(app.clone(), call(&member_token, "GET", &activity_uri)).await;
-    assert_eq!(status, StatusCode::OK, "interactive owning-Team Member opens Product-only Activity Detail: {body}");
-    let (status, body) = response_of(app.clone(), call(&member_token, "GET", &work_item_uri)).await;
-    assert_eq!(status, StatusCode::OK, "interactive owning-Team Member opens Product-only Work Item Detail: {body}");
+    let (status, body) =
+        response_of(app.clone(), call(&member_token, "GET", &activity_uri)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "interactive owning-Team Member opens Product-only Activity Detail: {body}"
+    );
+    let (status, body) =
+        response_of(app.clone(), call(&member_token, "GET", &work_item_uri)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "interactive owning-Team Member opens Product-only Work Item Detail: {body}"
+    );
 
     // TrustedHuman My Feed keeps its existing Product-member-based personal
     // selector and can open the Product-only activity.
-    let (status, body) = response_of(app.clone(), call(&owner_token, "GET", "/v1/pm/feeds/my")).await;
+    let (status, body) =
+        response_of(app.clone(), call(&owner_token, "GET", "/v1/pm/feeds/my")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["items"].as_array().unwrap().len(), 1);
     assert_eq!(body["counts"]["total"], 1);
 
     for (channel, token) in machine_tokens("usr-lead", 1) {
         let (status, body) = response_of(app.clone(), call(&token, "GET", &product_feed_uri)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{channel} Product feed must fail closed: {body}");
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{channel} Product feed must fail closed: {body}"
+        );
 
         let (status, body) = response_of(app.clone(), call(&token, "GET", &activity_uri)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{channel} Product-only activity hidden: {body}");
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{channel} Product-only activity hidden: {body}"
+        );
 
         let (status, body) = response_of(app.clone(), call(&token, "GET", &work_item_uri)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{channel} Product-only activity in Work Item Detail hidden: {body}");
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{channel} Product-only activity in Work Item Detail hidden: {body}"
+        );
 
         let (status, body) = response_of(app.clone(), call(&token, "GET", "/v1/pm/feeds/my")).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(body["items"].as_array().unwrap().is_empty(), "{channel} Product-only My Feed item leaked");
-        assert_eq!(body["counts"]["total"], 0, "{channel} Product-only count leaked");
+        assert!(
+            body["items"].as_array().unwrap().is_empty(),
+            "{channel} Product-only My Feed item leaked"
+        );
+        assert_eq!(
+            body["counts"]["total"], 0,
+            "{channel} Product-only count leaked"
+        );
 
         let (status, body) = response_of(
             app.clone(),
             call(&token, "POST", "/v1/pm/feeds/mark-all-read"),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "{channel} mark-all-read request: {body}");
-        assert_eq!(body["updated"], 0, "{channel} must not mutate Product-only read state");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{channel} mark-all-read request: {body}"
+        );
+        assert_eq!(
+            body["updated"], 0,
+            "{channel} must not mutate Product-only read state"
+        );
     }
 
     let read_rows: i64 = sqlx::query_scalar(
@@ -1127,13 +1185,24 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(read_rows, 0, "denied activity detail / mark-all-read must have zero side effects");
+    assert_eq!(
+        read_rows, 0,
+        "denied activity detail / mark-all-read must have zero side effects"
+    );
 
     // TrustedHuman can open the activity and mark only its own read state.
     let (status, _) = response_of(app.clone(), call(&owner_token, "GET", &activity_uri)).await;
-    assert_eq!(status, StatusCode::OK, "interactive Product-only activity detail");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "interactive Product-only activity detail"
+    );
     let (status, body) = response_of(app.clone(), call(&owner_token, "GET", &work_item_uri)).await;
-    assert_eq!(status, StatusCode::OK, "interactive Product-only Work Item Detail: {body}");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "interactive Product-only Work Item Detail: {body}"
+    );
     let read_rows: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM core.work_item_read_state WHERE tenant_id = $1 AND item_id = (SELECT item_id FROM core.work_item_activity WHERE id = $2) AND principal_id = $3",
     )
@@ -1143,5 +1212,8 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(read_rows, 1, "interactive activity detail marks read after authorization");
+    assert_eq!(
+        read_rows, 1,
+        "interactive activity detail marks read after authorization"
+    );
 }

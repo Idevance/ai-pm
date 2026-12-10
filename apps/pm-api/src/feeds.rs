@@ -146,8 +146,8 @@ async fn mark_all_read_handler(
         principal.principal_id,
         CallerScope::from_auth_mode(&principal.auth_mode),
     )
-        .await
-        .map_err(api_err)?;
+    .await
+    .map_err(api_err)?;
     Ok(Json(serde_json::json!({ "updated": updated })))
 }
 
@@ -180,8 +180,8 @@ async fn my_feed_handler(
         principal.principal_id,
         CallerScope::from_auth_mode(&principal.auth_mode),
     )
-        .await
-        .map_err(api_err)?;
+    .await
+    .map_err(api_err)?;
     Ok(feed_json_with_counts(rows, Some(counts)))
 }
 
@@ -213,20 +213,22 @@ async fn require_product_feed_visible(
     // Product Member is responsibility data, not an ExplicitGrant. No
     // Product-scope grant exists in V1, so machine/delegated channels fail closed.
     let can_read = match CallerScope::from_auth_mode(&principal.auth_mode) {
-        CallerScope::TrustedHuman => sqlx::query_scalar(
-            "SELECT EXISTS ( \
+        CallerScope::TrustedHuman => {
+            sqlx::query_scalar(
+                "SELECT EXISTS ( \
                  SELECT 1 FROM core.product p \
                  JOIN core.team_member tm \
                    ON tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \
                  JOIN core.principal pr ON pr.id = tm.principal_id \
                   AND pr.kind = 'human' AND pr.is_active \
                   WHERE p.id = $1 AND p.tenant_id = $2 AND tm.principal_id = $3)",
-        )
-        .bind(product_id)
-        .bind(principal.tenant_id)
-        .bind(principal.principal_id)
-        .fetch_one(pool)
-        .await?,
+            )
+            .bind(product_id)
+            .bind(principal.tenant_id)
+            .bind(principal.principal_id)
+            .fetch_one(pool)
+            .await?
+        }
         CallerScope::ExplicitGrant => false,
     };
     if can_read {

@@ -538,9 +538,17 @@ async fn my_feed_routes_by_memberships_and_reads_state(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let empty = my_feed(&pool, tenant_id, outsider, CallerScope::TrustedHuman, None, 50, 0)
-        .await
-        .unwrap();
+    let empty = my_feed(
+        &pool,
+        tenant_id,
+        outsider,
+        CallerScope::TrustedHuman,
+        None,
+        50,
+        0,
+    )
+    .await
+    .unwrap();
     assert!(empty.is_empty());
 
     // 项目成员视角：可见。
@@ -554,9 +562,17 @@ async fn my_feed_routes_by_memberships_and_reads_state(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let feed = my_feed(&pool, tenant_id, principal_id, CallerScope::TrustedHuman, None, 50, 0)
-        .await
-        .unwrap();
+    let feed = my_feed(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+        None,
+        50,
+        0,
+    )
+    .await
+    .unwrap();
     assert_eq!(feed.len(), 1);
     assert!(feed[0].read_at.is_none());
 
@@ -565,16 +581,32 @@ async fn my_feed_routes_by_memberships_and_reads_state(pool: PgPool) {
     mark_read_state(&pool, tenant_id, principal_id, &[item_id], true)
         .await
         .unwrap();
-    let feed = my_feed(&pool, tenant_id, principal_id, CallerScope::TrustedHuman, None, 50, 0)
-        .await
-        .unwrap();
+    let feed = my_feed(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+        None,
+        50,
+        0,
+    )
+    .await
+    .unwrap();
     assert!(feed[0].read_at.is_some());
     mark_read_state(&pool, tenant_id, principal_id, &[item_id], false)
         .await
         .unwrap();
-    let feed = my_feed(&pool, tenant_id, principal_id, CallerScope::TrustedHuman, None, 50, 0)
-        .await
-        .unwrap();
+    let feed = my_feed(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+        None,
+        50,
+        0,
+    )
+    .await
+    .unwrap();
     assert!(feed[0].read_at.is_none());
 }
 
@@ -729,9 +761,14 @@ async fn my_feed_views_counts_and_mark_all(pool: PgPool) {
     assert_eq!(attention.len(), 1);
 
     // 全部已读 → unread/attention 清零，总量保留。
-    pm_application::work_item::mark_all_my_feed_read(&pool, tenant_id, principal_id, CallerScope::TrustedHuman)
-        .await
-        .unwrap();
+    pm_application::work_item::mark_all_my_feed_read(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap();
     let counts = my_feed_counts(&pool, tenant_id, principal_id, CallerScope::TrustedHuman)
         .await
         .unwrap();
