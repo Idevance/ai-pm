@@ -23,7 +23,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use pm_application::archive::{close_project, delete_project, reopen_project};
-use pm_application::authz::is_project_team_owner;
+use pm_application::authz::{is_project_team_owner, CallerScope};
 use pm_application::run_executor;
 
 use crate::auth::AuthedPrincipal;
@@ -62,6 +62,7 @@ async fn close_handler(
         caller.tenant_id,
         project_id,
         caller.principal_id,
+        CallerScope::from_auth_mode(&caller.auth_mode),
     )
     .await
     .map_err(|err| {
@@ -132,6 +133,7 @@ async fn delete_project_handler(
         caller.tenant_id,
         project_id,
         caller.principal_id,
+        CallerScope::from_auth_mode(&caller.auth_mode),
     )
     .await
     .map_err(|err| {
@@ -191,6 +193,7 @@ async fn reopen_handler(
         caller.tenant_id,
         project_id,
         caller.principal_id,
+        CallerScope::from_auth_mode(&caller.auth_mode),
     )
     .await
     .map_err(|err| {

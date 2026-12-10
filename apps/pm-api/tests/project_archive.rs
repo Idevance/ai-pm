@@ -445,10 +445,15 @@ async fn close_reopen_guard_matrix_team_owner(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let outsider_allowed =
-        pm_application::authz::is_project_team_owner(&pool, SYSTEM_TENANT, project_id, outsider)
-            .await
-            .unwrap();
+    let outsider_allowed = pm_application::authz::is_project_team_owner(
+        &pool,
+        SYSTEM_TENANT,
+        project_id,
+        outsider,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap();
     assert!(!outsider_allowed, "outsider must not be a team owner");
 
     // Team Member（非 Owner）失权断言：FIXTURE_TEAM 内 member 行不获受保护权。
@@ -468,10 +473,15 @@ async fn close_reopen_guard_matrix_team_owner(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let member_allowed =
-        pm_application::authz::is_project_team_owner(&pool, SYSTEM_TENANT, project_id, member)
-            .await
-            .unwrap();
+    let member_allowed = pm_application::authz::is_project_team_owner(
+        &pool,
+        SYSTEM_TENANT,
+        project_id,
+        member,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap();
     assert!(
         !member_allowed,
         "plain team member must not hold protected lifecycle authority"
@@ -483,6 +493,7 @@ async fn close_reopen_guard_matrix_team_owner(pool: PgPool) {
         SYSTEM_TENANT,
         project_id,
         pm_api::auth::DEV_OFF_PRINCIPAL,
+        pm_application::authz::CallerScope::TrustedHuman,
     )
     .await
     .unwrap();
@@ -709,10 +720,15 @@ async fn delete_project_guard_hides_from_non_owner(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let member_allowed =
-        pm_application::authz::is_project_team_owner(&pool, SYSTEM_TENANT, project_id, member)
-            .await
-            .unwrap();
+    let member_allowed = pm_application::authz::is_project_team_owner(
+        &pool,
+        SYSTEM_TENANT,
+        project_id,
+        member,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap();
     assert!(!member_allowed, "team member must not delete the project");
 
     // 无 Team 行的 outsider 同样失权。
@@ -722,10 +738,15 @@ async fn delete_project_guard_hides_from_non_owner(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let outsider_allowed =
-        pm_application::authz::is_project_team_owner(&pool, SYSTEM_TENANT, project_id, outsider)
-            .await
-            .unwrap();
+    let outsider_allowed = pm_application::authz::is_project_team_owner(
+        &pool,
+        SYSTEM_TENANT,
+        project_id,
+        outsider,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap();
     assert!(!outsider_allowed, "outsider must not delete the project");
 
     let db_status: String = sqlx::query_scalar("SELECT status FROM core.project WHERE id = $1")

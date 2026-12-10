@@ -241,22 +241,42 @@ async fn product_link_withdraw_is_soft_and_relinkable(pool: PgPool) {
     .await
     .unwrap();
 
-    let link1 = create_product_link(&pool, &actor(&f), f.actor_id, product_id, f.project_id)
-        .await
-        .unwrap();
+    let link1 = create_product_link(
+        &pool,
+        &actor(&f),
+        f.actor_id,
+        product_id,
+        f.project_id,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap();
     // 重复建 → link_already_exists。
-    let err = create_product_link(&pool, &actor(&f), f.actor_id, product_id, f.project_id)
-        .await
-        .unwrap_err();
+    let err = create_product_link(
+        &pool,
+        &actor(&f),
+        f.actor_id,
+        product_id,
+        f.project_id,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(
         err,
         pm_application::product::ProductError::Conflict("link_already_exists")
     ));
 
     // 解除 → 软删：行仍在且有 withdrawn_at。
-    end_product_link(&pool, &actor(&f), f.actor_id, link1)
-        .await
-        .unwrap();
+    end_product_link(
+        &pool,
+        &actor(&f),
+        f.actor_id,
+        link1,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap();
     let (withdrawn_at, withdrawn_by): (Option<chrono::DateTime<chrono::Utc>>, Option<Uuid>) =
         sqlx::query_as(
             "SELECT withdrawn_at, withdrawn_by FROM core.product_project_link WHERE id = $1",
@@ -269,15 +289,27 @@ async fn product_link_withdraw_is_soft_and_relinkable(pool: PgPool) {
     assert_eq!(withdrawn_by, Some(f.actor_id));
 
     // 撤回后重建 → 新行成功（partial unique 只约束有效行）。
-    let link2 = create_product_link(&pool, &actor(&f), f.actor_id, product_id, f.project_id)
-        .await
-        .unwrap();
+    let link2 = create_product_link(
+        &pool,
+        &actor(&f),
+        f.actor_id,
+        product_id,
+        f.project_id,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap();
     assert_ne!(link1, link2);
 
     // 有效列表只含新行。
-    let links = pm_application::product::list_product_links(&pool, product_id, f.actor_id)
-        .await
-        .unwrap();
+    let links = pm_application::product::list_product_links(
+        &pool,
+        product_id,
+        f.actor_id,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap();
     assert_eq!(links.len(), 1);
     assert_eq!(links[0].id, link2);
 }

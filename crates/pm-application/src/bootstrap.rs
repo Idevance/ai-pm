@@ -32,6 +32,8 @@ use pm_domain::{PrincipalId, ProjectId};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::authz::CallerScope;
+
 /// 项目创建时的归属主体：真实调用者（T-022）或兼容路径的合成 owner。
 #[derive(Debug, Clone, Copy)]
 enum ProjectOwner {
@@ -79,6 +81,10 @@ pub enum BootstrapError {
     /// （TEAM-COLLAB：建项必须在明确 Team 上下文，Team 从认证上下文核验）。
     #[error("team `{0}` not found or caller is not an active human member")]
     TeamNotFound(Uuid),
+    /// DEV-TASK-046：机器/委托通道（`ExplicitGrant`）请求 Team-wide 建项——
+    /// 建项是 Team-wide 操作，仅可信交互人类可发起；拒绝发生在任何行写入之前。
+    #[error("project creation requires an interactive human session")]
+    ExplicitGrantDenied,
     #[error("database error: {0}")]
     Db(sqlx::Error),
 }
@@ -129,11 +135,19 @@ pub async fn bootstrap_project_with_status(
 /// T-022：建项时把**真实调用者**写成 `project_member(role='owner')`，不再造
 /// `owner-<code>` 合成 principal。可见性按 `project_member` 过滤后，创建者必须
 /// 在成员表里，否则新项目对他自己不可见。
+///
+/// DEV-TASK-046：`scope` 必填（REST 鉴权层从 `auth_mode` 推导，不接受客户端
+/// 自报）；`ExplicitGrant` 在任何行写入之前以 [`BootstrapError::ExplicitGrantDenied`]
+/// 拒绝——机器凭据不得仅因解析到人类 principal 就继承 Team-wide 建项权。
 pub async fn bootstrap_project_owned(
     pool: &PgPool,
     req: BootstrapRequest,
     owner: PrincipalId,
+    scope: CallerScope,
 ) -> Result<BootstrapOutcome, BootstrapError> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(BootstrapError::ExplicitGrantDenied);
+    }
     bootstrap_inner(
         pool,
         req,
@@ -166,13 +180,19 @@ pub async fn bootstrap_project_for_customer(
 }
 
 /// [`bootstrap_project_for_customer`] 的归属版本：真实调用者写为 owner 成员（T-022）。
+/// DEV-TASK-046：同 [`bootstrap_project_owned`]，`scope` 必填且 `ExplicitGrant`
+/// 在任何行写入之前拒绝。
 pub async fn bootstrap_project_for_customer_owned(
     pool: &PgPool,
     req: BootstrapRequest,
     customer_id: Uuid,
     owner: PrincipalId,
     initial_status: Option<&str>,
+    scope: CallerScope,
 ) -> Result<BootstrapOutcome, BootstrapError> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(BootstrapError::ExplicitGrantDenied);
+    }
     bootstrap_inner(
         pool,
         req,

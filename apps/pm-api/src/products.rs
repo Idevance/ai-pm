@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
+use pm_application::authz::CallerScope;
 use pm_application::product::{self, ProductError};
 
 use crate::auth::AuthedPrincipal;
@@ -92,7 +93,8 @@ fn api_err(err: ProductError) -> Response {
             "team_member_required"
             | "not_a_product_member"
             | "team_owner_required"
-            | "product_owner_required" => err_forbidden(&message),
+            | "product_owner_required"
+            | "trusted_human_required" => err_forbidden(&message),
             "product_member_not_found" => err_not_found(&message),
             // last_owner / already_* / 其他 → 409。
             _ => (
@@ -123,6 +125,11 @@ fn db_ok<T>(result: Result<T, ProductError>, render: impl Fn(T) -> Response) -> 
     }
 }
 
+/// DEV-TASK-046：请求通道真源 = 鉴权层 `auth_mode`（服务端推导，客户端不可自报）。
+fn caller_scope(caller: &crate::auth::AuthedPrincipal) -> CallerScope {
+    CallerScope::from_auth_mode(&caller.auth_mode)
+}
+
 // ─────────────────────────────────────────────────────────────── Team 面
 
 #[derive(Debug, Deserialize)]
@@ -151,6 +158,7 @@ async fn create_product_handler(
             team_id,
             &body.name,
             body.description.as_deref(),
+            caller_scope(&caller),
         )
         .await,
         |p| (StatusCode::CREATED, Json(p)).into_response(),
@@ -166,7 +174,13 @@ async fn list_products_handler(
         return resp;
     }
     db_ok(
-        product::list_products(&state.pool, team_id, caller.principal_id).await,
+        product::list_products(
+            &state.pool,
+            team_id,
+            caller.principal_id,
+            caller_scope(&caller),
+        )
+        .await,
         |rows| Json(json!({ "items": rows })).into_response(),
     )
 }
@@ -179,7 +193,13 @@ async fn product_profile_handler(
     Path(product_id): Path<Uuid>,
 ) -> Response {
     db_ok(
-        product::product_profile(&state.pool, product_id, caller.principal_id).await,
+        product::product_profile(
+            &state.pool,
+            product_id,
+            caller.principal_id,
+            caller_scope(&caller),
+        )
+        .await,
         |p| Json(p).into_response(),
     )
 }
@@ -196,15 +216,13 @@ async fn project_products_handler(
     {
         return resp.into_response();
     }
-    let trusted_human = pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode)
-        == pm_application::authz::CallerScope::TrustedHuman;
     db_ok(
         product::list_project_products(
             &state.pool,
             caller.tenant_id,
             project_id,
             caller.principal_id,
-            trusted_human,
+            caller_scope(&caller),
         )
         .await,
         |rows| Json(json!({ "items": rows })).into_response(),
@@ -219,7 +237,13 @@ async fn product_tasks_handler(
     Path(product_id): Path<Uuid>,
 ) -> Response {
     db_ok(
-        product::list_product_tasks(&state.pool, product_id, caller.principal_id).await,
+        product::list_product_tasks(
+            &state.pool,
+            product_id,
+            caller.principal_id,
+            caller_scope(&caller),
+        )
+        .await,
         |rows| Json(json!({ "items": rows })).into_response(),
     )
 }
@@ -230,7 +254,13 @@ async fn list_members_handler(
     Path(product_id): Path<Uuid>,
 ) -> Response {
     db_ok(
-        product::list_product_members(&state.pool, product_id, caller.principal_id).await,
+        product::list_product_members(
+            &state.pool,
+            product_id,
+            caller.principal_id,
+            caller_scope(&caller),
+        )
+        .await,
         |rows| Json(json!({ "items": rows })).into_response(),
     )
 }
@@ -254,6 +284,7 @@ async fn add_member_handler(
             caller.principal_id,
             product_id,
             body.principal_id,
+            caller_scope(&caller),
         )
         .await,
         |_| (StatusCode::OK, Json(json!({ "added": true }))).into_response(),
@@ -273,6 +304,7 @@ async fn remove_member_handler(
             caller.principal_id,
             product_id,
             principal_id,
+            caller_scope(&caller),
         )
         .await,
         |_| (StatusCode::OK, Json(json!({ "removed": true }))).into_response(),
@@ -292,6 +324,7 @@ async fn appoint_owner_handler(
             caller.principal_id,
             product_id,
             principal_id,
+            caller_scope(&caller),
         )
         .await,
         |_| (StatusCode::OK, Json(json!({ "appointed": true }))).into_response(),
@@ -311,6 +344,7 @@ async fn demote_owner_handler(
             caller.principal_id,
             product_id,
             principal_id,
+            caller_scope(&caller),
         )
         .await,
         |_| (StatusCode::OK, Json(json!({ "demoted": true }))).into_response(),
@@ -338,6 +372,7 @@ async fn lifecycle_handler(
             caller.principal_id,
             product_id,
             &body.action,
+            caller_scope(&caller),
         )
         .await,
         |p| Json(p).into_response(),
@@ -352,7 +387,13 @@ async fn list_links_handler(
     Path(product_id): Path<Uuid>,
 ) -> Response {
     db_ok(
-        product::list_product_links(&state.pool, product_id, caller.principal_id).await,
+        product::list_product_links(
+            &state.pool,
+            product_id,
+            caller.principal_id,
+            caller_scope(&caller),
+        )
+        .await,
         |rows| Json(json!({ "items": rows })).into_response(),
     )
 }
@@ -376,6 +417,7 @@ async fn create_link_handler(
             caller.principal_id,
             product_id,
             body.project_id,
+            caller_scope(&caller),
         )
         .await,
         |id| (StatusCode::CREATED, Json(json!({ "id": id }))).into_response(),
@@ -389,7 +431,14 @@ async fn end_link_handler(
 ) -> Response {
     let actor = caller.audit_actor();
     db_ok(
-        product::end_product_link(&state.pool, &actor, caller.principal_id, link_id).await,
+        product::end_product_link(
+            &state.pool,
+            &actor,
+            caller.principal_id,
+            link_id,
+            caller_scope(&caller),
+        )
+        .await,
         |_| (StatusCode::OK, Json(json!({ "ended": true }))).into_response(),
     )
 }

@@ -121,12 +121,22 @@ pub async fn ensure_active_human_team_member(
 
 /// 判断主体是否为**项目归属 Team** 的 Owner（受保护生命周期操作闸）。
 /// 项目不存在/跨租户 → false（不泄露存在性）。
+///
+/// DEV-TASK-046：`scope` 必填、由 REST 鉴权层从 `auth_mode` 推导后透传，
+/// 不允许缺省或由 principal kind/ID 推断。机器/委托通道
+///（`ExplicitGrant`）一律 false——关闭/重开/删除是 Team-wide 受保护
+/// 生命周期操作，不因 token 解析到人类 principal 而继承；handler 保持
+/// 「其余 404」契约（false → 404，不泄露存在性）。
 pub async fn is_project_team_owner(
     pool: &PgPool,
     tenant_id: Uuid,
     project_id: Uuid,
     principal_id: Uuid,
+    scope: CallerScope,
 ) -> Result<bool, AuthzError> {
+    if scope != CallerScope::TrustedHuman {
+        return Ok(false);
+    }
     let ok: Option<bool> = sqlx::query_scalar(
         "SELECT EXISTS ( \
              SELECT 1 FROM core.project p \

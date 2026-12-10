@@ -73,8 +73,16 @@ impl MemberRepo for PgMemberRepo {
         team_id: Uuid,
         actor: &MemberAuditActor,
         target_id: Uuid,
+        scope: pm_application::authz::CallerScope,
         plan: PlanFn<'_>,
     ) -> RepoResult<MemberWriteOutcome> {
+        // DEV-TASK-046：机器/委托通道在事务开始前拒绝（零锁、零写、零审计）。
+        if scope != pm_application::authz::CallerScope::TrustedHuman {
+            return Err(MemberRepoError::RuleRejected(
+                "TRUSTED_HUMAN_REQUIRED".to_string(),
+                "team member administration requires an interactive human session".to_string(),
+            ));
+        }
         let mut tx = self.pool.begin().await?;
 
         // 1) 锁 Team 行：同一 Team 的所有成员变更串行化。只锁 owner 行不够——

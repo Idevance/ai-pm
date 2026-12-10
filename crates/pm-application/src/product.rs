@@ -30,6 +30,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::actor::AuditActor;
+use crate::authz::CallerScope;
 
 /// 邀请类操作的默认有效期（当前 Product 域暂无 token 链路，占位对齐
 /// team_onboarding 的 TTL 惯例）。
@@ -214,6 +215,7 @@ pub async fn create_product(
     team_id: Uuid,
     name: &str,
     description: Option<&str>,
+    scope: CallerScope,
 ) -> Result<ProductProfile, ProductError> {
     let name = name.trim();
     if name.is_empty() || name.len() > 120 {
@@ -230,6 +232,11 @@ pub async fn create_product(
     let Some((tenant_id,)) = team else {
         return Err(ProductError::NotFound);
     };
+    // DEV-TASK-046：Product 创建是 Team-wide 操作——先于任何行写入/审计拒绝
+    // 机器/委托通道（scope 必填、服务端推导；跨租户 Team 已在上面 404）。
+    if scope != CallerScope::TrustedHuman {
+        return Err(ProductError::Forbidden("trusted_human_required"));
+    }
     let caller_is_member: Option<bool> = sqlx::query_scalar(
         "SELECT EXISTS ( \
              SELECT 1 FROM core.team_member tm \
@@ -329,11 +336,18 @@ pub async fn create_product(
 
 /// Product 列表（TEAM-COLLAB：owning Team 任意有效人类成员可见**全部** Team
 /// Product——Membership 不再是列表发现门槛）。
+///
+/// DEV-TASK-046：机器/委托通道（`ExplicitGrant`）不继承 Team-wide 目录可见性，
+/// 按隐藏资源契约返回 NotFound（不泄露 Team 目录存在性）。
 pub async fn list_products(
     pool: &PgPool,
     team_id: Uuid,
     principal_id: Uuid,
+    scope: CallerScope,
 ) -> Result<Vec<ProductProfile>, ProductError> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(ProductError::NotFound);
+    }
     let is_member: Option<bool> = sqlx::query_scalar(
         "SELECT EXISTS ( \
              SELECT 1 FROM core.team_member tm \
@@ -359,11 +373,16 @@ pub async fn list_products(
 }
 
 /// Product 档案（owning Team 有效人类成员可读）。
+/// DEV-TASK-046：`ExplicitGrant` 无 Product-scope 授权模型，按隐藏资源 404。
 pub async fn product_profile(
     pool: &PgPool,
     product_id: Uuid,
     principal_id: Uuid,
+    scope: CallerScope,
 ) -> Result<ProductProfile, ProductError> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(ProductError::NotFound);
+    }
     let row: Option<ProductProfile> = sqlx::query_as(
         "SELECT p.id, p.team_id, p.key, p.name, p.description, p.status, p.updated_at \
            FROM core.product p \
@@ -382,11 +401,16 @@ pub async fn product_profile(
 }
 
 /// 名册（owning Team 有效人类成员可读——Member 名册保留责任/分工语义）。
+/// DEV-TASK-046：`ExplicitGrant` 按隐藏资源 404。
 pub async fn list_product_members(
     pool: &PgPool,
     product_id: Uuid,
     principal_id: Uuid,
+    scope: CallerScope,
 ) -> Result<Vec<ProductMemberRow>, ProductError> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(ProductError::NotFound);
+    }
     let can_read: Option<bool> = sqlx::query_scalar(
         "SELECT EXISTS ( \
              SELECT 1 FROM core.product p \
@@ -466,12 +490,17 @@ type PlanFn<'a> = &'a (dyn Fn(&ChangeSnapshot) -> Result<(Vec<ProductWrite>, Vec
 /// 变更事务管线（对齐 Team 面锁序）：锁 product 行（同 Product 变更串行化）
 /// → 锁调用者/目标 product_member 行 + owner 计数 + Team Owner 标志 → `plan`
 /// 锁内裁决 → DML + 审计。`plan` Err(code, message) 整体回滚。
+///
+/// DEV-TASK-046：`scope` 必填（服务端推导）；在 product 行存在性解析（404）
+/// 之后、任何 DML/审计之前拒绝机器/委托通道（规则拒绝 = 事务整体回滚，
+/// 零副作用）。
 async fn apply_member_change(
     pool: &PgPool,
     actor: &AuditActor,
     actor_principal_id: Uuid,
     product_id: Uuid,
     target_id: Uuid,
+    scope: CallerScope,
     plan: PlanFn<'_>,
 ) -> Result<(), ProductError> {
     let mut tx = pool.begin().await?;
@@ -485,6 +514,12 @@ async fn apply_member_change(
     let Some((tenant_id,)) = locked else {
         return Err(ProductError::NotFound);
     };
+    if scope != CallerScope::TrustedHuman {
+        return Err(rule_rejected(
+            "trusted_human_required".to_string(),
+            "product administration requires an interactive human session".to_string(),
+        ));
+    }
 
     // 2) 调用者/目标 role + owner 计数 + Team Owner 标志（锁内）。
     let actor_role: Option<String> = sqlx::query_scalar(
@@ -605,6 +640,7 @@ pub async fn add_product_member(
     actor_principal_id: Uuid,
     product_id: Uuid,
     principal_id: Uuid,
+    scope: CallerScope,
 ) -> Result<(), ProductError> {
     apply_member_change(
         pool,
@@ -612,6 +648,7 @@ pub async fn add_product_member(
         actor_principal_id,
         product_id,
         principal_id,
+        scope,
         &|s| {
             if s.actor_role.is_none() && !s.actor_is_team_owner {
                 return Err(rule("not_a_product_member", "not a product member"));
@@ -666,6 +703,7 @@ pub async fn remove_product_member(
     actor_principal_id: Uuid,
     product_id: Uuid,
     target_id: Uuid,
+    scope: CallerScope,
 ) -> Result<(), ProductError> {
     apply_member_change(
         pool,
@@ -673,6 +711,7 @@ pub async fn remove_product_member(
         actor_principal_id,
         product_id,
         target_id,
+        scope,
         &|s| {
             let Some(target) = s.target_role else {
                 return Err(rule("product_member_not_found", "product member not found"));
@@ -711,6 +750,7 @@ pub async fn appoint_product_owner(
     actor_principal_id: Uuid,
     product_id: Uuid,
     target_id: Uuid,
+    scope: CallerScope,
 ) -> Result<(), ProductError> {
     apply_member_change(
         pool,
@@ -718,6 +758,7 @@ pub async fn appoint_product_owner(
         actor_principal_id,
         product_id,
         target_id,
+        scope,
         &|s| {
             let authorized =
                 s.actor_role == Some("owner") || (s.owner_count == 0 && s.actor_is_team_owner);
@@ -759,6 +800,7 @@ pub async fn demote_product_owner(
     actor_principal_id: Uuid,
     product_id: Uuid,
     target_id: Uuid,
+    scope: CallerScope,
 ) -> Result<(), ProductError> {
     apply_member_change(
         pool,
@@ -766,6 +808,7 @@ pub async fn demote_product_owner(
         actor_principal_id,
         product_id,
         target_id,
+        scope,
         &|s| {
             // 权限检查先行（不给无权者泄露目标状态）。
             if !s.actor_is_team_owner {
@@ -810,6 +853,7 @@ pub async fn set_product_lifecycle(
     actor_principal_id: Uuid,
     product_id: Uuid,
     action: &str,
+    scope: CallerScope,
 ) -> Result<ProductProfile, ProductError> {
     // PA-07 §§4/11/12：暂停与恢复必须经过 Suspended → Resuming → Normal；
     // Archived 保留历史且不提供常规恢复。迁移 0044 保留的 restart action
@@ -846,6 +890,11 @@ pub async fn set_product_lifecycle(
     else {
         return Err(ProductError::NotFound);
     };
+    // DEV-TASK-046：生命周期是 Owner 人类管理操作——product 存在性解析（404）
+    // 之后、任何状态迁移/审计之前拒绝机器/委托通道。
+    if scope != CallerScope::TrustedHuman {
+        return Err(ProductError::Forbidden("trusted_human_required"));
+    }
     let is_owner: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM core.product_member \
           WHERE product_id = $1 AND principal_id = $2 AND role = 'owner')",
@@ -949,6 +998,7 @@ pub async fn create_product_link(
     actor_principal_id: Uuid,
     product_id: Uuid,
     project_id: Uuid,
+    scope: CallerScope,
 ) -> Result<Uuid, ProductError> {
     let mut tx = pool.begin().await?;
 
@@ -960,6 +1010,11 @@ pub async fn create_product_link(
     let Some((tenant_id, status)) = product else {
         return Err(ProductError::NotFound);
     };
+    // DEV-TASK-046：Link 是业务关联、永不成为机器授权——product 存在性解析
+    // （404）之后、任何行写入/审计之前拒绝机器/委托通道。
+    if scope != CallerScope::TrustedHuman {
+        return Err(ProductError::Forbidden("trusted_human_required"));
+    }
     // PA07-IMP-004 四值化：新 Link 只在 normal 态可建（与 assert_product_active
     // 同口径；错误码沿用 product_abandoned）。
     if status != "normal" {
@@ -1035,6 +1090,7 @@ pub async fn end_product_link(
     actor: &AuditActor,
     actor_principal_id: Uuid,
     link_id: Uuid,
+    scope: CallerScope,
 ) -> Result<(), ProductError> {
     let mut tx = pool.begin().await?;
     let row: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as(
@@ -1048,6 +1104,10 @@ pub async fn end_product_link(
     let Some((product_id, tenant_id, team_id)) = row else {
         return Err(ProductError::NotFound);
     };
+    // DEV-TASK-046：Link 解除同建立——存在性解析（404）后拒绝机器/委托通道。
+    if scope != CallerScope::TrustedHuman {
+        return Err(ProductError::Forbidden("trusted_human_required"));
+    }
     let member_ok: Option<bool> = sqlx::query_scalar(
         "SELECT EXISTS ( \
              SELECT 1 FROM core.team_member tm \
@@ -1091,11 +1151,16 @@ pub async fn end_product_link(
 }
 
 /// Product 的 Link 列表（owning Team 有效人类成员可读）。
+/// DEV-TASK-046：`ExplicitGrant` 按隐藏资源 404。
 pub async fn list_product_links(
     pool: &PgPool,
     product_id: Uuid,
     principal_id: Uuid,
+    scope: CallerScope,
 ) -> Result<Vec<ProductLinkRow>, ProductError> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(ProductError::NotFound);
+    }
     let can_read: Option<bool> = sqlx::query_scalar(
         "SELECT EXISTS ( \
              SELECT 1 FROM core.product p \
@@ -1140,14 +1205,17 @@ pub struct ProjectProductRow {
 /// 项目 → 产品方向读面（此前只有 product→project 方向）。
 /// 可见性（TEAM-COLLAB）：调用者对项目的可见性按通道分流（交互人类=owning
 /// Team 成员；显式通道=project_member 行）——谓词内联项目可见性。
+/// DEV-TASK-046：`trusted_human` 布尔升级为必填 `CallerScope`（类型化通道
+/// 契约；`ExplicitGrant` 仍按既有 reference 行为限定为该 Project 的显式成员行，
+/// 不得退化为 Team-wide 访问）。
 pub async fn list_project_products(
     pool: &PgPool,
     tenant_id: Uuid,
     project_id: Uuid,
     principal_id: Uuid,
-    trusted_human: bool,
+    scope: CallerScope,
 ) -> Result<Vec<ProjectProductRow>, ProductError> {
-    let visible: Option<Uuid> = if trusted_human {
+    let visible: Option<Uuid> = if scope == CallerScope::TrustedHuman {
         sqlx::query_scalar(
             "SELECT id FROM core.project WHERE id = $1 AND tenant_id = $2 \
               AND EXISTS (SELECT 1 FROM core.team_member tm \
@@ -1212,11 +1280,17 @@ pub struct ProductTaskRow {
 }
 
 /// product → tasks 反查。可见性（TEAM-COLLAB）：owning Team 有效人类成员。
+/// DEV-TASK-046：`ExplicitGrant` 不继承 Team-wide 聚合可见性，按隐藏资源 404
+/// （单 Project 的显式授权读面走 `list_project_products`）。
 pub async fn list_product_tasks(
     pool: &PgPool,
     product_id: Uuid,
     principal_id: Uuid,
+    scope: CallerScope,
 ) -> Result<Vec<ProductTaskRow>, ProductError> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(ProductError::NotFound);
+    }
     let can_read: Option<bool> = sqlx::query_scalar(
         "SELECT EXISTS ( \
              SELECT 1 FROM core.product p \

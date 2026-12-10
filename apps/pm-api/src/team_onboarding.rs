@@ -105,6 +105,7 @@ async fn create_team_handler(
         caller.principal_id,
         caller.tenant_id,
         req,
+        crate::team_llm_guard::caller_scope(&caller),
     )
     .await
     {
@@ -123,7 +124,16 @@ async fn team_profile_handler(
     if let Err(resp) = crate::team_llm_guard::guard_team(&caller, &state.pool, team_id).await {
         return resp;
     }
-    match svc::team_profile(&state.pool, team_id).await {
+    // DEV-TASK-046：Team-wide 档案读 = 可信交互人类 + 有效成员（服务层收口，
+    // 非成员/机器通道同回 404）。
+    match svc::team_profile(
+        &state.pool,
+        team_id,
+        caller.principal_id,
+        crate::team_llm_guard::caller_scope(&caller),
+    )
+    .await
+    {
         Ok(Some(team)) => (axum::http::StatusCode::OK, Json(team)).into_response(),
         Ok(None) => err_not_found("tenant not found"),
         Err(e) => internal(axum::Error::new(e)),
@@ -142,7 +152,15 @@ async fn update_team_handler(
     if !caller.is_admin {
         return crate::team_llm_guard::err_forbidden("team owner required");
     }
-    match svc::update_team_profile(&state.pool, &caller.audit_actor(), team_id, req).await {
+    match svc::update_team_profile(
+        &state.pool,
+        &caller.audit_actor(),
+        team_id,
+        req,
+        crate::team_llm_guard::caller_scope(&caller),
+    )
+    .await
+    {
         Ok(team) => (axum::http::StatusCode::OK, Json(team)).into_response(),
         Err(err) => api_err(err),
     }
@@ -162,7 +180,15 @@ async fn create_invitation_handler(
     if !caller.is_admin {
         return crate::team_llm_guard::err_forbidden("team owner required");
     }
-    match svc::create_invitation(&state.pool, &caller.audit_actor(), team_id, req).await {
+    match svc::create_invitation(
+        &state.pool,
+        &caller.audit_actor(),
+        team_id,
+        req,
+        crate::team_llm_guard::caller_scope(&caller),
+    )
+    .await
+    {
         Ok(created) => (axum::http::StatusCode::CREATED, Json(created)).into_response(),
         Err(err) => api_err(err),
     }
@@ -179,7 +205,13 @@ async fn list_invitations_handler(
     if !caller.is_admin {
         return crate::team_llm_guard::err_forbidden("team owner required");
     }
-    match svc::list_invitations(&state.pool, team_id).await {
+    match svc::list_invitations(
+        &state.pool,
+        team_id,
+        crate::team_llm_guard::caller_scope(&caller),
+    )
+    .await
+    {
         Ok(rows) => (axum::http::StatusCode::OK, Json(rows)).into_response(),
         Err(e) => internal(axum::Error::new(e)),
     }
@@ -196,7 +228,15 @@ async fn revoke_invitation_handler(
     if !caller.is_admin {
         return crate::team_llm_guard::err_forbidden("team owner required");
     }
-    match svc::revoke_invitation(&state.pool, &caller.audit_actor(), team_id, invitation_id).await {
+    match svc::revoke_invitation(
+        &state.pool,
+        &caller.audit_actor(),
+        team_id,
+        invitation_id,
+        crate::team_llm_guard::caller_scope(&caller),
+    )
+    .await
+    {
         Ok(()) => (
             axum::http::StatusCode::OK,
             Json(json!({ "id": invitation_id, "status": "REVOKED" })),
@@ -220,7 +260,15 @@ async fn create_link_handler(
     if !caller.is_admin {
         return crate::team_llm_guard::err_forbidden("team owner required");
     }
-    match svc::create_invitation_link(&state.pool, &caller.audit_actor(), team_id, req).await {
+    match svc::create_invitation_link(
+        &state.pool,
+        &caller.audit_actor(),
+        team_id,
+        req,
+        crate::team_llm_guard::caller_scope(&caller),
+    )
+    .await
+    {
         Ok(created) => (axum::http::StatusCode::CREATED, Json(created)).into_response(),
         Err(err) => api_err(err),
     }
@@ -237,7 +285,13 @@ async fn list_links_handler(
     if !caller.is_admin {
         return crate::team_llm_guard::err_forbidden("team owner required");
     }
-    match svc::list_invitation_links(&state.pool, team_id).await {
+    match svc::list_invitation_links(
+        &state.pool,
+        team_id,
+        crate::team_llm_guard::caller_scope(&caller),
+    )
+    .await
+    {
         Ok(rows) => (axum::http::StatusCode::OK, Json(rows)).into_response(),
         Err(e) => internal(axum::Error::new(e)),
     }
@@ -254,7 +308,15 @@ async fn revoke_link_handler(
     if !caller.is_admin {
         return crate::team_llm_guard::err_forbidden("team owner required");
     }
-    match svc::revoke_invitation_link(&state.pool, &caller.audit_actor(), team_id, link_id).await {
+    match svc::revoke_invitation_link(
+        &state.pool,
+        &caller.audit_actor(),
+        team_id,
+        link_id,
+        crate::team_llm_guard::caller_scope(&caller),
+    )
+    .await
+    {
         Ok(()) => (
             axum::http::StatusCode::OK,
             Json(json!({ "id": link_id, "status": "REVOKED" })),
@@ -293,6 +355,7 @@ async fn accept_invitation_handler(
         caller.principal_id,
         caller.tenant_id,
         req,
+        crate::team_llm_guard::caller_scope(&caller),
     )
     .await
     {
@@ -323,6 +386,7 @@ async fn accept_link_handler(
         caller.principal_id,
         caller.tenant_id,
         &req.token,
+        crate::team_llm_guard::caller_scope(&caller),
     )
     .await
     {

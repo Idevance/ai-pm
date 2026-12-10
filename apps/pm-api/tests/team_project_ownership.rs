@@ -102,6 +102,7 @@ async fn bootstrap_requires_existing_team_in_tenant(pool: PgPool) {
             team_id: pm_domain::FIXTURE_TEAM,
         },
         caller.into(),
+        pm_application::authz::CallerScope::TrustedHuman,
     )
     .await
     .unwrap_err();
@@ -125,6 +126,7 @@ async fn bootstrap_rejects_cross_tenant_team(pool: PgPool) {
             team_id: other_team,
         },
         pm_api::auth::DEV_OFF_PRINCIPAL.into(),
+        pm_application::authz::CallerScope::TrustedHuman,
     )
     .await
     .unwrap_err();
@@ -483,6 +485,7 @@ async fn any_team_member_creates_product_and_becomes_owner(pool: PgPool) {
         FIXTURE_TEAM,
         "Team Member Product",
         None,
+        pm_application::authz::CallerScope::TrustedHuman,
     )
     .await
     .expect("any team member can create a product");
@@ -498,9 +501,14 @@ async fn any_team_member_creates_product_and_becomes_owner(pool: PgPool) {
     assert_eq!(owner_role.as_deref(), Some("owner"));
 
     // Team Member 可列出 Team 全部 Product（含他人创建的）。
-    let listed = product::list_products(&pool, FIXTURE_TEAM, member)
-        .await
-        .unwrap();
+    let listed = product::list_products(
+        &pool,
+        FIXTURE_TEAM,
+        member,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap();
     assert!(
         listed.iter().any(|p| p.id == profile.id),
         "team-wide list must include the product"
@@ -528,6 +536,7 @@ async fn any_team_member_creates_product_and_becomes_owner(pool: PgPool) {
         FIXTURE_TEAM,
         "Outsider Product",
         None,
+        pm_application::authz::CallerScope::TrustedHuman,
     )
     .await
     .unwrap_err();
@@ -568,6 +577,7 @@ async fn product_link_requires_same_owning_team(pool: PgPool) {
         FIXTURE_TEAM,
         "Link Product",
         None,
+        pm_application::authz::CallerScope::TrustedHuman,
     )
     .await
     .unwrap();
@@ -577,6 +587,7 @@ async fn product_link_requires_same_owning_team(pool: PgPool) {
         pm_api::auth::DEV_OFF_PRINCIPAL,
         product.id,
         boot.project_id,
+        pm_application::authz::CallerScope::TrustedHuman,
     )
     .await
     .expect("same-team link must succeed");
@@ -603,10 +614,16 @@ async fn product_link_requires_same_owning_team(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let err =
-        product::create_product_link(&pool, &actor, other_principal, product.id, other_project)
-            .await
-            .unwrap_err();
+    let err = product::create_product_link(
+        &pool,
+        &actor,
+        other_principal,
+        product.id,
+        other_project,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(err, product::ProductError::NotFound),
         "cross-team link must be rejected: {err:?}"
@@ -633,6 +650,7 @@ async fn owned_bootstrap_requires_caller_team_membership(pool: PgPool) {
             team_id: FIXTURE_TEAM,
         },
         caller.into(),
+        pm_application::authz::CallerScope::TrustedHuman,
     )
     .await
     .unwrap_err();
@@ -660,6 +678,7 @@ async fn owned_bootstrap_requires_caller_team_membership(pool: PgPool) {
             team_id: FIXTURE_TEAM,
         },
         caller.into(),
+        pm_application::authz::CallerScope::TrustedHuman,
     )
     .await
     .unwrap();

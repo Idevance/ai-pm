@@ -170,10 +170,21 @@ async fn create_project_handler(
                 customer_id,
                 caller.principal_id,
                 None,
+                CallerScope::from_auth_mode(&caller.auth_mode),
             )
             .await
         }
-        None => bootstrap_project_owned(&state.pool, request, caller.principal_id).await,
+        None => {
+            // DEV-TASK-046：建项是 Team-wide 操作——scope 必填、由认证上下文推导；
+            // 机器/委托通道在服务层任何行写入之前被拒绝（403）。
+            bootstrap_project_owned(
+                &state.pool,
+                request,
+                caller.principal_id,
+                CallerScope::from_auth_mode(&caller.auth_mode),
+            )
+            .await
+        }
     };
     match outcome {
         Ok(outcome) => {
@@ -211,6 +222,14 @@ async fn create_project_handler(
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
                 "message": format!("team `{team_id}` not found or caller is not an active member of it")
+            })),
+        )
+            .into_response(),
+        // DEV-TASK-046：机器/委托通道请求 Team-wide 建项 → 403（先于任何行写入）。
+        Err(BootstrapError::ExplicitGrantDenied) => (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "message": "project creation requires an interactive human session"
             })),
         )
             .into_response(),
