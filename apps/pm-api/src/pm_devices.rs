@@ -215,7 +215,14 @@ async fn ensure_credential_manager(
     let Some(owner) = owner else {
         return Err(not_found_response());
     };
-    if !principal.is_admin && owner != principal.principal_id {
+    // DEV-TASK-051（043 F-1 同族）：`is_admin` 是租户角色字段，机器令牌解析到
+    // 同一管理员主体时不得借它管理他人设备/签发凭据（V-05-1 保护面）。
+    // 设备 owner 行是显式资源级授权（设备绑定该主体），对 ExplicitGrant 通道
+    // 仍然有效；跨设备管理角色权限仅 TrustedHuman 可用。其余一律 404
+    // 不泄露存在性。
+    let trusted_human = pm_application::authz::CallerScope::from_auth_mode(&principal.auth_mode)
+        == pm_application::authz::CallerScope::TrustedHuman;
+    if owner != principal.principal_id && !(trusted_human && principal.is_admin) {
         return Err(not_found_response());
     }
     Ok(())
