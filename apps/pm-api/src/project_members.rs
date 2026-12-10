@@ -91,6 +91,9 @@ async fn grant_handler(
     Path(project_id): Path<Uuid>,
     Json(body): Json<GrantBody>,
 ) -> Response {
+    if let Err(resp) = require_trusted_human(&caller) {
+        return resp;
+    }
     if let Err(resp) = guard_project(&state, &caller, project_id).await {
         return resp;
     }
@@ -110,6 +113,9 @@ async fn revoke_handler(
     Extension(caller): Extension<AuthedPrincipal>,
     Path((project_id, principal_id)): Path<(Uuid, Uuid)>,
 ) -> Response {
+    if let Err(resp) = require_trusted_human(&caller) {
+        return resp;
+    }
     if let Err(resp) = guard_project(&state, &caller, project_id).await {
         return resp;
     }
@@ -133,6 +139,9 @@ async fn transfer_handler(
     Path(project_id): Path<Uuid>,
     Json(body): Json<TransferBody>,
 ) -> Response {
+    if let Err(resp) = require_trusted_human(&caller) {
+        return resp;
+    }
     if let Err(resp) = guard_project(&state, &caller, project_id).await {
         return resp;
     }
@@ -145,6 +154,16 @@ async fn transfer_handler(
         },
     )
     .await
+}
+
+fn require_trusted_human(caller: &AuthedPrincipal) -> Result<(), Response> {
+    if CallerScope::from_auth_mode(&caller.auth_mode) == CallerScope::TrustedHuman {
+        Ok(())
+    } else {
+        Err(forbidden(
+            "project administration requires an interactive human session",
+        ))
+    }
 }
 
 async fn run_change(
