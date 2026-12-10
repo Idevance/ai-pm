@@ -903,7 +903,10 @@ async fn seed_read_project(pool: &PgPool, w: &TeamWorld, code: &str) -> Uuid {
 }
 
 async fn seed_read_product(pool: &PgPool, w: &TeamWorld) -> Uuid {
-    let key = format!("DEV050-{}", Uuid::new_v4().simple().to_string().to_uppercase());
+    let key = format!(
+        "DEV050-{}",
+        Uuid::new_v4().simple().to_string().to_uppercase()
+    );
     let product_id: Uuid = sqlx::query_scalar(
         "INSERT INTO core.product (team_id, tenant_id, key, name, status) \
          VALUES ($1, $2, $3, 'DEV-TASK-050 Product', 'active') RETURNING id",
