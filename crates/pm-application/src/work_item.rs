@@ -16,6 +16,7 @@
 //! 状态映射（PA-05-02）：统一语义仅供跨领域过滤/待办/统计，各领域映射
 //! 显式声明；同名状态不默认同义。
 
+use crate::authz::CallerScope;
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -525,7 +526,14 @@ pub struct MyFeedFilter {
     pub project_id: Option<Uuid>,
 }
 
-const MY_FEED_SCOPE: &str = "(a.project_id IN (SELECT project_id FROM core.project_member WHERE tenant_id = $1 AND principal_id = $2) OR a.product_id IN (SELECT product_id FROM core.product_member WHERE tenant_id = $1 AND principal_id = $2))";
+/// Product Member rows describe responsibility, not an ExplicitGrant.
+/// Product-only activity is therefore excluded from ExplicitGrant My Feed.
+fn my_feed_scope(scope: CallerScope) -> &'static str {
+    match scope {
+        CallerScope::TrustedHuman => "(a.project_id IN (SELECT project_id FROM core.project_member WHERE tenant_id = $1 AND principal_id = $2) OR a.product_id IN (SELECT product_id FROM core.product_member WHERE tenant_id = $1 AND principal_id = $2))",
+        CallerScope::ExplicitGrant => "a.project_id IN (SELECT project_id FROM core.project_member WHERE tenant_id = $1 AND principal_id = $2)",
+    }
+}
 
 /// My Feed（PA-05-08）：调用者 Project Membership（项目活动）∪ Product
 /// Membership（产品维度活动）的去重集合，时间倒序。已读状态按调用者。
@@ -533,11 +541,13 @@ pub async fn my_feed(
     pool: &PgPool,
     tenant_id: Uuid,
     principal_id: Uuid,
+    scope: CallerScope,
     filter: Option<&MyFeedFilter>,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<FeedRow>, WorkItemError> {
-    let mut sql = format!("{FEED_SELECT} WHERE a.tenant_id = $1 AND {MY_FEED_SCOPE}");
+    let scope_sql = my_feed_scope(scope);
+    let mut sql = format!("{FEED_SELECT} WHERE a.tenant_id = $1 AND {scope_sql}");
     let f = filter.cloned().unwrap_or_default();
     if f.unread_only || f.attention_only {
         sql.push_str(" AND r.read_at IS NULL");
@@ -552,7 +562,6 @@ pub async fn my_feed(
         sql.push_str(&format!(" AND a.project_id = '{project}'"));
     }
     if f.attention_only {
-        // 需关注 = 未读且事项仍开放（open/blocked/in_review）。
         sql.push_str(" AND w.status IN ('open','blocked','in_review')");
     }
     sql.push_str(&format!(
@@ -571,13 +580,15 @@ pub async fn my_feed_counts(
     pool: &PgPool,
     tenant_id: Uuid,
     principal_id: Uuid,
+    scope: CallerScope,
 ) -> Result<FeedCounts, WorkItemError> {
+    let scope_sql = my_feed_scope(scope);
     let base = format!(
         "FROM core.work_item_activity a \
          JOIN core.work_item w ON w.id = a.item_id \
          LEFT JOIN core.work_item_read_state r \
                 ON r.item_id = a.item_id AND r.principal_id = $2 AND r.tenant_id = $1 \
-         WHERE a.tenant_id = $1 AND {MY_FEED_SCOPE}"
+         WHERE a.tenant_id = $1 AND {scope_sql}"
     );
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {base}"))
         .bind(tenant_id)
@@ -616,8 +627,10 @@ pub async fn mark_all_my_feed_read(
     pool: &PgPool,
     tenant_id: Uuid,
     principal_id: Uuid,
+    scope: CallerScope,
 ) -> Result<u64, WorkItemError> {
-    let result = sqlx::query(
+    let scope_sql = my_feed_scope(scope);
+    let query = format!(
         "INSERT INTO core.work_item_read_state (tenant_id, principal_id, item_id, read_at) \
          SELECT $1, $2, D.item_id, now() \
            FROM ( \
@@ -626,102 +639,15 @@ pub async fn mark_all_my_feed_read(
                LEFT JOIN core.work_item_read_state r \
                       ON r.item_id = a.item_id AND r.principal_id = $2 AND r.tenant_id = $1 \
               WHERE a.tenant_id = $1 AND r.read_at IS NULL \
-                AND (a.project_id IN (SELECT project_id FROM core.project_member WHERE tenant_id = $1 AND principal_id = $2) \
-                  OR a.product_id IN (SELECT product_id FROM core.product_member WHERE tenant_id = $1 AND principal_id = $2)) \
+                AND {scope_sql} \
            ) AS D \
-         ON CONFLICT (principal_id, item_id) DO UPDATE SET read_at = now()",
-    )
-    .bind(tenant_id)
-    .bind(principal_id)
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected())
-}
-
-/// Project Feed：项目全部活动（成员资格由 API 层守卫校验）。
-pub async fn project_feed(
-    pool: &PgPool,
-    tenant_id: Uuid,
-    principal_id: Uuid,
-    project_id: Uuid,
-    limit: i64,
-    offset: i64,
-) -> Result<Vec<FeedRow>, WorkItemError> {
-    let rows = sqlx::query_as::<_, FeedRow>(&format!(
-        "{FEED_SELECT} \
-          WHERE a.tenant_id = $1 AND a.project_id = $3 \
-          ORDER BY a.created_at DESC, a.id DESC LIMIT $4 OFFSET $5"
-    ))
-    .bind(tenant_id)
-    .bind(principal_id)
-    .bind(project_id)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows)
-}
-
-/// Product Feed：产品维度活动（成员资格由 API 层守卫校验）。
-pub async fn product_feed(
-    pool: &PgPool,
-    tenant_id: Uuid,
-    principal_id: Uuid,
-    product_id: Uuid,
-    limit: i64,
-    offset: i64,
-) -> Result<Vec<FeedRow>, WorkItemError> {
-    let rows = sqlx::query_as::<_, FeedRow>(&format!(
-        "{FEED_SELECT} \
-          WHERE a.tenant_id = $1 AND a.product_id = $3 \
-          ORDER BY a.created_at DESC, a.id DESC LIMIT $4 OFFSET $5"
-    ))
-    .bind(tenant_id)
-    .bind(principal_id)
-    .bind(product_id)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows)
-}
-
-/// 已读状态写面（PA-05-09）：批量标记/清除 Read；只动 read_at，不碰
-/// Notified/Processed/Approved（四概念互不等同）。
-pub async fn mark_read_state(
-    pool: &PgPool,
-    tenant_id: Uuid,
-    principal_id: Uuid,
-    item_ids: &[Uuid],
-    read: bool,
-) -> Result<u64, WorkItemError> {
-    if item_ids.is_empty() {
-        return Err(WorkItemError::Validation("item_ids must not be empty"));
-    }
-    let result = if read {
-        sqlx::query(
-            "INSERT INTO core.work_item_read_state (tenant_id, principal_id, item_id, read_at) \
-             SELECT $1, $2, x.item_id, now() \
-               FROM unnest($3::uuid[]) AS x(item_id) \
-             ON CONFLICT (principal_id, item_id) \
-               DO UPDATE SET read_at = now()",
-        )
+         ON CONFLICT (principal_id, item_id) DO UPDATE SET read_at = now()"
+    );
+    let result = sqlx::query(&query)
         .bind(tenant_id)
         .bind(principal_id)
-        .bind(item_ids)
         .execute(pool)
-        .await?
-    } else {
-        sqlx::query(
-            "UPDATE core.work_item_read_state SET read_at = NULL \
-              WHERE tenant_id = $1 AND principal_id = $2 AND item_id = ANY($3)",
-        )
-        .bind(tenant_id)
-        .bind(principal_id)
-        .bind(item_ids)
-        .execute(pool)
-        .await?
-    };
+        .await?;
     Ok(result.rows_affected())
 }
 

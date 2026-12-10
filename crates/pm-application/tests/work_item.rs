@@ -6,6 +6,7 @@
 //! 解除关联记 removed · ADR 注册带版本引用。
 
 use pm_application::actor::AuditActor;
+use pm_application::authz::CallerScope;
 use pm_application::pm_write::{create_task, link_task_requirement, CreateTaskRequest};
 use pm_application::work_item::{
     add_relation, ensure_work_item, list_activity, my_feed_counts, on_task_transition,
@@ -537,7 +538,7 @@ async fn my_feed_routes_by_memberships_and_reads_state(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let empty = my_feed(&pool, tenant_id, outsider, None, 50, 0)
+    let empty = my_feed(&pool, tenant_id, outsider, CallerScope::TrustedHuman, None, 50, 0)
         .await
         .unwrap();
     assert!(empty.is_empty());
@@ -553,7 +554,7 @@ async fn my_feed_routes_by_memberships_and_reads_state(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let feed = my_feed(&pool, tenant_id, principal_id, None, 50, 0)
+    let feed = my_feed(&pool, tenant_id, principal_id, CallerScope::TrustedHuman, None, 50, 0)
         .await
         .unwrap();
     assert_eq!(feed.len(), 1);
@@ -564,14 +565,14 @@ async fn my_feed_routes_by_memberships_and_reads_state(pool: PgPool) {
     mark_read_state(&pool, tenant_id, principal_id, &[item_id], true)
         .await
         .unwrap();
-    let feed = my_feed(&pool, tenant_id, principal_id, None, 50, 0)
+    let feed = my_feed(&pool, tenant_id, principal_id, CallerScope::TrustedHuman, None, 50, 0)
         .await
         .unwrap();
     assert!(feed[0].read_at.is_some());
     mark_read_state(&pool, tenant_id, principal_id, &[item_id], false)
         .await
         .unwrap();
-    let feed = my_feed(&pool, tenant_id, principal_id, None, 50, 0)
+    let feed = my_feed(&pool, tenant_id, principal_id, CallerScope::TrustedHuman, None, 50, 0)
         .await
         .unwrap();
     assert!(feed[0].read_at.is_none());
@@ -704,7 +705,7 @@ async fn my_feed_views_counts_and_mark_all(pool: PgPool) {
     .await
     .unwrap();
     seed_task_with_activity(&pool, tenant_id, project_id, principal_id, "Feed V").await;
-    let counts = my_feed_counts(&pool, tenant_id, principal_id)
+    let counts = my_feed_counts(&pool, tenant_id, principal_id, CallerScope::TrustedHuman)
         .await
         .unwrap();
     assert_eq!(counts.total, 1);
@@ -715,6 +716,7 @@ async fn my_feed_views_counts_and_mark_all(pool: PgPool) {
         &pool,
         tenant_id,
         principal_id,
+        CallerScope::TrustedHuman,
         Some(&pm_application::work_item::MyFeedFilter {
             attention_only: true,
             ..Default::default()
@@ -727,10 +729,10 @@ async fn my_feed_views_counts_and_mark_all(pool: PgPool) {
     assert_eq!(attention.len(), 1);
 
     // 全部已读 → unread/attention 清零，总量保留。
-    pm_application::work_item::mark_all_my_feed_read(&pool, tenant_id, principal_id)
+    pm_application::work_item::mark_all_my_feed_read(&pool, tenant_id, principal_id, CallerScope::TrustedHuman)
         .await
         .unwrap();
-    let counts = my_feed_counts(&pool, tenant_id, principal_id)
+    let counts = my_feed_counts(&pool, tenant_id, principal_id, CallerScope::TrustedHuman)
         .await
         .unwrap();
     assert_eq!(counts.total, 1);
@@ -740,6 +742,7 @@ async fn my_feed_views_counts_and_mark_all(pool: PgPool) {
         &pool,
         tenant_id,
         principal_id,
+        CallerScope::TrustedHuman,
         Some(&pm_application::work_item::MyFeedFilter {
             unread_only: true,
             ..Default::default()

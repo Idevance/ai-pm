@@ -20,6 +20,7 @@ use uuid::Uuid;
 use pm_domain::ProjectMemberRole;
 
 use crate::actor::AuditActor;
+use crate::authz::CallerScope;
 use crate::pm_write::append_audit;
 
 /// Project 成员授权失败。
@@ -615,42 +616,47 @@ fn db_err(err: sqlx::Error) -> ProjectMemberError {
 
 /// 供上层做「不可见即不存在」判定：调用人是否可见该项目成员列表。
 ///
-/// TEAM-COLLAB 口径：owning Team 有效人类成员即可见（成员名册 = 责任/分工
-/// 信息，不再是权限边界）；租户 admin 分支保留（管理面兼容，D-1 语义）。
+/// 可见性必须与请求通道一致：TrustedHuman = owning-Team 有效人类成员；
+/// ExplicitGrant = 目标 Project 的显式 project_member 行。Tenant admin 标志
+/// 不构成独立可见性通道，不能绕过 ExplicitGrant。
 pub async fn caller_can_see_members(
     pool: &PgPool,
     tenant_id: Uuid,
     project_id: Uuid,
     principal_id: Uuid,
-    is_tenant_admin: bool,
+    scope: CallerScope,
 ) -> Result<bool, ProjectMemberError> {
-    if is_tenant_admin {
-        let exists: Option<bool> = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM core.project WHERE id = $1 AND tenant_id = $2)",
+    let visible: Option<bool> = match scope {
+        CallerScope::TrustedHuman => sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM core.project p \
+                 JOIN core.team_member tm \
+                   ON tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \
+                 JOIN core.principal pr ON pr.id = tm.principal_id \
+                  AND pr.kind = 'human' AND pr.is_active \
+                  WHERE p.id = $1 AND p.tenant_id = $2 \
+                    AND p.status <> 'deleted' AND tm.principal_id = $3)",
         )
         .bind(project_id)
         .bind(tenant_id)
+        .bind(principal_id)
         .fetch_one(pool)
         .await
-        .map_err(db_err)?;
-        return Ok(exists.unwrap_or(false));
-    }
-
-    let visible: Option<bool> = sqlx::query_scalar(
-        "SELECT EXISTS ( \
-             SELECT 1 FROM core.project p \
-             JOIN core.team_member tm \
-               ON tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \
-             JOIN core.principal pr ON pr.id = tm.principal_id \
-              AND pr.kind = 'human' AND pr.is_active \
-              WHERE p.id = $1 AND p.tenant_id = $2 AND tm.principal_id = $3)",
-    )
-    .bind(project_id)
-    .bind(tenant_id)
-    .bind(principal_id)
-    .fetch_one(pool)
-    .await
-    .map_err(db_err)?;
-
+        .map_err(db_err)?,
+        CallerScope::ExplicitGrant => sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM core.project p \
+                 JOIN core.project_member pm \
+                   ON pm.project_id = p.id AND pm.tenant_id = p.tenant_id \
+                  WHERE p.id = $1 AND p.tenant_id = $2 \
+                    AND p.status <> 'deleted' AND pm.principal_id = $3)",
+        )
+        .bind(project_id)
+        .bind(tenant_id)
+        .bind(principal_id)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)?,
+    };
     Ok(visible.unwrap_or(false))
 }

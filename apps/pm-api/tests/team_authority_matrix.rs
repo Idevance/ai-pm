@@ -134,6 +134,7 @@ async fn mirror_tenant_id(pool: &PgPool, tid: &str) -> Uuid {
 struct TeamWorld {
     tenant_id: Uuid,
     team_id: Uuid,
+    owner_pid: Uuid,
     member_pid: Uuid,
     candidate_pid: Uuid,
 }
@@ -196,6 +197,7 @@ async fn seed_team_world(pool: &PgPool) -> TeamWorld {
     TeamWorld {
         tenant_id,
         team_id,
+        owner_pid,
         member_pid,
         candidate_pid,
     }
@@ -873,4 +875,251 @@ async fn project_lifecycle_channel_matrix(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "cross-tenant project hidden");
+}
+
+
+// ───────────────────────────── DEV-TASK-050 Team-wide read channel boundaries
+
+async fn seed_read_project(pool: &PgPool, w: &TeamWorld, code: &str) -> Uuid {
+    let customer_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.customer (tenant_id, name) VALUES ($1, 'DEV-TASK-050') RETURNING id",
+    )
+    .bind(w.tenant_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) \
+         VALUES ($1, $2, $3, $3, 'planning', $4) RETURNING id",
+    )
+    .bind(w.tenant_id)
+    .bind(customer_id)
+    .bind(code)
+    .bind(w.team_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn seed_read_product(pool: &PgPool, w: &TeamWorld) -> Uuid {
+    let key = format!("DEV050-{}", Uuid::new_v4().simple());
+    let product_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.product (team_id, tenant_id, key, name, status) \
+         VALUES ($1, $2, $3, 'DEV-TASK-050 Product', 'active') RETURNING id",
+    )
+    .bind(w.team_id)
+    .bind(w.tenant_id)
+    .bind(key)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    // Deliberately seed a Product Member responsibility row. It is not an
+    // authorization grant and must not open any ExplicitGrant read path.
+    sqlx::query(
+        "INSERT INTO core.product_member (product_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'owner')",
+    )
+    .bind(product_id)
+    .bind(w.owner_pid)
+    .bind(w.tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    product_id
+}
+
+async fn seed_product_only_activity(
+    pool: &PgPool,
+    w: &TeamWorld,
+    product_id: Uuid,
+) -> Uuid {
+    let item_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO core.work_item (id, tenant_id, target_type, target_id, title, status, created_by) \
+         VALUES ($1, $2, 'task', $3, 'Product-only activity item', 'open', $4)",
+    )
+    .bind(item_id)
+    .bind(w.tenant_id)
+    .bind(Uuid::new_v4())
+    .bind(w.owner_pid)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO core.work_item_activity \
+             (tenant_id, item_id, project_id, product_id, activity_type, actor_type, actor_id, summary, detail) \
+         VALUES ($1, $2, NULL, $3, 'created', 'human', $4, 'Product-only activity', '{}'::jsonb) \
+         RETURNING id",
+    )
+    .bind(w.tenant_id)
+    .bind(item_id)
+    .bind(product_id)
+    .bind(w.owner_pid)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn response_of(
+    app: axum::Router,
+    req: Request<Body>,
+) -> (StatusCode, serde_json::Value) {
+    let response = app.oneshot(req).await.unwrap();
+    let status = response.status();
+    let body = json_of(response).await;
+    (status, body)
+}
+
+/// DEV-TASK-050: same human Team Owner (is_admin=true) gets TrustedHuman
+/// Team-wide reads; machine channels only see an explicit Project roster grant,
+/// never Team-wide Product activity through Product Member responsibility.
+#[sqlx::test(migrations = "../../migrations")]
+async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool) {
+    let app = authed_app(pool.clone());
+    let w = seed_team_world(&pool).await;
+    let owner_token = interactive_token("usr-lead", 1);
+
+    let me = app
+        .clone()
+        .oneshot(call(&owner_token, "GET", "/v1/pm/me"))
+        .await
+        .unwrap();
+    let me = json_of(me).await;
+    assert_eq!(me["is_admin"], true, "fixture caller must exercise is_admin bypass case");
+
+    // Project roster: TrustedHuman sees owning-Team roster.
+    let project_id = seed_read_project(&pool, &w, "DEV050-ROSTER").await;
+    let roster_uri = format!("/v1/pm/projects/{project_id}/members");
+    let (status, body) = response_of(app.clone(), call(&owner_token, "GET", &roster_uri)).await;
+    assert_eq!(status, StatusCode::OK, "interactive Team Owner: {body}");
+
+    // Same principal, same Team Owner/admin role, but no explicit Project Member
+    // row: all machine/unknown channels are hidden (404), despite is_admin=true.
+    for (channel, token) in machine_tokens("usr-lead", 1) {
+        let (status, body) = response_of(app.clone(), call(&token, "GET", &roster_uri)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{channel} must not inherit is_admin: {body}");
+        assert!(body.get("items").is_none(), "{channel} must disclose no roster fields");
+    }
+
+    // Add an explicit target-Project row. ExplicitGrant can now see this exact
+    // Project roster; the grant is not inferred from Team membership/admin.
+    sqlx::query(
+        "INSERT INTO core.project_member (tenant_id, project_id, principal_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(w.tenant_id)
+    .bind(project_id)
+    .bind(w.owner_pid)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (channel, token) in machine_tokens("usr-lead", 1) {
+        let (status, body) = response_of(app.clone(), call(&token, "GET", &roster_uri)).await;
+        assert_eq!(status, StatusCode::OK, "{channel} explicit Project grant: {body}");
+        let rows = body["items"].as_array().expect("roster items");
+        let owner_row = rows
+            .iter()
+            .find(|row| row["principal_id"] == w.owner_pid.to_string())
+            .expect("explicitly granted principal appears in roster");
+        for field in ["principal_id", "display_name", "role", "kind", "is_active"] {
+            assert!(owner_row.get(field).is_some(), "roster field {field} must be present");
+        }
+    }
+
+    // Cross-tenant Project remains hidden even for the interactive Tenant Owner.
+    let other_tenant = mirror_tenant_id(&pool, "2").await;
+    let other_team: Uuid = sqlx::query_scalar("SELECT core.fixture_team_id($1)")
+        .bind(other_tenant)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let other_customer: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.customer (tenant_id, name) VALUES ($1, 'other') RETURNING id",
+    )
+    .bind(other_tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let other_project: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) \
+         VALUES ($1, $2, 'DEV050-XTENANT', 'DEV050-XTENANT', 'planning', $3) RETURNING id",
+    )
+    .bind(other_tenant)
+    .bind(other_customer)
+    .bind(other_team)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (status, _) = response_of(
+        app.clone(),
+        call(
+            &owner_token,
+            "GET",
+            &format!("/v1/pm/projects/{other_project}/members"),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "cross-tenant Project remains hidden");
+
+    // Product Feed and Product-only Activity: Product Member is deliberately
+    // present but is not a Product-scope grant for ExplicitGrant.
+    let product_id = seed_read_product(&pool, &w).await;
+    let product_feed_uri = format!("/v1/pm/feeds/products/{product_id}");
+    let (status, body) = response_of(app.clone(), call(&owner_token, "GET", &product_feed_uri)).await;
+    assert_eq!(status, StatusCode::OK, "interactive Team Owner reads Product feed: {body}");
+
+    let activity_id = seed_product_only_activity(&pool, &w, product_id).await;
+    let activity_uri = format!("/v1/pm/feeds/activities/{activity_id}");
+
+    // TrustedHuman My Feed keeps its existing Product-member-based personal
+    // selector and can open the Product-only activity.
+    let (status, body) = response_of(app.clone(), call(&owner_token, "GET", "/v1/pm/feeds/my")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(body["counts"]["total"], 1);
+
+    for (channel, token) in machine_tokens("usr-lead", 1) {
+        let (status, body) = response_of(app.clone(), call(&token, "GET", &product_feed_uri)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{channel} Product feed must fail closed: {body}");
+
+        let (status, body) = response_of(app.clone(), call(&token, "GET", &activity_uri)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{channel} Product-only activity hidden: {body}");
+
+        let (status, body) = response_of(app.clone(), call(&token, "GET", "/v1/pm/feeds/my")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["items"].as_array().unwrap().is_empty(), "{channel} Product-only My Feed item leaked");
+        assert_eq!(body["counts"]["total"], 0, "{channel} Product-only count leaked");
+
+        let (status, body) = response_of(
+            app.clone(),
+            call(&token, "POST", "/v1/pm/feeds/mark-all-read"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{channel} mark-all-read request: {body}");
+        assert_eq!(body["updated"], 0, "{channel} must not mutate Product-only read state");
+    }
+
+    let read_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM core.work_item_read_state WHERE tenant_id = $1 AND item_id = (SELECT item_id FROM core.work_item_activity WHERE id = $2)",
+    )
+    .bind(w.tenant_id)
+    .bind(activity_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(read_rows, 0, "denied activity detail / mark-all-read must have zero side effects");
+
+    // TrustedHuman can open the activity and mark only its own read state.
+    let (status, _) = response_of(app.clone(), call(&owner_token, "GET", &activity_uri)).await;
+    assert_eq!(status, StatusCode::OK, "interactive Product-only activity detail");
+    let read_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM core.work_item_read_state WHERE tenant_id = $1 AND item_id = (SELECT item_id FROM core.work_item_activity WHERE id = $2) AND principal_id = $3",
+    )
+    .bind(w.tenant_id)
+    .bind(activity_id)
+    .bind(w.owner_pid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(read_rows, 1, "interactive activity detail marks read after authorization");
 }
