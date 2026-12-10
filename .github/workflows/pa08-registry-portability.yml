@@ -40,8 +40,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Verify Windows OS-backed mirror lock semantics
-        run: cargo test -p pm-infrastructure --lib active_mirror_lock_cannot_be_stolen_even_when_lockfile_mtime_is_stale --locked
+      # DEV-TASK-051 (DEV-TASK-043 F-2): the previous filter
+      # `active_mirror_lock_cannot_be_stolen_even_when_lockfile_mtime_is_stale`
+      # became a vacuous pass after commit 9018b816 removed the worker git-mirror
+      # lock subsystem together with its test — `cargo test <filter>` exits 0 on
+      # zero matches, so the job reported SUCCESS while executing 0 tests. The
+      # step now runs the whole pm-infrastructure unit suite (no filter, so an
+      # empty match is impossible) and asserts that at least one test actually
+      # ran; the grep fails the job when none did.
+      - name: Run pm-infrastructure unit tests (Windows)
+        shell: bash
+        run: |
+          cargo test -p pm-infrastructure --lib --locked 2>&1 | tee pm_infra_unit_tests.txt
+          grep -E "test result: ok\. [1-9][0-9]* passed" pm_infra_unit_tests.txt
       - name: Check Runner Windows process cleanup compilation
         run: cargo check -p ai-pm-runner --locked
       - name: Check Worker Windows filesystem metrics compilation
