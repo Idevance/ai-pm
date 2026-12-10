@@ -298,9 +298,19 @@ async fn work_item_detail_handler(
         work_item_detail(&state.pool, principal.tenant_id, item_id, 20)
             .await
             .map_err(api_err)?;
-    // 守卫：事项归属项目须对调用者可见（无项目归属的事项仅租户内可读）。
+    // 守卫：先检查事项归属，再逐条检查最近活动的资源归属。Product-only
+    // 活动不能因为 work_item 本身没有 project_id 而退化为租户内可读。
     if let Some(project_id) = item.project_id {
         require_project_visible(&state.pool, project_id, &principal).await?;
+    }
+    for activity in &activities {
+        if let Some(project_id) = activity.project_id {
+            if Some(project_id) != item.project_id {
+                require_project_visible(&state.pool, project_id, &principal).await?;
+            }
+        } else if let Some(product_id) = activity.product_id {
+            require_product_feed_visible(&state.pool, product_id, &principal).await?;
+        }
     }
     let _ = query;
     Ok(Json(serde_json::json!({
@@ -351,7 +361,7 @@ async fn activity_detail_handler(
     )
     .await
     .map_err(api_err)?;
-    // 守卫：活动归属项目须可见（无项目归属 → Product 维度，租户内可读）。
+    // 守卫：活动归属项目须可见；无项目归属但有 Product 归属时走 Product 通道门。
     if let Some(project_id) = row.project_id {
         require_project_visible(&state.pool, project_id, &principal).await?;
     } else if let Some(product_id) = row.product_id {

@@ -1070,6 +1070,14 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
 
     let activity_id = seed_product_only_activity(&pool, &w, product_id).await;
     let activity_uri = format!("/v1/pm/feeds/activities/{activity_id}");
+    let work_item_id: Uuid = sqlx::query_scalar(
+        "SELECT item_id FROM core.work_item_activity WHERE id = $1",
+    )
+    .bind(activity_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let work_item_uri = format!("/v1/pm/work-items/{work_item_id}");
 
     // TrustedHuman My Feed keeps its existing Product-member-based personal
     // selector and can open the Product-only activity.
@@ -1084,6 +1092,9 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
 
         let (status, body) = response_of(app.clone(), call(&token, "GET", &activity_uri)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{channel} Product-only activity hidden: {body}");
+
+        let (status, body) = response_of(app.clone(), call(&token, "GET", &work_item_uri)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{channel} Product-only activity in Work Item Detail hidden: {body}");
 
         let (status, body) = response_of(app.clone(), call(&token, "GET", "/v1/pm/feeds/my")).await;
         assert_eq!(status, StatusCode::OK);
@@ -1112,6 +1123,8 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
     // TrustedHuman can open the activity and mark only its own read state.
     let (status, _) = response_of(app.clone(), call(&owner_token, "GET", &activity_uri)).await;
     assert_eq!(status, StatusCode::OK, "interactive Product-only activity detail");
+    let (status, body) = response_of(app.clone(), call(&owner_token, "GET", &work_item_uri)).await;
+    assert_eq!(status, StatusCode::OK, "interactive Product-only Work Item Detail: {body}");
     let read_rows: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM core.work_item_read_state WHERE tenant_id = $1 AND item_id = (SELECT item_id FROM core.work_item_activity WHERE id = $2) AND principal_id = $3",
     )

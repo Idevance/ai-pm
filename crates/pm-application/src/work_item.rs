@@ -535,8 +535,8 @@ fn my_feed_scope(scope: CallerScope) -> &'static str {
     }
 }
 
-/// My Feed（PA-05-08）：调用者 Project Membership（项目活动）∪ Product
-/// Membership（产品维度活动）的去重集合，时间倒序。已读状态按调用者。
+/// My Feed（PA-05-08）：TrustedHuman 保留 Project/Product 责任路由；ExplicitGrant
+/// 仅使用显式 Project Member grant，不把 Product Member 责任行当作授权。
 pub async fn my_feed(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -621,8 +621,8 @@ pub struct FeedCounts {
     pub attention: i64,
 }
 
-/// 全部标记已读（PA-05 UI「Mark all as read」）：My Feed 范围内所有未读
-/// 置读；只动 Read（普通活动支持批量标记，PA-05-09）。
+/// 全部标记已读（PA-05 UI「Mark all as read」）：按 CallerScope 选出的 My Feed
+/// 范围内所有未读置读；只动 Read（PA-05-09）。
 pub async fn mark_all_my_feed_read(
     pool: &PgPool,
     tenant_id: Uuid,
