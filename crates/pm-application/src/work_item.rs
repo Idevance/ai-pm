@@ -530,8 +530,8 @@ pub struct MyFeedFilter {
 /// Product-only activity is therefore excluded from ExplicitGrant My Feed.
 fn my_feed_scope(scope: CallerScope) -> &'static str {
     match scope {
-        CallerScope::TrustedHuman => "(a.project_id IN (SELECT project_id FROM core.project_member WHERE tenant_id = $1 AND principal_id = $2) OR a.product_id IN (SELECT product_id FROM core.product_member WHERE tenant_id = $1 AND principal_id = $2))",
-        CallerScope::ExplicitGrant => "a.project_id IN (SELECT project_id FROM core.project_member WHERE tenant_id = $1 AND principal_id = $2)",
+        CallerScope::TrustedHuman => "(a.project_id IN (SELECT pm.project_id FROM core.project_member pm JOIN core.project p ON p.id = pm.project_id AND p.tenant_id = pm.tenant_id WHERE pm.tenant_id = $1 AND pm.principal_id = $2 AND p.status <> 'deleted') OR a.product_id IN (SELECT product_id FROM core.product_member WHERE tenant_id = $1 AND principal_id = $2))",
+        CallerScope::ExplicitGrant => "a.project_id IN (SELECT pm.project_id FROM core.project_member pm JOIN core.project p ON p.id = pm.project_id AND p.tenant_id = pm.tenant_id WHERE pm.tenant_id = $1 AND pm.principal_id = $2 AND p.status <> 'deleted')",
     }
 }
 

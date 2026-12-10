@@ -927,6 +927,35 @@ async fn seed_read_product(pool: &PgPool, w: &TeamWorld) -> Uuid {
     product_id
 }
 
+async fn seed_project_only_activity(pool: &PgPool, w: &TeamWorld, project_id: Uuid) -> Uuid {
+    let item_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO core.work_item (id, tenant_id, project_id, target_type, target_id, title, status, created_by) \
+         VALUES ($1, $2, $3, 'task', $4, 'Deleted Project activity item', 'open', $5)",
+    )
+    .bind(item_id)
+    .bind(w.tenant_id)
+    .bind(project_id)
+    .bind(Uuid::new_v4())
+    .bind(w.owner_pid)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO core.work_item_activity \
+             (tenant_id, item_id, project_id, product_id, activity_type, actor_type, actor_id, summary, detail) \
+         VALUES ($1, $2, $3, NULL, 'created', 'human', $4, 'Deleted Project activity', '{}'::jsonb) \
+         RETURNING id",
+    )
+    .bind(w.tenant_id)
+    .bind(item_id)
+    .bind(project_id)
+    .bind(w.owner_pid)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 async fn seed_product_only_activity(pool: &PgPool, w: &TeamWorld, product_id: Uuid) -> Uuid {
     let item_id = Uuid::new_v4();
     sqlx::query(
@@ -1083,6 +1112,35 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
 
     // Product Feed and Product-only Activity: Product Member is deliberately
     // present but is not a Product-scope grant for ExplicitGrant.
+    // A soft-deleted Project must not leak through My Feed, counts, Activity
+    // Detail or Work Item Detail even when an explicit project_member row remains.
+    let deleted_project = seed_read_project(&pool, &w, "DEV050-DELETED").await;
+    sqlx::query("UPDATE core.project SET status = 'deleted' WHERE id = $1")
+        .bind(deleted_project)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO core.project_member (tenant_id, project_id, principal_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(w.tenant_id)
+    .bind(deleted_project)
+    .bind(w.owner_pid)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let deleted_activity_id = seed_project_only_activity(&pool, &w, deleted_project).await;
+    let deleted_activity_uri = format!("/v1/pm/feeds/activities/{deleted_activity_id}");
+    let deleted_item_id: Uuid = sqlx::query_scalar(
+        "SELECT item_id FROM core.work_item_activity WHERE id = $1",
+    )
+    .bind(deleted_activity_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let deleted_work_item_uri = format!("/v1/pm/work-items/{deleted_item_id}");
+
     let product_id = seed_read_product(&pool, &w).await;
     let product_feed_uri = format!("/v1/pm/feeds/products/{product_id}");
     let (status, body) =
@@ -1128,7 +1186,15 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
         response_of(app.clone(), call(&owner_token, "GET", "/v1/pm/feeds/my")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["items"].as_array().unwrap().len(), 1);
-    assert_eq!(body["counts"]["total"], 1);
+    assert_eq!(body["counts"]["total"], 1, "deleted Project activity is excluded");
+
+    // Soft-deleted Project is hidden from both TrustedHuman and ExplicitGrant.
+    for token in [&owner_token, &member_token] {
+        let (status, _) = response_of(app.clone(), call(token, "GET", &deleted_activity_uri)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = response_of(app.clone(), call(token, "GET", &deleted_work_item_uri)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
 
     for (channel, token) in machine_tokens("usr-lead", 1) {
         let (status, body) = response_of(app.clone(), call(&token, "GET", &product_feed_uri)).await;
