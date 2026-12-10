@@ -651,6 +651,93 @@ pub async fn mark_all_my_feed_read(
     Ok(result.rows_affected())
 }
 
+/// Project Feed：项目全部活动（成员资格由 API 层守卫校验）。
+pub async fn project_feed(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    principal_id: Uuid,
+    project_id: Uuid,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<FeedRow>, WorkItemError> {
+    let rows = sqlx::query_as::<_, FeedRow>(&format!(
+        "{FEED_SELECT} \
+          WHERE a.tenant_id = $1 AND a.project_id = $3 \
+          ORDER BY a.created_at DESC, a.id DESC LIMIT $4 OFFSET $5"
+    ))
+    .bind(tenant_id)
+    .bind(principal_id)
+    .bind(project_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// Product Feed：产品维度活动（成员资格由 API 层守卫校验）。
+pub async fn product_feed(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    principal_id: Uuid,
+    product_id: Uuid,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<FeedRow>, WorkItemError> {
+    let rows = sqlx::query_as::<_, FeedRow>(&format!(
+        "{FEED_SELECT} \
+          WHERE a.tenant_id = $1 AND a.product_id = $3 \
+          ORDER BY a.created_at DESC, a.id DESC LIMIT $4 OFFSET $5"
+    ))
+    .bind(tenant_id)
+    .bind(principal_id)
+    .bind(product_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// 已读状态写面（PA-05-09）：批量标记/清除 Read；只动 read_at，不碰
+/// Notified/Processed/Approved（四概念互不等同）。
+pub async fn mark_read_state(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    principal_id: Uuid,
+    item_ids: &[Uuid],
+    read: bool,
+) -> Result<u64, WorkItemError> {
+    if item_ids.is_empty() {
+        return Err(WorkItemError::Validation("item_ids must not be empty"));
+    }
+    let result = if read {
+        sqlx::query(
+            "INSERT INTO core.work_item_read_state (tenant_id, principal_id, item_id, read_at) \
+             SELECT $1, $2, x.item_id, now() \
+               FROM unnest($3::uuid[]) AS x(item_id) \
+             ON CONFLICT (principal_id, item_id) \
+               DO UPDATE SET read_at = now()",
+        )
+        .bind(tenant_id)
+        .bind(principal_id)
+        .bind(item_ids)
+        .execute(pool)
+        .await?
+    } else {
+        sqlx::query(
+            "UPDATE core.work_item_read_state SET read_at = NULL \
+              WHERE tenant_id = $1 AND principal_id = $2 AND item_id = ANY($3)",
+        )
+        .bind(tenant_id)
+        .bind(principal_id)
+        .bind(item_ids)
+        .execute(pool)
+        .await?
+    };
+    Ok(result.rows_affected())
+}
+
 // ─────────────────────────────────────────── 详情面（PA-05 UI 屏 04/05/06）
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
