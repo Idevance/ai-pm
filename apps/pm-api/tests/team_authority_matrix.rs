@@ -909,7 +909,7 @@ async fn seed_read_product(pool: &PgPool, w: &TeamWorld) -> Uuid {
     );
     let product_id: Uuid = sqlx::query_scalar(
         "INSERT INTO core.product (team_id, tenant_id, key, name, status) \
-         VALUES ($1, $2, $3, 'DEV-TASK-050 Product', 'active') RETURNING id",
+         VALUES ($1, $2, $3, 'DEV-TASK-050 Product', 'normal') RETURNING id",
     )
     .bind(w.team_id)
     .bind(w.tenant_id)
@@ -1253,17 +1253,22 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
         );
     }
 
+    // Machine channels resolve to the same principal (sub usr-lead) and were
+    // denied above. Before the owner's own authorized read below, that
+    // principal must still have zero read-state rows for this item; the
+    // owning-Team Member's row from the authorized read above is expected.
     let read_rows: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM core.work_item_read_state WHERE tenant_id = $1 AND item_id = (SELECT item_id FROM core.work_item_activity WHERE id = $2)",
+        "SELECT count(*) FROM core.work_item_read_state WHERE tenant_id = $1 AND item_id = (SELECT item_id FROM core.work_item_activity WHERE id = $2) AND principal_id = $3",
     )
     .bind(w.tenant_id)
     .bind(activity_id)
+    .bind(w.owner_pid)
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(
         read_rows, 0,
-        "denied activity detail / mark-all-read must have zero side effects"
+        "denied activity detail / mark-all-read must have zero side effects for the denied principal"
     );
 
     // TrustedHuman can open the activity and mark only its own read state.
