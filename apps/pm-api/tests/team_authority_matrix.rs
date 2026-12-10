@@ -880,10 +880,12 @@ async fn project_lifecycle_channel_matrix(pool: PgPool) {
 // ───────────────────────────── DEV-TASK-050 Team-wide read channel boundaries
 
 async fn seed_read_project(pool: &PgPool, w: &TeamWorld, code: &str) -> Uuid {
+    let customer_name = format!("DEV-TASK-050-{code}");
     let customer_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.customer (tenant_id, name) VALUES ($1, 'DEV-TASK-050') RETURNING id",
+        "INSERT INTO core.customer (tenant_id, name) VALUES ($1, $2) RETURNING id",
     )
     .bind(w.tenant_id)
+    .bind(customer_name)
     .fetch_one(pool)
     .await
     .unwrap();
