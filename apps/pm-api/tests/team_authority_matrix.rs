@@ -1134,13 +1134,12 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
     .unwrap();
     let deleted_activity_id = seed_project_only_activity(&pool, &w, deleted_project).await;
     let deleted_activity_uri = format!("/v1/pm/feeds/activities/{deleted_activity_id}");
-    let deleted_item_id: Uuid = sqlx::query_scalar(
-        "SELECT item_id FROM core.work_item_activity WHERE id = $1",
-    )
-    .bind(deleted_activity_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let deleted_item_id: Uuid =
+        sqlx::query_scalar("SELECT item_id FROM core.work_item_activity WHERE id = $1")
+            .bind(deleted_activity_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let deleted_work_item_uri = format!("/v1/pm/work-items/{deleted_item_id}");
 
     let product_id = seed_read_product(&pool, &w).await;
@@ -1188,13 +1187,17 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
         response_of(app.clone(), call(&owner_token, "GET", "/v1/pm/feeds/my")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["items"].as_array().unwrap().len(), 1);
-    assert_eq!(body["counts"]["total"], 1, "deleted Project activity is excluded");
+    assert_eq!(
+        body["counts"]["total"], 1,
+        "deleted Project activity is excluded"
+    );
 
     // Soft-deleted Project is hidden from both TrustedHuman and ExplicitGrant.
     for token in [&owner_token, &member_token] {
         let (status, _) = response_of(app.clone(), call(token, "GET", &deleted_activity_uri)).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        let (status, _) = response_of(app.clone(), call(token, "GET", &deleted_work_item_uri)).await;
+        let (status, _) =
+            response_of(app.clone(), call(token, "GET", &deleted_work_item_uri)).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
