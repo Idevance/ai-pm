@@ -122,12 +122,16 @@ async fn seed_tenant_member(pool: &PgPool, tenant_id: Uuid, sub: &str, role: &st
     .await
     .unwrap();
     // TEAM-COLLAB：主体加 fixture-team 成员行（普通可见性边界 = owning Team）。
+    // DEV-TASK-049：Team 角色跟随租户角色参数——fixture Team 即项目 owning
+    // Team，管理面测试的 owner 必须是 owning-Team Owner（Project Member
+    // Owner 责任行不再是管理授权）。
     sqlx::query(
         "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
-         VALUES (core.fixture_team_id($1), $2, $1, 'member') ON CONFLICT DO NOTHING",
+         VALUES (core.fixture_team_id($1), $2, $1, $3) ON CONFLICT DO NOTHING",
     )
     .bind(tenant_id)
     .bind(principal)
+    .bind(role)
     .execute(pool)
     .await
     .unwrap();

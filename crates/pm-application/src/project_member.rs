@@ -17,7 +17,7 @@
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use pm_domain::{ProjectMemberRole, TeamRole};
+use pm_domain::ProjectMemberRole;
 
 use crate::actor::AuditActor;
 use crate::pm_write::append_audit;
@@ -236,82 +236,71 @@ pub async fn apply_member_change(
     Ok(outcome)
 }
 
-/// 调用人是否是该项目的管理者：项目 owner **或** 租户 owner/admin。
+/// 调用人是否是**目标 Project 归属 Team** 的 Owner（DEV-TASK-049 语义）。
 ///
-/// 供 Project 成员管理（apply_member_change）与 Git 能力授权管理等
-/// 「项目级管理面」共用（S01-W13 / I3-B 同口径）。
+/// 项目级管理权（Project 成员管理 / AI Role / execution policy / Team LLM
+/// project policy）唯一授权锚 = `core.project.team_id` 对应 Team 的有效人类
+/// Owner（实时查库，不读 token）。两条历史 fallback 已按 Owner 裁决移除：
+///
+/// 1. **Project Member Owner 责任行不再是管理授权**——`project_member
+///    .role='owner'` 只是责任/分配数据（DEV-TASK-045 Owner decision，
+///    2026-12-09），不能单独授予 AI Role、execution policy 或成员管理权。
+/// 2. **不再按 Tenant 查任意 Team**——旧实现 `WHERE t.tenant_id = $1` 在
+///    多 Team 租户下会把别的 Team 的 Owner 提升为本项目管理人；现改为
+///    `tm.team_id = p.team_id` 目标关联，multi-Team 租户下天然正确
+///    （V1 one-Team-per-Tenant 仍由 onboarding 保障，见
+///    `team_onboarding::create_team`，本 helper 不再隐式依赖它）。
+///
+/// 项目不存在/跨租户 → false（不泄露存在性）。
 pub async fn is_project_manager(
     pool: &PgPool,
     tenant_id: Uuid,
     project_id: Uuid,
     actor_id: Uuid,
 ) -> Result<bool, ProjectMemberError> {
-    // Team Owner 短路（P4-ORG：Team 面事实源 = core.team_member；admin 角色
-    // 已取消，D-1 下 Tenant Admin 不再参与任何管理面）。
-    let team_role: Option<String> = sqlx::query_scalar(
-        "SELECT tm.role FROM core.team_member tm            JOIN core.team t ON t.id = tm.team_id           WHERE t.tenant_id = $1 AND tm.principal_id = $2",
-    )
-    .bind(tenant_id)
-    .bind(actor_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(db_err)?;
-    if let Some(role) = team_role.as_deref().and_then(TeamRole::parse) {
-        if role.is_owner() {
-            return Ok(true);
-        }
-    }
-    let project_role: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM core.project_member WHERE project_id = $1 AND principal_id = $2",
+    let ok: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.project p \
+             JOIN core.team_member tm \
+               ON tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \
+              AND tm.role = 'owner' \
+             JOIN core.principal pr ON pr.id = tm.principal_id \
+              AND pr.kind = 'human' AND pr.is_active \
+              WHERE p.id = $1 AND p.tenant_id = $2 AND tm.principal_id = $3)",
     )
     .bind(project_id)
+    .bind(tenant_id)
     .bind(actor_id)
-    .fetch_optional(pool)
+    .fetch_one(pool)
     .await
     .map_err(db_err)?;
-    Ok(project_role
-        .as_deref()
-        .and_then(ProjectMemberRole::parse)
-        .is_some_and(|role| role.is_manager()))
+    Ok(ok.unwrap_or(false))
 }
 
-/// 调用人是否是该项目的管理者：项目 owner **或** 租户 owner/admin。
+/// 事务内版本（同 [`is_project_manager`] 语义；锁内实时查库）。
 async fn is_manager(
     tx: &mut Transaction<'static, Postgres>,
     tenant_id: Uuid,
     project_id: Uuid,
     actor_id: Uuid,
 ) -> Result<bool, ProjectMemberError> {
-    // Team Owner 短路（P4-ORG：Team 面事实源 = core.team_member；admin 角色
-    // 已取消，D-1 下 Tenant Admin 不再参与任何管理面）。
-    let team_role: Option<String> = sqlx::query_scalar(
-        "SELECT tm.role FROM core.team_member tm            JOIN core.team t ON t.id = tm.team_id           WHERE t.tenant_id = $1 AND tm.principal_id = $2",
-    )
-    .bind(tenant_id)
-    .bind(actor_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(db_err)?;
-
-    if let Some(role) = team_role.as_deref().and_then(TeamRole::parse) {
-        if role.is_owner() {
-            return Ok(true);
-        }
-    }
-
-    let project_role: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM core.project_member WHERE project_id = $1 AND principal_id = $2",
+    let ok: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.project p \
+             JOIN core.team_member tm \
+               ON tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \
+              AND tm.role = 'owner' \
+             JOIN core.principal pr ON pr.id = tm.principal_id \
+              AND pr.kind = 'human' AND pr.is_active \
+              WHERE p.id = $1 AND p.tenant_id = $2 AND tm.principal_id = $3)",
     )
     .bind(project_id)
+    .bind(tenant_id)
     .bind(actor_id)
-    .fetch_optional(&mut **tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(db_err)?;
-
-    Ok(project_role
-        .as_deref()
-        .and_then(ProjectMemberRole::parse)
-        .is_some_and(|role| role.is_manager()))
+    Ok(ok.unwrap_or(false))
 }
 
 /// 授予项目成员。

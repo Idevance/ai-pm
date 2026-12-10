@@ -151,6 +151,13 @@ async fn run_change(
     project_id: Uuid,
     op: MemberOp,
 ) -> Response {
+    // DEV-TASK-049：项目成员管理是 owning-Team Owner 的项目管理操作——
+    // 通道边界同 DEV-TASK-044（机器/委托通道先行 403，先于任何写入/审计）。
+    if pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode)
+        != pm_application::authz::CallerScope::TrustedHuman
+    {
+        return forbidden("project administration requires an interactive human session");
+    }
     let actor = caller.audit_actor();
     match apply_member_change(&state.pool, &actor, caller.tenant_id, project_id, op).await {
         Ok(outcome) => {

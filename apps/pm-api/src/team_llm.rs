@@ -68,9 +68,10 @@ pub(crate) fn router() -> Router<AppState> {
         )
 }
 
-/// 项目域守卫：项目必须属于调用者租户，且调用者为
-/// manager（租户 owner/admin 或项目 owner，§12「Team Owner/Admin ✓、
-/// Project Admin ✓」口径）。
+/// 项目域守卫（DEV-TASK-049 语义）：项目租户边界 404 → 可信交互人类 403
+///（DEV-TASK-044 通道口径）→ **目标 Project 归属 Team 的 Owner**
+///（`is_project_manager` 目标关联裁决；Project Member Owner 责任行与任意
+/// Team/Tenant admin 标志均不再是授权）。
 async fn guard_project_manager(
     state: &AppState,
     caller: &AuthedPrincipal,
@@ -87,6 +88,13 @@ async fn guard_project_manager(
     let _ = project_tenant
         .filter(|t| t == &caller.tenant_id)
         .ok_or_else(|| err_not_found("project not found"))?;
+    if crate::team_llm_guard::caller_scope(caller)
+        != pm_application::authz::CallerScope::TrustedHuman
+    {
+        return Err(err_forbidden(
+            "project administration requires an interactive human session",
+        ));
+    }
     match pm_application::project_member::is_project_manager(
         &state.pool,
         caller.tenant_id,

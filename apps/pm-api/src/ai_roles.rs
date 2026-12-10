@@ -87,15 +87,26 @@ async fn require_read_access(
     require_project_visible(&state.pool, project_id, &principal).await
 }
 
-/// 写守卫：租户 owner/admin 或项目 owner（§12「Team Owner/Admin ✓」同款矩阵）。
+/// 写守卫（DEV-TASK-049 语义）：
+/// ① 项目租户边界（不存在/跨租户 404，不泄露存在性）；
+/// ② 通道边界（DEV-TASK-044 同款）：仅可信交互人类（`interactive`/受守卫的
+///    dev/test `off`）可管理——机器/委托通道不因解析到人类 principal 而继承；
+/// ③ **目标 Project 归属 Team 的 Owner**（`is_project_manager` 已按
+///    `project.team_id` 目标关联裁决；`principal.is_admin` Tenant/任意-Team
+///    标志不再绕过目标 Project ownership，Project Member Owner 责任行也
+///    不再是管理授权）。
 async fn guard_role_manager(
     state: &AppState,
     principal: &AuthedPrincipal,
     project_id: Uuid,
 ) -> ApiResult<()> {
     require_project_tenant(state, project_id, principal).await?;
-    if principal.is_admin {
-        return Ok(());
+    if pm_application::authz::CallerScope::from_auth_mode(&principal.auth_mode)
+        != pm_application::authz::CallerScope::TrustedHuman
+    {
+        return Err(ApiError::Forbidden(
+            "project administration requires an interactive human session",
+        ));
     }
     match pm_application::project_member::is_project_manager(
         &state.pool,
