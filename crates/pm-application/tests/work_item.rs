@@ -877,3 +877,94 @@ async fn work_item_detail_relations_and_execution_logs(pool: PgPool) {
         .unwrap();
     assert_eq!(row.summary, activity.summary);
 }
+
+/// DEV-TASK-051（043 F-3）：my_feed 过滤值与分页参数全部走绑定占位符——
+/// 注入形 actor_type/activity_type 按字面量过滤（不扩大结果集、不改语句
+/// 语义），单引号不再引发 500；合法过滤值行为不变。
+#[sqlx::test(migrations = "../../migrations")]
+async fn my_feed_filters_are_parameterized_literals(pool: PgPool) {
+    use pm_application::work_item::MyFeedFilter;
+
+    fn filter(actor: Option<&str>, activity: Option<&str>) -> MyFeedFilter {
+        MyFeedFilter {
+            unread_only: false,
+            attention_only: false,
+            actor_type: actor.map(str::to_string),
+            activity_type: activity.map(str::to_string),
+            project_id: None,
+        }
+    }
+
+    let (tenant_id, project_id, principal_id) = seed_world(&pool).await;
+    seed_task_with_activity(&pool, tenant_id, project_id, principal_id, "F3 Feed").await;
+    sqlx::query(
+        "INSERT INTO core.project_member (project_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'owner')",
+    )
+    .bind(project_id)
+    .bind(principal_id)
+    .bind(tenant_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 注入形 actor_type：字面量匹配 → 空结果（修复前会改写 WHERE）。
+    let rows = my_feed(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+        Some(&filter(Some("' OR 1=1 --"), None)),
+        50,
+        0,
+    )
+    .await
+    .unwrap();
+    assert!(rows.is_empty(), "injection payload must filter as literal");
+
+    // 单引号过滤值：合法查询（修复前 500）。
+    let rows = my_feed(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+        Some(&filter(Some("it's"), None)),
+        50,
+        0,
+    )
+    .await
+    .unwrap();
+    assert!(rows.is_empty(), "apostrophe filter is a literal, no 500");
+
+    // 注入形 activity_type 同理。
+    let rows = my_feed(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+        Some(&filter(None, Some("created' OR activity_type <> 'created"))),
+        50,
+        0,
+    )
+    .await
+    .unwrap();
+    assert!(rows.is_empty(), "injection payload must filter as literal");
+
+    // 合法过滤值行为保持：human/created 命中种子活动。
+    let rows = my_feed(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+        Some(&filter(Some("human"), Some("created"))),
+        50,
+        0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "legitimate filter still matches the seeded activity"
+    );
+}

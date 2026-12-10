@@ -552,26 +552,42 @@ pub async fn my_feed(
     if f.unread_only || f.attention_only {
         sql.push_str(" AND r.read_at IS NULL");
     }
-    if let Some(actor) = f.actor_type.as_deref() {
-        sql.push_str(&format!(" AND a.actor_type = '{actor}'"));
+    // DEV-TASK-051（043 F-3）：过滤值（actor_type/activity_type 可含任意客户端
+    // 文本）与分页参数一律走绑定占位符，不再拼接进 SQL 文本——注入载荷按
+    // 字面量过滤，不再改变语句语义，单引号也不再引发 500。
+    let mut next_param = 3usize;
+    if f.actor_type.is_some() {
+        sql.push_str(&format!(" AND a.actor_type = ${next_param}"));
+        next_param += 1;
     }
-    if let Some(kind) = f.activity_type.as_deref() {
-        sql.push_str(&format!(" AND a.activity_type = '{kind}'"));
+    if f.activity_type.is_some() {
+        sql.push_str(&format!(" AND a.activity_type = ${next_param}"));
+        next_param += 1;
     }
-    if let Some(project) = f.project_id {
-        sql.push_str(&format!(" AND a.project_id = '{project}'"));
+    if f.project_id.is_some() {
+        sql.push_str(&format!(" AND a.project_id = ${next_param}"));
+        next_param += 1;
     }
     if f.attention_only {
         sql.push_str(" AND w.status IN ('open','blocked','in_review')");
     }
+    let offset_param = next_param + 1;
     sql.push_str(&format!(
-        " ORDER BY a.created_at DESC, a.id DESC LIMIT {limit} OFFSET {offset}"
+        " ORDER BY a.created_at DESC, a.id DESC LIMIT ${next_param} OFFSET ${offset_param}"
     ));
-    let rows = sqlx::query_as::<_, FeedRow>(&sql)
+    let mut query = sqlx::query_as::<_, FeedRow>(&sql)
         .bind(tenant_id)
-        .bind(principal_id)
-        .fetch_all(pool)
-        .await?;
+        .bind(principal_id);
+    if let Some(actor) = f.actor_type.as_deref() {
+        query = query.bind(actor);
+    }
+    if let Some(kind) = f.activity_type.as_deref() {
+        query = query.bind(kind);
+    }
+    if let Some(project) = f.project_id {
+        query = query.bind(project);
+    }
+    let rows = query.bind(limit).bind(offset).fetch_all(pool).await?;
     Ok(rows)
 }
 
