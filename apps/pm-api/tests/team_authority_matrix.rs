@@ -989,7 +989,11 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
     assert_eq!(status, StatusCode::OK, "interactive Team Owner: {body}");
     let member_token = interactive_token("usr-member", 1);
     let (status, body) = response_of(app.clone(), call(&member_token, "GET", &roster_uri)).await;
-    assert_eq!(status, StatusCode::OK, "interactive owning-Team Member: {body}");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "interactive owning-Team Member: {body}"
+    );
 
     // Same principal, same Team Owner/admin role, but no explicit Project Member
     // row: all machine/unknown channels are hidden (404), despite is_admin=true.
@@ -1105,15 +1109,13 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
             .await
             .unwrap();
     let work_item_uri = format!("/v1/pm/work-items/{work_item_id}");
-    let (status, body) =
-        response_of(app.clone(), call(&member_token, "GET", &activity_uri)).await;
+    let (status, body) = response_of(app.clone(), call(&member_token, "GET", &activity_uri)).await;
     assert_eq!(
         status,
         StatusCode::OK,
         "interactive owning-Team Member opens Product-only Activity Detail: {body}"
     );
-    let (status, body) =
-        response_of(app.clone(), call(&member_token, "GET", &work_item_uri)).await;
+    let (status, body) = response_of(app.clone(), call(&member_token, "GET", &work_item_uri)).await;
     assert_eq!(
         status,
         StatusCode::OK,
