@@ -361,6 +361,7 @@ async fn acp481_482_authorization_gates_reacquire(pool: PgPool) {
         "expired_deadline",
         new_dl,
         &a,
+        pm_application::authz::CallerScope::TrustedHuman,
     )
     .await
     .unwrap();
@@ -396,6 +397,7 @@ async fn acp481_482_authorization_gates_reacquire(pool: PgPool) {
         run_id,
         auth_id,
         &a,
+        pm_application::authz::CallerScope::TrustedHuman,
     )
     .await
     .unwrap());
@@ -479,4 +481,74 @@ async fn acp483_workspace_mutual_exclusion_operationalization(pool: PgPool) {
         before, after,
         "reacquire must not create a run or change the shield"
     );
+}
+
+/// DEV-TASK-051（043 F-1）：服务层通道兜底——ExplicitGrant（api_key/service/
+/// unknown 等）主体直接调用授予/撤销必须失败（Forbidden），且零副作用：
+/// 不产生授权行、不落 `run.execution_authorized` 审计行。TrustedHuman 正常
+/// 路径由 acp481_482 覆盖，此处只断言拒绝面。
+#[sqlx::test(migrations = "../../migrations")]
+async fn execution_authorization_service_rejects_explicit_grant(pool: PgPool) {
+    use pm_application::authz::CallerScope;
+
+    let (project_id, task_id, human_id, _dev) = seed(&pool, "ACP482-CH").await;
+    let run_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task_run (project_id, task_id, attempt_no, run_kind, status, tenant_id) \
+         VALUES ($1, $2, 1, 'delivery', 'queued', (SELECT tenant_id FROM core.project WHERE id = $1)) \
+         RETURNING id",
+    )
+    .bind(project_id)
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let a = AuditActor::principal(human_id);
+    let new_dl = chrono::Utc::now() + chrono::Duration::hours(1);
+
+    let err = acp06_07::grant_execution_authorization(
+        &pool,
+        SYSTEM_TENANT,
+        project_id,
+        run_id,
+        None,
+        human_id,
+        "machine channel must not inherit human owner authority",
+        new_dl,
+        &a,
+        CallerScope::ExplicitGrant,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("forbidden"), "{err}");
+
+    let err = acp06_07::revoke_execution_authorization(
+        &pool,
+        SYSTEM_TENANT,
+        project_id,
+        run_id,
+        Uuid::nil(),
+        &a,
+        CallerScope::ExplicitGrant,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("forbidden"), "{err}");
+
+    let auth_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM delivery.task_run_execution_authorization WHERE run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(auth_rows, 0, "denied grant must leave no authorization row");
+    let audit_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance.audit_log \
+          WHERE project_id = $1 AND action = 'run.execution_authorized'",
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit_rows, 0, "denied grant/revoke must leave no audit row");
 }

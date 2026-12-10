@@ -29,18 +29,22 @@ impl RunRepo for PgRunRepo {
     async fn run_authorization_ctx(
         &self,
         tenant_id: Uuid,
-        _principal_id: Uuid,
+        principal_id: Uuid,
         run_id: Uuid,
     ) -> Result<Option<RunAuthorizationCtx>, sqlx::Error> {
+        // DEV-TASK-051（043 F-1）：此前 `_principal_id` 未绑定，`tm.principal_id = $2`
+        // 误比 tenant_id，租户 Owner 角色分支恒空。现按 $3 正确绑定调用者主体；
+        // 通道校验在 API/应用层（该角色分支仅 TrustedHuman 可达）。
         let row: Option<(Uuid, Option<String>)> = sqlx::query_as(
             "SELECT r.project_id, tm.role \
              FROM delivery.task_run r \
              LEFT JOIN core.tenant_member tm \
-               ON tm.tenant_id = r.tenant_id AND tm.principal_id = $2 \
+               ON tm.tenant_id = r.tenant_id AND tm.principal_id = $3 \
              WHERE r.id = $1 AND r.tenant_id = $2",
         )
         .bind(run_id)
         .bind(tenant_id)
+        .bind(principal_id)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|(project_id, role)| {

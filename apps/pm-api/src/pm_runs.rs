@@ -77,11 +77,21 @@ async fn cleanup_needs_human(
 }
 
 /// ACP-07 守卫：run 存在于调用者租户 + 授权者为其租户 admin 或项目 owner。
+///
+/// DEV-TASK-051（043 F-1）：执行授权是受保护的人工决策（Lead/Approver 语义）。
+/// 此前守卫只看 `core.tenant_member.role` / `core.project_member.role`，不区分
+/// 调用通道——同主体 `api_key`/`service`/unknown 令牌可继承人类 Owner 权限。
+/// 现复用统一人工决策门（通道 + 查库核验 human 主体，先于任何存在性/角色
+/// 泄露，与 `project_members` 写面 403→404 序一致），角色判定仅对 TrustedHuman
+/// 生效；服务层另有 CallerScope 兜底（不经 Handler 不可绕过）。
 async fn ensure_authorization_manager(
     state: &AppState,
     principal: &AuthedPrincipal,
     run_id: Uuid,
 ) -> Result<(Uuid, Uuid, bool), Response> {
+    if let Err(err) = crate::support::require_human_decision_context(&state.pool, principal).await {
+        return Err(err.into_response());
+    }
     let ctx = run_repo(&state.pool)
         .run_authorization_ctx(principal.tenant_id, principal.principal_id, run_id)
         .await
@@ -139,6 +149,8 @@ async fn grant_authorization_handler(
             Ok(v) => v,
             Err(resp) => return resp,
         };
+    // DEV-TASK-051（043 F-1）：服务端权威通道随调用下传服务层兜底校验。
+    let scope = CallerScope::from_auth_mode(&principal.auth_mode);
     let actor = principal.audit_actor();
     let id = pm_application::acp06_07::grant_execution_authorization(
         &state.pool,
@@ -150,12 +162,20 @@ async fn grant_authorization_handler(
         &body.reason,
         body.new_deadline_at,
         &actor,
+        scope,
     )
     .await;
     match id {
         Ok(id) => (
             StatusCode::CREATED,
             Json(json!({ "authorization_id": id, "run_id": run_id, "new_deadline_at": body.new_deadline_at })),
+        )
+            .into_response(),
+        // 服务层兜底拒绝（非 TrustedHuman）按 403 语义返回；理论上已被
+        // ensure_authorization_manager 拦截，此处不吞通道违规。
+        Err(pm_application::acp06_07::Acp067Error::Forbidden(msg)) => (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "code": "FORBIDDEN", "message": msg })),
         )
             .into_response(),
         Err(e) => (
@@ -181,6 +201,7 @@ async fn revoke_authorization_handler(
         Ok(v) => v,
         Err(resp) => return resp,
     };
+    let scope = CallerScope::from_auth_mode(&principal.auth_mode);
     let actor = principal.audit_actor();
     match pm_application::acp06_07::revoke_execution_authorization(
         &state.pool,
@@ -189,6 +210,7 @@ async fn revoke_authorization_handler(
         run_id,
         body.authorization_id,
         &actor,
+        scope,
     )
     .await
     {
@@ -196,6 +218,11 @@ async fn revoke_authorization_handler(
             Json(json!({ "authorization_id": body.authorization_id, "revoked": revoked }))
                 .into_response()
         }
+        Err(pm_application::acp06_07::Acp067Error::Forbidden(msg)) => (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "code": "FORBIDDEN", "message": msg })),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "code": "internal", "message": e.to_string() })),
