@@ -992,6 +992,9 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
     let roster_uri = format!("/v1/pm/projects/{project_id}/members");
     let (status, body) = response_of(app.clone(), call(&owner_token, "GET", &roster_uri)).await;
     assert_eq!(status, StatusCode::OK, "interactive Team Owner: {body}");
+    let member_token = interactive_token("usr-member", 1);
+    let (status, body) = response_of(app.clone(), call(&member_token, "GET", &roster_uri)).await;
+    assert_eq!(status, StatusCode::OK, "interactive owning-Team Member: {body}");
 
     // Same principal, same Team Owner/admin role, but no explicit Project Member
     // row: all machine/unknown channels are hidden (404), despite is_admin=true.
@@ -1067,6 +1070,8 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
     let product_feed_uri = format!("/v1/pm/feeds/products/{product_id}");
     let (status, body) = response_of(app.clone(), call(&owner_token, "GET", &product_feed_uri)).await;
     assert_eq!(status, StatusCode::OK, "interactive Team Owner reads Product feed: {body}");
+    let (status, body) = response_of(app.clone(), call(&member_token, "GET", &product_feed_uri)).await;
+    assert_eq!(status, StatusCode::OK, "interactive owning-Team Member reads Product feed without Product Member row: {body}");
 
     let activity_id = seed_product_only_activity(&pool, &w, product_id).await;
     let activity_uri = format!("/v1/pm/feeds/activities/{activity_id}");
@@ -1078,6 +1083,10 @@ async fn project_roster_product_feed_and_activity_obey_caller_scope(pool: PgPool
     .await
     .unwrap();
     let work_item_uri = format!("/v1/pm/work-items/{work_item_id}");
+    let (status, body) = response_of(app.clone(), call(&member_token, "GET", &activity_uri)).await;
+    assert_eq!(status, StatusCode::OK, "interactive owning-Team Member opens Product-only Activity Detail: {body}");
+    let (status, body) = response_of(app.clone(), call(&member_token, "GET", &work_item_uri)).await;
+    assert_eq!(status, StatusCode::OK, "interactive owning-Team Member opens Product-only Work Item Detail: {body}");
 
     // TrustedHuman My Feed keeps its existing Product-member-based personal
     // selector and can open the Product-only activity.
