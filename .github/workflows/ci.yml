@@ -8,9 +8,17 @@
 #
 # 完整覆盖保障：
 #   - tier 2 复用 PA-08 的原始作业定义（reusable workflow），命令不删不降。
-#   - PA-08 的 push(master) 与 workflow_dispatch 触发保持不变：合并后 master
-#     永远跑全量；发布前另需 Release 回归（tier 3，Owner 决策项）。
+#   - PA-08 push(master) 的 paths 过滤与 triage 的 Tier 2 高风险路径集合逐项
+#     一致（scripts/ci/impact_verification.py 静态扫描强制校验）：任何在 PR
+#     上升级为 tier 2 的可枚举路径，合并进 master 后必然再次触发 PA-08 全量
+#     门禁；docs-only 等无验证范围的变更不触发（与 tier 0 语义一致）。
+#     无法枚举的 fail-safe 路径（新增的未知顶层路径）是已登记的已知残余：
+#     PR 侧 tier 2 全量 + workflow_dispatch 手动全量 + 发布前 Release 回归
+#     兜底。workflow_dispatch 触发保留。
 #   - 前端验证由独立 Frontend CI workflow 按路径触发，不占用 Rust 分级作业。
+#   - 仅 PA-07 白名单策略文件（policies/ai-pm-ai-lead-v2.yaml）允许 tier 1
+#     且无 crate 闭包：定向回归由 PA-07 自身的 pull_request 路径过滤真实
+#     触发；其余 policies/ 变更一律 tier 2。
 #   - 影响无法判定时 triage 一律放宽为 tier 2（fail-safe）。
 #
 # 本 workflow 自身或 scripts/ci/** 变更时，triage 判为 tier 2 → 完整 CI 验证自身。

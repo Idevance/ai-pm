@@ -3,8 +3,13 @@
 #     作业命令保持原样、不删不降。
 #   - PR 直接触发已移除：PR 上的完整验证由 CI Tiered（ci.yml）按变更影响
 #     triage 结果通过 workflow_call 调用本文件执行（tier 2）。
-#   - push(master) 与 workflow_dispatch 触发保持不变：合并后 master 永远
-#     执行全量验证。
+#   - push(master) 的 paths 过滤与 scripts/ci/impact_analysis.py 的 Tier 2
+#     高风险路径集合逐项一致（scripts/ci/impact_verification.py 静态扫描
+#     校验）：PR 上升级为 tier 2 的可枚举路径合并后必然再次全量验证；
+#     crates//apps/** Rust 源码在 push 同样全量；docs-only 不触发。
+#     无法枚举的 fail-safe 路径（新增未知顶层路径）为已登记残余，由 PR 侧
+#     tier 2 全量 + workflow_dispatch + 发布前 Release 回归兜底。
+#   - workflow_dispatch 保留，可随时手动全量。
 name: PA-08 Registry Portability
 
 concurrency:
@@ -15,13 +20,27 @@ on:
   workflow_call: {}
   push:
     branches: [master]
+    # 与 impact_analysis.py 的 Tier 2 集合（TIER2_ROOT_FILES / TIER2_PATTERNS
+    # / TIER2_PREFIXES / scripts/ci/）逐项对应；勿单方面增删——改动须同步
+    # 通过 scripts/ci/impact_verification.py 的覆盖一致性校验。
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
-      - ".cargo/config.toml"
+      - ".cargo/**"
       - "crates/**"
       - "apps/**"
-      - ".github/workflows/pa08-registry-portability.yml"
+      - "migrations/**"
+      - "infrastructure/**"
+      - "services/**"
+      - "skills/**"
+      - "test-case/**"
+      - "tools/**"
+      - "policies/**"
+      - "scripts/ci/**"
+      - ".github/**"
+      - "Dockerfile"
+      - "rust-toolchain*"
+      - "docker-compose*"
   workflow_dispatch:
 
 permissions:

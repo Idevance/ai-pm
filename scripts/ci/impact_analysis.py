@@ -6,8 +6,13 @@ range, the affected workspace-crate closure (reverse dependency closure,
 including dev-dependency edges), and job-routing flags. Consumed by
 .github/workflows/ci.yml to decide which verification jobs run on a pull
 request. Full coverage (tier 2) is preserved for high-risk paths, CI/workflow
-changes, and anything unrecognized; full-workspace verification always runs
-post-merge on master push (PA-08 push trigger unchanged).
+changes, and anything unrecognized. The PA-08 push(master) path filter
+mirrors the Tier-2 high-risk path set (enforced statically by
+impact_verification.py), so every enumerable tier-2 change re-runs the full
+workspace gate after merge to master; docs-only changes do not (tier 0
+semantics). Changes to a PA-07 whitelisted policy file run PA-07 targeted
+regression via PA-07's own pull_request paths filter; all other policies/
+changes widen to tier 2.
 
 Design contract: dev-ai-om docs/dev/architecture/ai-pm-ci-tiered-testing.md.
 Fail-safe rule: when impact cannot be determined, widen (tier 2), never narrow.
@@ -22,6 +27,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
@@ -47,8 +53,13 @@ TIER2_PREFIXES = (
 # faster (4 parallel shards) than a single-job closure test run.
 WIDE_CLOSURE_ESCALATION = 6
 TIER1_PREFIXES = ("crates/", "apps/")
-# AI-lead policy: targeted regression is owned by PA-07 (self-triggered paths).
-TIER1_NO_CRATE_PREFIXES = ("policies/",)
+# Policy rules: only the exact policies/ files covered by PA-07's
+# pull_request path filter may take Tier 1 (the targeted regression
+# self-triggers); every other policies/ change widens to tier 2. The
+# whitelist is derived from the workflow at runtime — no second copy to
+# drift (see pa07_policy_whitelist below).
+POLICIES_PREFIX = "policies/"
+PA07_WORKFLOW_FILE = ".github/workflows/pa07-blast-radius.yml"
 DOCS_ONLY_SUFFIXES = (".md", ".markdown", ".txt", ".svg", ".png", ".jpg", ".gif")
 
 FRONTEND_PREFIX = "ai-frontend/"
@@ -91,8 +102,84 @@ def merge_base(repo: Path, base: str, head: str) -> str:
 
 
 def changed_files(repo: Path, base: str, head: str) -> list[str]:
-    out = run_git(repo, "diff", "--name-only", "--diff-filter=ACMRDT", "-z", base, head)
+    # --no-renames: a rename/move must be seen as BOTH the old path
+    # (deletion) and the new path (addition), so the source crate of a
+    # cross-crate move still enters the impact scope together with the
+    # destination crate (git's default rename detection would report only
+    # the new path and hide the deletion). -z keeps NUL separation, so file
+    # paths containing spaces or quotes survive the round trip.
+    out = run_git(
+        repo, "diff", "--no-renames", "--name-only", "--diff-filter=ACMRDT", "-z", base, head
+    )
     return [f for f in out.split("\0") if f]
+
+
+def workflow_trigger_paths(repo: Path, workflow: str, trigger: str) -> list[str] | None:
+    """Paths-filter entries under on.<trigger> of a GitHub workflow file, or
+    None when the file / trigger / paths block cannot be parsed reliably.
+    Callers must treat None as "no coverage" (fail-safe), never as a
+    wildcard. Minimal stdlib parser for this repository's fixed workflow
+    layout; no external YAML dependency."""
+    try:
+        text = (repo / workflow).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    lines = text.splitlines()
+
+    on_i = None
+    for i, ln in enumerate(lines):
+        if ln.rstrip() == "on:" and not ln.lstrip().startswith("#"):
+            on_i = i + 1
+            break
+    if on_i is None:
+        return None
+
+    tri_i = None
+    for i in range(on_i, len(lines)):
+        ln = lines[i]
+        if ln and not ln.startswith((" ", "\t", "#")):
+            break  # left the on: block
+        if ln.startswith(f"  {trigger}:"):
+            tri_i = i + 1
+            break
+    if tri_i is None:
+        return None
+
+    paths_i = None
+    for i in range(tri_i, len(lines)):
+        ln = lines[i]
+        if ln and not ln.startswith((" ", "\t", "#")):
+            break  # left the trigger block
+        if ln.startswith("    ") and not ln.startswith("     ") and ln[4:].startswith("paths:"):
+            paths_i = i + 1
+            break
+    if paths_i is None:
+        return None
+
+    entries: list[str] = []
+    for i in range(paths_i, len(lines)):
+        ln = lines[i]
+        if not ln.startswith("      ") or ln.lstrip().startswith("#"):
+            break
+        item = ln.strip()
+        if item.startswith("- "):
+            val = item[2:].strip().strip("'\"")
+            if val:
+                entries.append(val)
+    return entries
+
+
+def pa07_policy_whitelist(repo: Path) -> frozenset[str]:
+    """Exact policies/ files whose changes PA-07's pull_request path filter
+    covers. This is the single source of truth for the Tier-1 policy
+    whitelist: a whitelisted file always self-triggers PA-07 targeted
+    regression, so Tier 1 with an empty crate closure is never a
+    verification hole. Any parse problem yields an empty whitelist (every
+    policies/ change widens to tier 2) — fail-safe, never fail-open."""
+    entries = workflow_trigger_paths(repo, PA07_WORKFLOW_FILE, "pull_request")
+    if entries is None:
+        return frozenset()
+    return frozenset(e for e in entries if e.startswith(POLICIES_PREFIX))
 
 
 def load_workspace(repo: Path) -> tuple[dict[str, str], dict[str, set[str]]]:
@@ -125,7 +212,11 @@ def load_workspace(repo: Path) -> tuple[dict[str, str], dict[str, set[str]]]:
 
 
 def cargo_metadata(repo: Path, no_deps: bool) -> dict:
-    cmd = ["cargo", "metadata", "--format-version", "1"]
+    # --locked on every call: the analysis must never rewrite Cargo.lock, and
+    # must never silently continue past a lock/manifest drift. Note --no-deps
+    # skips resolution, so the drift is surfaced by the full-metadata call in
+    # load_workspace(); both calls stay locked so neither can touch the lock.
+    cmd = ["cargo", "metadata", "--locked", "--format-version", "1"]
     if no_deps:
         cmd.append("--no-deps")
     proc = subprocess.run(
@@ -156,15 +247,23 @@ def reverse_closure(changed_crates: set[str], edges: dict[str, set[str]]) -> set
 
 
 def crates_needing_db(repo: Path, crates: list[str], prefixes: dict[str, str]) -> set[str]:
-    """Crates whose tests use #[sqlx::test] (need a PostgreSQL service)."""
+    """Crates whose tests use #[sqlx::test] (need a PostgreSQL service).
+    Pure-Python scan (no external grep) so local verification behaves exactly
+    like the ubuntu CI runner."""
     need_db = set()
     for crate in crates:
         root = Path(repo, prefixes[crate])
         for target in (root / "tests", root / "src"):
-            if target.is_dir() and subprocess.run(
-                ["grep", "-rq", "sqlx::test", str(target)], capture_output=True
-            ).returncode == 0:
-                need_db.add(crate)
+            if not target.is_dir():
+                continue
+            for path in target.rglob("*.rs"):
+                try:
+                    if "sqlx::test" in path.read_text(encoding="utf-8", errors="ignore"):
+                        need_db.add(crate)
+                        break
+                except OSError:
+                    continue
+            if crate in need_db:
                 break
     return need_db
 
@@ -179,10 +278,62 @@ def resolve_crate(path: str, prefixes: dict[str, str]) -> str | None:
     return best
 
 
+def path_rule(posix: str, pa07_policies: frozenset[str]) -> tuple[str, str]:
+    """Pure per-path classification shared by analyze() and the static
+    coverage sweep in impact_verification.py (one rule set, no copies).
+
+    Returns (kind, reason). Kinds:
+      root-file          workspace-level file -> tier 2 (enumerated)
+      tier2-path         high-risk prefix      -> tier 2 (enumerated)
+      frontend-script    frontend gate script  -> frontend flag
+      ci-script          scripts/ci/**         -> tier 2 (enumerated)
+      frontend           ai-frontend/**        -> frontend flag
+      policy-covered     in PA-07 whitelist    -> tier 1, PA-07 self-triggers
+      policy-uncovered   other policies/       -> tier 2 (enumerated)
+      crate-path         crates/ or apps/      -> crate resolution by caller
+      neutral            scripts/ docs/        -> no CI scope change
+      root-docs          root docs/asset       -> tier 0
+      failsafe           unrecognized          -> tier 2 (fail-safe, NOT
+                           enumerable — disclosed residual for push coverage)
+    """
+    if posix in TIER2_ROOT_FILES:
+        return "root-file", f"workspace-level file: {posix}"
+    for pat in TIER2_PATTERNS:
+        if fnmatch.fnmatchcase(posix, pat + "*"):
+            return "root-file", f"workspace-level file: {posix}"
+    if any(posix.startswith(p) for p in TIER2_PREFIXES):
+        return "tier2-path", f"high-risk path: {posix}"
+    if posix in FRONTEND_SCRIPTS:
+        return "frontend-script", f"frontend gate script: {posix}"
+    if posix.startswith(CI_SCRIPTS_PREFIX):
+        return "ci-script", f"CI tooling changed: {posix}"
+    if posix.startswith(FRONTEND_PREFIX):
+        return "frontend", f"frontend source: {posix}"
+    if posix.startswith(POLICIES_PREFIX):
+        if posix in pa07_policies:
+            return "policy-covered", f"PA-07 covered policy (targeted regression self-triggers): {posix}"
+        return (
+            "policy-uncovered",
+            f"policy file outside PA-07 targeted-regression paths — widening to full: {posix}",
+        )
+    if any(posix.startswith(p) for p in TIER1_PREFIXES):
+        return "crate-path", ""
+    if any(posix.startswith(p) for p in NEUTRAL_PREFIXES):
+        return "neutral", f"local tooling/docs (no CI scope change): {posix}"
+    # Root-level docs/assets (README.md, plan.md, ...) without any other
+    # scope; files with a directory component in unknown locations are
+    # NOT covered by this rule and fall through to fail-safe.
+    if "/" not in posix and posix.lower().endswith(DOCS_ONLY_SUFFIXES):
+        return "root-docs", f"root docs/asset: {posix}"
+    # Unknown path — fail safe.
+    return "failsafe", f"unrecognized path — widening to full: {posix}"
+
+
 def analyze(repo: Path, base: str, head: str) -> dict:
     mb = merge_base(repo, base, head)
     files = changed_files(repo, mb, head)
     prefixes, edges = load_workspace(repo)
+    pa07_policies = pa07_policy_whitelist(repo)
 
     tier = 0
     flags = {"frontend": False}
@@ -192,50 +343,30 @@ def analyze(repo: Path, base: str, head: str) -> dict:
 
     for f in files:
         posix = PurePosixPath(f).as_posix()
+        kind, reason = path_rule(posix, pa07_policies)
 
-        if posix in TIER2_ROOT_FILES or any(fnmatch.fnmatch(posix, pat + "*") for pat in ("rust-toolchain",)):
+        if kind in ("root-file", "tier2-path", "ci-script", "policy-uncovered", "failsafe"):
             tier = max(tier, 2)
-            reasons.append(f"workspace-level file: {posix}")
+            reasons.append(reason)
             continue
-        if any(posix.startswith(p) for p in TIER2_PREFIXES):
-            tier = max(tier, 2)
-            reasons.append(f"high-risk path: {posix}")
-            continue
-        if posix in FRONTEND_SCRIPTS:
+        if kind in ("frontend-script", "frontend"):
             flags["frontend"] = True
-            reasons.append(f"frontend gate script: {posix}")
+            reasons.append(reason)
             continue
-        if posix.startswith(CI_SCRIPTS_PREFIX):
-            tier = max(tier, 2)
-            reasons.append(f"CI tooling changed: {posix}")
-            continue
-        if posix.startswith(FRONTEND_PREFIX):
-            flags["frontend"] = True
-            reasons.append(f"frontend source: {posix}")
-            continue
-        if posix.startswith(TIER1_NO_CRATE_PREFIXES):
+        if kind == "policy-covered":
             tier = max(tier, 1)
-            reasons.append(f"policy rule source (PA-07 targeted regression self-triggers): {posix}")
+            reasons.append(reason)
             continue
-        if posix.startswith(TIER1_PREFIXES):
-            crate = resolve_crate(posix, prefixes)
-            if crate is None:
-                orphans.append(posix)
-            else:
-                changed_crates.add(crate)
+        if kind in ("neutral", "root-docs"):
+            reasons.append(reason)
             continue
-        if any(posix.startswith(p) for p in NEUTRAL_PREFIXES):
-            reasons.append(f"local tooling/docs (no CI scope change): {posix}")
-            continue
-        # Root-level docs/assets (README.md, plan.md, ...) without any other
-        # scope; files with a directory component in unknown locations are
-        # NOT covered by this rule and fall through to fail-safe.
-        if "/" not in posix and posix.lower().endswith(DOCS_ONLY_SUFFIXES):
-            reasons.append(f"root docs/asset: {posix}")
-            continue
-        # Unknown path — fail safe.
-        tier = max(tier, 2)
-        reasons.append(f"unrecognized path — widening to full: {posix}")
+        # crate-path: resolve to a workspace member; anything unresolvable
+        # (member removed/moved, non-member path) fails safe to tier 2.
+        crate = resolve_crate(posix, prefixes)
+        if crate is None:
+            orphans.append(posix)
+        else:
+            changed_crates.add(crate)
 
     if orphans:
         tier = max(tier, 2)
@@ -311,7 +442,9 @@ def write_summary(path: str, result: dict) -> None:
         lines.append("- 本 PR 执行：fmt 变更文件检查 + 受影响闭包的 check/clippy + 闭包全量测试 + Windows 闭包编译检查。")
         if result["frontend"]:
             lines.append("- 前端受影响：由独立 Frontend CI workflow 按路径触发（不依赖本 workflow 的 tier/job）。")
-        lines.append("- 延后至合并后 master push 执行（PA-08 push 触发，保持不变）：全 workspace 分片测试、全量 doctests、全量 clippy、promtool/迁移唯一性门禁。")
+        if not result["affected_crates"]:
+            lines.append("- 仅 PA-07 白名单策略文件变更：Rust 闭包作业按预期跳过，定向回归由 PA-07 workflow 的 pull_request 路径过滤真实触发。")
+        lines.append("- 延后至合并后 master push 执行（PA-08 push 的 paths 过滤与 Tier 2 高风险路径集合一致，由 impact_verification.py 静态校验）：全 workspace 分片测试、全量 doctests、全量 clippy、promtool/迁移唯一性门禁。")
         lines.append("- 发布前必须具备 master 全量绿 + Release 回归，完整覆盖不因分级而减少。")
     else:
         lines.append("- 无 Rust 验证作业需要运行（docs-only 或空变更）。")
