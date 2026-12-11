@@ -1,11 +1,8 @@
-# CI 分级（2026-12-11）：
-#   - PR 直接触发已移除：PR 上的前端验证由 CI Tiered（ci.yml）的 frontend
-#     作业执行，步骤与本文件完全一致（install/prism/i18n/typecheck/unit/
-#     lint/build，同一 self-hosted internal-registry runner）。
-#   - push(master) 与 workflow_dispatch 触发保持不变：合并后 master 永远
-#     执行完整前端验证。
-#   - 注意：当前 [self-hosted, internal-registry] runner 离线，前端作业
-#     会保持 queued（此为既有问题，非分级引入）；修复 runner 为 Owner 决策项。
+# Frontend CI 独立于 Rust 分级 CI：
+#   - PR 按前端源码与前端门禁脚本路径独立触发，不依赖 CI Tiered 的 tier 判定。
+#   - push(master) 与 workflow_dispatch 保持不变：合并后 master 仍执行完整前端验证。
+#   - 注意：[self-hosted, internal-registry] runner 离线时本 workflow 会 queued；
+#     这是既有 runner 问题，不应阻塞或耦合 Rust CI。
 name: Frontend CI
 
 concurrency:
@@ -13,10 +10,25 @@ concurrency:
   cancel-in-progress: true
 
 on:
+  pull_request:
+    branches: [master]
+    paths:
+      - "ai-frontend/**"
+      - "scripts/check-prism-tokens.js"
+      - "scripts/check-i18n-namespace.js"
+      - "scripts/check-i18n-hardcode.js"
+      - "scripts/check-viz.sh"
+      - "scripts/i18n-hardcode-baseline.json"
+      - ".github/workflows/frontend-ci.yml"
   push:
     branches: [master]
     paths:
       - "ai-frontend/**"
+      - "scripts/check-prism-tokens.js"
+      - "scripts/check-i18n-namespace.js"
+      - "scripts/check-i18n-hardcode.js"
+      - "scripts/check-viz.sh"
+      - "scripts/i18n-hardcode-baseline.json"
       - ".github/workflows/frontend-ci.yml"
   workflow_dispatch:
 
