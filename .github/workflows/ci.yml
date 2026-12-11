@@ -10,7 +10,7 @@
 #   - tier 2 复用 PA-08 的原始作业定义（reusable workflow），命令不删不降。
 #   - PA-08 的 push(master) 与 workflow_dispatch 触发保持不变：合并后 master
 #     永远跑全量；发布前另需 Release 回归（tier 3，Owner 决策项）。
-#   - 前端作业与原 frontend-ci 步骤完全等价（install/prism/i18n/typecheck/unit/lint/build）。
+#   - 前端验证由独立 Frontend CI workflow 按路径触发，不占用 Rust 分级作业。
 #   - 影响无法判定时 triage 一律放宽为 tier 2（fail-safe）。
 #
 # 本 workflow 自身或 scripts/ci/** 变更时，triage 判为 tier 2 → 完整 CI 验证自身。
@@ -202,47 +202,3 @@ jobs:
       - name: Verify Windows OS-backed mirror lock semantics
         if: contains(needs.triage.outputs.crates, 'pm-infrastructure')
         run: cargo test -p pm-infrastructure --lib active_mirror_lock_cannot_be_stolen_even_when_lockfile_mtime_is_stale --locked
-
-  # 前端验证：步骤与原 frontend-ci.yml 完全一致（install/prism/i18n/typecheck/
-  # unit/lint/build）。tier 1/2 均在前端受影响时执行；仅运行环境从
-  # frontend-ci（PR 触发已移除，见其文件头注释）迁移到本 workflow。
-  frontend:
-    name: Frontend verification
-    needs: triage
-    # 前端依赖私有 *-services@1.10.1 包（内部 Verdaccio，ai-frontend/.npmrc）。
-    # 严禁在内部网络 self-hosted runner 上执行 fork PR 代码。
-    if: >-
-      needs.triage.outputs.frontend == '1' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: [self-hosted, internal-registry]
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: ai-frontend
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: ai-frontend/.nvmrc
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11
-      - name: Install locked frontend dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Check design tokens and localization
-        env:
-          PRISM_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
-        run: |
-          pnpm check:prism-tokens -- --changed-from "$env:PRISM_BASE_SHA"
-          pnpm check:i18n
-      - name: TypeScript and Vue type check
-        run: pnpm typecheck
-      - name: Frontend unit tests
-        run: pnpm test:unit
-      - name: ESLint and Prettier
-        run: pnpm lint
-      - name: Production build
-        run: pnpm build
