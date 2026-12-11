@@ -169,7 +169,6 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
         run: cargo nextest run --archive-file nextest-archive.tar.zst --test-threads 2 --no-fail-fast
       - name: Run affected-crate doctests
-        if: env.NEEDS_DB == '1'
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
         shell: bash
