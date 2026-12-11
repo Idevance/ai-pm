@@ -1,0 +1,246 @@
+# 分级 CI 入口（CI Tiered）：每次 PR 先做变更影响分析（triage），再按层级执行验证。
+#
+# 层级模型（见 dev-ai-om docs/dev/architecture/ai-pm-ci-tiered-testing.md）：
+#   tier 0  docs-only / 无代码影响      → 仅 triage 报告
+#   tier 1  局部代码影响               → 受影响 crate 闭包的 fmt/check/clippy/全量测试
+#                                        + Windows 闭包编译检查 + 前端（如受影响）
+#   tier 2  高风险/宽闭包/无法识别      → 调用 PA-08 完整 workspace 门禁（reusable）
+#
+# 完整覆盖保障：
+#   - tier 2 复用 PA-08 的原始作业定义（reusable workflow），命令不删不降。
+#   - PA-08 的 push(master) 与 workflow_dispatch 触发保持不变：合并后 master
+#     永远跑全量；发布前另需 Release 回归（tier 3，Owner 决策项）。
+#   - 前端作业与原 frontend-ci 步骤完全等价（install/prism/i18n/typecheck/unit/lint/build）。
+#   - 影响无法判定时 triage 一律放宽为 tier 2（fail-safe）。
+#
+# 本 workflow 自身或 scripts/ci/** 变更时，triage 判为 tier 2 → 完整 CI 验证自身。
+name: CI Tiered
+
+concurrency:
+  group: ci-tiered-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  triage:
+    name: Change impact triage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tier: ${{ steps.analyze.outputs.tier }}
+      crates: ${{ steps.analyze.outputs.crates }}
+      frontend: ${{ steps.analyze.outputs.frontend }}
+      db: ${{ steps.analyze.outputs.db }}
+      windows: ${{ steps.analyze.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Analyze change impact
+        id: analyze
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base="${PR_BASE:-HEAD^}"
+          python3 scripts/ci/impact_analysis.py \
+            --base "$base" --head "${GITHUB_SHA}" \
+            --format github --summary-file "${GITHUB_STEP_SUMMARY}" \
+            | tee /tmp/impact-outputs.txt
+          cat /tmp/impact-outputs.txt >> "${GITHUB_OUTPUT}"
+
+  # tier 2：完整 workspace 门禁，作业定义复用 PA-08 原文件（workflow_call）。
+  full-suite:
+    name: Full CI (tier 2)
+    needs: triage
+    if: needs.triage.outputs.tier == '2'
+    uses: ./.github/workflows/pa08-registry-portability.yml
+
+  # tier 1：变更文件格式检查 + 受影响闭包编译/静态检查。
+  rust-quick:
+    name: Rust quick checks (affected closure)
+    needs: triage
+    if: needs.triage.outputs.tier == '1' && needs.triage.outputs.crates != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      AFFECTED_CRATES: ${{ needs.triage.outputs.crates }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting of changed Rust files
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/rustfmt_changed.py --base "${PR_BASE:-HEAD^}" --head "${GITHUB_SHA}"
+      - name: Compile check affected crates
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          for c in ${AFFECTED_CRATES}; do args+=(-p "$c"); done
+          cargo check --locked "${args[@]}"
+      - name: Clippy affected crates
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          for c in ${AFFECTED_CRATES}; do args+=(-p "$c"); done
+          cargo clippy --locked --all-targets "${args[@]}"
+
+  # tier 1：受影响闭包的全量测试（不使用 fast profile，不跳过任何测试；
+  # 闭包内 crate 的全部单元/集成测试原样执行，含 q10/契约/迁移测试）。
+  rust-tests-affected:
+    name: Rust tests (affected closure)
+    needs: triage
+    if: needs.triage.outputs.tier == '1' && needs.triage.outputs.crates != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      AFFECTED_CRATES: ${{ needs.triage.outputs.crates }}
+      NEEDS_DB: ${{ needs.triage.outputs.db }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@nextest
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and archive affected-crate test binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          for c in ${AFFECTED_CRATES}; do args+=(-p "$c"); done
+          cargo nextest archive "${args[@]}" --locked \
+            --archive-file nextest-archive.tar.zst --zstd-level 3
+      - name: Tune disposable PostgreSQL test service
+        if: env.NEEDS_DB == '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg_container="$(docker ps --filter 'ancestor=postgres:16' --format '{{.ID}}' | head -n1)"
+          test -n "$pg_container"
+          docker exec "$pg_container" psql -U postgres -d postgres \
+            -c "ALTER SYSTEM SET fsync = 'off';" \
+            -c "ALTER SYSTEM SET full_page_writes = 'off';" \
+            -c "ALTER SYSTEM SET synchronous_commit = 'off';" \
+            -c "ALTER SYSTEM SET max_locks_per_transaction = '1024';" \
+            -c "ALTER SYSTEM SET max_wal_size = '4GB';" \
+            -c "ALTER SYSTEM SET checkpoint_timeout = '30min';"
+          docker restart "$pg_container" >/dev/null
+          for attempt in $(seq 1 60); do
+            if docker exec "$pg_container" pg_isready -U postgres -d postgres >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "$pg_container" pg_isready -U postgres -d postgres
+      - name: Run affected-crate test suite
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+        run: cargo nextest run --archive-file nextest-archive.tar.zst --test-threads 2 --no-fail-fast
+      - name: Run affected-crate doctests
+        if: env.NEEDS_DB == '1'
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          for c in ${AFFECTED_CRATES}; do args+=(-p "$c"); done
+          cargo test --doc --locked "${args[@]}"
+
+  # tier 1：Windows 平台闭包编译检查（保留 Windows 平台检查约束；
+  # 全量 Windows 验证仍由 tier 2 / master push 的 PA-08 执行）。
+  windows-affected:
+    name: Windows checks (affected closure)
+    needs: triage
+    if: needs.triage.outputs.tier == '1' && needs.triage.outputs.windows == '1'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_RUSTC_WRAPPER: ""
+      AFFECTED_CRATES: ${{ needs.triage.outputs.crates }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile check affected crates on Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          for c in ${AFFECTED_CRATES}; do args+=(-p "$c"); done
+          cargo check --locked "${args[@]}"
+      - name: Verify Windows OS-backed mirror lock semantics
+        if: contains(needs.triage.outputs.crates, 'pm-infrastructure')
+        run: cargo test -p pm-infrastructure --lib active_mirror_lock_cannot_be_stolen_even_when_lockfile_mtime_is_stale --locked
+
+  # 前端验证：步骤与原 frontend-ci.yml 完全一致（install/prism/i18n/typecheck/
+  # unit/lint/build）。tier 1/2 均在前端受影响时执行；仅运行环境从
+  # frontend-ci（PR 触发已移除，见其文件头注释）迁移到本 workflow。
+  frontend:
+    name: Frontend verification
+    needs: triage
+    # 前端依赖私有 *-services@1.10.1 包（内部 Verdaccio，ai-frontend/.npmrc）。
+    # 严禁在内部网络 self-hosted runner 上执行 fork PR 代码。
+    if: >-
+      needs.triage.outputs.frontend == '1' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, internal-registry]
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ai-frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ai-frontend/.nvmrc
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Install locked frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check design tokens and localization
+        env:
+          PRISM_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
+        run: |
+          pnpm check:prism-tokens -- --changed-from "$env:PRISM_BASE_SHA"
+          pnpm check:i18n
+      - name: TypeScript and Vue type check
+        run: pnpm typecheck
+      - name: Frontend unit tests
+        run: pnpm test:unit
+      - name: ESLint and Prettier
+        run: pnpm lint
+      - name: Production build
+        run: pnpm build

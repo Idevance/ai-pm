@@ -1,3 +1,11 @@
+# CI 分级（2026-12-11）：
+#   - PR 直接触发已移除：PR 上的前端验证由 CI Tiered（ci.yml）的 frontend
+#     作业执行，步骤与本文件完全一致（install/prism/i18n/typecheck/unit/
+#     lint/build，同一 self-hosted internal-registry runner）。
+#   - push(master) 与 workflow_dispatch 触发保持不变：合并后 master 永远
+#     执行完整前端验证。
+#   - 注意：当前 [self-hosted, internal-registry] runner 离线，前端作业
+#     会保持 queued（此为既有问题，非分级引入）；修复 runner 为 Owner 决策项。
 name: Frontend CI
 
 concurrency:
@@ -5,11 +13,6 @@ concurrency:
   cancel-in-progress: true
 
 on:
-  pull_request:
-    branches: [master]
-    paths:
-      - "ai-frontend/**"
-      - ".github/workflows/frontend-ci.yml"
   push:
     branches: [master]
     paths:

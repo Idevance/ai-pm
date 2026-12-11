@@ -1,3 +1,10 @@
+# CI 分级（2026-12-11）：
+#   - 本 workflow 是"完整 workspace 门禁"（tier 2 / L2）的唯一作业定义，
+#     作业命令保持原样、不删不降。
+#   - PR 直接触发已移除：PR 上的完整验证由 CI Tiered（ci.yml）按变更影响
+#     triage 结果通过 workflow_call 调用本文件执行（tier 2）。
+#   - push(master) 与 workflow_dispatch 触发保持不变：合并后 master 永远
+#     执行全量验证。
 name: PA-08 Registry Portability
 
 concurrency:
@@ -5,15 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 on:
-  pull_request:
-    branches: [master]
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".cargo/config.toml"
-      - "crates/**"
-      - "apps/**"
-      - ".github/workflows/pa08-registry-portability.yml"
+  workflow_call: {}
   push:
     branches: [master]
     paths:
