@@ -198,7 +198,11 @@ async function transitionInterview(status: "IN_PROGRESS" | "COMPLETED") {
   transitioning.value = true;
   transitionConflict.value = "";
   try {
-    await transitionDiscoverySession(effectiveProjectId.value, sessionId, status);
+    await transitionDiscoverySession(
+      effectiveProjectId.value,
+      sessionId,
+      status
+    );
   } catch {
     transitionConflict.value = t("assistant.transitionConflict");
   } finally {

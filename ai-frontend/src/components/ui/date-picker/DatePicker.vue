@@ -70,7 +70,9 @@ const monthText = computed(
   () => props.monthLabel ?? t("common.datePicker.monthLabel")
 );
 const weeksResolved = computed(() => props.weeks ?? DEMO_WEEKS);
-const weekdaysResolved = computed(() => tm("common.datePicker.weekdays") as string[]);
+const weekdaysResolved = computed(
+  () => tm("common.datePicker.weekdays") as string[]
+);
 const todayText = computed(() => t("common.datePicker.today"));
 const clearText = computed(() => t("common.datePicker.clear"));
 

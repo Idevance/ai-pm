@@ -53,7 +53,9 @@ function session(overrides: Partial<DiscoverySession> = {}): DiscoverySession {
   };
 }
 
-function detail(sessionOverrides: Partial<DiscoverySession> = {}): DiscoverySessionDetail {
+function detail(
+  sessionOverrides: Partial<DiscoverySession> = {}
+): DiscoverySessionDetail {
   return {
     session: session(sessionOverrides),
     messages: [],
@@ -210,9 +212,7 @@ describe("DiscoveryView", () => {
     });
     const { wrapper } = await mountView();
 
-    const input = wrapper.find(
-      '[data-testid="dc-answer-input-q-1"] textarea'
-    );
+    const input = wrapper.find('[data-testid="dc-answer-input-q-1"] textarea');
     expect(input.exists()).toBe(true);
     await input.setValue("由网关统一签发");
     await wrapper.find('[data-testid="dc-answer-submit-q-1"]').trigger("click");
@@ -256,15 +256,15 @@ describe("DiscoveryView", () => {
     const { wrapper } = await mountView();
     await flushPromises();
 
-    expect(
-      wrapper.find('[data-testid="dc-session-actions"]').exists()
-    ).toBe(true);
-    expect(
-      wrapper.find('[data-testid="dc-resume-session"]').exists()
-    ).toBe(true);
-    expect(
-      wrapper.find('[data-testid="dc-complete-session"]').exists()
-    ).toBe(true);
+    expect(wrapper.find('[data-testid="dc-session-actions"]').exists()).toBe(
+      true
+    );
+    expect(wrapper.find('[data-testid="dc-resume-session"]').exists()).toBe(
+      true
+    );
+    expect(wrapper.find('[data-testid="dc-complete-session"]').exists()).toBe(
+      true
+    );
   });
 
   it("退回/完结调真实跃迁命令", async () => {
@@ -302,12 +302,12 @@ describe("DiscoveryView", () => {
     const { wrapper } = await mountView();
     await flushPromises();
 
-    expect(
-      wrapper.find('[data-testid="dc-resume-session"]').exists()
-    ).toBe(false);
-    expect(
-      wrapper.find('[data-testid="dc-complete-session"]').exists()
-    ).toBe(true);
+    expect(wrapper.find('[data-testid="dc-resume-session"]').exists()).toBe(
+      false
+    );
+    expect(wrapper.find('[data-testid="dc-complete-session"]').exists()).toBe(
+      true
+    );
     expect(wrapper.find('[data-testid="dc-round-error"]').text()).toContain(
       "model_error: timeout"
     );

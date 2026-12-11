@@ -403,9 +403,7 @@ describe("SettingsTeamAiView（模型目录区）", () => {
     expect(w.find("[data-test='catalog-grant-deepseek-chat']").exists()).toBe(
       true
     );
-    await w
-      .find("[data-test='catalog-grant-deepseek-chat']")
-      .trigger("click");
+    await w.find("[data-test='catalog-grant-deepseek-chat']").trigger("click");
     await flushPromises();
     expect(upsertLlmAuthorizations).toHaveBeenCalledWith(TENANT_ID, [
       { model_id: "mrow-1", action: "grant" }
@@ -447,9 +445,7 @@ describe("SettingsTeamAiView（模型目录区）", () => {
     const w = await mountAt();
     await flushPromises();
 
-    expect(
-      w.find("[data-test='catalog-general-missing']").exists()
-    ).toBe(true);
+    expect(w.find("[data-test='catalog-general-missing']").exists()).toBe(true);
     await w.find("[data-test='catalog-policies-save']").trigger("click");
     await flushPromises();
     expect(setLlmTeamPolicies).toHaveBeenCalledTimes(1);

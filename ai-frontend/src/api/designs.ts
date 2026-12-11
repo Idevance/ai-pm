@@ -616,7 +616,10 @@ export function supersedeAdr(
   adrId: string,
   payload: { superseded_by_adr_id: string; reason?: string }
 ) {
-  return http.post<{ adr: AdrEntry }>(`/v1/pm/adrs/${adrId}/supersede`, payload);
+  return http.post<{ adr: AdrEntry }>(
+    `/v1/pm/adrs/${adrId}/supersede`,
+    payload
+  );
 }
 
 /** 废弃（真人门）。 */

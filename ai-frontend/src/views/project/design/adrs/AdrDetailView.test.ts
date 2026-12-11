@@ -210,10 +210,7 @@ describe("AdrDetailView", () => {
     await wrapper.find('[data-testid="adr-toggle-blocking"]').trigger("click");
     await flushPromises();
 
-    expect(setAdrImplementationBlocking).toHaveBeenCalledWith(
-      "adr-1",
-      true
-    );
+    expect(setAdrImplementationBlocking).toHaveBeenCalledWith("adr-1", true);
   });
 
   it("pending adr_acceptance 审批面板：接受调真实裁决命令", async () => {
@@ -239,9 +236,9 @@ describe("AdrDetailView", () => {
     });
     const { wrapper } = await mountView();
 
-    expect(
-      wrapper.find('[data-testid="adr-approval-panel"]').exists()
-    ).toBe(true);
+    expect(wrapper.find('[data-testid="adr-approval-panel"]').exists()).toBe(
+      true
+    );
     await wrapper
       .find('[data-testid="adr-approval-reason"] input')
       .setValue("同意该决策");

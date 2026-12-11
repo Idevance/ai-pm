@@ -155,8 +155,12 @@ const transitioning = ref(false);
 const transitionError = ref("");
 
 const sessionStatus = computed(() => detail.value?.session.status ?? "");
-const awaitingReview = computed(() => sessionStatus.value === "REVIEW_REQUIRED");
-const needsUserInput = computed(() => sessionStatus.value === "NEEDS_USER_INPUT");
+const awaitingReview = computed(
+  () => sessionStatus.value === "REVIEW_REQUIRED"
+);
+const needsUserInput = computed(
+  () => sessionStatus.value === "NEEDS_USER_INPUT"
+);
 
 // ── 阻塞问题答复（B02-01：页面内答复入口）────────────────────────
 // 编排器只在 chat 线程的答复被消费；此前页面只能看不能答（answerNote 明示
@@ -201,11 +205,7 @@ async function transitionSession(status: "IN_PROGRESS" | "COMPLETED") {
   transitioning.value = true;
   transitionError.value = "";
   try {
-    await transitionDiscoverySession(
-      projectId.value,
-      selectedId.value,
-      status
-    );
+    await transitionDiscoverySession(projectId.value, selectedId.value, status);
     await load();
   } catch {
     transitionError.value = t("s01.discovery.transitionConflict");
@@ -615,5 +615,4 @@ function verificationTone(
   display: flex;
   gap: var(--space-2);
 }
-
 </style>

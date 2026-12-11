@@ -64,9 +64,7 @@ export const useAuthStore = defineStore("auth", () => {
   /** 当前用户资料（登录响应快照；顶栏账户菜单据此渲染） */
   const user = ref<StoredUser | null>(storedUser);
   /** 当前组织 / 工作区 */
-  const organization = ref<string | null>(
-    storedUser ? "Cognivance" : null
-  );
+  const organization = ref<string | null>(storedUser ? "Cognivance" : null);
   /** 本会话内是否已用 /me 刷新过资料（免重复拉取） */
   const profileFresh = ref(false);
   /** 最近一次失败码 */

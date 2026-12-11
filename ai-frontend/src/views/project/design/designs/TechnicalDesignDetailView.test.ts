@@ -38,8 +38,7 @@ vi.mock("@/api/designs", () => ({
   getDesignWorkspace: (...args: unknown[]) => getDesignWorkspace(...args),
   createDesignRevision: (...args: unknown[]) => createDesignRevision(...args),
   submitDesignRevision: (...args: unknown[]) => submitDesignRevision(...args),
-  requestDesignApproval: (...args: unknown[]) =>
-    requestDesignApproval(...args),
+  requestDesignApproval: (...args: unknown[]) => requestDesignApproval(...args),
   decideDesignApproval: (...args: unknown[]) => decideDesignApproval(...args),
   linkDesignRequirement: (...args: unknown[]) => linkDesignRequirement(...args)
 }));
@@ -182,7 +181,9 @@ beforeEach(() => {
   createDesignRevision.mockResolvedValue({
     revision: { id: "rev-new", version: 4, state: "draft" }
   });
-  submitDesignRevision.mockResolvedValue({ revision: { state: "pending_confirmation" } });
+  submitDesignRevision.mockResolvedValue({
+    revision: { state: "pending_confirmation" }
+  });
   requestDesignApproval.mockResolvedValue({ approval: { id: "ap-1" } });
   decideDesignApproval.mockResolvedValue({ approval: { id: "ap-1" } });
   linkDesignRequirement.mockResolvedValue({});
@@ -311,15 +312,15 @@ describe("TechnicalDesignDetailView", () => {
     const { wrapper } = await mountView();
 
     // 默认选中 approved rev-2 → 面板不出现（pending 审批挂在 rev-3）。
-    expect(
-      wrapper.find('[data-testid="design-approval-panel"]').exists()
-    ).toBe(false);
+    expect(wrapper.find('[data-testid="design-approval-panel"]').exists()).toBe(
+      false
+    );
     await wrapper.find('[data-testid="design-revision-3"]').trigger("click");
     await flushPromises();
 
-    expect(
-      wrapper.find('[data-testid="design-approval-panel"]').exists()
-    ).toBe(true);
+    expect(wrapper.find('[data-testid="design-approval-panel"]').exists()).toBe(
+      true
+    );
     await wrapper
       .find('[data-testid="design-approval-reason"] input')
       .setValue("通过");
@@ -349,10 +350,8 @@ describe("TechnicalDesignDetailView", () => {
     await wrapper.find('[data-testid="design-link-submit"]').trigger("click");
     await flushPromises();
 
-    expect(linkDesignRequirement).toHaveBeenCalledWith(
-      "design-1",
-      "rev-3",
-      { requirement_id: "req-1" }
-    );
+    expect(linkDesignRequirement).toHaveBeenCalledWith("design-1", "rev-3", {
+      requirement_id: "req-1"
+    });
   });
 });
