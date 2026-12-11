@@ -310,13 +310,13 @@ def write_summary(path: str, result: dict) -> None:
     elif tier == 1:
         lines.append("- 本 PR 执行：fmt 变更文件检查 + 受影响闭包的 check/clippy + 闭包全量测试 + Windows 闭包编译检查。")
         if result["frontend"]:
-            lines.append("- 前端受影响：安装 + typecheck + lint + 全量单测 + build（与原 frontend-ci 等价）。")
+            lines.append("- 前端受影响：由独立 Frontend CI workflow 按路径触发（不依赖本 workflow 的 tier/job）。")
         lines.append("- 延后至合并后 master push 执行（PA-08 push 触发，保持不变）：全 workspace 分片测试、全量 doctests、全量 clippy、promtool/迁移唯一性门禁。")
         lines.append("- 发布前必须具备 master 全量绿 + Release 回归，完整覆盖不因分级而减少。")
     else:
-        lines.append("- 无 Rust/前端验证作业需要运行（docs-only 或空变更）。")
+        lines.append("- 无 Rust 验证作业需要运行（docs-only 或空变更）。")
         if result["frontend"]:
-            lines.append("- 前端验证作业照常运行。")
+            lines.append("- 前端受影响：独立 Frontend CI workflow 按路径触发。")
     lines.append("")
     lines.append("### 判定依据")
     for r in result["reasons"]:
