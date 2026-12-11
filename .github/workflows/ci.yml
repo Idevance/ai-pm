@@ -28,6 +28,13 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  # .cargo/config.toml 将 rustc 包装为 sccache；hosted runner 未安装 sccache
+  # （`cargo metadata`/`cargo check` 经 wrapper 调 rustc 会失败）。空值环境
+  # 变量优先于 config，直通透传——与 PA-08 既有做法一致。
+  CARGO_BUILD_RUSTC_WRAPPER: ""
+
 jobs:
   triage:
     name: Change impact triage
@@ -71,7 +78,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      CARGO_TERM_COLOR: always
       AFFECTED_CRATES: ${{ needs.triage.outputs.crates }}
     steps:
       - uses: actions/checkout@v4
@@ -107,7 +113,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      CARGO_TERM_COLOR: always
       CARGO_PROFILE_TEST_DEBUG: "0"
       AFFECTED_CRATES: ${{ needs.triage.outputs.crates }}
       NEEDS_DB: ${{ needs.triage.outputs.db }}
@@ -183,8 +188,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 25
     env:
-      CARGO_TERM_COLOR: always
-      CARGO_BUILD_RUSTC_WRAPPER: ""
       AFFECTED_CRATES: ${{ needs.triage.outputs.crates }}
     steps:
       - uses: actions/checkout@v4
