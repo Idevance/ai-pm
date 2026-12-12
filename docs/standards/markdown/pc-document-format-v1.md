@@ -20,7 +20,22 @@ PC 是独立业务领域。其对象类型、模板、Proposal、Revision、Vers
 4. 不同对象类型不强求使用同一套章节；例如产品愿景、业务规则和产品决策的正文结构应允许不同。
 5. 模板变更属于 PC 领域变更，应单独评审，不由通用 Markdown 规范隐式改变。
 
-## 3. 推荐章节内容
+## 3. V1 首批模板资产
+
+首批启用模板的对象类型及模板键如下：
+
+| PC 对象类型 | `doc_template_key` | 模板文件 |
+|---|---|---|
+| `product_profile` | `product-profile` | [product-profile.md](./templates/pc/product-profile.md) |
+| `product_vision` | `product-vision` | [product-vision.md](./templates/pc/product-vision.md) |
+| `business_rule` | `business-rule` | [business-rule.md](./templates/pc/business-rule.md) |
+| `product_decision` | `product-decision` | [product-decision.md](./templates/pc/product-decision.md) |
+
+`business_process` 暂不配置模板，作为后续批次评估。其他未配置 `doc_template_key` 的对象继续使用自由 Markdown；已废弃的 snapshot 类型不纳入模板注册。
+
+PC 应用层提供显式模板结构校验能力：按对象类型读取字典中的 `doc_template_key`，并检查模板必需章节。**V1 不在通用草稿写入入口强制执行该校验**；调用方可在模板适配完成后显式调用。模板结构校验不判断内容真实性、证据有效性或审批状态，也不改变人工确认与发布门禁。
+
+## 4. 推荐章节内容
 
 以下仅作为模板设计的内容参考，不替代现有对象类型模板，也不要求每个 PC 对象都包含全部章节：
 
@@ -35,7 +50,7 @@ PC 是独立业务领域。其对象类型、模板、Proposal、Revision、Vers
 | 证据、来源与适用范围 | 各类认知对象 |
 | 假设、冲突与待确认事项 | 各类认知对象 |
 
-## 4. 正文表达纪律
+## 5. 正文表达纪律
 
 - 将产品事实、客户明确表达、业务规则、分析推断和建议区分开。
 - 不把未经确认的 Agent 分析写成已确认产品事实。
@@ -43,20 +58,20 @@ PC 是独立业务领域。其对象类型、模板、Proposal、Revision、Vers
 - 关系应通过 PC 既有 Relationship 模型表达，不以正文中的自由文本列表取代结构化关系。
 - 引用 KB 或 ProjC 内容时，应使用 PC 认可的来源/证据引用机制，不直接复制并声称拥有对方内容。
 
-## 5. 证据与来源
+## 6. 证据与来源
 
 证据应支持具体的产品认知陈述。客户原话、访谈记录、需求资料、KB 文档、项目观察等来源应按 PC 已有来源类型和证据模型登记。
 
 正文可以解释证据与结论之间的关系，但不能代替来源登记，也不能自行改变证据的验证状态。
 
-## 6. 生命周期纪律
+## 7. 生命周期纪律
 
 - Agent 可以按 PC 现有规则创建草稿和 Proposal。
 - 人工确认、审批级别、Proposal 状态及正式 Version 发布必须遵循 PC 既有治理流程。
 - Markdown 中的“已批准”“正式版本”等文字不构成审批或发布动作。
 - 不允许通过直接编辑 Markdown 绕过 PC 服务的领域规则。
 
-## 7. 不在本规范范围内
+## 8. 不在本规范范围内
 
 - PC 对象类型字典、`doc_template_key` 的具体数据库定义。
 - Proposal / Approval / Revision / Version 状态机。

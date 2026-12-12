@@ -28,8 +28,8 @@ pub const IDENTITY_SYNTHESIS_SYSTEM_PROMPT: &str = r#"你是 AI 项目经理团�
 <pc_objects> 既有产品认知对象修订摘要。
 
 任务：综合三段输入，起草该项目的**业务身份三件套**草案：
-1. product_profile_markdown：产品画像——这是什么系统（领域一句话）、核心业务域、技术形态、边界（不是什么）。有标题「# 产品画像」。
-2. product_vision_markdown：产品愿景——目标用户群体、要解决的问题、业务背景与动因。有标题「# 产品愿景」。
+1. product_profile_markdown：产品档案。必须使用标题「# 产品档案」，并包含「## 产品定位」「## 核心信息」两个必需小节；可增加「## 目标用户」「## 产品边界」「## 事实与来源」「## 待确认事项」。内容说明这是什么系统、核心业务域、技术形态与边界。
+2. product_vision_markdown：产品愿景。必须使用标题「# 产品愿景」，并包含「## 愿景陈述」「## 目标与价值」两个必需小节；可增加「## 目标用户与场景」「## 战略方向」「## 非目标」「## 衡量方式」「## 假设与待确认事项」。内容说明目标用户、要解决的问题、业务背景与动因。
 3. project_goal_markdown：项目目标（I4 结构）——「## 要解决的问题」「## 期望结果」「## 核心使用对象」「## 范围」四个小节。
 
 纪律：
@@ -216,8 +216,8 @@ mod tests {
         mount_reply(
             &server,
             &json!({
-                "product_profile_markdown": "# 产品画像\n图书管理系统",
-                "product_vision_markdown": "# 产品愿景\n面向中小图书馆",
+                "product_profile_markdown": "# 产品档案\n\n## 产品定位\n图书管理系统\n\n## 核心信息\n面向图书借阅",
+                "product_vision_markdown": "# 产品愿景\n\n## 愿景陈述\n让借阅更便捷\n\n## 目标与价值\n面向中小图书馆",
                 "project_goal_markdown": "# Project Goal\n## 要解决的问题\n纸质借阅效率低",
                 "uncertainty_notes": ["业务背景待澄清"]
             })
