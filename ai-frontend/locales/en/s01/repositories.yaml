@@ -11,7 +11,12 @@ repositories:
     cancel: Cancel
     verify: Verify Access
     archive: Remove from Project
-    archiveConfirm: Confirm remove?
+  archive:
+    confirmTitle: Remove from Project
+    confirmDescription: >-
+      Remove "{name}" from this project? History is kept and it can be
+      reconnected later; it will no longer participate in code analysis.
+    confirm: Remove
   filter:
     searchPlaceholder: Search by name or URL…
     allRoles: All roles

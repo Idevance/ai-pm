@@ -54,6 +54,8 @@ pub mod onboarding;
 pub mod outbox;
 pub mod outbox_ops;
 pub mod pc;
+pub mod planner_context;
+pub mod planner_scope;
 pub mod pm_write;
 pub mod policy_composition;
 pub mod policy_engine;

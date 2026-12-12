@@ -618,6 +618,99 @@ describe("SettingsProjectRepositoriesView", () => {
     expect(notice.text()).toContain("permission denied");
   });
 
+  /** 点 danger 确认弹层主按钮（ConfirmationDialog Teleport 到 body）。 */
+  async function confirmDangerDialog() {
+    const button = document.body.querySelector<HTMLButtonElement>(
+      '[role="alertdialog"] .ui-confirm__btn--danger'
+    );
+    expect(button, "danger confirm button should exist").toBeTruthy();
+    button!.click();
+    await flushPromises();
+  }
+
+  it("移出项目走公用确认弹层：确认后才调 disconnectRepository 并冻结已移出态", async () => {
+    document.body.innerHTML = "";
+    listRepositoriesV2
+      .mockResolvedValueOnce({
+        items: [repo({ id: "r-arch", role: "main" })],
+        total: 1
+      })
+      .mockResolvedValueOnce({
+        items: [repo({ id: "r-arch", role: "main", status: "archived" })],
+        total: 1
+      });
+    disconnectRepository.mockResolvedValue(
+      repo({ id: "r-arch", status: "archived" })
+    );
+    const { wrapper } = await mountView();
+    expect(wrapper.findAll('[data-testid="primary-badge"]')).toHaveLength(1);
+    await wrapper.find('[data-testid="repo-list"] > div').trigger("click");
+
+    // 第一击不再就地武装：按钮文案恒为「移出项目」，弹层出现在 body。
+    await wrapper.find('[data-testid="archive-btn"]').trigger("click");
+    expect(wrapper.find('[data-testid="archive-btn"]').text()).toContain(
+      "移出项目"
+    );
+    expect(disconnectRepository).not.toHaveBeenCalled();
+    expect(document.body.querySelector('[role="alertdialog"]')).toBeTruthy();
+
+    // 取消弹层不发请求
+    const cancel = document.body.querySelector<HTMLButtonElement>(
+      '[role="alertdialog"] .ui-confirm__btn--cancel'
+    );
+    expect(cancel).toBeTruthy();
+    cancel!.click();
+    await flushPromises();
+    expect(disconnectRepository).not.toHaveBeenCalled();
+
+    // 重新打开并确认
+    await wrapper.find('[data-testid="archive-btn"]').trigger("click");
+    await confirmDangerDialog();
+    expect(disconnectRepository).toHaveBeenCalledTimes(1);
+    expect(disconnectRepository).toHaveBeenCalledWith("r-arch");
+    const notice = wrapper.find(
+      '[data-testid="repo-detail"] [data-testid="panel-notice"]'
+    );
+    expect(notice.exists()).toBe(true);
+    expect(notice.text()).toContain("已解绑仓库");
+
+    // 已移出态：不再展示移出按钮、去掉主仓库建议标、写/核验控件禁用
+    expect(wrapper.find('[data-testid="archive-btn"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-testid="primary-badge"]')).toHaveLength(0);
+    expect(
+      wrapper.find('[data-testid="verify-btn"]').attributes("disabled")
+    ).toBeDefined();
+    expect(
+      wrapper.find('[data-testid="role-select"]').attributes("disabled")
+    ).toBeDefined();
+    expect(
+      wrapper.find('[data-testid="bind-key-select"]').attributes("disabled")
+    ).toBeDefined();
+  });
+
+  it("整库重析需二次确认：弹层确认后 analyzeRepository 才带 mode=full（D-2）", async () => {
+    document.body.innerHTML = "";
+    listRepositoriesV2.mockResolvedValue({
+      items: [repo({ id: "r-full" })],
+      total: 1
+    });
+    const { wrapper } = await mountView();
+    await wrapper.find('[data-testid="repo-list"] > div').trigger("click");
+
+    await wrapper.find('[data-testid="reanalyze-full-toggle"]').setValue(true);
+    await wrapper.find('[data-testid="reanalyze-btn"]').trigger("click");
+    // 弹层先出现，且尚未发请求
+    expect(analyzeRepository).not.toHaveBeenCalled();
+    expect(document.body.querySelector('[role="alertdialog"]')).toBeTruthy();
+
+    await confirmDangerDialog();
+    expect(analyzeRepository).toHaveBeenCalledTimes(1);
+    expect(analyzeRepository).toHaveBeenCalledWith("r-full", {
+      idempotency_key: expect.any(String),
+      mode: "full"
+    });
+  });
+
   it("scope=__all__（无项目）整段隐藏分析按钮且不拉取导入状态", async () => {
     const router = createRouter({
       history: createMemoryHistory(),
