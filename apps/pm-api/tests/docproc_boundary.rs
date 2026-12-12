@@ -643,7 +643,6 @@ async fn cancel_and_retry_require_parent_visibility(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "owning-team member can cancel");
 }
 
-
 #[sqlx::test(migrations = "../../migrations")]
 async fn explicit_grant_cannot_access_deleted_project_document_chain(pool: PgPool) {
     // A surviving Project Member row is not sufficient after Project soft deletion.
@@ -782,7 +781,10 @@ async fn explicit_grant_cannot_access_deleted_project_document_chain(pool: PgPoo
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(job_count_after, job_count_before, "denied writes must not create jobs");
+    assert_eq!(
+        job_count_after, job_count_before,
+        "denied writes must not create jobs"
+    );
     assert_eq!(
         job_status_after, job_status_before,
         "denied cancel/retry must not mutate the existing job"
