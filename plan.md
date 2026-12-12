@@ -68,3 +68,28 @@
 ### 4.2 镜像与部署
 - [ ] Harbor：`cognivance/{pm-api,pm-worker,ai-pm-worker,ai-frontend-web}:1.0.1`、`cognivance/artifact-{api,worker}:0.1.1`（0.1.0 已存在不可覆盖）；`cognivance/sem-server:0.2.0` 复用已发布镜像（sem 仓无代码变更）。
 - [ ] 部署 `192.168.2.145` 并完成五链路端到端验收。
+
+
+## 5. WP-PDO-1.0 审计进展（2026-12-03）
+
+- [x] PDO-00 静态代码/迁移/架构文档审计：`docs/audit/pdo-2026-12-03/PDO-00-CURRENT-STATE-AUDIT.md`
+- [ ] PDO-00 部署态与数据库核验（worker 开关、实际 schema/数据、Runner 身份和并发配置）。
+- [x] PDO-00 跨仓 SEM 静态代码核验：SEM 当前只有 Platform HTTP inbox/get/release API，尚无 Runner WSS/执行引擎/Computer 级预留；migration 0053 只覆盖 AI-PM Device Client claim 路径，不覆盖 SEM execution 路径。
+- [ ] PDO-00 当前 HEAD 全量测试/关键 E2E 复验。
+
+**静态审计结论**：已有 Requirement/Design/ADR/Implementation Baseline、Task Plan/Revision、Task Revision、Task Dependency DAG、Human Consultation/Approval、Run Dispatch 等基础能力；不得重复建设。主要缺口为 Module 独立模型、持续对话到需求/变更的 provenance、事件驱动 Planner、项目级 Dynamic Scheduler、通用人工工作读面、Project Release 语义，以及 Markdown/Git 权威正文与当前 JSONB 实现之间的差距。
+
+**实施前阻断项**：先解决 Device/Runner/Executor Session/Slot 身份与并发策略冲突；先建立 Authority Matrix；再裁定 Module / Release / Conversation provenance 的最小语义。PDO-01 不应提前进入大规模 migration。
+
+
+
+## 6. PDO-F07 调度不变量（2026-12-03 用户确认）
+
+- [x] 产品策略确认：多台 Computer 组成执行集群，由 AI-PM 统一调度并行开发；每台 Computer 同一时刻最多一个活动/不确定 Execution。
+- [x] 历史 ADR-SEM-26 已标记 Historical / Not an Implementation Contract，不再作为同机多任务并发依据。
+- [x] 决策文档：`docs/architecture/decisions/PDO-F07-MULTI-COMPUTER-SINGLE-TASK.md`。
+- [x] PDO-00 F07 审计结论已修正：原“当前跨仓并发设计冲突”改为“产品不变量已确认、实现映射待核验”。
+- [x] 核验 migration 0053：`lease_client_id` = Client Registry `devenv.device.id`，唯一索引仅保护有该列值的 claimed/running Run；SEM dispatch 未写入 Computer ID，不能依赖此索引保护 SEM 路径。
+- [ ] 在 SEM 实现 Runner 执行引擎前，设计稳定 Computer identity、Computer 级原子单任务预留、Runner 多实例映射、断连隔离、进程终止证据与重启恢复；完成前不启用真实 Runner 派发。
+- [ ] 完成部署态 Computer ↔ Runner ↔ Agent Provider 映射核验。
+- [ ] 根据证据形成最小实现修复 PR；不得先删除唯一约束或引入同机多 Slot。
