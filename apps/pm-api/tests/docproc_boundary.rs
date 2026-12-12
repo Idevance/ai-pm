@@ -662,7 +662,7 @@ async fn explicit_grant_cannot_access_deleted_project_document_chain(pool: PgPoo
     let artifact_id = seed_artifact(&pool, tenant, job_id, "markdown").await;
 
     sqlx::query(
-        "INSERT INTO core.project_member (project_id, principal_id, tenant_id, role) \\
+        "INSERT INTO core.project_member (project_id, principal_id, tenant_id, role) \
          VALUES ($1, $2, $3, 'member')",
     )
     .bind(actor.project_id)
