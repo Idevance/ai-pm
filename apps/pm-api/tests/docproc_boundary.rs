@@ -642,3 +642,149 @@ async fn cancel_and_retry_require_parent_visibility(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "owning-team member can cancel");
 }
+
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn explicit_grant_cannot_access_deleted_project_document_chain(pool: PgPool) {
+    // A surviving Project Member row is not sufficient after Project soft deletion.
+    // Exercise the same principal through the API-key channel (ExplicitGrant).
+    let tenant = seed_tenant(&pool, 1).await;
+    let actor = seed_actor(&pool, tenant, "usr-deleted-grant", true).await;
+    let (document_id, version_id) = seed_document(
+        &pool,
+        tenant,
+        Some(actor.project_id),
+        actor.principal_id,
+        "deleted-project-document",
+    )
+    .await;
+    let job_id = seed_job(&pool, tenant, version_id, actor.principal_id).await;
+    let artifact_id = seed_artifact(&pool, tenant, job_id, "markdown").await;
+
+    sqlx::query(
+        "INSERT INTO core.project_member (project_id, principal_id, tenant_id, role) \\
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(actor.project_id)
+    .bind(actor.principal_id)
+    .bind(tenant)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE core.project SET status = 'deleted' WHERE id = $1 AND tenant_id = $2")
+        .bind(actor.project_id)
+        .bind(tenant)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let token = api_key_token(1, "usr-deleted-grant");
+    let app = app(&pool);
+
+    // The unfiltered list uses the same shared predicate and must omit the document.
+    let (status, body) = call(
+        app.clone(),
+        "GET",
+        "/v1/document-processing/documents".into(),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        visible_ids(&body).is_empty(),
+        "deleted Project documents must be absent even when an explicit grant row survives"
+    );
+
+    let job_count_before: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM docproc.processing_job WHERE tenant_id = $1")
+            .bind(tenant)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let job_status_before: String =
+        sqlx::query_scalar("SELECT status FROM docproc.processing_job WHERE id = $1")
+            .bind(job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    let denied = [
+        (
+            "GET",
+            format!("/v1/document-processing/documents/{document_id}/versions"),
+            None,
+        ),
+        (
+            "POST",
+            format!("/v1/document-processing/documents/{document_id}/process"),
+            Some(json!({ "target_format": "markdown" })),
+        ),
+        (
+            "GET",
+            format!("/v1/document-processing/jobs/{job_id}"),
+            None,
+        ),
+        (
+            "GET",
+            format!("/v1/document-processing/jobs/{job_id}/report"),
+            None,
+        ),
+        (
+            "POST",
+            format!("/v1/document-processing/jobs/{job_id}/cancel"),
+            None,
+        ),
+        (
+            "POST",
+            format!("/v1/document-processing/jobs/{job_id}/retry"),
+            None,
+        ),
+        (
+            "GET",
+            format!("/v1/document-processing/artifacts/{artifact_id}"),
+            None,
+        ),
+        (
+            "POST",
+            "/v1/document-processing/compare".into(),
+            Some(json!({
+                "left_artifact_id": artifact_id,
+                "right_artifact_id": artifact_id
+            })),
+        ),
+        (
+            "POST",
+            "/v1/document-processing/export".into(),
+            Some(json!({ "artifact_id": artifact_id, "target_format": "html" })),
+        ),
+    ];
+
+    for (method, uri, body) in denied {
+        let (status, response) = call(app.clone(), method, uri.clone(), &token, body).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{method} {uri} must hide deleted Project resources; response={response}"
+        );
+    }
+
+    let job_count_after: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM docproc.processing_job WHERE tenant_id = $1")
+            .bind(tenant)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let job_status_after: String =
+        sqlx::query_scalar("SELECT status FROM docproc.processing_job WHERE id = $1")
+            .bind(job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(job_count_after, job_count_before, "denied writes must not create jobs");
+    assert_eq!(
+        job_status_after, job_status_before,
+        "denied cancel/retry must not mutate the existing job"
+    );
+}
