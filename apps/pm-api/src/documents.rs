@@ -212,13 +212,16 @@ pub(crate) struct ProposalBody {
     pub(crate) base_revision_id: Option<Uuid>,
     /// T-060：写入幂等键。
     pub(crate) operation_id: String,
-    pub(crate) created_by: Uuid,
+    // AUTH-01：`created_by` 不再接受客户端提交——审计主体唯一来源是 JWT 解析出的
+    // `AuthedPrincipal`（T-088 §4.6 同一裁决在 REST 面的落地）。旧客户端继续携带
+    // 该键时 serde 默认忽略未知字段，不破坏兼容。
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ConfirmRedlineBody {
     pub(crate) project_id: Uuid,
-    pub(crate) confirmed_by: Uuid,
+    // AUTH-01：`confirmed_by` 由 JWT 主体提供（人类确认门仅信任 REST/UI 面的
+    // 认证主体，与 MCP T-088 §4.6 一致）；客户端同名键被忽略。
     /// T-060：写入幂等键。
     pub(crate) operation_id: String,
 }
@@ -226,8 +229,8 @@ pub(crate) struct ConfirmRedlineBody {
 #[derive(Debug, Deserialize)]
 pub(crate) struct VetoRevisionBody {
     pub(crate) project_id: Uuid,
-    pub(crate) vetoed_by: Uuid,
     pub(crate) reason: String,
+    // AUTH-01：`vetoed_by` 同 confirm——否决主体取 JWT 认证主体。
     /// T-060：写入幂等键。
     pub(crate) operation_id: String,
 }
@@ -242,7 +245,7 @@ pub(crate) struct AddReferenceBody {
     pub(crate) reference_kind: Option<String>,
     pub(crate) source_kind: String,
     pub(crate) source_id: Option<Uuid>,
-    pub(crate) created_by: Uuid,
+    // AUTH-01：`created_by` 取 JWT 认证主体，不接受客户端提交。
 }
 
 #[derive(Debug, Deserialize)]
@@ -253,7 +256,7 @@ pub(crate) struct ReindexBody {
 #[derive(Debug, Deserialize)]
 pub(crate) struct MigrateRequirementBody {
     pub(crate) project_id: Uuid,
-    pub(crate) created_by: Uuid,
+    // AUTH-01：`created_by` 取 JWT 认证主体，不接受客户端提交。
 }
 
 pub(crate) async fn submit_proposal_handler(
@@ -287,7 +290,9 @@ pub(crate) async fn submit_proposal_handler(
             redline_kind: body.redline_kind,
             base_revision_id: body.base_revision_id,
             operation_id: body.operation_id,
-            created_by: body.created_by,
+            // AUTH-01：提案创建者 = JWT 认证主体（DB 解析出的 principal），不是
+            // 客户端提交值——旧客户端伪造 `created_by` 在此被丢弃。
+            created_by: principal.principal_id,
         },
     )
     .await
@@ -347,7 +352,8 @@ pub(crate) async fn confirm_redline_handler(
         &root,
         proposal_id,
         body.project_id,
-        body.confirmed_by,
+        // AUTH-01：确认主体 = JWT 认证主体（治理操作不可由客户端署名他人）。
+        principal.principal_id,
         body.operation_id,
     )
     .await
@@ -379,7 +385,8 @@ pub(crate) async fn veto_revision_handler(
         &root,
         body.project_id,
         revision_id,
-        body.vetoed_by,
+        // AUTH-01：否决主体 = JWT 认证主体（治理操作不可由客户端署名他人）。
+        principal.principal_id,
         &body.reason,
         body.operation_id,
     )
@@ -448,7 +455,8 @@ pub(crate) async fn add_reference_handler(
                 .unwrap_or_else(|| "evidence".to_string()),
             source_kind: body.source_kind,
             source_id: body.source_id,
-            created_by: body.created_by,
+            // AUTH-01：引用创建者 = JWT 认证主体。
+            created_by: principal.principal_id,
         },
     )
     .await
@@ -613,7 +621,8 @@ pub(crate) async fn migrate_requirement_handler(
         &root,
         body.project_id,
         revision_id,
-        body.created_by,
+        // AUTH-01：迁移发起者 = JWT 认证主体。
+        principal.principal_id,
     )
     .await
     {
