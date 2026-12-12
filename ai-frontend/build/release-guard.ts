@@ -27,7 +27,8 @@ export function releaseMockGuard(): Plugin {
       // 闸 1（显式）：发布模式下 VITE_USE_MOCK=1 直接失败——不依赖 bundler
       // 元数据。rolldown 下 chunk 的 moduleIds 可能为空，只靠闸 2 会静默
       // 漏放（2026-11-24 full-dev dist 实测：fixtures 字符串进了产线 bundle）。
-      mockEnabled = config.env.VITE_USE_MOCK === "1" || process.env.VITE_USE_MOCK === "1";
+      mockEnabled =
+        config.env.VITE_USE_MOCK === "1" || process.env.VITE_USE_MOCK === "1";
       if (RELEASE_MODES.has(mode) && mockEnabled) {
         throw new Error(
           [

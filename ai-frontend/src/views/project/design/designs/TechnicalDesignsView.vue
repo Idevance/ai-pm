@@ -134,9 +134,7 @@ async function submitCreate() {
     showCreate.value = false;
     createForm.title = "";
     createForm.markdown = "";
-    void router.push(
-      `/project/design/technical-designs/${detail.design.id}`
-    );
+    void router.push(`/project/design/technical-designs/${detail.design.id}`);
   } catch (error) {
     createError.value = translateError(String(error));
   } finally {
@@ -179,10 +177,7 @@ async function submitCreate() {
           {{ t("s03.design.designs.createTitle") }}
         </template>
         <FormField :label="t('s03.design.designs.fieldTitle')">
-          <Input
-            v-model="createForm.title"
-            data-testid="design-create-title"
-          />
+          <Input v-model="createForm.title" data-testid="design-create-title" />
         </FormField>
         <FormField :label="t('s03.design.designs.fieldMarkdown')">
           <textarea
@@ -490,5 +485,4 @@ async function submitCreate() {
   display: flex;
   gap: var(--space-2);
 }
-
 </style>

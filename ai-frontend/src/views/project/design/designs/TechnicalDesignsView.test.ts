@@ -176,7 +176,9 @@ describe("TechnicalDesignsView", () => {
     const { wrapper, router } = await mountView();
 
     await wrapper.find('[data-testid="designs-create"]').trigger("click");
-    await wrapper.find('[data-testid="design-create-title"] input').setValue("新设计");
+    await wrapper
+      .find('[data-testid="design-create-title"] input')
+      .setValue("新设计");
     await wrapper
       .find('[data-testid="design-create-markdown"]')
       .setValue("# 新设计 方案 A");

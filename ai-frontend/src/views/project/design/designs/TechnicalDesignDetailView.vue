@@ -11,7 +11,8 @@ import Card from "@/components/ui/card/Card.vue";
 import EmptyState from "@/components/ui/empty-state/EmptyState.vue";
 import FormField from "@/components/ui/form-field/FormField.vue";
 import Input from "@/components/ui/input/Input.vue";
-import { PageFrame } from "@/components/shell";import {
+import { PageFrame } from "@/components/shell";
+import {
   createDesignRevision,
   decideDesignApproval,
   getDesign,
@@ -135,8 +136,7 @@ const pendingApproval = computed<DesignApproval | null>(
   () =>
     detail.value?.approvals.find(
       item =>
-        item.status === "pending" &&
-        item.target_id === selectedRevisionId.value
+        item.status === "pending" && item.target_id === selectedRevisionId.value
     ) ?? null
 );
 
@@ -146,13 +146,15 @@ const revisionForm = reactive({ markdown: "", summary: "" });
 const revisionFormInvalid = computed(() => !revisionForm.markdown.trim());
 
 function openNewRevision() {
-  revisionForm.markdown = revisionMarkdown(selectedRevision.value?.content) ?? "";
+  revisionForm.markdown =
+    revisionMarkdown(selectedRevision.value?.content) ?? "";
   revisionForm.summary = "";
   revisionFormOpen.value = "create";
 }
 
 function openEditDraft() {
-  revisionForm.markdown = revisionMarkdown(selectedRevision.value?.content) ?? "";
+  revisionForm.markdown =
+    revisionMarkdown(selectedRevision.value?.content) ?? "";
   revisionForm.summary = revisionSummary(selectedRevision.value?.content) ?? "";
   revisionFormOpen.value = "edit";
 }
@@ -273,11 +275,9 @@ async function linkRequirement() {
   acting.value = "link";
   actionError.value = "";
   try {
-    await linkDesignRequirement(
-      designId.value,
-      selectedRevisionId.value,
-      { requirement_id: linkRequirementId.value }
-    );
+    await linkDesignRequirement(designId.value, selectedRevisionId.value, {
+      requirement_id: linkRequirementId.value
+    });
     showLinkForm.value = false;
     await loadRevisionSide(selectedRevisionId.value);
   } catch (error) {
@@ -430,7 +430,10 @@ async function unlinkRequirement(requirementId: string) {
               {{ t("s03.design.detail.submitRevision") }}
             </Button>
             <Button
-              v-if="selectedRevision?.state === 'pending_confirmation' && !pendingApproval"
+              v-if="
+                selectedRevision?.state === 'pending_confirmation' &&
+                !pendingApproval
+              "
               variant="primary"
               size="sm"
               data-testid="design-request-approval"
@@ -871,5 +874,4 @@ async function unlinkRequirement(requirementId: string) {
   border: var(--border-1) solid var(--ws-border);
   border-radius: var(--radius-sm);
 }
-
 </style>

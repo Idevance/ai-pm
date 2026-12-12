@@ -40,9 +40,7 @@ describe("TopBar", () => {
     await teamStore.load();
     await nextTick();
 
-    expect(wrapper.find(".shell-topbar__product").text()).toBe(
-      "Cognivance"
-    );
+    expect(wrapper.find(".shell-topbar__product").text()).toBe("Cognivance");
     const team = wrapper.find(".team-switcher");
     expect(team.exists()).toBe(true);
     expect(team.text()).toContain("Acme R&D");
