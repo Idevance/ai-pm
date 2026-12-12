@@ -552,8 +552,9 @@ const SSE_PATH: &str = "/v1/pm/events/stream";
 /// MCP endpoint gate (integration spec Phase 1 §3). 方案 A 权限解耦
 /// （lmms 1.9.0 起 LMMS 不再签发任何 `PM_*` 业务权限码）后按 provider 分流：
 /// - `client-registry`（`cpk_` 设备凭据）：权限真源 = AI-PM DB
-///   `granted_permissions`，每个 `/mcp` 调用需 `PM_MCP_READ`，写工具额外需要
-///   其 per-tool 权限——严格门禁不变；
+///   `granted_permissions`；工具按显式分类执行最小权限门：READ 类需 READ，
+///   文档写类需 READ + DOCUMENT_WRITE，ACP 报告/命令类仅需各自专用权限码；
+///   KB 红线确认/否决只接受 LMMS interactive 人类 JWT；未分类工具 fail-closed。
 /// - `lmms`（人类已激活 JWT）：JWT 不再携带 `PM_MCP_*`，本门对 lmms 通道
 ///   不做权限码校验，L2 授权由外层 `resolve_principal` + `require_active` 与
 ///   工具层 `ensure_member` 承担。
@@ -561,29 +562,77 @@ const SSE_PATH: &str = "/v1/pm/events/stream";
 const MCP_READ_PERMISSION: &str = "PM_MCP_READ";
 const MCP_BODY_LIMIT: usize = 256 * 1024;
 
-/// tool name → additionally required permission (read tools need only
-/// `PM_MCP_READ`). `PM_MCP_TASK_UPDATE` stays unassigned until a task-update
-/// tool exists.
-///
-/// ACP 通信面（设计稿 docs/scenarios/s03/ui/acp/smark-pm-s03-acp-slice-design-
-/// acp01-02-08-v1.md V1.1 §1.6，R-ACP-8 已裁）：新增工具不再挂
-/// `PM_MCP_READ` 语义——`PM_MCP_AGENT_REPORT` = 执行端运行事件上报（Agent
-/// 侧事实，永无人类确认语义）；`PM_MCP_COMMAND` = 命令通道收发。人类正式
-/// 确认永不入任何 MCP 权限码（A*：仅可信 REST/UI）。`PM_MCP_*` 全字典由
-/// AI-PM 自管（`device_credential::KNOWN_PERMISSIONS` 值域），lmms 不承载。
-const MCP_TOOL_PERMISSIONS: [(&str, &str); 12] = [
-    ("pm_submit_technical_design", "PM_MCP_DOCUMENT_WRITE"),
-    ("pm_submit_document", "PM_MCP_DOCUMENT_WRITE"),
-    ("pm_propose_document", "PM_MCP_DOCUMENT_WRITE"),
-    ("pm_confirm_document_proposal", "PM_MCP_DOCUMENT_WRITE"),
-    ("pm_veto_document_revision", "PM_MCP_DOCUMENT_WRITE"),
-    ("pm_report_interaction", "PM_MCP_AGENT_REPORT"),
-    ("pm_report_consumption", "PM_MCP_AGENT_REPORT"),
-    ("pm_poll_commands", "PM_MCP_COMMAND"),
-    ("pm_ack_command", "PM_MCP_COMMAND"),
-    ("pm_discover_runs", "PM_MCP_COMMAND"),
-    ("pm_reacquire_lease", "PM_MCP_COMMAND"),
-    ("pm_report_checkpoint", "PM_MCP_AGENT_REPORT"),
+/// Every registered MCP tool must have an explicit permission class.
+/// ReadCapability tools use the historical PM_MCP_READ grant; document writes
+/// require READ plus DOCUMENT_WRITE; ACP report/command tools use their dedicated
+/// capability without inheriting READ. Confirmation tools require an interactive
+/// human JWT. Unknown tools fail closed for Client Credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum McpToolPermission {
+    ReadCapability,
+    ReadAndRequires(&'static str),
+    Requires(&'static str),
+    HumanInteractiveOnly,
+    Unknown,
+}
+
+const MCP_TOOL_PERMISSIONS: [(&str, McpToolPermission); 26] = [
+    (
+        "pm_submit_technical_design",
+        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
+    ),
+    ("pm_get_submission_status", McpToolPermission::ReadCapability),
+    ("pm_get_task_context", McpToolPermission::ReadCapability),
+    ("pm_list_tasks", McpToolPermission::ReadCapability),
+    (
+        "pm_submit_document",
+        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
+    ),
+    (
+        "pm_propose_document",
+        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
+    ),
+    ("pm_confirm_document_proposal", McpToolPermission::HumanInteractiveOnly),
+    ("pm_veto_document_revision", McpToolPermission::HumanInteractiveOnly),
+    ("pm_discovery_get", McpToolPermission::ReadCapability),
+    ("pm_discovery_get_context", McpToolPermission::ReadCapability),
+    (
+        "pm_discovery_submit_findings",
+        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
+    ),
+    ("pm_submit_evidence", McpToolPermission::ReadCapability),
+    (
+        "pm_discovery_submit_answers",
+        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
+    ),
+    (
+        "pm_discovery_submit_proposal",
+        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
+    ),
+    (
+        "pm_discovery_complete",
+        McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
+    ),
+    (
+        "pm_report_interaction",
+        McpToolPermission::Requires("PM_MCP_AGENT_REPORT"),
+    ),
+    ("pm_poll_commands", McpToolPermission::Requires("PM_MCP_COMMAND")),
+    ("pm_ack_command", McpToolPermission::Requires("PM_MCP_COMMAND")),
+    (
+        "pm_report_checkpoint",
+        McpToolPermission::Requires("PM_MCP_AGENT_REPORT"),
+    ),
+    ("pm_discover_runs", McpToolPermission::Requires("PM_MCP_COMMAND")),
+    ("pm_reacquire_lease", McpToolPermission::Requires("PM_MCP_COMMAND")),
+    (
+        "pm_report_consumption",
+        McpToolPermission::Requires("PM_MCP_AGENT_REPORT"),
+    ),
+    ("pm_claim_task", McpToolPermission::ReadCapability),
+    ("pm_get_run_context", McpToolPermission::ReadCapability),
+    ("pm_report_progress", McpToolPermission::ReadCapability),
+    ("pm_submit_result", McpToolPermission::ReadCapability),
 ];
 
 /// Permission gate layered *inside* [`require_bearer`], so claims are already
@@ -601,14 +650,16 @@ pub async fn require_mcp_permission(
         // Unreachable when the bearer layer is present; fail closed anyway.
         return unauthorized("IAM_AUTH_1005", "missing bearer token");
     };
-    if identity.provider != "client-registry" {
-        // lmms 人类通道：无 PM_* 权限码可比，门禁交由成员关系与激活态。
-        return next.run(request).await;
-    }
-    if !identity.has_permission(MCP_READ_PERMISSION) {
-        return forbidden("IAM_PERM_3001", "permission denied: PM_MCP_READ required");
-    }
+    let is_client_credential = identity.provider == "client-registry";
     if request.method() != axum::http::Method::POST {
+        // The GET/SSE transport is read-side only; keep its historical READ gate
+        // for Client Credentials. LMMS JWTs continue through the L2 member gate.
+        if is_client_credential && !identity.has_permission(MCP_READ_PERMISSION) {
+            return forbidden(
+                "IAM_PERM_3001",
+                "permission denied: PM_MCP_READ required",
+            );
+        }
         return next.run(request).await;
     }
 
@@ -626,30 +677,109 @@ pub async fn require_mcp_permission(
                 .into_response()
         }
     };
-    if let Some(permission) = required_tool_permission(&bytes) {
-        if !identity.has_permission(permission) {
+    match required_tool_permission(&bytes) {
+        Some(McpToolPermission::HumanInteractiveOnly) => {
+            if identity.provider != "lmms" || identity.auth_mode() != "interactive" {
+                return forbidden(
+                    "IAM_PERM_3001",
+                    "permission denied: trusted interactive human credential required",
+                );
+            }
+        }
+        Some(McpToolPermission::ReadCapability) if is_client_credential => {
+            if !identity.has_permission(MCP_READ_PERMISSION) {
+                return forbidden(
+                    "IAM_PERM_3001",
+                    "permission denied: PM_MCP_READ required",
+                );
+            }
+        }
+        Some(McpToolPermission::ReadAndRequires(permission)) if is_client_credential => {
+            if !identity.has_permission(MCP_READ_PERMISSION) {
+                return forbidden(
+                    "IAM_PERM_3001",
+                    "permission denied: PM_MCP_READ required",
+                );
+            }
+            if !identity.has_permission(permission) {
+                return forbidden(
+                    "IAM_PERM_3001",
+                    &format!("permission denied: {permission} required"),
+                );
+            }
+        }
+        Some(McpToolPermission::Requires(permission)) if is_client_credential => {
+            if !identity.has_permission(permission) {
+                return forbidden(
+                    "IAM_PERM_3001",
+                    &format!("permission denied: {permission} required"),
+                );
+            }
+        }
+        Some(McpToolPermission::Unknown) => {
             return forbidden(
                 "IAM_PERM_3001",
-                &format!("permission denied: {permission} required"),
+                "permission denied: MCP tool has no explicit permission classification",
             );
+        }
+        Some(_) => {}
+        None => {
+            if is_client_credential && !has_any_mcp_permission(&identity) {
+                return forbidden(
+                    "IAM_PERM_3001",
+                    "permission denied: an MCP capability is required",
+                );
+            }
         }
     }
     next.run(Request::from_parts(parts, axum::body::Body::from(bytes)))
         .await
 }
 
-/// Maps a `tools/call` body to the write permission it needs; read tools and
-/// non-tool JSON-RPC frames need nothing beyond `PM_MCP_READ`.
-fn required_tool_permission(body: &[u8]) -> Option<&'static str> {
-    let value: Value = serde_json::from_slice(body).ok()?;
-    if value.get("method")?.as_str()? != "tools/call" {
+fn has_any_mcp_permission(identity: &AuthenticatedIdentity) -> bool {
+    [
+        "PM_MCP_READ",
+        "PM_MCP_DOCUMENT_WRITE",
+        "PM_MCP_AGENT_REPORT",
+        "PM_MCP_COMMAND",
+    ]
+    .iter()
+    .any(|permission| identity.has_permission(permission))
+}
+
+/// Resolve a `tools/call` to an explicit permission class. A malformed
+/// tools/call or an unregistered/unclassified name is denied, not treated as
+/// read-only. Non-tool JSON-RPC frames return None.
+fn required_tool_permission(body: &[u8]) -> Option<McpToolPermission> {
+    let value: Value = match serde_json::from_slice(body) {
+        Ok(value) => value,
+        Err(_) => return Some(McpToolPermission::Unknown),
+    };
+    // Batch requests are not permission-classified as a unit; deny them rather
+    // than letting embedded tools/call frames fall through the non-tool path.
+    if value.is_array() {
+        return Some(McpToolPermission::Unknown);
+    }
+    let Some(method) = value.get("method").and_then(Value::as_str) else {
+        return Some(McpToolPermission::Unknown);
+    };
+    if method != "tools/call" {
         return None;
     }
-    let tool = value.get("params")?.get("name")?.as_str()?;
-    MCP_TOOL_PERMISSIONS
-        .iter()
-        .find(|(name, _)| *name == tool)
-        .map(|(_, permission)| *permission)
+    let Some(tool) = value
+        .get("params")
+        .and_then(|params| params.get("name"))
+        .and_then(Value::as_str)
+    else {
+        return Some(McpToolPermission::Unknown);
+    };
+    Some(
+        MCP_TOOL_PERMISSIONS
+            .iter()
+            .find(|(name, _)| *name == tool)
+            .map(|(_, permission)| *permission)
+            .unwrap_or(McpToolPermission::Unknown),
+    )
 }
 
 /// Header first; the query fallback is scoped to the one SSE endpoint so the
@@ -756,23 +886,137 @@ mod tests {
     }
 
     #[test]
-    fn tool_permission_mapping_is_exact() {
+    fn mcp_tool_registry_matches_the_permission_matrix_exactly() {
+        let mut registered = pm_mcp::registered_tool_names();
+        let mut classified: Vec<String> = MCP_TOOL_PERMISSIONS
+            .iter()
+            .map(|(name, _)| (*name).to_string())
+            .collect();
+        registered.sort();
+        classified.sort();
+        assert_eq!(
+            registered, classified,
+            "every exposed MCP tool must have exactly one permission class"
+        );
+        assert!(registered.contains(&"pm_confirm_document_proposal".to_string()));
+        assert!(registered.contains(&"pm_veto_document_revision".to_string()));
+    }
+
+    #[test]
+    fn every_registered_tool_has_an_explicit_permission_class() {
+        assert_eq!(MCP_TOOL_PERMISSIONS.len(), 26);
+        for (index, (name, permission)) in MCP_TOOL_PERMISSIONS.iter().enumerate() {
+            assert!(!name.is_empty());
+            assert_ne!(*permission, McpToolPermission::Unknown);
+            assert!(
+                !MCP_TOOL_PERMISSIONS[..index]
+                    .iter()
+                    .any(|(prior, _)| prior == name),
+                "duplicate permission classification for {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_and_write_tools_have_explicit_classes() {
         let body = |tool: &str| {
             serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool}})
                 .to_string()
                 .into_bytes()
         };
         assert_eq!(
-            super::required_tool_permission(&body("pm_report_interaction")).unwrap(),
-            "PM_MCP_AGENT_REPORT"
+            required_tool_permission(&body("pm_get_task_context")),
+            Some(McpToolPermission::ReadCapability)
+        );
+        // pm_submit_evidence is explicitly retained on the execution READ grant
+        // by the Runner implementation contract.
+        assert_eq!(
+            required_tool_permission(&body("pm_submit_evidence")),
+            Some(McpToolPermission::ReadCapability)
+        );
+        // The original four execution tools retain their historical READ
+        // capability per ACP §1.6; the new report/command tools use the
+        // dedicated narrower codes.
+        for tool in [
+            "pm_claim_task",
+            "pm_get_run_context",
+            "pm_report_progress",
+            "pm_submit_result",
+        ] {
+            assert_eq!(
+                required_tool_permission(&body(tool)),
+                Some(McpToolPermission::ReadCapability),
+                "{tool} retains the existing execution-plane READ capability"
+            );
+        }
+        assert_eq!(
+            required_tool_permission(&body("pm_report_interaction")),
+            Some(McpToolPermission::Requires("PM_MCP_AGENT_REPORT"))
         );
         assert_eq!(
-            super::required_tool_permission(&body("pm_ack_command")).unwrap(),
-            "PM_MCP_COMMAND"
+            required_tool_permission(&body("pm_ack_command")),
+            Some(McpToolPermission::Requires("PM_MCP_COMMAND"))
         );
         assert_eq!(
-            super::required_tool_permission(&body("pm_submit_document")).unwrap(),
-            "PM_MCP_DOCUMENT_WRITE"
+            required_tool_permission(&body("pm_submit_document")),
+            Some(McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"))
+        );
+        assert_eq!(
+            required_tool_permission(&body("pm_confirm_document_proposal")),
+            Some(McpToolPermission::HumanInteractiveOnly)
+        );
+        assert_eq!(
+            required_tool_permission(&body("pm_veto_document_revision")),
+            Some(McpToolPermission::HumanInteractiveOnly)
+        );
+    }
+
+    #[test]
+    fn unknown_and_formal_confirmation_tools_fail_closed() {
+        let body = |tool: &str| {
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool}})
+                .to_string()
+                .into_bytes()
+        };
+        for tool in ["pm_confirm_document_proposal", "pm_veto_document_revision"] {
+            assert_eq!(
+                required_tool_permission(&body(tool)),
+                Some(McpToolPermission::HumanInteractiveOnly),
+                "{tool} must require a trusted interactive human identity"
+            );
+        }
+        assert_eq!(
+            required_tool_permission(&body("pm_future_unclassified_write")),
+            Some(McpToolPermission::Unknown),
+            "unclassified tools must not fall through as read-only"
+        );
+        let batch = serde_json::json!([{
+            "jsonrpc":"2.0",
+            "id":1,
+            "method":"tools/call",
+            "params":{"name":"pm_get_task_context"}
+        }])
+        .to_string()
+        .into_bytes();
+        assert_eq!(
+            required_tool_permission(&batch),
+            Some(McpToolPermission::Unknown),
+            "batch calls must not bypass the per-tool permission gate"
+        );
+        assert_eq!(
+            required_tool_permission(b"not-json"),
+            Some(McpToolPermission::Unknown),
+            "invalid JSON must not fall through to the non-tool path"
+        );
+        assert_eq!(
+            required_tool_permission(br#"{"jsonrpc":"2.0","id":1}"#),
+            Some(McpToolPermission::Unknown),
+            "a request without a method must fail closed"
+        );
+        let malformed = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}"#;
+        assert_eq!(
+            required_tool_permission(malformed),
+            Some(McpToolPermission::Unknown)
         );
     }
 

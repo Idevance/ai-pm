@@ -519,6 +519,18 @@ pub async fn propose_document(
     Ok(serde_json::to_value(outcome).unwrap_or_default())
 }
 
+/// KB red-line confirm/veto are human-side actions. A principal row of kind
+/// `human` is not sufficient: cpk Client Credentials and LMMS API keys can
+/// resolve to human principals, but are not interactive human authentication.
+fn require_interactive_human(caller: &CallerContext) -> Result<(), ToolError> {
+    if caller.human.auth_mode != "interactive" {
+        return Err(ToolError::Forbidden(
+            "KB red-line confirmation requires an interactive human credential".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// 人类确认红线提案。
 pub async fn confirm_document_proposal(
     pool: &PgPool,
@@ -526,6 +538,7 @@ pub async fn confirm_document_proposal(
     args: ConfirmDocumentProposalArgs,
     caller: &CallerContext,
 ) -> Result<Value, ToolError> {
+    require_interactive_human(caller)?;
     ensure_member(pool, caller, args.project_id).await?;
     // T-088 §4.6：`confirmed_by` 参数仅为 wire 兼容保留；审计依据改为**认证调用人**
     // （真人 Principal 是唯一授权依据，不接受客户端自称的第三人）。
@@ -550,6 +563,7 @@ pub async fn veto_document_revision(
     args: VetoDocumentRevisionArgs,
     caller: &CallerContext,
 ) -> Result<Value, ToolError> {
+    require_interactive_human(caller)?;
     ensure_member(pool, caller, args.project_id).await?;
     // T-088 §4.6：同 confirm——`vetoed_by` 仅 wire 兼容，审计依据为认证调用人。
     let _ = args.vetoed_by;
@@ -1835,4 +1849,36 @@ pub async fn report_checkpoint(
     .map_err(|e| ToolError::InvalidRequest(e.to_string()))?;
     let _ = device;
     Ok(json!({ "checkpoint_id": id, "replayed": false }))
+} 
+
+#[cfg(test)]
+mod human_confirmation_auth_tests {
+    use super::*;
+
+    fn caller(auth_mode: &str) -> CallerContext {
+        CallerContext::new(
+            pm_application::caller::HumanActor {
+                principal_id: Uuid::nil(),
+                tenant_id: Uuid::nil(),
+                identity_id: None,
+                client: None,
+                auth_mode: auth_mode.to_string(),
+            },
+            pm_application::caller::DeviceClaim::absent(),
+        )
+    }
+
+    #[test]
+    fn kb_confirmation_requires_interactive_human_authentication() {
+        assert!(require_interactive_human(&caller("interactive")).is_ok());
+        for auth_mode in ["api_key", "unknown", "client_credential", "off"] {
+            assert!(
+                matches!(
+                    require_interactive_human(&caller(auth_mode)),
+                    Err(ToolError::Forbidden(_))
+                ),
+                "{auth_mode} must not authorize KB red-line confirmation"
+            );
+        }
+    }
 }

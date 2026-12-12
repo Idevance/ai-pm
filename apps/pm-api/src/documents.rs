@@ -5,8 +5,9 @@
 //! knowledge root, with a hash check against the recorded revision.
 //! `GET /v1/pm/documents/search?project_id=&q=` — Markdown tree section search.
 //!
-//! Writes are intentionally absent from REST: they go through the MCP tool
-//! `pm_submit_document` (quality gate / red-line workflow first).
+//! Document creation/proposal writes use the controlled MCP/application paths.
+//! KB red-line confirm/veto are human-side actions exposed through both the
+//! MCP and REST adapters; both require interactive human authentication.
 
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
@@ -47,6 +48,23 @@ async fn project_in_tenant(
             .into_response()),
         Err(err) => Err(error_response(KnowledgeError::Db(err))),
     }
+}
+
+/// KB red-line confirm/veto are human decisions. A principal with
+/// `kind='human'` is not enough: API keys and Client Credentials can resolve
+/// to an owner-human principal without an interactive human session.
+fn require_interactive_human(principal: &AuthedPrincipal) -> Result<(), Response> {
+    if principal.auth_mode == "interactive" {
+        return Ok(());
+    }
+    Err((
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "code": "IAM_PERM_3001",
+            "message": "KB red-line confirmation requires an interactive human credential",
+        })),
+    )
+        .into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -331,6 +349,9 @@ pub(crate) async fn confirm_redline_handler(
     Path(proposal_id): Path<Uuid>,
     Json(body): Json<ConfirmRedlineBody>,
 ) -> Response {
+    if let Err(resp) = require_interactive_human(&principal) {
+        return resp;
+    }
     if let Err(resp) = project_in_tenant(
         &state.pool,
         body.project_id,
@@ -342,12 +363,15 @@ pub(crate) async fn confirm_redline_handler(
         return resp;
     }
     let root = KnowledgeRoot::from_env();
+    // Wire field retained for compatibility; the authenticated principal is
+    // the only actor accepted for the confirmation audit.
+    let _ = body.confirmed_by;
     match pm_application::knowledge_proposal::confirm_redline_proposal(
         &state.pool,
         &root,
         proposal_id,
         body.project_id,
-        body.confirmed_by,
+        principal.principal_id,
         body.operation_id,
     )
     .await
@@ -363,6 +387,9 @@ pub(crate) async fn veto_revision_handler(
     Path(revision_id): Path<Uuid>,
     Json(body): Json<VetoRevisionBody>,
 ) -> Response {
+    if let Err(resp) = require_interactive_human(&principal) {
+        return resp;
+    }
     if let Err(resp) = project_in_tenant(
         &state.pool,
         body.project_id,
@@ -374,12 +401,15 @@ pub(crate) async fn veto_revision_handler(
         return resp;
     }
     let root = KnowledgeRoot::from_env();
+    // Wire field retained for compatibility; the authenticated principal is
+    // the only actor accepted for the veto audit.
+    let _ = body.vetoed_by;
     match pm_application::knowledge_proposal::veto_revision(
         &state.pool,
         &root,
         body.project_id,
         revision_id,
-        body.vetoed_by,
+        principal.principal_id,
         &body.reason,
         body.operation_id,
     )

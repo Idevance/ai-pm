@@ -2,6 +2,8 @@
 
 > V1.1：收编 R2（MCP 正式确认入口=A* 目标下不存在，现存 confirm/veto 入口标注为实现缺陷）——修订记录见 [S03-00-v1.1-revision-log.md](S03-00-v1.1-revision-log.md)。
 
+> **2026-12-07 范围勘误**：V1.1 的 A*「MCP 不提供正式确认入口」结论仅适用于 **S02 Requirement Confirmation**，不得泛化为 KB red-line confirm/veto。后续产品工具面文档 `docs/product/mcp-tool-face-channel-division-v1.md` §4–5 明确保留 KB 红线确认/否决的 MCP 人类侧入口；REST 也保留对应 KB 端点。两类适配器必须验证 interactive human auth，并使用认证主体作为审计 Actor。V1.1 的 MCP 清单是 2026-11-04 的 19 工具历史快照；当前 master 已扩展到 26 个业务工具，完整权限矩阵由 ai-pm PR #48 补齐。
+
 基线 `feat/s01-implementation` @ `3ccb42f`。REST 注册处分散于 apps/pm-api/src 各模块 `.route(` 调用；MCP 注册处仅 crates/pm-mcp/src/server.rs。
 
 ## 1. REST 端点（90+ 条唯一路径）
@@ -65,8 +67,8 @@
 | 4 | pm_list_tasks | :133 | 否 | READ | 是 |
 | 5 | pm_submit_document | :155 | 写(Git) | READ+DOCUMENT_WRITE | 是（需求/决策直创） |
 | 6 | pm_propose_document | :176 | 写(Git/提案) | 同上 | **是（设计/决策提案主通道）** |
-| 7 | pm_confirm_document_proposal | :198 | 写 | 同上+require_human；身份=认证人（客户端 confirmed_by 丢弃 tools.rs:504） | **是——现存实现缺陷【A* 目标（S02-I6-A）=MCP 不提供正式确认入口，本工具不得解释为目标能力】** |
-| 8 | pm_veto_document_revision | :218 | 写 | 同上（tools.rs:527） | 是——同类缺陷标注【与 A* ②相悖，待按 S02 治理线修复】 |
+| 7 | pm_confirm_document_proposal | :198 | 写 | KB 人工操作；目标=interactive human JWT；cpk/API Key 必须拒绝；审计 Actor=认证主体 | **KB 红线确认；不是 S02 Requirement Confirmation** |
+| 8 | pm_veto_document_revision | :218 | 写 | 同上；必须 interactive human JWT | **KB 红线否决；不是 S02 Requirement Confirmation** |
 | 9 | pm_discovery_get | :239 | 否 | READ | 弱 |
 | 10 | pm_discovery_get_context | :259 | 否 | READ | 弱 |
 | 11 | pm_discovery_submit_findings | :279 | 写 | READ+TASK_UPDATE?(未分配 auth.rs:561) | 弱 |
@@ -79,13 +81,13 @@
 | 18 | pm_report_progress | :426 | 写 | 同上 | 参考 |
 | 19 | pm_submit_result | :448 | 写 | 同上 | 参考（D4 逐仓校验） |
 
-**无独立"审批/评审 MCP 工具"**；知识红线确认是唯一 MCP 化人工确认——**按 S02-I6-A A* 治理裁决，MCP 本不应承载正式确认能力，该现状属待修缺陷而非目标能力（R2）**。
+**无独立"审批/评审 MCP 工具"**。S02 Requirement Confirmation 仍无 MCP 工具；KB red-line confirm/veto 是独立知识域人工动作，按后续产品工具面文档保留 MCP 人类侧入口。不得将 S02 Requirement Confirmation 的 A* 约束泛化到 KB 红线确认。
 
 ## 3. REST/MCP 服务层共享与分叉
 
 | 能力 | 共享点 | 分叉点 |
 |---|---|---|
-| 文档红线确认/veto | 同一 application service（confirm_redline_proposal/veto_revision） | MCP 丢弃客户端 confirmed_by 用认证人（tools.rs:502-504）；REST 透传 body.confirmed_by/vetoed_by（documents.rs:286,311）；**按 A*，MCP 侧入口整体为现存实现缺陷（目标=MCP 无正式确认入口）** |
+| 文档红线确认/veto | 同一 application service（confirm_redline_proposal/veto_revision） | MCP 使用认证调用人但缺 auth_mode 门；REST 透传 body.confirmed_by/vetoed_by 且缺 auth_mode 门；PR #48 补 interactive human 门，并统一使用认证主体 Actor |
 | 审批裁决 | decide_approval 服务共享 | /v1/pm 用认证人（pm_writes.rs:130）；/api/v1/supervision 用 body.actor_id（routes.rs:464）；后者无租户/成员校验 |
 | 需求定稿 | 无 MCP 入口 | REST 与命令执行器双实现语义分叉（DEF-04：state 前置/status 回写/审计口径不一致） |
 | 权限码 | MCP 有硬编码表（auth.rs:562-568） | REST 零权限码校验 |
