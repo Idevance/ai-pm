@@ -16,7 +16,10 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::repos::guard_query_repo;
-use crate::support::{require_human_principal, require_project_visible, ApiError, ApiResult};
+use crate::support::{
+    require_human_decision_context, require_project_visible, require_task_project, ApiError,
+    ApiResult,
+};
 use pm_application::pm_write::{self, CreateTaskRequest, MarkTasksReadyRequest, UpdateTaskRequest};
 use pm_application::repo::GuardQueryRepo;
 use pm_application::supervision::{DecideRequest, Decision, SupervisionError};
@@ -42,17 +45,6 @@ async fn project_in_tenant(
         Ok(())
     } else {
         Err(ApiError::NotFound("unknown project"))
-    }
-}
-
-async fn task_in_tenant(pool: &sqlx::PgPool, task_id: Uuid, tenant_id: Uuid) -> ApiResult<()> {
-    if guard_query_repo(pool)
-        .task_exists(tenant_id, task_id)
-        .await?
-    {
-        Ok(())
-    } else {
-        Err(ApiError::NotFound("not found"))
     }
 }
 
@@ -87,6 +79,16 @@ pub(crate) async fn decide_handler(
         }
         Err(err) => return ApiError::Internal(err).into_response(),
     };
+    // DEV-TASK-038-SECURITY-04 / F-1：审批裁决是正式人工决策入口，此前无任何
+    // 人工门（仅租户锚定）。与 pm_reviews::decision_handler、监督 decide_handler
+    // （SEC-P0-2）同序：存在性 404 → 项目可见性 404 → 统一人工决策通道门 403，
+    // 全部先于任何写入/状态迁移/审计落账。
+    if let Err(err) = require_project_visible(&state.pool, project_id, &principal).await {
+        return err.into_response();
+    }
+    if let Err(err) = require_human_decision_context(&state.pool, &principal).await {
+        return err.into_response();
+    }
     if status != "pending" {
         return conflict("already decided");
     }
@@ -183,11 +185,16 @@ pub(crate) async fn create_task_handler(
     Json(body): Json<CreateTaskRequest>,
 ) -> ApiResult<Response> {
     // PA-06-02（2026-11-21 裁决）：Agent 授权走自己的通道（discovery 分解链/MCP）
-    // 建 Task；REST 是人类面——显式人类 principal 门（原闸在服务层
-    // pm_write::create_task，C1 放开后闸位上移到通道面）。
-    require_human_principal(&state.pool, &principal).await?;
+    // 建 Task；REST 是人类面——统一人工决策通道门（F-1：机器通道 Default Deny +
+    // 查库 Human 主体校验；原闸在服务层 pm_write::create_task，C1 放开后闸位
+    // 上移到通道面）。
+    require_human_decision_context(&state.pool, &principal).await?;
     if let Some(project_id) = body.project_id {
-        project_in_tenant(&state.pool, project_id, principal.tenant_id).await?;
+        // DEV-TASK-038-SECURITY-04-R1 / R-04-02：仅租户存在性（project_in_tenant）
+        // 不够——须过统一 owning Team 可见性原语 `require_project_visible`
+        // （跨 Team / 跨租户 / 已删除一律 404，不泄露存在性）。无 project_id 的
+        // 请求不受影响（语义归服务层既有契约）。
+        require_project_visible(&state.pool, project_id, &principal).await?;
     }
     let actor = principal.audit_actor();
     let task = pm_write::create_task(&state.pool, body, &actor).await?;
@@ -200,7 +207,17 @@ pub(crate) async fn update_task_handler(
     Path(task_id): Path<Uuid>,
     Json(body): Json<UpdateTaskRequest>,
 ) -> ApiResult<Response> {
-    task_in_tenant(&state.pool, task_id, principal.tenant_id).await?;
+    // F2（TEAM-COLLAB-GREENFIELD-002 / DEV-TASK-030）：授权范围不再是 Tenant 级
+    // ——任务 → 项目（服务端标识解析）→ owning Team 可见性。交互人类须为 owning
+    // Team 的有效人类成员；API Key/Service/Agent 通道保持 ExplicitGrant
+    // （仅显式 `core.project_member` 行），不继承人类 Team-wide 协作面。
+    // 不可见（跨 Team / 跨租户 / 不存在）一律 404，不泄露存在性。
+    //
+    // 归属解析取服务端事实：`require_task_project` 只信 `delivery.task.project_id`
+    // （请求体无 Project/Team 字段，无法伪造归属）。V1 无 Project→Team 转移 API
+    // （0063 迁移注释明文），pre-check 与写事务之间 owning Team 不可变——
+    // 服务层 `update_task` 事务内以 `FOR UPDATE` 行锁兜底并发。
+    require_task_project(&state.pool, task_id, &principal).await?;
     let actor = principal.audit_actor();
     let task = pm_write::update_task(&state.pool, task_id, body, &actor).await?;
     Ok((StatusCode::OK, Json(task)).into_response())
@@ -220,13 +237,11 @@ pub(crate) async fn mark_tasks_ready_handler(
     Json(body): Json<MarkTasksReadyRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     project_in_tenant(&state.pool, project_id, principal.tenant_id).await?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
+    // F-1：整批 draft→ready 是「人类确认」入口（E5「AI 永不置 ready」）；服务层
+    // require_human 只拦非人类 principal，机器通道（api_key/service/unknown）
+    // 携带人类 principal 时由本门 403——在批次状态迁移之前拒绝。
+    require_human_decision_context(&state.pool, &principal).await?;
     let outcome = pm_write::mark_task_batch_ready(
         &state.pool,
         &state.executor,

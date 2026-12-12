@@ -22,25 +22,24 @@ products:
   colProjects: Projects
   colUpdated: Updated
   emptyTitle: No products yet
-  emptyHint: Create the first product with an explicit first Product Owner as Team Owner.
+  emptyHint: Create the first product — any team member can create; the creator becomes the initial Product Owner.
   discoveryTitle: Discovery is not access
-  discoveryDetail: Only metadata allowed by the existing policy is listed. Team Membership alone never unlocks Product details.
+  discoveryDetail: Products owned by your Team are visible to every team member — membership lists and ordinary collaboration are Team-wide (TEAM-COLLAB).
   identityTeamOwner: Team Owner
   identityTeamMember: Team Member
-  identityAuthorityOwner: Creation requires Team Owner authority.
-  identityAuthorityMember: Product creation requires Team Owner authority; the entry is hidden for members.
+  identityTeamMemberCreator: Team Member (creator becomes initial Product Owner)
+  identityAuthorityShared: Every team member can create products, read and collaborate; Product Owner remains a responsibility record.
   identityFootnote: "Your Team identity: {identity} · {authority}"
   # Lifecycle (0044 four values)
   lifecycleNormal: Active
   lifecycleSuspended: Suspended
   lifecycleResuming: Resuming
   lifecycleArchived: Abandoned
-  # Create flow (C1→C2→C3)
+  # Create flow (C1→C2; creator becomes initial Owner — TEAM-COLLAB)
   stepBasics: Basic information
-  stepOwner: First Owner
+  stepConfirmShort: Confirm
   stepConfirm: Confirm
   stepBasicsTitle: Create Product
-  stepOwnerTitle: Select first Owner
   stepReviewTitle: Review Product
   basicsTitle: Product basics
   fieldName: Product name · required
@@ -50,7 +49,7 @@ products:
   fieldKeyHelp: Derived from the name, globally unique (case-insensitive), immutable after creation (PA-07 §4.8); conflicts get numeric suffixes.
   keyPreviewPlaceholder: Generated from the name
   fieldTeam: Owning Team · fixed
-  fieldTeamHelp: Exactly one Team. Created by an authorized Team Owner.
+  fieldTeamHelp: Exactly one owning Team. Any team member can create; the creator becomes the initial Product Owner.
   chooseFirstOwner: Choose first Owner
   fieldFirstOwner: First Product Owner · required
   fieldOwnerHelp: Only eligible current members of the owning Team are selectable.
@@ -63,12 +62,12 @@ products:
   ownerMandatoryDetail: If no eligible person is selected, continue is blocked.
   reviewKey: Product key
   reviewTeam: Owning Team
-  reviewOwner: First Product Owner
-  reviewCreator: Creator · no automatic Product role
-  reviewCreatorValue: "{name} · Team Owner"
-  onlyFirstOwnerTitle: Only the explicitly selected first Owner is assigned
-  onlyFirstOwnerDetail: Team Members are not added to the Product. No Project membership or access is created.
-  creatorFootnote: "Creator: {name} · {role}. Creation does not automatically assign Product Owner."
+  reviewOwner: Initial Product Owner
+  reviewCreator: Creator
+  reviewCreatorValue: "{name} · creator becomes initial Owner"
+  onlyFirstOwnerTitle: The creator becomes the initial Product Owner
+  onlyFirstOwnerDetail: This is a responsibility and lifecycle record — it does not restrict ordinary team-wide collaboration, and no per-project access is created.
+  creatorFootnote: "Creator: {name} · {role}."
   # Overview (O1)
   badgeYouOwner: You · Product Owner
   badgeYouMember: You · Product Member

@@ -112,6 +112,7 @@ async fn seed(pool: &PgPool, code: &str, repos: &[(&str, bool)]) -> Fx {
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -542,8 +543,8 @@ async fn c77_c91_repository_outside_the_contract_is_rejected(pool: PgPool) {
     // C91 的库层防线：交付记录的外键是 (project_id, repository_id) → 项目仓，
     // 跨项目的仓根本写不进交付表。
     let other_project: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (customer_id, code, name, tenant_id) \
-         SELECT customer_id, 'D4-C91-OTHER', 'other', tenant_id FROM core.project WHERE id = $1 \
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) \
+         SELECT customer_id, 'D4-C91-OTHER', 'other', tenant_id, team_id FROM core.project WHERE id = $1 \
          RETURNING id",
     )
     .bind(fx.project_id)

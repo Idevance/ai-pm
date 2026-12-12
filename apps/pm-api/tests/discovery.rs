@@ -41,7 +41,7 @@ async fn seed_project(pool: &PgPool) -> Uuid {
         app.oneshot(json_request(
             "POST",
             "/v1/pm/projects",
-            json!({ "code": format!("DISC-{}", Uuid::new_v4().simple()), "name": "发现" }),
+            json!({ "code": format!("DISC-{}", Uuid::new_v4().simple()), "name": "发现", "team_id": pm_domain::FIXTURE_TEAM }),
         ))
         .await
         .unwrap(),
@@ -397,8 +397,7 @@ async fn non_member_and_cross_tenant_projects_return_404(pool: PgPool) {
     .await
     .unwrap();
     let other_project: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name) \
-         VALUES ($1, $2, 'DISC-WEB-OTHER', 'other') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) VALUES ($1, $2, 'DISC-WEB-OTHER', 'other', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(other_tenant)
     .bind(other_customer)
@@ -422,8 +421,9 @@ async fn non_member_and_cross_tenant_projects_return_404(pool: PgPool) {
     );
 
     let member_only: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name) \
-         VALUES ((SELECT tenant_id FROM core.customer WHERE id = $1 LIMIT 1), $1, 'MEMBER-ONLY', 'x') \
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) \
+         SELECT c.tenant_id, $1, 'MEMBER-ONLY', 'x', core.fixture_team_id(c.tenant_id) \
+           FROM core.customer c WHERE c.id = $1 \
          RETURNING id",
     )
     .bind(other_customer)

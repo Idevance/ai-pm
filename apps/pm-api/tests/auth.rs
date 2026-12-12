@@ -99,6 +99,7 @@ async fn valid_token_reaches_the_real_route(pool: PgPool) {
             project_code: "AUTH-1".to_string(),
             project_name: "auth project".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -182,6 +183,7 @@ async fn metrics_endpoint_returns_authenticated_prometheus_exposition(pool: PgPo
             project_code: "METRICS-1".to_string(),
             project_name: "metrics endpoint".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

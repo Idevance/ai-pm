@@ -5,44 +5,36 @@ import { useRouter } from "vue-router";
 
 import PageFrame from "@/components/shell/PageFrame.vue";
 import { Alert } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select } from "@/components/ui/select";
 import { createProduct, type ProductProfile } from "@/api/products";
-import { listTeamMembers, type TeamMember } from "@/api/team";
 import { useAuthStore } from "@/stores/auth";
 import { useTeamStore } from "@/stores/team";
 import { deriveProductKeyPreview } from "./product-display";
 
 /**
- * 创建 Product 流程页（P4-ORG UX 修订 / Figma C1「Create Product」→
- * C2「Select first Owner」→ C3「Review Product」）。
+ * 创建 Product 流程页（TEAM-COLLAB Greenfield，2026-12-09 简化）。
  *
- * 三步同路由向导（草稿存活于组件态）：1 Basic information → 2 First Owner
- * → 3 Confirm。与 T 系列同口径的架构适配：
+ * 两步同路由向导：1 Basic information → 2 Confirm（创建者即首位 Product
+ * Owner——责任/生命周期记录，非读取 ACL；原「Select first Owner」步骤与
+ * Team-Owner-only 准入随 Team-wide 模型废止，任意有效 Team Member 可创建，
+ * 服务端同矩阵强制）。架构适配不变：
  *   - Product key 为**只读派生预览**（PA-07 §4.8：服务端自动生成、创建后
- *     不可变、全局唯一）——设计稿的输入框按架构决策改为不可编辑；
- *   - Owning Team 固定为当前团队（disabled 字段）；
- *   - First Owner 必选（C0 校验错态 = 未选时 Review 阻断，与设计稿一致）。
- * 仅 Team Owner 可进入（角色即权限，服务端同矩阵强制）。
+ *     不可变、全局唯一）；
+ *   - Owning Team 固定为当前团队（disabled 字段）。
  */
 const { t } = useI18n();
 const router = useRouter();
 const auth = useAuthStore();
 const teamStore = useTeamStore();
 
-const loading = ref(true);
-const error = ref<string | null>(null);
-const members = ref<TeamMember[]>([]);
 const submitting = ref(false);
+const error = ref<string | null>(null);
 
-/** 1 = Basic information / 2 = First Owner / 3 = Confirm */
-const step = ref<1 | 2 | 3>(1);
+/** 1 = Basic information / 2 = Confirm */
+const step = ref<1 | 2>(1);
 const draftName = ref("");
-const draftOwnerId = ref("");
 
-const isOwner = computed(() => teamStore.teamRole === "owner");
 const teamId = computed(() => teamStore.context?.team?.id ?? "");
 const teamName = computed(() => teamStore.context?.team?.name ?? "");
 const organization = computed(() => auth.organization ?? "");
@@ -53,63 +45,29 @@ const keyPreview = computed(() => deriveProductKeyPreview(draftName.value));
 
 const stepLabels = computed(() => [
   t("team.products.stepBasics"),
-  t("team.products.stepOwner"),
-  t("team.products.stepConfirm")
+  t("team.products.stepConfirmShort")
 ]);
-
-const eligibleOwners = computed(() =>
-  members.value.filter(member => member.is_active)
-);
-
-const ownerOptions = computed(() =>
-  eligibleOwners.value.map(member => ({
-    value: member.principal_id,
-    label: `${member.display_name} · ${teamName.value}`
-  }))
-);
-
-const selectedOwner = computed(() =>
-  eligibleOwners.value.find(
-    member => member.principal_id === draftOwnerId.value
-  )
-);
 
 const stepTitleKeys: Record<number, string> = {
   1: "team.products.stepBasicsTitle",
-  2: "team.products.stepOwnerTitle",
-  3: "team.products.stepReviewTitle"
+  2: "team.products.stepReviewTitle"
 };
-
-async function reload(): Promise<void> {
-  if (!teamId.value) return;
-  loading.value = true;
-  error.value = null;
-  try {
-    members.value = await listTeamMembers(teamId.value);
-  } catch (err) {
-    error.value =
-      err instanceof Error ? err.message : t("team.products.loadFailed");
-  } finally {
-    loading.value = false;
-  }
-}
 
 function goToList(): void {
   void router.push("/settings/team/products");
 }
 
 async function submitCreate(): Promise<void> {
-  if (!draftName.value.trim() || !selectedOwner.value || submitting.value)
-    return;
+  if (!draftName.value.trim() || submitting.value) return;
   submitting.value = true;
   error.value = null;
   try {
     const created: ProductProfile = await createProduct(teamId.value, {
-      name: draftName.value.trim(),
-      first_owner_principal_id: draftOwnerId.value
+      name: draftName.value.trim()
     });
     void router.push(`/settings/team/products/${created.id}`);
   } catch (err) {
+    step.value = 1;
     error.value =
       err instanceof Error ? err.message : t("team.products.createFailed");
   } finally {
@@ -119,12 +77,6 @@ async function submitCreate(): Promise<void> {
 
 onMounted(async () => {
   await teamStore.load();
-  // 角色即权限：非 Team Owner 直接回列表（服务端同矩阵强制）。
-  if (!isOwner.value) {
-    void router.replace("/settings/team/products");
-    return;
-  }
-  await reload();
 });
 </script>
 
@@ -146,7 +98,7 @@ onMounted(async () => {
         : undefined
     "
   >
-    <!-- 三步流程指示（C1/C2/C3 共用） -->
+    <!-- 两步流程指示 -->
     <ol class="pc-steps" data-testid="create-steps">
       <template v-for="(label, index) in stepLabels" :key="label">
         <li
@@ -169,7 +121,7 @@ onMounted(async () => {
 
     <p v-if="error" class="pc-error">{{ error }}</p>
 
-    <!-- 第 1 步：Basic information（C1） -->
+    <!-- 第 1 步：Basic information -->
     <section v-if="step === 1" class="pc-card">
       <h2 class="pc-card__title">{{ $t("team.products.basicsTitle") }}</h2>
       <div class="pc-field">
@@ -210,10 +162,10 @@ onMounted(async () => {
           variant="primary"
           size="sm"
           :disabled="!draftName.trim()"
-          data-test="create-next"
+          data-test="create-review"
           @click="step = 2"
         >
-          {{ $t("team.products.chooseFirstOwner") }}
+          {{ $t("team.products.reviewProduct") }}
         </Button>
         <Button
           variant="secondary"
@@ -226,81 +178,7 @@ onMounted(async () => {
       </div>
     </section>
 
-    <!-- 第 2 步：First Owner（C2） -->
-    <template v-else-if="step === 2">
-      <div class="pc-field">
-        <span class="pc-field__label">{{
-          $t("team.products.fieldFirstOwner")
-        }}</span>
-        <Select
-          v-model="draftOwnerId"
-          :options="ownerOptions"
-          :placeholder="$t('team.products.ownerPlaceholder')"
-          :aria-label="$t('team.products.fieldFirstOwner')"
-          data-test="create-owner-select"
-        />
-        <p class="pc-field__help">{{ $t("team.products.fieldOwnerHelp") }}</p>
-      </div>
-
-      <section class="pc-card">
-        <h2 class="pc-card__title">{{ $t("team.products.eligibleTitle") }}</h2>
-        <p
-          v-for="member in eligibleOwners"
-          :key="member.principal_id"
-          class="pc-eligible"
-          :class="{ 'is-selected': member.principal_id === draftOwnerId }"
-          :data-test="`create-candidate-${member.principal_id}`"
-          role="button"
-          tabindex="0"
-          @click="draftOwnerId = member.principal_id"
-          @keyup.enter="draftOwnerId = member.principal_id"
-        >
-          <span class="pc-eligible__name">{{ member.display_name }}</span>
-          <span>{{
-            member.role === "owner"
-              ? $t("team.members.identityOwner")
-              : $t("team.members.identityMember")
-          }}</span>
-          <Badge
-            :variant="
-              member.principal_id === draftOwnerId ? 'neutral' : undefined
-            "
-          >
-            {{
-              member.principal_id === draftOwnerId
-                ? $t("team.products.candidateSelected")
-                : $t("team.products.candidateAvailable")
-            }}
-          </Badge>
-        </p>
-      </section>
-
-      <div class="pc-actions">
-        <Button
-          variant="primary"
-          size="sm"
-          :disabled="!selectedOwner"
-          data-test="create-review"
-          @click="step = 3"
-        >
-          {{ $t("team.products.reviewProduct") }}
-        </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          data-test="create-back-1"
-          @click="step = 1"
-        >
-          {{ $t("team.products.back") }}
-        </Button>
-      </div>
-
-      <Alert variant="warning" :title="$t('team.products.ownerMandatoryTitle')">
-        {{ $t("team.products.ownerMandatoryDetail") }}
-      </Alert>
-    </template>
-
-    <!-- 第 3 步：Review（C3） -->
+    <!-- 第 2 步：Confirm（创建者即首位 Owner） -->
     <template v-else>
       <section class="pc-card">
         <h2 class="pc-card__title">{{ draftName }}</h2>
@@ -321,7 +199,7 @@ onMounted(async () => {
             <span class="pc-review__field">{{
               $t("team.products.reviewOwner")
             }}</span>
-            <span>{{ selectedOwner?.display_name ?? "—" }}</span>
+            <span>{{ selfName }}</span>
           </div>
           <div class="pc-review__row">
             <span class="pc-review__field">{{
@@ -349,7 +227,7 @@ onMounted(async () => {
           size="sm"
           :disabled="submitting"
           data-test="create-back-2"
-          @click="step = 2"
+          @click="step = 1"
         >
           {{ $t("team.products.back") }}
         </Button>
@@ -364,7 +242,7 @@ onMounted(async () => {
       {{
         $t("team.products.creatorFootnote", {
           name: selfName,
-          role: $t("team.products.identityTeamOwner")
+          role: $t("team.products.identityTeamMemberCreator")
         })
       }}
     </p>
@@ -436,7 +314,7 @@ onMounted(async () => {
 .pc-card__title {
   margin: 0;
   font-family: var(--font-ui);
-  font-size: var(--font-size-section);
+  font-size: var(--ws-font-size-section);
   font-weight: var(--weight-semibold);
   color: var(--text-primary);
 }
@@ -478,28 +356,6 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-}
-
-.pc-eligible {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  font-family: var(--font-ui);
-  font-size: var(--font-size-body);
-  color: var(--text-primary);
-  cursor: pointer;
-}
-
-.pc-eligible.is-selected {
-  border-color: var(--ws-accent);
-}
-
-.pc-eligible__name {
-  min-width: 10rem;
 }
 
 .pc-review {

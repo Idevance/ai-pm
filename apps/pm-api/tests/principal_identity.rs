@@ -88,10 +88,14 @@ async fn lmms_tid1_tenant(pool: &PgPool) -> Uuid {
 /// 迁移 `0015` 已种子 `ai-pm-dispatch`（kind='service'），因此 `kind='human'`
 /// 的计数才是「是否 provision 了新主体」的判据。
 async fn human_principals(pool: &PgPool) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM core.principal WHERE kind = 'human'")
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    // 0065 夹具锚常驻 dev-off（human）；本计数用于判定「新主体 provisioning」，
+    // 故排除夹具锚行。
+    sqlx::query_scalar(
+        "SELECT count(*) FROM core.principal           WHERE kind = 'human' AND id <> '00000000-0000-0000-0000-0000000000ff'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 async fn identities(pool: &PgPool) -> i64 {
@@ -219,16 +223,6 @@ async fn c34_inactive_principal_is_fail_closed_on_mcp(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn c35_admin_activates_then_the_same_token_can_write_with_real_actor(pool: PgPool) {
     let tenant_id = lmms_tid1_tenant(&pool).await;
-    let begin = bootstrap_project(
-        &pool,
-        BootstrapRequest {
-            project_code: "ACT-1".to_string(),
-            project_name: "activation".to_string(),
-            tenant_id,
-        },
-    )
-    .await
-    .unwrap();
     let config = first_admin("usr-admin");
     let app = router_with_auth_config(pool.clone(), test_jwks(), config);
     let admin_token = browser_token("usr-admin", json!(["tenant_admin"]));
@@ -245,6 +239,8 @@ async fn c35_admin_activates_then_the_same_token_can_write_with_real_actor(pool:
     // P4-ORG Phase 2：first_admin 只落预登记行，is_admin 事实源 = team_member
     // ——认领建团后即为 Team Owner。
     assert_eq!(me["is_admin"], json!(false));
+    // TEAM-COLLAB：先认领建团（每租户一队），bootstrap 以该真实 Team 为 owning
+    // Team——避免 fixture-team 占用租户唯一建团名额导致认领 409。
     let team_resp = app
         .clone()
         .oneshot(request(
@@ -258,6 +254,18 @@ async fn c35_admin_activates_then_the_same_token_can_write_with_real_actor(pool:
     let team_status = team_resp.status();
     let team_body = body_json(team_resp).await;
     assert_eq!(team_status, StatusCode::CREATED, "{team_body}");
+    let claimed_team: Uuid = team_body["id"].as_str().unwrap().parse().unwrap();
+    let begin = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "ACT-1".to_string(),
+            project_name: "activation".to_string(),
+            tenant_id,
+            team_id: claimed_team,
+        },
+    )
+    .await
+    .unwrap();
     let me2 = body_json(
         app.clone()
             .oneshot(request("GET", "/v1/pm/me", &admin_token, None))
@@ -288,6 +296,19 @@ async fn c35_admin_activates_then_the_same_token_can_write_with_real_actor(pool:
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    // R-04-02：create_task 须过 owning Team 可见性——bob 加为 claimed_team
+    // 成员（本用例验证的是审计 actor 归因，不是可见性拒绝）。
+    let bob_uuid: Uuid = bob_id.parse().unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(claimed_team)
+    .bind(bob_uuid)
+    .bind(tenant_id)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     // 同一 token 重建任务 → 201，审计 actor = bob。
     let response = app
@@ -315,12 +336,14 @@ async fn c35_admin_activates_then_the_same_token_can_write_with_real_actor(pool:
 #[sqlx::test(migrations = "../../migrations")]
 async fn c38_actor_is_the_caller_not_the_project_owner(pool: PgPool) {
     let tenant_id = lmms_tid1_tenant(&pool).await;
+    let owning_team = ensure_fixture_team(&pool, tenant_id).await;
     let begin = bootstrap_project(
         &pool,
         BootstrapRequest {
             project_code: "OWN-1".to_string(),
             project_name: "owner".to_string(),
             tenant_id,
+            team_id: owning_team,
         },
     )
     .await
@@ -328,6 +351,26 @@ async fn c38_actor_is_the_caller_not_the_project_owner(pool: PgPool) {
     // owner 是 bootstrap 造的 human；调用者用另一个（首管理员）身份。
     let app = router_with_auth_config(pool.clone(), test_jwks(), first_admin("usr-bob"));
     let token = browser_token("usr-bob", json!(["tenant_admin"]));
+    // R-04-02：create_task 须过 owning Team 可见性——bob 加为 owning Team
+    // 成员（本用例验证的是「actor=调用者而非项目 owner」，不是可见性拒绝）。
+    let me = body_json(
+        app.clone()
+            .oneshot(request("GET", "/v1/pm/me", &token, None))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let bob_id: Uuid = me["principal_id"].as_str().unwrap().parse().unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(owning_team)
+    .bind(bob_id)
+    .bind(tenant_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     let response = app
         .oneshot(request(
             "POST",
@@ -378,12 +421,14 @@ async fn c36_concurrent_first_login_creates_one_principal(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn c37_browser_and_api_key_tokens_resolve_to_one_principal(pool: PgPool) {
     let tenant_id = lmms_tid1_tenant(&pool).await;
+    let owning_team = ensure_fixture_team(&pool, tenant_id).await;
     let begin = bootstrap_project(
         &pool,
         BootstrapRequest {
             project_code: "KEY-1".to_string(),
             project_name: "keys".to_string(),
             tenant_id,
+            team_id: owning_team,
         },
     )
     .await
@@ -413,30 +458,72 @@ async fn c37_browser_and_api_key_tokens_resolve_to_one_principal(pool: PgPool) {
     assert_eq!(browser_me["auth_mode"], json!("interactive"));
     assert_eq!(api_me["auth_mode"], json!("api_key"));
     assert_eq!(identities(&pool).await, 1);
+    // R-04-02：create_task 须过 owning Team 可见性——bob 加为 owning Team
+    // 成员（本用例验证的是通道×主体归因，不是可见性拒绝）。
+    let bob_id: Uuid = browser_me["principal_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(owning_team)
+    .bind(bob_id)
+    .bind(tenant_id)
+    .execute(&pool)
+    .await
+    .unwrap();
 
-    for (token, expected) in [(&api_key, "api_key"), (&browser, "interactive")] {
-        assert_eq!(
-            app.clone()
-                .oneshot(request(
-                    "POST",
-                    "/v1/pm/tasks",
-                    token,
-                    Some(json!({ "project_id": begin.project_id, "title": "mode" })),
-                ))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::CREATED
-        );
-        let mode: Option<String> = sqlx::query_scalar(
-            "SELECT actor_auth_mode FROM governance.audit_log \
-              WHERE action = 'task.create' ORDER BY created_at DESC LIMIT 1",
-        )
-        .fetch_one(&pool)
+    // DEV-TASK-038-SECURITY-04 / F-1：REST 建任务是正式人类面入口——机器通道
+    // （api_key）携人类 principal 一律 403（统一人工决策通道门），不得产生
+    // task.create 审计行；交互式通道正常创建并按通道落审计。
+    let api_key_denied = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/v1/pm/tasks",
+            &api_key,
+            Some(json!({ "project_id": begin.project_id, "title": "mode" })),
+        ))
         .await
         .unwrap();
-        assert_eq!(mode.as_deref(), Some(expected));
-    }
+    assert_eq!(api_key_denied.status(), StatusCode::FORBIDDEN);
+    let mode: Option<String> = sqlx::query_scalar(
+        "SELECT actor_auth_mode FROM governance.audit_log \
+          WHERE action = 'task.create' ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        mode.as_deref(),
+        None,
+        "denied api_key attempt must not write a task.create audit row"
+    );
+
+    assert_eq!(
+        app.clone()
+            .oneshot(request(
+                "POST",
+                "/v1/pm/tasks",
+                &browser,
+                Some(json!({ "project_id": begin.project_id, "title": "mode" })),
+            ))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CREATED
+    );
+    let mode: Option<String> = sqlx::query_scalar(
+        "SELECT actor_auth_mode FROM governance.audit_log \
+          WHERE action = 'task.create' ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(mode.as_deref(), Some("interactive"));
 }
 
 // ------------------------------------------------------------- C40 / C42
@@ -495,6 +582,7 @@ async fn c42_off_mode_injects_dev_off_principal_and_audits_it(pool: PgPool) {
             project_code: "OFF-1".to_string(),
             project_name: "off".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -522,4 +610,42 @@ async fn c42_off_mode_injects_dev_off_principal_and_audits_it(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(actor_id, pm_api::auth::DEV_OFF_PRINCIPAL.to_string());
+}
+/// TEAM-COLLAB 夹具：为新租户铺 dev-off 主体 + fixture-team + Owner 成员行，
+/// 供 bootstrap（真实调用者路径要求 owning Team 有效人类成员资格）使用。
+async fn ensure_fixture_team(pool: &sqlx::PgPool, tenant_id: Uuid) -> Uuid {
+    sqlx::query(
+        "INSERT INTO core.principal (id, kind, display_name, is_active) \
+         VALUES ('00000000-0000-0000-0000-0000000000ff', 'human', 'dev-off', true) \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'fixture-team') \
+         ON CONFLICT (tenant_id, name) WHERE name = 'fixture-team' DO UPDATE SET updated_at = now()",
+    )
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let team: Uuid = sqlx::query_scalar(
+        "SELECT id FROM core.team WHERE tenant_id = $1 AND name = 'fixture-team'",
+    )
+    .bind(tenant_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, '00000000-0000-0000-0000-0000000000ff', $2, 'owner') \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(team)
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    team
 }

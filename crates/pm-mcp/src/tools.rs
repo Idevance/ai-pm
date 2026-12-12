@@ -527,6 +527,10 @@ pub async fn confirm_document_proposal(
     caller: &CallerContext,
 ) -> Result<Value, ToolError> {
     ensure_member(pool, caller, args.project_id).await?;
+    // DEV-TASK-038-SECURITY-05：正式人工决策通道门（Default Deny，与 REST
+    // `require_human_decision_context` 同一矩阵）——CPK/API Key 等机器凭据即使
+    // 解析到人类 principal（凭据 owner）也不得越过人工决策边界。
+    crate::caller::ensure_human_decision_channel(caller)?;
     // T-088 §4.6：`confirmed_by` 参数仅为 wire 兼容保留；审计依据改为**认证调用人**
     // （真人 Principal 是唯一授权依据，不接受客户端自称的第三人）。
     let _ = args.confirmed_by;
@@ -551,6 +555,8 @@ pub async fn veto_document_revision(
     caller: &CallerContext,
 ) -> Result<Value, ToolError> {
     ensure_member(pool, caller, args.project_id).await?;
+    // DEV-TASK-038-SECURITY-05：同 confirm——正式人工决策通道门。
+    crate::caller::ensure_human_decision_channel(caller)?;
     // T-088 §4.6：同 confirm——`vetoed_by` 仅 wire 兼容，审计依据为认证调用人。
     let _ = args.vetoed_by;
     let outcome = pm_application::knowledge_proposal::veto_revision(

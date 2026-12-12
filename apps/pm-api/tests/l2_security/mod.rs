@@ -71,8 +71,8 @@ pub fn sign_service(sub: &str, tid: i64) -> String {
     }))
 }
 
-/// API Key 形态 JWT（`purpose=api_key`）：业务可达，但 `ensure_trusted_context`
-/// 拒绝确认类动作。
+/// API Key 形态 JWT（`purpose=api_key`）：业务可达，但统一人工决策通道门
+/// `require_human_decision_context` 拒绝确认类动作。
 pub fn sign_api_key(sub: &str, tid: i64, permissions: &[&str]) -> String {
     sign_claims(json!({
         "sub": sub,
@@ -128,6 +128,7 @@ async fn seed_tenant_a(pool: &PgPool, app: Router) -> TenantCtx {
             project_code: "L2-A1".to_string(),
             project_name: "l2 tenant a".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -145,6 +146,17 @@ async fn seed_tenant_a(pool: &PgPool, app: Router) -> TenantCtx {
         boot.human_id,
     )
     .await;
+    // TEAM-COLLAB：human 加 fixture-team 成员行（TrustedHuman 可见性边界）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'owner') ON CONFLICT DO NOTHING",
+    )
+    .bind(pm_domain::FIXTURE_TEAM)
+    .bind(boot.human_id)
+    .bind(SYSTEM_TENANT)
+    .execute(pool)
+    .await
+    .unwrap();
     TenantCtx {
         tenant_id: SYSTEM_TENANT,
         tid: 1,
@@ -164,17 +176,37 @@ async fn seed_tenant_b(pool: &PgPool, app: Router) -> TenantCtx {
     .fetch_one(pool)
     .await
     .unwrap();
+    // TEAM-COLLAB：bootstrap 须引用本租户内的 Team（跨租户 Team 视为不存在）。
+    let team_b: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'l2-tenant-b') RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     let boot = bootstrap_project(
         pool,
         BootstrapRequest {
             project_code: "L2-B1".to_string(),
             project_name: "l2 tenant b".to_string(),
             tenant_id,
+            team_id: team_b,
         },
     )
     .await
     .unwrap();
     insert_identity(pool, tenant_id, &boot.human_id.to_string(), boot.human_id).await;
+    // TEAM-COLLAB：human 加 tenant B 真实 Team 成员行。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'owner') ON CONFLICT DO NOTHING",
+    )
+    .bind(team_b)
+    .bind(boot.human_id)
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
     TenantCtx {
         tenant_id,
         tid: 2,

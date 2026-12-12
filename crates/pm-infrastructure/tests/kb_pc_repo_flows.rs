@@ -150,8 +150,7 @@ async fn seed_project(pool: &PgPool, code: &str) -> Uuid {
     .await
     .unwrap();
     sqlx::query_scalar(
-        "INSERT INTO core.project (customer_id, code, name, tenant_id) \
-         VALUES ($1, $2, $2, $3) RETURNING id",
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, $2, $3, core.fixture_team_id($3)) RETURNING id",
     )
     .bind(customer)
     .bind(code)
@@ -982,6 +981,16 @@ fn proposal_of(result_ref: Option<serde_json::Value>) -> Uuid {
 async fn confirmation_loop_publishes_versions_across_commits(pool: PgPool) {
     seed_principal(&pool).await;
     let project = seed_project(&pool, "CP1-G").await;
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         SELECT team_id, $2, tenant_id, 'member' FROM core.project WHERE id = $1 \
+         ON CONFLICT (team_id, principal_id) DO NOTHING",
+    )
+    .bind(project)
+    .bind(SEED_PRINCIPAL)
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO core.project_member (tenant_id, project_id, principal_id, role) \
          VALUES ((SELECT tenant_id FROM core.project WHERE id = $1), $1, $2, 'owner')",

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { RotateCcw } from "lucide-vue-next";
@@ -13,6 +13,8 @@ import PageFrame from "@/components/shell/PageFrame.vue";
 import Textarea from "@/components/ui/textarea/Textarea.vue";
 import { createProject } from "@/api/projects";
 import { getStoredUser } from "@/api/base/token-storage";
+import { fetchTeamContext } from "@/api/team";
+import { useTeamStore } from "@/stores/team";
 
 /**
  * S01-02 · 项目创建（Project Creation）。
@@ -26,16 +28,21 @@ import { getStoredUser } from "@/api/base/token-storage";
  *      （/project/command-center）。项目创建即可工作，不存在「等待初始化」
  *      阶段；原「跳初始化总览」路径随该页一并移除。
  *
+ * TEAM-COLLAB（2026-12-09）：owning Team 上下文必填——任意有效 Team Member
+ * 可建项（创建者即初始 Project Owner，责任记录而非读取 ACL）；多 Team 用户
+ * 必须显式选择 Team，服务端从认证上下文核验资格。
+ *
  * 边界（延后配置原则）：仓库接入、AI-PM Cognition、Codex/MCP 引导
  * 都不属于本页；创建不因它们缺省而受阻。
  *
- * V1 后端契约：`CreateProjectBody { code, name, description, customer_id }`
+ * V1 后端契约：`CreateProjectBody { code, name, description, customer_id, team_id }`
  * —— Additional Information（类型/业务域/预期成果/初始上下文，S01-02 §3.4
  * 可选项）等后端字段就位后随本节恢复，均不阻塞创建。
  */
 
 const { t } = useI18n();
 const router = useRouter();
+const teamStore = useTeamStore();
 
 const name = ref("");
 const key = ref("");
@@ -52,6 +59,24 @@ const ownerName = computed(() => {
   return (
     user?.nickname || user?.username || t("s01.project-create.ownerFallback")
   );
+});
+
+/** Team 上下文：单 Team 默认选中；多 Team 必须显式选择。 */
+const teams = computed(() => teamStore.memberships);
+const selectedTeamId = ref("");
+const teamError = ref("");
+
+onMounted(async () => {
+  if (!teamStore.loaded) {
+    try {
+      await teamStore.load();
+    } catch {
+      /* me 接口失败时保持空列表，提交侧校验兜底 */
+    }
+  }
+  if (teams.value.length === 1) {
+    selectedTeamId.value = teams.value[0]!.team_id;
+  }
 });
 
 /** Key 建议：名称首个词，大写字母数字，≤10 位（示例 Cognivance → COGNIVANCE） */
@@ -91,7 +116,7 @@ function cancel() {
 }
 
 function isKeyConflict(error: unknown): boolean {
-  // 后端契约：重复 code → 409 `project code \`X\` already exists`（pm_lists.rs:223）
+  // 后端契约：重复 code → 409 `project code \`X\` already exists`（pm_lists.rs）
   const err = error as { status?: number; message?: string };
   if (err?.status === 409) return true;
   return /conflict|already exists|duplicate/i.test(err?.message ?? "");
@@ -104,20 +129,24 @@ function errorMessage(error: unknown): string {
 
 async function submit() {
   if (submitting.value) return; // 防重复提交（S01-02 §9）
-  nameError.value = keyError.value = submitError.value = "";
+  nameError.value = keyError.value = teamError.value = submitError.value = "";
 
   const trimmedName = name.value.trim();
   const trimmedKey = key.value.trim();
   if (!trimmedName) nameError.value = t("s01.project-create.nameRequired");
   if (!trimmedKey) keyError.value = t("s01.project-create.keyRequired");
-  if (nameError.value || keyError.value) return;
+  if (!selectedTeamId.value) {
+    teamError.value = t("s01.project-create.teamRequired");
+  }
+  if (nameError.value || keyError.value || teamError.value) return;
 
   submitting.value = true;
   try {
     const project = await createProject({
       code: trimmedKey,
       name: trimmedName,
-      description: description.value.trim() || undefined
+      description: description.value.trim() || undefined,
+      team_id: selectedTeamId.value
     });
     // Q3：创建成功即工作——直接进入项目总控台，无成功停留页、无初始化等待
     await router.push({
@@ -224,6 +253,29 @@ async function submit() {
             <h2 class="pc-page__section-title">
               {{ t("s01.project-create.sectionOwnership") }}
             </h2>
+            <FormField
+              :label="t('s01.project-create.teamLabel')"
+              required
+              :error="teamError || undefined"
+              :description="t('s01.project-create.teamHelp')"
+            >
+              <select
+                v-model="selectedTeamId"
+                class="pc-page__team-select"
+                :disabled="submitting || teams.length <= 1"
+              >
+                <option value="" disabled>
+                  {{ t("s01.project-create.teamPlaceholder") }}
+                </option>
+                <option
+                  v-for="membership in teams"
+                  :key="membership.team_id"
+                  :value="membership.team_id"
+                >
+                  {{ membership.team_name }}
+                </option>
+              </select>
+            </FormField>
             <FormField
               :label="t('s01.project-create.ownerLabel')"
               required
@@ -343,6 +395,22 @@ async function submit() {
   background: var(--surface-sunken);
   border: 1px solid var(--ws-border);
   border-radius: var(--radius-sm);
+}
+
+.pc-page__team-select {
+  width: 100%;
+  min-height: var(--size-control-lg);
+  padding: 0 var(--space-3);
+  color: var(--ws-text-primary);
+  background: var(--surface-sunken);
+  border: 1px solid var(--ws-border);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-body);
+}
+
+.pc-page__team-select:focus-visible {
+  outline: 2px solid var(--ws-accent);
+  outline-offset: 1px;
 }
 
 .pc-page__owner-id {

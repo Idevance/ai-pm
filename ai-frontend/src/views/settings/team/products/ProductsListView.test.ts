@@ -173,10 +173,10 @@ describe("ProductsListView", () => {
     expect(row.text()).toContain("—");
   });
 
-  it("hides Create Product for plain team members", async () => {
+  it("shows Create Product for plain team members too (TEAM-COLLAB)", async () => {
     fetchTeamContext.mockResolvedValue(contextFor("member"));
     const wrapper = await mountAt();
-    expect(wrapper.find("[data-test='products-create']").exists()).toBe(false);
+    expect(wrapper.find("[data-test='products-create']").exists()).toBe(true);
   });
 
   it("renders the empty state for a team without products (P0)", async () => {

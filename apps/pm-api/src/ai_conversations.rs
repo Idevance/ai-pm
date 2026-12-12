@@ -137,13 +137,7 @@ async fn create_conversation_handler(
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateConversationBody>,
 ) -> ApiResult<Response> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let title = body.title.unwrap_or_default();
     let conversation = create_conversation(
         &state.pool,
@@ -162,13 +156,7 @@ async fn list_conversations_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<Vec<ConversationView>>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let items = list_conversations(
         &state.pool,
         principal.tenant_id,
@@ -185,13 +173,7 @@ async fn append_message_handler(
     Path((project_id, conversation_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<AppendMessageBody>,
 ) -> ApiResult<Response> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let outcome = send_message(
         &state.pool,
         state.conversation_routing.classifier.as_ref(),
@@ -228,13 +210,7 @@ async fn submit_interaction_handler(
     Path((project_id, conversation_id, message_id)): Path<(Uuid, Uuid, Uuid)>,
     Json(body): Json<InteractionBody>,
 ) -> ApiResult<Response> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let view = submit_interaction(
         &state.pool,
         principal.tenant_id,
@@ -265,13 +241,7 @@ async fn undo_handoff_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path((project_id, conversation_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<UndoOutcome>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let outcome = undo_handoff(
         &state.pool,
         principal.tenant_id,
@@ -289,13 +259,7 @@ async fn list_messages_handler(
     Path((project_id, conversation_id)): Path<(Uuid, Uuid)>,
     Query(query): Query<ListMessagesQuery>,
 ) -> ApiResult<Json<Vec<MessageView>>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let before = match query.before.as_deref() {
         Some(text) => match chrono::DateTime::parse_from_rfc3339(text) {
             Ok(t) => Some(t.with_timezone(&chrono::Utc)),

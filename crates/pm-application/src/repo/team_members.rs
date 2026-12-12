@@ -122,11 +122,17 @@ pub trait MemberRepo: Send + Sync {
     ///
     /// `plan` 返回 Err(消息) 时整体回滚；快照非法（团队/调用者不存在）由
     /// 实现侧在回调前返回 NotFound。
+    ///
+    /// DEV-TASK-046：`scope` 必填（REST 鉴权层从 `auth_mode` 推导，不接受
+    /// 客户端自报）；`ExplicitGrant` 通道在任何锁/写/审计之前以
+    /// `RuleRejected("TRUSTED_HUMAN_REQUIRED", ..)` 拒绝——Team 成员管理是
+    /// Team-wide 操作，不因机器凭据解析到人类 Owner principal 而继承。
     async fn apply_change(
         &self,
         team_id: Uuid,
         actor: &MemberAuditActor,
         target_id: Uuid,
+        scope: crate::authz::CallerScope,
         plan: PlanFn<'_>,
     ) -> Result<MemberWriteOutcome, MemberRepoError>;
 }

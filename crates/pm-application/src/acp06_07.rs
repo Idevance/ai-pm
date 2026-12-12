@@ -16,6 +16,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::actor::AuditActor;
+use crate::authz::CallerScope;
 use crate::pm_write::append_audit_with_after;
 
 // ───────────────────────────── ACP-06 Checkpoint ─────────────────────────────
@@ -26,6 +27,8 @@ pub enum Acp067Error {
     Db(String),
     #[error("not found")]
     NotFound,
+    #[error("forbidden: {0}")]
+    Forbidden(&'static str),
 }
 
 /// Checkpoint 登记行（§1.2 元数据集）。
@@ -150,6 +153,10 @@ pub struct ExecutionAuthorizationRow {
 }
 
 /// 授予（REST Lead/Approver；不改 run.deadline_at——T3；审计独立行）。
+///
+/// DEV-TASK-051（043 F-1）：执行授权是受保护的人工决策，服务层独立校验
+/// 调用通道（非 TrustedHuman 一律拒绝，先于任何写入/审计）——不依赖
+/// Handler 守卫，消除经其他入口绕过的可能。
 #[allow(clippy::too_many_arguments)] // 授权授予七参为领域命令签名（pool+身份+对象+审计面），打包结构反增映射层
 pub async fn grant_execution_authorization(
     pool: &PgPool,
@@ -161,7 +168,13 @@ pub async fn grant_execution_authorization(
     reason: &str,
     new_deadline_at: chrono::DateTime<chrono::Utc>,
     actor: &AuditActor,
+    scope: CallerScope,
 ) -> Result<Uuid, Acp067Error> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(Acp067Error::Forbidden(
+            "execution authorization requires an interactive human session",
+        ));
+    }
     let mut tx = pool
         .begin()
         .await
@@ -206,6 +219,8 @@ pub async fn grant_execution_authorization(
 }
 
 /// 撤销（软撤；已消费的启动不追溯——启动事实在 worker_command ack）。
+///
+/// DEV-TASK-051（043 F-1）：同授予——服务层 TrustedHuman 校验先于任何写入。
 pub async fn revoke_execution_authorization(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -213,7 +228,13 @@ pub async fn revoke_execution_authorization(
     run_id: Uuid,
     authorization_id: Uuid,
     actor: &AuditActor,
+    scope: CallerScope,
 ) -> Result<bool, Acp067Error> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(Acp067Error::Forbidden(
+            "execution authorization requires an interactive human session",
+        ));
+    }
     let mut tx = pool
         .begin()
         .await

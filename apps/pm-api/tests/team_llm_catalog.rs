@@ -284,13 +284,15 @@ async fn seed_project(w: &World, code: &str) -> Uuid {
     .fetch_one(&w.pool)
     .await
     .unwrap();
+    // DEV-TASK-049：项目挂到 usr-owner 实际拥有的 Team（旧夹具依赖已移除的
+    // Tenant-wide is_admin bypass）。
     sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
-         VALUES ($1, $2, $3, $3, 'planning') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, $3, $3, 'planning', $4) RETURNING id",
     )
     .bind(w.tenant_id)
     .bind(customer_id)
     .bind(code)
+    .bind(w.team_id)
     .fetch_one(&w.pool)
     .await
     .unwrap()

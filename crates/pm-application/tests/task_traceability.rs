@@ -28,8 +28,21 @@ async fn fx(pool: &PgPool, code: &str) -> Fx {
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
+    .await
+    .unwrap();
+    // TEAM-COLLAB：合成 human 加 fixture-team 成员行（Product Link 写闸 =
+    // owning Team 有效成员）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'owner') ON CONFLICT DO NOTHING",
+    )
+    .bind(pm_domain::FIXTURE_TEAM)
+    .bind(o.human_id)
+    .bind(SYSTEM_TENANT)
+    .execute(pool)
     .await
     .unwrap();
     Fx {
@@ -211,9 +224,9 @@ async fn product_link_withdraw_is_soft_and_relinkable(pool: PgPool) {
     let f = fx(&pool, "TR-2").await;
     // 建 Product（归属 bootstrap team；P4-ORG 下 team_member owner 需要）。
     let product_id: Uuid = sqlx::query_scalar(
+        // TEAM-COLLAB：Product 归属项目 owning Team（同 Team 才能 Link）。
         "WITH t AS ( \
-             INSERT INTO core.team (tenant_id, name) \
-             SELECT tenant_id, 'link-team' FROM core.project WHERE id = $1 RETURNING tenant_id, id \
+             SELECT team_id AS id, tenant_id FROM core.project WHERE id = $1 \
          ), p AS ( \
              INSERT INTO core.product (team_id, tenant_id, key, name, status) \
              SELECT id, tenant_id, 'P-' || upper(substring(gen_random_uuid()::text from 1 for 8)), 'link-prod', 'normal' FROM t RETURNING id, tenant_id \
@@ -228,22 +241,42 @@ async fn product_link_withdraw_is_soft_and_relinkable(pool: PgPool) {
     .await
     .unwrap();
 
-    let link1 = create_product_link(&pool, &actor(&f), f.actor_id, product_id, f.project_id)
-        .await
-        .unwrap();
+    let link1 = create_product_link(
+        &pool,
+        &actor(&f),
+        f.actor_id,
+        product_id,
+        f.project_id,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap();
     // 重复建 → link_already_exists。
-    let err = create_product_link(&pool, &actor(&f), f.actor_id, product_id, f.project_id)
-        .await
-        .unwrap_err();
+    let err = create_product_link(
+        &pool,
+        &actor(&f),
+        f.actor_id,
+        product_id,
+        f.project_id,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(
         err,
         pm_application::product::ProductError::Conflict("link_already_exists")
     ));
 
     // 解除 → 软删：行仍在且有 withdrawn_at。
-    end_product_link(&pool, &actor(&f), f.actor_id, link1)
-        .await
-        .unwrap();
+    end_product_link(
+        &pool,
+        &actor(&f),
+        f.actor_id,
+        link1,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap();
     let (withdrawn_at, withdrawn_by): (Option<chrono::DateTime<chrono::Utc>>, Option<Uuid>) =
         sqlx::query_as(
             "SELECT withdrawn_at, withdrawn_by FROM core.product_project_link WHERE id = $1",
@@ -256,15 +289,27 @@ async fn product_link_withdraw_is_soft_and_relinkable(pool: PgPool) {
     assert_eq!(withdrawn_by, Some(f.actor_id));
 
     // 撤回后重建 → 新行成功（partial unique 只约束有效行）。
-    let link2 = create_product_link(&pool, &actor(&f), f.actor_id, product_id, f.project_id)
-        .await
-        .unwrap();
+    let link2 = create_product_link(
+        &pool,
+        &actor(&f),
+        f.actor_id,
+        product_id,
+        f.project_id,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap();
     assert_ne!(link1, link2);
 
     // 有效列表只含新行。
-    let links = pm_application::product::list_product_links(&pool, product_id, f.actor_id)
-        .await
-        .unwrap();
+    let links = pm_application::product::list_product_links(
+        &pool,
+        product_id,
+        f.actor_id,
+        pm_application::authz::CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap();
     assert_eq!(links.len(), 1);
     assert_eq!(links[0].id, link2);
 }

@@ -23,8 +23,8 @@ import { useProjectSettingsFrame } from "./shared";
 /**
  * Project Setting · General 节（P1 落地，替换 proposed 占位页）。
  *
- * 基本信息：名称/描述编辑（PATCH /v1/pm/projects/{id}，守卫=生命周期
- * 管理者；后端 403 时表单禁用并显式提示）。项目标识 code 只读展示——
+ * 基本信息：名称/描述编辑（PATCH /v1/pm/projects/{id}；TEAM-COLLAB：
+ * owning Team 有效成员即可编辑，越权由服务端 403/404 兜底）。项目标识 code 只读展示——
  * 它承担租户内唯一键与知识库 canonical path 前缀，改名属另立正式变更。
  * 危险操作：关闭项目（POST /close，ConfirmationDialog + 理由）与重开
  * （POST /reopen），复用既有生命周期端点，不在本页复制语义。
@@ -335,7 +335,7 @@ watch(() => settingsFrame.projectId.value, load);
 }
 
 .pg-card--danger {
-  border-color: var(--status-danger-border, var(--ws-border));
+  border-color: var(--ws-color-danger-border);
 }
 
 .pg-card__head {

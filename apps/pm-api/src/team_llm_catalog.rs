@@ -59,6 +59,13 @@ async fn require_admin(
     team_id: Uuid,
 ) -> Result<Uuid, Response> {
     crate::team_llm_guard::guard_team(caller, &state.pool, team_id).await?;
+    // DEV-TASK-051（043 F-1 同族）：`is_admin` 是角色字段，机器令牌解析到同一
+    // Team Owner 主体时不得继承人类管理权限（与 team_llm.rs 服务层口径一致）。
+    if crate::team_llm_guard::caller_scope(caller)
+        != pm_application::authz::CallerScope::TrustedHuman
+    {
+        return Err(err_forbidden("interactive human session required"));
+    }
     if !caller.is_admin {
         return Err(err_forbidden("team owner required"));
     }

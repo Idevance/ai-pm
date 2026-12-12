@@ -201,6 +201,7 @@ async fn non_mcp_routes_ignore_the_permission_claim(pool: PgPool) {
             project_code: "MCP-1".to_string(),
             project_name: "mcp project".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

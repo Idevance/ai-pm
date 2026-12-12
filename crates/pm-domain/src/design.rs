@@ -10,7 +10,7 @@
 //! `PendingConfirmation` 后正文即冻结（库级触发器 + 本矩阵共同保障）；
 //! AI 可以产生 `source=ai` 的草案，但任何向 approved/accepted 的转移
 //! 都必须由人类审批行驱动——本模块不做身份判断，授权在应用层
-//! （`require_human`）与 REST 适配层（`ensure_trusted_context`）。
+//! （`require_human`）与 REST 适配层（`require_human_decision_context`，机器通道 Default Deny）。
 
 /// 设计版本状态（§4.1 生命周期 + §4.2 不可变原则）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

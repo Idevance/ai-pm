@@ -1,15 +1,17 @@
 import { http } from "@/api/base";
 
 /**
- * Product Membership & Lifecycle —— 前端适配层（P4-ORG Phase 3）。
+ * Product Membership & Lifecycle —— 前端适配层（P4-ORG Phase 3 +
+ * TEAM-COLLAB Greenfield，2026-12-09）。
  *
- * 后端契约（apps/pm-api/src/products.rs；DR-PA-01/02/03）：
- * Product Membership 由 Product 内部管理（Team Member 不自动成为 Product
- * 成员）；双身份 Owner/Member；生命周期 {active, abandoned}；Link 建立/
- * 解除 = Team Owner ∪ Product Owner，abandoned 拦截。
+ * 后端契约（apps/pm-api/src/products.rs）：
+ * Team Member 是普通读写协作边界（任意有效 Team Member 可创建 Product，创建者
+ * 即首位 Owner；读面 Team-wide）；Product Member/Owner 保留责任与生命周期语义
+ * （Owner 生命周期转换、Team Owner 恢复性任命）；Link 建立/解除 = owning Team
+ * 任意有效成员（双端同 Team、同租户），abandoned 拦截。
  *
- * 稳定错误 code/message：team_owner_required / product_owner_required /
- * not_a_product_member / last_owner / already_product_member / already_owner /
+ * 稳定错误 code/message：team_member_required / team_owner_required /
+ * product_owner_required / last_owner / already_product_member / already_owner /
  * product_member_not_found / product_abandoned / link_already_exists /
  * product_lifecycle_noop。
  */
@@ -55,10 +57,9 @@ export interface ProductLink {
 export interface CreateProductBody {
   name: string;
   description?: string;
-  first_owner_principal_id: string;
 }
 
-/** POST /v1/pm/teams/{team_id}/products（Team Owner；指定首位 Product Owner） */
+/** POST /v1/pm/teams/{team_id}/products（任意有效 Team Member；创建者即首位 Owner） */
 export async function createProduct(
   teamId: string,
   body: CreateProductBody
@@ -67,8 +68,8 @@ export async function createProduct(
 }
 
 /**
- * GET /v1/pm/teams/{team_id}/products —— Team Owner 全量；普通 Team Member
- * 仅返回自己参与的（PA §6 信息路由）。
+ * GET /v1/pm/teams/{team_id}/products —— owning Team 全量（TEAM-COLLAB：
+ * Team-wide 列表发现，Membership 不再是门槛）。
  */
 export async function listProducts(teamId: string): Promise<ProductProfile[]> {
   const res = await http.get<{ items: ProductProfile[] }>(
@@ -79,7 +80,7 @@ export async function listProducts(teamId: string): Promise<ProductProfile[]> {
 
 /* ------------------------------- Product 面 -------------------------------- */
 
-/** GET /v1/pm/products/{id}（Product Member 可读） */
+/** GET /v1/pm/products/{id}（owning Team 有效成员可读） */
 export async function fetchProduct(productId: string): Promise<ProductProfile> {
   return http.get<ProductProfile>(`/v1/pm/products/${productId}`);
 }
@@ -164,7 +165,7 @@ export interface ProjectProduct {
   task_count: number;
 }
 
-/** GET /v1/pm/projects/{project_id}/products（项目成员可见） */
+/** GET /v1/pm/projects/{project_id}/products（项目可见：Team 口径按通道分流） */
 export async function listProjectProducts(
   projectId: string
 ): Promise<ProjectProduct[]> {
@@ -188,7 +189,7 @@ export interface ProductTask {
   created_at: string;
 }
 
-/** GET /v1/pm/products/{id}/tasks（Product Member 可读） */
+/** GET /v1/pm/products/{id}/tasks（owning Team 有效成员可读） */
 export async function listProductTasks(
   productId: string
 ): Promise<ProductTask[]> {

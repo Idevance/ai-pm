@@ -46,6 +46,7 @@ async fn seed_project(pool: &PgPool, code: &str) -> (Uuid, Uuid) {
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -452,21 +453,25 @@ async fn archived_project_is_reported_read_only(pool: PgPool) {
     assert_eq!(summary["lifecycle"], json!("closed"));
 }
 
-/// I5-017/018：非成员访问 → 404（不泄露存在性）。
+/// TEAM-COLLAB：跨 Team 访问 → 404（不泄露存在性）。
 #[sqlx::test(migrations = "../../migrations")]
 async fn non_member_cannot_read_command_center(pool: PgPool) {
     let (_project_id, _owner) = seed_project(&pool, "I5-6").await;
-    // 另一个项目：dev-off 不是其成员 → 404。
-    let (other_project, _other_owner) = seed_project(&pool, "I5-6-OTHER").await;
-    sqlx::query(
-        "DELETE FROM core.project_member \
-         WHERE project_id = $1 AND principal_id = $2",
+    // 另一个项目归属**另一 Team**：dev-off（FIXTURE_TEAM Owner）不可见 → 404。
+    let other_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'i5-other') RETURNING id",
     )
-    .bind(other_project)
-    .bind(pm_api::auth::DEV_OFF_PRINCIPAL)
-    .execute(&pool)
+    .bind(SYSTEM_TENANT)
+    .fetch_one(&pool)
     .await
     .unwrap();
+    let (other_project, _other_owner) = seed_project(&pool, "I5-6-OTHER").await;
+    sqlx::query("UPDATE core.project SET team_id = $2 WHERE id = $1")
+        .bind(other_project)
+        .bind(other_team)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let (status, _body) = get_center(&pool, other_project).await;
     assert_eq!(

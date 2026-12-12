@@ -49,6 +49,7 @@ async fn project(pool: &PgPool, code: &str) -> pm_application::bootstrap::Bootst
             project_code: code.to_string(),
             project_name: format!("{code} project"),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

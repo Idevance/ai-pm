@@ -16,6 +16,7 @@
 //! 状态映射（PA-05-02）：统一语义仅供跨领域过滤/待办/统计，各领域映射
 //! 显式声明；同名状态不默认同义。
 
+use crate::authz::CallerScope;
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -525,44 +526,68 @@ pub struct MyFeedFilter {
     pub project_id: Option<Uuid>,
 }
 
-const MY_FEED_SCOPE: &str = "(a.project_id IN (SELECT project_id FROM core.project_member WHERE tenant_id = $1 AND principal_id = $2) OR a.product_id IN (SELECT product_id FROM core.product_member WHERE tenant_id = $1 AND principal_id = $2))";
+/// Product Member rows describe responsibility, not an ExplicitGrant.
+/// Product-only activity is therefore excluded from ExplicitGrant My Feed.
+fn my_feed_scope(scope: CallerScope) -> &'static str {
+    match scope {
+        CallerScope::TrustedHuman => "(a.project_id IN (SELECT pm.project_id FROM core.project_member pm JOIN core.project p ON p.id = pm.project_id AND p.tenant_id = pm.tenant_id WHERE pm.tenant_id = $1 AND pm.principal_id = $2 AND p.status <> 'deleted') OR a.product_id IN (SELECT product_id FROM core.product_member WHERE tenant_id = $1 AND principal_id = $2))",
+        CallerScope::ExplicitGrant => "a.project_id IN (SELECT pm.project_id FROM core.project_member pm JOIN core.project p ON p.id = pm.project_id AND p.tenant_id = pm.tenant_id WHERE pm.tenant_id = $1 AND pm.principal_id = $2 AND p.status <> 'deleted')",
+    }
+}
 
-/// My Feed（PA-05-08）：调用者 Project Membership（项目活动）∪ Product
-/// Membership（产品维度活动）的去重集合，时间倒序。已读状态按调用者。
+/// My Feed（PA-05-08）：TrustedHuman 保留 Project/Product 责任路由；ExplicitGrant
+/// 仅使用显式 Project Member grant，不把 Product Member 责任行当作授权。
 pub async fn my_feed(
     pool: &PgPool,
     tenant_id: Uuid,
     principal_id: Uuid,
+    scope: CallerScope,
     filter: Option<&MyFeedFilter>,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<FeedRow>, WorkItemError> {
-    let mut sql = format!("{FEED_SELECT} WHERE a.tenant_id = $1 AND {MY_FEED_SCOPE}");
+    let scope_sql = my_feed_scope(scope);
+    let mut sql = format!("{FEED_SELECT} WHERE a.tenant_id = $1 AND {scope_sql}");
     let f = filter.cloned().unwrap_or_default();
     if f.unread_only || f.attention_only {
         sql.push_str(" AND r.read_at IS NULL");
     }
-    if let Some(actor) = f.actor_type.as_deref() {
-        sql.push_str(&format!(" AND a.actor_type = '{actor}'"));
+    // DEV-TASK-051（043 F-3）：过滤值（actor_type/activity_type 可含任意客户端
+    // 文本）与分页参数一律走绑定占位符，不再拼接进 SQL 文本——注入载荷按
+    // 字面量过滤，不再改变语句语义，单引号也不再引发 500。
+    let mut next_param = 3usize;
+    if f.actor_type.is_some() {
+        sql.push_str(&format!(" AND a.actor_type = ${next_param}"));
+        next_param += 1;
     }
-    if let Some(kind) = f.activity_type.as_deref() {
-        sql.push_str(&format!(" AND a.activity_type = '{kind}'"));
+    if f.activity_type.is_some() {
+        sql.push_str(&format!(" AND a.activity_type = ${next_param}"));
+        next_param += 1;
     }
-    if let Some(project) = f.project_id {
-        sql.push_str(&format!(" AND a.project_id = '{project}'"));
+    if f.project_id.is_some() {
+        sql.push_str(&format!(" AND a.project_id = ${next_param}"));
+        next_param += 1;
     }
     if f.attention_only {
-        // 需关注 = 未读且事项仍开放（open/blocked/in_review）。
         sql.push_str(" AND w.status IN ('open','blocked','in_review')");
     }
+    let offset_param = next_param + 1;
     sql.push_str(&format!(
-        " ORDER BY a.created_at DESC, a.id DESC LIMIT {limit} OFFSET {offset}"
+        " ORDER BY a.created_at DESC, a.id DESC LIMIT ${next_param} OFFSET ${offset_param}"
     ));
-    let rows = sqlx::query_as::<_, FeedRow>(&sql)
+    let mut query = sqlx::query_as::<_, FeedRow>(&sql)
         .bind(tenant_id)
-        .bind(principal_id)
-        .fetch_all(pool)
-        .await?;
+        .bind(principal_id);
+    if let Some(actor) = f.actor_type.as_deref() {
+        query = query.bind(actor);
+    }
+    if let Some(kind) = f.activity_type.as_deref() {
+        query = query.bind(kind);
+    }
+    if let Some(project) = f.project_id {
+        query = query.bind(project);
+    }
+    let rows = query.bind(limit).bind(offset).fetch_all(pool).await?;
     Ok(rows)
 }
 
@@ -571,13 +596,15 @@ pub async fn my_feed_counts(
     pool: &PgPool,
     tenant_id: Uuid,
     principal_id: Uuid,
+    scope: CallerScope,
 ) -> Result<FeedCounts, WorkItemError> {
+    let scope_sql = my_feed_scope(scope);
     let base = format!(
         "FROM core.work_item_activity a \
          JOIN core.work_item w ON w.id = a.item_id \
          LEFT JOIN core.work_item_read_state r \
                 ON r.item_id = a.item_id AND r.principal_id = $2 AND r.tenant_id = $1 \
-         WHERE a.tenant_id = $1 AND {MY_FEED_SCOPE}"
+         WHERE a.tenant_id = $1 AND {scope_sql}"
     );
     let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {base}"))
         .bind(tenant_id)
@@ -610,14 +637,16 @@ pub struct FeedCounts {
     pub attention: i64,
 }
 
-/// 全部标记已读（PA-05 UI「Mark all as read」）：My Feed 范围内所有未读
-/// 置读；只动 Read（普通活动支持批量标记，PA-05-09）。
+/// 全部标记已读（PA-05 UI「Mark all as read」）：按 CallerScope 选出的 My Feed
+/// 范围内所有未读置读；只动 Read（PA-05-09）。
 pub async fn mark_all_my_feed_read(
     pool: &PgPool,
     tenant_id: Uuid,
     principal_id: Uuid,
+    scope: CallerScope,
 ) -> Result<u64, WorkItemError> {
-    let result = sqlx::query(
+    let scope_sql = my_feed_scope(scope);
+    let query = format!(
         "INSERT INTO core.work_item_read_state (tenant_id, principal_id, item_id, read_at) \
          SELECT $1, $2, D.item_id, now() \
            FROM ( \
@@ -626,15 +655,15 @@ pub async fn mark_all_my_feed_read(
                LEFT JOIN core.work_item_read_state r \
                       ON r.item_id = a.item_id AND r.principal_id = $2 AND r.tenant_id = $1 \
               WHERE a.tenant_id = $1 AND r.read_at IS NULL \
-                AND (a.project_id IN (SELECT project_id FROM core.project_member WHERE tenant_id = $1 AND principal_id = $2) \
-                  OR a.product_id IN (SELECT product_id FROM core.product_member WHERE tenant_id = $1 AND principal_id = $2)) \
+                AND {scope_sql} \
            ) AS D \
-         ON CONFLICT (principal_id, item_id) DO UPDATE SET read_at = now()",
-    )
-    .bind(tenant_id)
-    .bind(principal_id)
-    .execute(pool)
-    .await?;
+         ON CONFLICT (principal_id, item_id) DO UPDATE SET read_at = now()"
+    );
+    let result = sqlx::query(&query)
+        .bind(tenant_id)
+        .bind(principal_id)
+        .execute(pool)
+        .await?;
     Ok(result.rows_affected())
 }
 

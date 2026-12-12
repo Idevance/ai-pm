@@ -84,13 +84,7 @@ async fn require_task_project(
         .task_project_id(principal.tenant_id, task_id)
         .await?
         .ok_or(ApiError::NotFound("task_not_found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     Ok(project_id)
 }
 

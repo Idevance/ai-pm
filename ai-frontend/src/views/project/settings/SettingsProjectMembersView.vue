@@ -27,8 +27,9 @@ import { useProjectSettingsFrame } from "./shared";
  * 全部走既有授权面（core.project_member 唯一写入路径 project_members.rs）：
  * 列表（GET members）、添加（POST，角色固定 member——owner 只能走所有权
  * 转移）、移除（DELETE，确认对话框）、所有权转移（POST owner-transfer，
- * 确认对话框）。成员资格 = Product Member 授权面（P4-ORG），本页不做
- * 邀请/注册流（租户主体管理在 Team 管理面，不复制语义）。
+ * 确认对话框）。成员资格 = 责任与分工记录（TEAM-COLLAB：普通读取与协作
+ * 跟随 owning Team 成员关系，不再是访问门槛），本页不做邀请/注册流
+ * （租户主体管理在 Team 管理面，不复制语义）。
  */
 const { t } = useI18n();
 const toast = useToast();

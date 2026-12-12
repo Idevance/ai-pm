@@ -160,7 +160,8 @@ async fn world(pool: &PgPool) -> World {
     let member_id = ids[0];
     let other_id = ids[1];
 
-    let project_id = seed_project(pool, tenant_id, "PM-W13").await;
+    // TEAM-COLLAB：项目归属认领的真实 Team（成员即 Team-wide 可见）。
+    let project_id = seed_project(pool, tenant_id, team_id, "PM-W13").await;
     sqlx::query(
         "INSERT INTO core.project_member (tenant_id, project_id, principal_id, role) \
          VALUES ($1, $2, $3, 'owner')",
@@ -183,7 +184,7 @@ async fn world(pool: &PgPool) -> World {
     }
 }
 
-async fn seed_project(pool: &PgPool, tenant_id: Uuid, code: &str) -> Uuid {
+async fn seed_project(pool: &PgPool, tenant_id: Uuid, team_id: Uuid, code: &str) -> Uuid {
     let customer_id: Uuid = sqlx::query_scalar(
         "INSERT INTO core.customer (tenant_id, name) VALUES ($1, $2) RETURNING id",
     )
@@ -193,13 +194,13 @@ async fn seed_project(pool: &PgPool, tenant_id: Uuid, code: &str) -> Uuid {
     .await
     .unwrap();
     sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name) \
-         VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) VALUES ($1, $2, $3, $4, $5) RETURNING id",
     )
     .bind(tenant_id)
     .bind(customer_id)
     .bind(code)
     .bind(code)
+    .bind(team_id)
     .fetch_one(pool)
     .await
     .unwrap()
@@ -336,7 +337,19 @@ async fn cross_tenant_project_is_not_found(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let other_project = seed_project(&pool, other_tenant, "PM-OTHER").await;
+    let other_project: Uuid = sqlx::query_scalar(
+        "WITH c AS ( \
+             INSERT INTO core.customer (tenant_id, name) VALUES ($1, 'other-cust') RETURNING id \
+         ), t AS ( \
+             INSERT INTO core.team (tenant_id, name) VALUES ($1, 'pm-other') RETURNING id \
+         ) \
+          INSERT INTO core.project (tenant_id, customer_id, code, name, team_id) \
+          SELECT $1, (SELECT id FROM c), 'PM-OTHER', 'PM-OTHER', (SELECT id FROM t) RETURNING id",
+    )
+    .bind(other_tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
 
     let (status, body) = call(
         &w.app,
@@ -489,9 +502,32 @@ async fn revoke_takes_effect_immediately(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "revoke must succeed: {body}");
     assert_eq!(body["revoked"], json!(true));
 
+    // 责任行即刻消失；可见性经 Team 成员关系保持。
+    assert_eq!(member_row_count(&pool, w.project_id, w.member_id).await, 0);
+    assert!(
+        project_visible(&w.app, &token("usr-member"), w.project_id).await,
+        "team membership keeps ordinary visibility after responsibility revoke"
+    );
+    let (status, _) = call(
+        &w.app,
+        "GET",
+        &members_uri(w.project_id),
+        &token("usr-member"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Team 成员行移除 → 可见性立即失效（下一请求即拒，不等 token 过期）。
+    sqlx::query("DELETE FROM core.team_member WHERE team_id = $1 AND principal_id = $2")
+        .bind(w.team_id)
+        .bind(w.member_id)
+        .execute(&pool)
+        .await
+        .unwrap();
     assert!(
         !project_visible(&w.app, &token("usr-member"), w.project_id).await,
-        "revoked member must lose project visibility immediately"
+        "removed team member must lose project visibility immediately"
     );
     let (status, _) = call(
         &w.app,
@@ -584,7 +620,7 @@ async fn owner_transfer_moves_ownership(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn tenant_removal_cascades_project_memberships(pool: PgPool) {
     let w = world(&pool).await;
-    let second = seed_project(&pool, w.tenant_id, "PM-W13-B").await;
+    let second = seed_project(&pool, w.tenant_id, w.team_id, "PM-W13-B").await;
     sqlx::query(
         "INSERT INTO core.project_member (tenant_id, project_id, principal_id, role) \
          VALUES ($1, $2, $3, 'owner')",

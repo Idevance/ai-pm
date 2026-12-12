@@ -28,6 +28,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::actor::AuditActor;
+use crate::authz::CallerScope;
 
 /// GCM nonce 长度（96 bit，NIST SP 800-38D 推荐值）。
 const NONCE_LEN: usize = 12;
@@ -136,6 +137,11 @@ pub struct TestResult {
 pub enum TeamLlmError {
     #[error("provider not found")]
     NotFound,
+    /// DEV-TASK-046：Team-wide Provider 管理面拒绝机器/委托通道
+    /// （`ExplicitGrant`）——Team Owner 管理权不因 token 解析到人类 principal
+    /// 而被机器凭据继承；HTTP 层映射 403。
+    #[error("{0}")]
+    Forbidden(&'static str),
     #[error("{0}")]
     Validation(&'static str),
     #[error("provider type `{0}` has no adapter yet")]
@@ -352,7 +358,12 @@ async fn get_team_provider(
 pub async fn list_team_providers(
     executor: impl sqlx::PgExecutor<'_>,
     tenant_id: Uuid,
+    scope: CallerScope,
 ) -> Result<Vec<TeamLlmProviderRow>, sqlx::Error> {
+    // DEV-TASK-046：管理列表面拒绝机器/委托通道（空集语义，不泄露目录）。
+    if scope != CallerScope::TrustedHuman {
+        return Ok(Vec::new());
+    }
     let sql = format!("{PROVIDER_SELECT} WHERE p.tenant_id = $1 ORDER BY p.created_at, p.id");
     sqlx::query_as::<_, TeamLlmProviderRow>(&sql)
         .bind(tenant_id)
@@ -397,7 +408,15 @@ pub async fn create_team_provider(
     actor: &AuditActor,
     tenant_id: Uuid,
     req: CreateTeamProviderRequest,
+    scope: CallerScope,
 ) -> Result<TeamLlmProviderRow, TeamLlmError> {
+    // DEV-TASK-046：Provider/凭证管理是 Team Owner 人类管理操作——先于任何
+    // 行写入/审计/外部调用拒绝机器/委托通道。
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamLlmError::Forbidden(
+            "team llm administration requires an interactive human session",
+        ));
+    }
     let name = req.name.trim().to_string();
     if name.is_empty() {
         return Err(TeamLlmError::Validation("name is required"));
@@ -537,7 +556,15 @@ pub async fn update_team_provider(
     tenant_id: Uuid,
     provider_id: Uuid,
     req: UpdateTeamProviderRequest,
+    scope: CallerScope,
 ) -> Result<TeamLlmProviderRow, TeamLlmError> {
+    // DEV-TASK-046：Provider/凭证/状态管理是 Team Owner 人类管理操作——先于
+    // 任何行写入/审计/外部调用拒绝机器/委托通道（scope 必填，服务端推导）。
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamLlmError::Forbidden(
+            "team llm administration requires an interactive human session",
+        ));
+    }
     if let Some(name) = req.name.as_deref() {
         if name.trim().is_empty() {
             return Err(TeamLlmError::Validation("name is required"));
@@ -632,7 +659,15 @@ pub async fn replace_team_credential(
     tenant_id: Uuid,
     provider_id: Uuid,
     req: ReplaceCredentialRequest,
+    scope: CallerScope,
 ) -> Result<TeamLlmProviderRow, TeamLlmError> {
+    // DEV-TASK-046：Provider/凭证/状态管理是 Team Owner 人类管理操作——先于
+    // 任何行写入/审计/外部调用拒绝机器/委托通道（scope 必填，服务端推导）。
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamLlmError::Forbidden(
+            "team llm administration requires an interactive human session",
+        ));
+    }
     let api_key = req.api_key.trim().to_string();
     if api_key.is_empty() {
         return Err(TeamLlmError::Validation("api_key is required"));
@@ -697,7 +732,15 @@ pub async fn test_team_provider(
     actor: &AuditActor,
     tenant_id: Uuid,
     provider_id: Uuid,
+    scope: CallerScope,
 ) -> Result<TestResult, TeamLlmError> {
+    // DEV-TASK-046：Provider/凭证/状态管理是 Team Owner 人类管理操作——先于
+    // 任何行写入/审计/外部调用拒绝机器/委托通道（scope 必填，服务端推导）。
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamLlmError::Forbidden(
+            "team llm administration requires an interactive human session",
+        ));
+    }
     let mut tx = pool.begin().await?;
 
     let row = get_team_provider(&mut *tx, tenant_id, provider_id)
@@ -912,7 +955,15 @@ pub async fn set_team_provider_status(
     tenant_id: Uuid,
     provider_id: Uuid,
     req: SetStatusRequest,
+    scope: CallerScope,
 ) -> Result<TeamLlmProviderRow, TeamLlmError> {
+    // DEV-TASK-046：Provider/凭证/状态管理是 Team Owner 人类管理操作——先于
+    // 任何行写入/审计/外部调用拒绝机器/委托通道（scope 必填，服务端推导）。
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamLlmError::Forbidden(
+            "team llm administration requires an interactive human session",
+        ));
+    }
     let action = req.action.as_str();
     if !matches!(action, "enable" | "disable" | "archive") {
         return Err(TeamLlmError::Validation(
@@ -1012,7 +1063,15 @@ pub async fn delete_team_provider(
     actor: &AuditActor,
     tenant_id: Uuid,
     provider_id: Uuid,
+    scope: CallerScope,
 ) -> Result<(), TeamLlmError> {
+    // DEV-TASK-046：Provider/凭证/状态管理是 Team Owner 人类管理操作——先于
+    // 任何行写入/审计/外部调用拒绝机器/委托通道（scope 必填，服务端推导）。
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamLlmError::Forbidden(
+            "team llm administration requires an interactive human session",
+        ));
+    }
     let mut tx = pool.begin().await?;
 
     let current = get_team_provider(&mut *tx, tenant_id, provider_id)

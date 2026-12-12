@@ -47,13 +47,7 @@ async fn command_center_handler(
     Query(query): Query<CommandCenterQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     // 权限前置：不可见一律 404（不泄露存在性）。
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let limit = query
         .activity_limit
         .unwrap_or(ACTIVITY_LIMIT_DEFAULT)

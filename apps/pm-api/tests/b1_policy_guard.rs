@@ -71,6 +71,7 @@ async fn seed(pool: &PgPool, code: &str) -> (Uuid, Uuid) {
             project_code: code.to_string(),
             project_name: format!("Project {code}"),
             tenant_id,
+            team_id: ensure_fixture_team(pool, tenant_id).await,
         },
     )
     .await
@@ -130,6 +131,20 @@ async fn join_human(app: &axum::Router, pool: &PgPool, project_id: Uuid) -> Uuid
     sqlx::query(
         "INSERT INTO core.project_member (tenant_id, project_id, principal_id, role) \
          SELECT tenant_id, $1, $2, 'owner' FROM core.project WHERE id = $1 \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(project_id)
+    .bind(principal_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    // TEAM-COLLAB：真人主体加 fixture-team 成员行（普通可见性边界）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         SELECT tm.id, $2, p.tenant_id, 'member' \
+           FROM core.project p \
+           JOIN LATERAL (SELECT id FROM core.team WHERE tenant_id = p.tenant_id AND name = 'fixture-team' LIMIT 1) tm ON true \
+          WHERE p.id = $1 \
          ON CONFLICT DO NOTHING",
     )
     .bind(project_id)
@@ -291,4 +306,42 @@ async fn ai_principal_is_never_the_baseline_confirmer(pool: PgPool) {
         Some(ai_principal),
         "AI principal must never be the baseline confirmer"
     );
+}
+/// TEAM-COLLAB 夹具：为新租户铺 dev-off 主体 + fixture-team + Owner 成员行，
+/// 供 bootstrap（真实调用者路径要求 owning Team 有效人类成员资格）使用。
+async fn ensure_fixture_team(pool: &sqlx::PgPool, tenant_id: Uuid) -> Uuid {
+    sqlx::query(
+        "INSERT INTO core.principal (id, kind, display_name, is_active) \
+         VALUES ('00000000-0000-0000-0000-0000000000ff', 'human', 'dev-off', true) \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'fixture-team') \
+         ON CONFLICT (tenant_id, name) WHERE name = 'fixture-team' DO UPDATE SET updated_at = now()",
+    )
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let team: Uuid = sqlx::query_scalar(
+        "SELECT id FROM core.team WHERE tenant_id = $1 AND name = 'fixture-team'",
+    )
+    .bind(tenant_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, '00000000-0000-0000-0000-0000000000ff', $2, 'owner') \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(team)
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    team
 }

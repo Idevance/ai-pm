@@ -78,13 +78,7 @@ async fn list_context_items_handler(
     Path((project_id, conversation_id)): Path<(Uuid, Uuid)>,
     Query(query): Query<ListQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let items = list_items(
         &state.pool,
         caller.tenant_id,
@@ -125,13 +119,7 @@ async fn attach_context_items_handler(
     Path((project_id, conversation_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<AttachBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let items: Vec<AttachItemRequest> = body
         .items
         .into_iter()
@@ -174,13 +162,7 @@ async fn patch_context_item_lifecycle_handler(
     Path((project_id, conversation_id, item_id)): Path<(Uuid, Uuid, Uuid)>,
     Json(body): Json<PatchLifecycleBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let item = patch_lifecycle(
         &state.pool,
         caller.tenant_id,
@@ -204,13 +186,7 @@ async fn remove_context_item_handler(
     Extension(caller): Extension<AuthedPrincipal>,
     Path((project_id, conversation_id, item_id)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let item = remove_item(
         &state.pool,
         caller.tenant_id,
@@ -245,13 +221,7 @@ async fn list_context_candidates_handler(
     Path(project_id): Path<Uuid>,
     Query(query): Query<CandidateQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let (items, total) = list_candidates(
         &state.pool,
         caller.tenant_id,
@@ -275,13 +245,7 @@ async fn list_conversation_interactions_handler(
     Extension(caller): Extension<AuthedPrincipal>,
     Path((project_id, conversation_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let records = list_interactions(
         &state.pool,
         caller.tenant_id,

@@ -36,6 +36,9 @@ pub struct CallerScope {
     pub tenant_id: Uuid,
     /// 调用者主体。
     pub principal_id: Uuid,
+    /// TEAM-COLLAB：是否可信交互人类通道（interactive/off）——true=owning Team
+    /// 有效成员口径；false（Agent/凭据通道）=显式 project_member 行。
+    pub trusted_human: bool,
 }
 
 impl CallerScope {
@@ -43,6 +46,15 @@ impl CallerScope {
         Self {
             tenant_id,
             principal_id,
+            trusted_human: false,
+        }
+    }
+
+    pub fn trusted_human(tenant_id: Uuid, principal_id: Uuid) -> Self {
+        Self {
+            tenant_id,
+            principal_id,
+            trusted_human: true,
         }
     }
 }

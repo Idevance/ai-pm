@@ -56,8 +56,19 @@ async fn fixture(pool: &PgPool, code: &str) -> Fx {
             project_code: code.to_string(),
             project_name: format!("dkd-{code}"),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         SELECT team_id, $2, tenant_id, 'member' FROM core.project WHERE id = $1 \
+         ON CONFLICT (team_id, principal_id) DO NOTHING",
+    )
+    .bind(boot.project_id)
+    .bind(boot.human_id)
+    .execute(pool)
     .await
     .unwrap();
     let session = discovery::create_session(

@@ -16,6 +16,11 @@ use uuid::Uuid;
 /// 生产路径的租户一律来自调用者的 `AuthedPrincipal.tenant_id`。
 pub const SYSTEM_TENANT: Uuid = Uuid::from_u128(0x10);
 
+/// 夹具锚 Team（SYSTEM_TENANT 内；`0065_system_team_fixture_anchor.sql` 幂等
+/// 种子，dev-off 为 Owner）。TEAM-COLLAB 起 bootstrap / 直接夹具 INSERT 需要
+/// 显式 owning Team；集成测试与本地种子统一用此锚。生产代码不得引用。
+pub const FIXTURE_TEAM: Uuid = Uuid::from_u128(0x7ea1);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TeamRole {

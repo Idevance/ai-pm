@@ -60,6 +60,7 @@ async fn real_corpus_ingest_publish_index_query(pool: PgPool) {
             project_code: "CADIS-EVAL".to_string(),
             project_name: "cadis eval".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -225,6 +226,7 @@ async fn real_corpus_ingest_publish_index_query(pool: PgPool) {
             project_code: "CADIS-EVAL-OTHER".to_string(),
             project_name: "other".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

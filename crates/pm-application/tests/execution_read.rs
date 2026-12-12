@@ -22,6 +22,7 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid) {
             project_code: code.to_string(),
             project_name: format!("s05-{code}"),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

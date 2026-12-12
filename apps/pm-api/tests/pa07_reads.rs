@@ -52,9 +52,9 @@ async fn seed_product(
     with_member: bool,
 ) -> uuid::Uuid {
     let product_id: uuid::Uuid = sqlx::query_scalar(
+        // TEAM-COLLAB：Product 归属项目 owning Team（不再另立 fixture team）。
         "WITH t AS ( \
-             INSERT INTO core.team (tenant_id, name) \
-             SELECT tenant_id, $1 || '-team' FROM core.project WHERE id = $2 RETURNING tenant_id, id \
+             SELECT team_id AS id, tenant_id FROM core.project WHERE id = $2 \
          ), p AS ( \
              INSERT INTO core.product (team_id, tenant_id, key, name, status) \
              SELECT id, tenant_id, 'P-' || upper(substring(gen_random_uuid()::text from 1 for 8)), $1, $3 FROM t RETURNING id \
@@ -90,6 +90,7 @@ async fn task_revisions_timeline_marks_active_and_stale_runs(pool: PgPool) {
             project_code: "PA07-R".into(),
             project_name: "pa07".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -178,6 +179,7 @@ async fn project_products_lists_linked_products_with_task_counts(pool: PgPool) {
             project_code: "PA07-P".into(),
             project_name: "pa07".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -235,10 +237,25 @@ async fn project_products_invisible_project_404s(pool: PgPool) {
             project_code: "PA07-P2".into(),
             project_name: "pa07".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
     .unwrap();
+    // TEAM-COLLAB 边界：项目归属另一 Team → dev-off（FIXTURE_TEAM）不可见。
+    let other_team: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'pa07-other') RETURNING id",
+    )
+    .bind(SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE core.project SET team_id = $2 WHERE id = $1")
+        .bind(boot.project_id)
+        .bind(other_team)
+        .execute(&pool)
+        .await
+        .unwrap();
     let app = router(pool.clone());
     let response = app
         .oneshot(get(format!("/v1/pm/projects/{}/products", boot.project_id)))
@@ -257,6 +274,7 @@ async fn product_tasks_lists_linked_tasks_with_code_and_deps(pool: PgPool) {
             project_code: "PA07-T".into(),
             project_name: "pa07".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -312,11 +330,26 @@ async fn product_tasks_non_member_404s(pool: PgPool) {
             project_code: "PA07-T2".into(),
             project_name: "pa07".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
     .unwrap();
     let product_id = seed_product(&pool, boot.project_id, "No member", "normal", false).await;
+    // TEAM-COLLAB 边界：Product 归属另一 Team → dev-off 不可见其任务反查。
+    let other_team: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'pa07-nm') RETURNING id",
+    )
+    .bind(SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE core.product SET team_id = $2 WHERE id = $1")
+        .bind(product_id)
+        .bind(other_team)
+        .execute(&pool)
+        .await
+        .unwrap();
     let app = router(pool.clone());
     let response = app
         .oneshot(get(format!("/v1/pm/products/{product_id}/tasks")))

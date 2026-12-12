@@ -1,11 +1,10 @@
 //! 统一信息流三视角与已读状态（PA-05-08/09 批次 C；只读面 + Read 写面）。
 //!
-//! - `GET /v1/pm/feeds/my`：Project Membership ∪ Product Membership 的去重
-//!   活动集（My Feed 根据 Product Membership 和事项路由生成）。
+//! - `GET /v1/pm/feeds/my`：TrustedHuman 保留 Project/Product 责任路由；ExplicitGrant 仅使用 Project grant，不把 Product Member 当授权。
 //! - `GET /v1/pm/feeds/projects/{project_id}`：Project Feed（成员可见性守卫
 //!   同总控台口径——不可见一律 404，不泄露存在性）。
-//! - `GET /v1/pm/feeds/products/{product_id}`：Product Feed（仅 Product
-//!   成员可读，与 list_product_members 同口径；非成员 404）。
+//! - `GET /v1/pm/feeds/products/{product_id}`：Product Feed（TrustedHuman 的 owning-Team
+//!   有效人类成员可读；ExplicitGrant 无 V1 Product-scope grant，fail-closed）。
 //! - `POST /v1/pm/feeds/read-state`：批量标记/清除 Read；不碰
 //!   Notified/Processed/Approved（PA-05-09 四概念互不等同）。
 //!
@@ -19,6 +18,8 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use pm_application::authz::CallerScope;
 
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
@@ -139,9 +140,14 @@ async fn mark_all_read_handler(
     State(state): State<AppState>,
     Extension(principal): Extension<AuthedPrincipal>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let updated = mark_all_my_feed_read(&state.pool, principal.tenant_id, principal.principal_id)
-        .await
-        .map_err(api_err)?;
+    let updated = mark_all_my_feed_read(
+        &state.pool,
+        principal.tenant_id,
+        principal.principal_id,
+        CallerScope::from_auth_mode(&principal.auth_mode),
+    )
+    .await
+    .map_err(api_err)?;
     Ok(Json(serde_json::json!({ "updated": updated })))
 }
 
@@ -161,15 +167,21 @@ async fn my_feed_handler(
         &state.pool,
         principal.tenant_id,
         principal.principal_id,
+        CallerScope::from_auth_mode(&principal.auth_mode),
         Some(&filter),
         query.limit.clamp(1, 200),
         query.offset.max(0),
     )
     .await
     .map_err(api_err)?;
-    let counts = my_feed_counts(&state.pool, principal.tenant_id, principal.principal_id)
-        .await
-        .map_err(api_err)?;
+    let counts = my_feed_counts(
+        &state.pool,
+        principal.tenant_id,
+        principal.principal_id,
+        CallerScope::from_auth_mode(&principal.auth_mode),
+    )
+    .await
+    .map_err(api_err)?;
     Ok(feed_json_with_counts(rows, Some(counts)))
 }
 
@@ -179,13 +191,7 @@ async fn project_feed_handler(
     Path(project_id): Path<Uuid>,
     Query(query): Query<FeedQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let rows = project_feed(
         &state.pool,
         principal.tenant_id,
@@ -199,24 +205,46 @@ async fn project_feed_handler(
     Ok(feed_json(rows))
 }
 
+async fn require_product_feed_visible(
+    pool: &sqlx::PgPool,
+    product_id: Uuid,
+    principal: &AuthedPrincipal,
+) -> ApiResult<()> {
+    // Product Member is responsibility data, not an ExplicitGrant. No
+    // Product-scope grant exists in V1, so machine/delegated channels fail closed.
+    let can_read = match CallerScope::from_auth_mode(&principal.auth_mode) {
+        CallerScope::TrustedHuman => {
+            sqlx::query_scalar(
+                "SELECT EXISTS ( \
+                 SELECT 1 FROM core.product p \
+                 JOIN core.team_member tm \
+                   ON tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \
+                 JOIN core.principal pr ON pr.id = tm.principal_id \
+                  AND pr.kind = 'human' AND pr.is_active \
+                  WHERE p.id = $1 AND p.tenant_id = $2 AND tm.principal_id = $3)",
+            )
+            .bind(product_id)
+            .bind(principal.tenant_id)
+            .bind(principal.principal_id)
+            .fetch_one(pool)
+            .await?
+        }
+        CallerScope::ExplicitGrant => false,
+    };
+    if can_read {
+        Ok(())
+    } else {
+        Err(crate::support::ApiError::NotFound("product not found"))
+    }
+}
+
 async fn product_feed_handler(
     State(state): State<AppState>,
     Extension(principal): Extension<AuthedPrincipal>,
     Path(product_id): Path<Uuid>,
     Query(query): Query<FeedQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    // 与 list_product_members 同口径：仅 Product 成员可读（非成员 404）。
-    let is_member: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM core.product_member \
-          WHERE product_id = $1 AND principal_id = $2)",
-    )
-    .bind(product_id)
-    .bind(principal.principal_id)
-    .fetch_one(&state.pool)
-    .await?;
-    if !is_member {
-        return Err(crate::support::ApiError::NotFound("product not found"));
-    }
+    require_product_feed_visible(&state.pool, product_id, &principal).await?;
     let rows = product_feed(
         &state.pool,
         principal.tenant_id,
@@ -272,15 +300,19 @@ async fn work_item_detail_handler(
         work_item_detail(&state.pool, principal.tenant_id, item_id, 20)
             .await
             .map_err(api_err)?;
-    // 守卫：事项归属项目须对调用者可见（无项目归属的事项仅租户内可读）。
+    // 守卫：先检查事项归属，再逐条检查最近活动的资源归属。Product-only
+    // 活动不能因为 work_item 本身没有 project_id 而退化为租户内可读。
     if let Some(project_id) = item.project_id {
-        require_project_visible(
-            &state.pool,
-            project_id,
-            principal.tenant_id,
-            principal.principal_id,
-        )
-        .await?;
+        require_project_visible(&state.pool, project_id, &principal).await?;
+    }
+    for activity in &activities {
+        if let Some(project_id) = activity.project_id {
+            if Some(project_id) != item.project_id {
+                require_project_visible(&state.pool, project_id, &principal).await?;
+            }
+        } else if let Some(product_id) = activity.product_id {
+            require_product_feed_visible(&state.pool, product_id, &principal).await?;
+        }
     }
     let _ = query;
     Ok(Json(serde_json::json!({
@@ -301,13 +333,7 @@ async fn execution_logs_handler(
             .await
             .map_err(api_err)?;
     if let Some(project_id) = item.project_id {
-        require_project_visible(
-            &state.pool,
-            project_id,
-            principal.tenant_id,
-            principal.principal_id,
-        )
-        .await?;
+        require_project_visible(&state.pool, project_id, &principal).await?;
     }
     if item.target_type != "task" {
         return Err(ApiError::BadRequest("execution logs exist for tasks only"));
@@ -337,15 +363,11 @@ async fn activity_detail_handler(
     )
     .await
     .map_err(api_err)?;
-    // 守卫：活动归属项目须可见（无项目归属 → Product 维度，租户内可读）。
+    // 守卫：活动归属项目须可见；无项目归属但有 Product 归属时走 Product 通道门。
     if let Some(project_id) = row.project_id {
-        require_project_visible(
-            &state.pool,
-            project_id,
-            principal.tenant_id,
-            principal.principal_id,
-        )
-        .await?;
+        require_project_visible(&state.pool, project_id, &principal).await?;
+    } else if let Some(product_id) = row.product_id {
+        require_product_feed_visible(&state.pool, product_id, &principal).await?;
     }
     // 打开即标已读（PA-05-09：Reading changes only the caller's read state）。
     mark_read_state(

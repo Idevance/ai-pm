@@ -58,13 +58,7 @@ async fn project_scope(
         .get("project_id")
         .and_then(|v| Uuid::parse_str(v).ok())
         .ok_or(ApiError::BadRequest("project_id is required"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     Ok(project_id)
 }
 

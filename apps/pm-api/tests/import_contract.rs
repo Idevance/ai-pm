@@ -35,7 +35,7 @@ async fn seed_project_with_repo(pool: &PgPool) -> (Uuid, Uuid) {
             .oneshot(json_request(
                 "POST",
                 "/v1/pm/projects",
-                json!({ "code": format!("IMP-{}", Uuid::new_v4().simple()), "name": "导入" }),
+                json!({ "code": format!("IMP-{}", Uuid::new_v4().simple()), "name": "导入", "team_id": pm_domain::FIXTURE_TEAM }),
             ))
             .await
             .unwrap(),

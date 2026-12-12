@@ -33,8 +33,7 @@ async fn seed_world(pool: &PgPool) -> (Uuid, Uuid, Uuid) {
         .unwrap();
     let project_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO core.project (id, customer_id, code, name, tenant_id) \
-         VALUES ($1, $2, 'IRB', 'Issue Risk Blocker', $3)",
+        "INSERT INTO core.project (id, customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, 'IRB', 'Issue Risk Blocker', $3, core.fixture_team_id($3))",
     )
     .bind(project_id)
     .bind(customer_id)
@@ -248,9 +247,9 @@ async fn blocker_references_task_and_clears(pool: PgPool) {
     // blocked_task 跨项目拒绝。
     let other_project = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO core.project (id, customer_id, code, name, tenant_id) \
-         VALUES ($1, (SELECT customer_id FROM core.project WHERE id = $2), 'OTH', 'Other', \
-                 (SELECT tenant_id FROM core.project WHERE id = $2))",
+        "INSERT INTO core.project (id, customer_id, code, name, tenant_id, team_id) \
+         SELECT $1, customer_id, 'OTH', 'Other', tenant_id, core.fixture_team_id(tenant_id) \
+           FROM core.project WHERE id = $2",
     )
     .bind(other_project)
     .bind(project_id)

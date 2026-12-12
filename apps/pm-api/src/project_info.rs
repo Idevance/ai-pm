@@ -51,14 +51,7 @@ async fn visibility_guard(
     caller: &AuthedPrincipal,
     project_id: Uuid,
 ) -> Result<(), Response> {
-    match crate::support::project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await
-    {
+    match crate::support::project_visible(&state.pool, project_id, &caller).await {
         Ok(true) => Ok(()),
         Ok(false) => Err((
             StatusCode::NOT_FOUND,
@@ -96,35 +89,9 @@ async fn update_handler(
     if let Err(resp) = visibility_guard(&state, &caller, project_id).await {
         return resp;
     }
-    // 基本信息编辑 = 项目正式属性变更 → 生命周期管理者（DR-PA-05② 同款）。
-    match pm_application::archive::is_project_lifecycle_manager(
-        &state.pool,
-        caller.tenant_id,
-        project_id,
-        caller.principal_id,
-    )
-    .await
-    {
-        Ok(true) => {}
-        Ok(false) => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({
-                    "message": "only a product owner of this project can update project info",
-                    "error": "lifecycle_manager_required",
-                })),
-            )
-                .into_response()
-        }
-        Err(err) => {
-            tracing::error!(error = %err, "project info manager check failed");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "message": "internal error" })),
-            )
-                .into_response();
-        }
-    }
+    // TEAM-COLLAB：普通元数据编辑（名称/描述）= owning Team 有效成员即可（可见性
+    // 守卫已按通道分流；交互人类 Team-wide）。受保护生命周期（close/delete/reopen）
+    // 走 project_lifecycle 的 Team Owner 守卫，不在本面。
     let actor = caller.audit_actor();
     match update_project_info(&state.pool, &actor, caller.tenant_id, project_id, body).await {
         Ok(info) => (StatusCode::OK, Json(info)).into_response(),

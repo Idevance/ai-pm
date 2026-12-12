@@ -50,13 +50,7 @@ async fn overview_handler(
         .get("project_id")
         .and_then(|value| Uuid::parse_str(value).ok())
         .ok_or(ApiError::BadRequest("project_id is required"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     let overview =
         pm_application::load_overview(&state.pool, project_id, principal.tenant_id).await?;
     Ok(Json(overview))

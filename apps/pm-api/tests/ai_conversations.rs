@@ -102,6 +102,16 @@ async fn seed_member(pool: &PgPool, tenant_id: Uuid, sub: &str) -> Uuid {
     .execute(pool)
     .await
     .unwrap();
+    // TEAM-COLLAB：主体加 fixture-team 成员行（普通可见性边界 = owning Team）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES (core.fixture_team_id($1), $2, $1, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant_id)
+    .bind(principal)
+    .execute(pool)
+    .await
+    .unwrap();
     principal
 }
 
@@ -124,8 +134,7 @@ async fn seed_project(
     member: Uuid,
 ) -> Uuid {
     let project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
-         VALUES ($1, $2, $3, $3, 'planning') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, $3, $3, 'planning', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(tenant_id)
     .bind(customer_id)
@@ -387,9 +396,36 @@ async fn invisible_project_is_404(pool: PgPool) {
     let alice = seed_member(&pool, tenant, "alice").await;
     let bob = seed_member(&pool, tenant, "bob").await;
     let customer = seed_customer(&pool, tenant, "c1").await;
-    // p1 归 alice，p2 只归 bob：alice 对 p2 不可见。
+    // p1 归 alice（同 Team fixture-team）；p2 归**另一 Team**（alice 非其成员）：
+    // TEAM-COLLAB 边界 = owning Team，跨 Team 一律 404 不泄露存在性。
     seed_project(&pool, tenant, customer, "p1", alice).await;
-    let hidden_project = seed_project(&pool, tenant, customer, "p2", bob).await;
+    let other_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'convo-hidden-team') RETURNING id",
+    )
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let hidden_project: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) \
+         VALUES ($1, $2, 'p2', 'p2', 'planning', $3) RETURNING id",
+    )
+    .bind(tenant)
+    .bind(customer)
+    .bind(other_team)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.project_member (tenant_id, project_id, principal_id, role) \
+         VALUES ($1, $2, $3, 'owner')",
+    )
+    .bind(tenant)
+    .bind(hidden_project)
+    .bind(bob)
+    .execute(&pool)
+    .await
+    .unwrap();
     let app = app(pool);
     let alice_token = token_for("alice", 1);
 

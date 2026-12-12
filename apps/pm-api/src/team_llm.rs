@@ -68,9 +68,10 @@ pub(crate) fn router() -> Router<AppState> {
         )
 }
 
-/// 项目域守卫：项目必须属于调用者租户，且调用者为
-/// manager（租户 owner/admin 或项目 owner，§12「Team Owner/Admin ✓、
-/// Project Admin ✓」口径）。
+/// 项目域守卫（DEV-TASK-049 语义）：项目租户边界 404 → 可信交互人类 403
+///（DEV-TASK-044 通道口径）→ **目标 Project 归属 Team 的 Owner**
+///（`is_project_manager` 目标关联裁决；Project Member Owner 责任行与任意
+/// Team/Tenant admin 标志均不再是授权）。
 async fn guard_project_manager(
     state: &AppState,
     caller: &AuthedPrincipal,
@@ -87,6 +88,13 @@ async fn guard_project_manager(
     let _ = project_tenant
         .filter(|t| t == &caller.tenant_id)
         .ok_or_else(|| err_not_found("project not found"))?;
+    if crate::team_llm_guard::caller_scope(caller)
+        != pm_application::authz::CallerScope::TrustedHuman
+    {
+        return Err(err_forbidden(
+            "project administration requires an interactive human session",
+        ));
+    }
     match pm_application::project_member::is_project_manager(
         &state.pool,
         caller.tenant_id,
@@ -180,6 +188,7 @@ pub(crate) fn error_response(err: TeamLlmError) -> Response {
             StatusCode::NOT_FOUND,
             json!({ "message": "provider not found" }),
         ),
+        TeamLlmError::Forbidden(message) => (StatusCode::FORBIDDEN, json!({ "message": message })),
         TeamLlmError::Validation(message) => {
             (StatusCode::BAD_REQUEST, json!({ "message": message }))
         }
@@ -234,7 +243,13 @@ async fn list_handler(
         return err_forbidden("team owner required");
     }
     let tenant_id = caller.tenant_id;
-    match list_team_providers(&state.pool, tenant_id).await {
+    match list_team_providers(
+        &state.pool,
+        tenant_id,
+        crate::team_llm_guard::caller_scope(&caller),
+    )
+    .await
+    {
         Ok(items) => {
             let total = items.len();
             (
@@ -261,7 +276,15 @@ async fn create_handler(
         return err_forbidden("team owner required");
     }
     let tenant_id = caller.tenant_id;
-    match create_team_provider(&state.pool, &audit_actor(&caller), tenant_id, body).await {
+    match create_team_provider(
+        &state.pool,
+        &audit_actor(&caller),
+        tenant_id,
+        body,
+        crate::team_llm_guard::caller_scope(&caller),
+    )
+    .await
+    {
         Ok(row) => (StatusCode::CREATED, Json(row)).into_response(),
         Err(err) => error_response(err),
     }
@@ -287,6 +310,7 @@ async fn update_handler(
         tenant_id,
         provider_id,
         body,
+        crate::team_llm_guard::caller_scope(&caller),
     )
     .await
     {
@@ -308,7 +332,15 @@ async fn delete_handler(
         return err_forbidden("team owner required");
     }
     let tenant_id = caller.tenant_id;
-    match delete_team_provider(&state.pool, &audit_actor(&caller), tenant_id, provider_id).await {
+    match delete_team_provider(
+        &state.pool,
+        &audit_actor(&caller),
+        tenant_id,
+        provider_id,
+        crate::team_llm_guard::caller_scope(&caller),
+    )
+    .await
+    {
         Ok(()) => (StatusCode::OK, Json(json!({ "deleted": true }))).into_response(),
         Err(err) => error_response(err),
     }
@@ -327,7 +359,15 @@ async fn test_handler(
         return err_forbidden("team owner required");
     }
     let tenant_id = caller.tenant_id;
-    match test_team_provider(&state.pool, &audit_actor(&caller), tenant_id, provider_id).await {
+    match test_team_provider(
+        &state.pool,
+        &audit_actor(&caller),
+        tenant_id,
+        provider_id,
+        crate::team_llm_guard::caller_scope(&caller),
+    )
+    .await
+    {
         Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(err) => error_response(err),
     }
@@ -353,6 +393,7 @@ async fn credential_handler(
         tenant_id,
         provider_id,
         body,
+        crate::team_llm_guard::caller_scope(&caller),
     )
     .await
     {
@@ -392,6 +433,7 @@ async fn status_handler(
         tenant_id,
         provider_id,
         request,
+        crate::team_llm_guard::caller_scope(&caller),
     )
     .await
     {

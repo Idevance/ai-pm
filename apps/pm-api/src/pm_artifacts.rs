@@ -29,13 +29,7 @@ async fn artifacts(
     let page = paging(&params);
     let project_id = project_filter(&params);
     if let Some(project_id) = project_id {
-        require_project_visible(
-            &state.pool,
-            project_id,
-            caller.tenant_id,
-            caller.principal_id,
-        )
-        .await?;
+        require_project_visible(&state.pool, project_id, &caller).await?;
     }
     let (items, total) = acceptance_read_repo(&state.pool)
         .list_artifacts(
@@ -46,6 +40,7 @@ async fn artifacts(
                 size: page.size,
                 offset: page.offset,
             },
+            pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode),
         )
         .await?;
     Ok(Json(page.to_response(items, total)))

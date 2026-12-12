@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
+use pm_application::authz::{project_visibility_predicate, CallerScope};
 use pm_application::repo::runs::{
     Page, RunAuthorizationCtx, RunEventRow, RunEventSummary, RunRepo, RunRepositoryRow, RunSummary,
     TaskRunDetailRow, TaskRunRow,
@@ -28,18 +29,22 @@ impl RunRepo for PgRunRepo {
     async fn run_authorization_ctx(
         &self,
         tenant_id: Uuid,
-        _principal_id: Uuid,
+        principal_id: Uuid,
         run_id: Uuid,
     ) -> Result<Option<RunAuthorizationCtx>, sqlx::Error> {
+        // DEV-TASK-051（043 F-1）：此前 `_principal_id` 未绑定，`tm.principal_id = $2`
+        // 误比 tenant_id，租户 Owner 角色分支恒空。现按 $3 正确绑定调用者主体；
+        // 通道校验在 API/应用层（该角色分支仅 TrustedHuman 可达）。
         let row: Option<(Uuid, Option<String>)> = sqlx::query_as(
             "SELECT r.project_id, tm.role \
              FROM delivery.task_run r \
              LEFT JOIN core.tenant_member tm \
-               ON tm.tenant_id = r.tenant_id AND tm.principal_id = $2 \
+               ON tm.tenant_id = r.tenant_id AND tm.principal_id = $3 \
              WHERE r.id = $1 AND r.tenant_id = $2",
         )
         .bind(run_id)
         .bind(tenant_id)
+        .bind(principal_id)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|(project_id, role)| {
@@ -80,8 +85,9 @@ impl RunRepo for PgRunRepo {
         task_id: Option<Uuid>,
         run_kind: Option<&str>,
         page: Page,
+        scope: CallerScope,
     ) -> Result<(Vec<TaskRunRow>, i64), sqlx::Error> {
-        let items: Vec<TaskRunRow> = sqlx::query_as(
+        let items: Vec<TaskRunRow> = sqlx::query_as(&format!(
             "SELECT r.id, r.task_id, t.title AS task_title, r.attempt_no, r.run_kind, r.status, \
                     r.outcome, r.agent_id, r.executor_kind, r.executor_session, r.lease_expires_at, \
                     r.created_at, r.started_at, r.finished_at, r.review_verdict, \
@@ -90,13 +96,13 @@ impl RunRepo for PgRunRepo {
              JOIN delivery.task t ON t.id = r.task_id \
              LEFT JOIN delivery.task_run_failure f ON f.run_id = r.id \
              WHERE r.tenant_id = $5 \
-               AND EXISTS (SELECT 1 FROM core.project_member m \
-                            WHERE m.project_id = r.project_id AND m.principal_id = $4) \
+               AND {} \
                AND ($1::uuid IS NULL OR r.project_id = $1) \
                AND ($6::uuid IS NULL OR r.task_id = $6) \
                AND ($7::text IS NULL OR r.run_kind = $7) \
              ORDER BY r.created_at DESC, r.attempt_no DESC LIMIT $2 OFFSET $3",
-        )
+            project_visibility_predicate(scope, "r.project_id", "$4")
+        ))
         .bind(project_id)
         .bind(page.size)
         .bind(page.offset)
@@ -106,15 +112,15 @@ impl RunRepo for PgRunRepo {
         .bind(run_kind)
         .fetch_all(&self.pool)
         .await?;
-        let total: i64 = sqlx::query_scalar(
+        let total: i64 = sqlx::query_scalar(&format!(
             "SELECT count(*) FROM delivery.task_run r \
               WHERE r.tenant_id = $3 \
-                AND EXISTS (SELECT 1 FROM core.project_member m \
-                             WHERE m.project_id = r.project_id AND m.principal_id = $2) \
+                AND {} \
                 AND ($1::uuid IS NULL OR r.project_id = $1) \
                 AND ($4::uuid IS NULL OR r.task_id = $4) \
                 AND ($5::text IS NULL OR r.run_kind = $5)",
-        )
+            project_visibility_predicate(scope, "r.project_id", "$2")
+        ))
         .bind(project_id)
         .bind(principal_id)
         .bind(tenant_id)
@@ -130,8 +136,9 @@ impl RunRepo for PgRunRepo {
         tenant_id: Uuid,
         principal_id: Uuid,
         run_id: Uuid,
+        scope: CallerScope,
     ) -> Result<Option<TaskRunDetailRow>, sqlx::Error> {
-        let run: Option<TaskRunDetailRow> = sqlx::query_as(
+        let run: Option<TaskRunDetailRow> = sqlx::query_as(&format!(
             "SELECT r.id, r.project_id, r.task_id, t.title AS task_title, r.attempt_no, r.run_kind, \
                     r.status, r.outcome, r.stage, r.agent_id, r.executor_kind, r.executor_session, \
                     r.lease_expires_at, r.claimed_at, r.heartbeat_at, r.last_agent_heartbeat_at, \
@@ -142,9 +149,9 @@ impl RunRepo for PgRunRepo {
                JOIN delivery.task t ON t.id = r.task_id \
                LEFT JOIN delivery.task_run_failure f ON f.run_id = r.id \
               WHERE r.id = $1 AND r.tenant_id = $2 \
-                AND EXISTS (SELECT 1 FROM core.project_member m \
-                             WHERE m.project_id = r.project_id AND m.principal_id = $3)",
-        )
+                AND {}",
+            project_visibility_predicate(scope, "r.project_id", "$3")
+        ))
         .bind(run_id)
         .bind(tenant_id)
         .bind(principal_id)
@@ -174,13 +181,14 @@ impl RunRepo for PgRunRepo {
         tenant_id: Uuid,
         principal_id: Uuid,
         run_id: Uuid,
+        scope: CallerScope,
     ) -> Result<Option<Uuid>, sqlx::Error> {
-        let visible: Option<Uuid> = sqlx::query_scalar(
+        let visible: Option<Uuid> = sqlx::query_scalar(&format!(
             "SELECT r.id FROM delivery.task_run r \
               WHERE r.id = $1 AND r.tenant_id = $2 \
-                AND EXISTS (SELECT 1 FROM core.project_member m \
-                             WHERE m.project_id = r.project_id AND m.principal_id = $3)",
-        )
+                AND {}",
+            project_visibility_predicate(scope, "r.project_id", "$3")
+        ))
         .bind(run_id)
         .bind(tenant_id)
         .bind(principal_id)

@@ -19,12 +19,22 @@ async fn seed(pool: &PgPool, code: &str) -> (Uuid, Uuid, Uuid) {
     .fetch_one(pool)
     .await
     .unwrap();
+    // TEAM-COLLAB-GREENFIELD-002（V2）：bootstrap 不再惰性回退 fixture-team 锚
+    // ——夹具必须在租户内显式建 owning Team。
+    let team_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'ctx-injection-team') RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     let outcome = pm_application::bootstrap::bootstrap_project(
         pool,
         pm_application::bootstrap::BootstrapRequest {
             project_code: code.to_string(),
             project_name: format!("Project {code}"),
             tenant_id,
+            team_id,
         },
     )
     .await

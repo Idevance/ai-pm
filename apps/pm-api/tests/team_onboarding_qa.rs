@@ -1280,7 +1280,7 @@ async fn qa_b05_06_remove_member_cascades_project_memberships(pool: PgPool) {
         "POST",
         "/v1/pm/projects",
         &owner,
-        Some(json!({ "code": "CASCADE", "name": "Cascade" })),
+        Some(json!({ "code": "CASCADE", "name": "Cascade", "team_id": team_id })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{project}");
@@ -1339,7 +1339,7 @@ async fn qa_b05_07_project_owner_cannot_be_removed_or_leave(pool: PgPool) {
         "POST",
         "/v1/pm/projects",
         &owner,
-        Some(json!({ "code": "OWNED", "name": "Owned" })),
+        Some(json!({ "code": "OWNED", "name": "Owned", "team_id": team_id })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{project}");

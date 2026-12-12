@@ -22,13 +22,13 @@ products:
   colProjects: 项目
   colUpdated: 更新
   emptyTitle: 暂无产品
-  emptyHint: 由团队 Owner 创建第一个产品并指定首位 Product Owner。
+  emptyHint: 创建第一个产品——任意团队成员均可创建，创建者即初始 Product Owner。
   discoveryTitle: 可见不等于可访问
-  discoveryDetail: 仅列出现有策略允许的元数据；仅凭 Team Membership 不会解锁产品详情。
+  discoveryDetail: 所属团队的产品对全体团队成员可见——列表发现与普通协作均为 Team-wide（TEAM-COLLAB）。
   identityTeamOwner: Team Owner
-  identityTeamMember: Team Member
-  identityAuthorityOwner: 创建需要 Team Owner 权限。
-  identityAuthorityMember: 产品创建需要 Team Owner 权限，入口对普通成员不渲染。
+  identityTeamMember: 团队成员
+  identityTeamMemberCreator: 团队成员（创建人即初始 Product Owner）
+  identityAuthorityShared: 任意团队成员均可创建产品、读取与协作；Product Owner 仅为责任记录。
   identityFootnote: 当前身份：{identity} · {authority}
   # 生命周期（0044 四值化呈现）
   lifecycleNormal: 生效中
@@ -37,10 +37,9 @@ products:
   lifecycleArchived: 已放弃
   # 创建流程（C1→C2→C3）
   stepBasics: 基本信息
-  stepOwner: 首位 Owner
+  stepConfirmShort: 确认
   stepConfirm: 确认
   stepBasicsTitle: 新建产品
-  stepOwnerTitle: 选择首位 Owner
   stepReviewTitle: 复核产品
   basicsTitle: 产品基本信息
   fieldName: 产品名称 · 必填
@@ -50,7 +49,7 @@ products:
   fieldKeyHelp: 由名称派生、全局唯一（大小写不敏感）、创建后不可变（PA-07 §4.8）；冲突自动追加序号。
   keyPreviewPlaceholder: 输入名称后自动生成
   fieldTeam: 所属团队 · 固定
-  fieldTeamHelp: 有且仅有一个团队；由具备权限的 Team Owner 创建。
+  fieldTeamHelp: 归属唯一团队。任意团队成员均可创建；创建者即初始 Product Owner。
   chooseFirstOwner: 选择首位 Owner
   fieldFirstOwner: 首位 Product Owner · 必填
   fieldOwnerHelp: 仅可从所属团队的现有成员中选择。
@@ -63,12 +62,12 @@ products:
   ownerMandatoryDetail: 未选择合格成员时，继续按钮保持阻断。
   reviewKey: 产品 Key
   reviewTeam: 所属团队
-  reviewOwner: 首位 Product Owner
+  reviewOwner: 初始 Product Owner
   reviewCreator: 创建者 · 不自动获得产品角色
-  reviewCreatorValue: "{name} · Team Owner"
-  onlyFirstOwnerTitle: 仅显式选定的首位 Owner 被授予
-  onlyFirstOwnerDetail: Team 成员不会被加入产品；不创建任何项目成员关系或访问。
-  creatorFootnote: 创建者：{name} · {role}。创建不会自动授予 Product Owner。
+  reviewCreatorValue: "{name} · 创建人即初始 Owner"
+  onlyFirstOwnerTitle: 创建人即初始 Product Owner
+  onlyFirstOwnerDetail: 这是责任与生命周期记录——不限制团队内普通协作，也不会创建任何逐项目访问授权。
+  creatorFootnote: 创建人：{name} · {role}。
   # 概览页（O1）
   badgeYouOwner: 我 · Product Owner
   badgeYouMember: 我 · Product Member

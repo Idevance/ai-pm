@@ -46,6 +46,7 @@ async fn seed(pool: &PgPool, code: &str) -> Uuid {
             project_code: code.to_string(),
             project_name: format!("Project {code}"),
             tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -208,10 +209,18 @@ async fn reject_keeps_history_and_edit_confirm_updates_content(pool: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn non_member_gets_not_found(pool: PgPool) {
-    // 不 join_dev：dev principal 与项目无成员关系 → 404（不泄漏存在性）。
+    // TEAM-COLLAB 边界：项目归属另一 Team（dev-off 在 FIXTURE_TEAM 内）→ 404。
     let project_id = seed(&pool, "COG-3").await;
-    sqlx::query("DELETE FROM core.project_member WHERE project_id = $1")
+    let other_team: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'cog-other') RETURNING id",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE core.project SET team_id = $2 WHERE id = $1")
         .bind(project_id)
+        .bind(other_team)
         .execute(&pool)
         .await
         .unwrap();
