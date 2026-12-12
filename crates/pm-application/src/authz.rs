@@ -54,8 +54,8 @@ impl CallerScope {
 /// - `principal_bind`：principal_id 绑定占位（如 `$4`）。
 ///
 /// `TrustedHuman` 口径：项目归属 Team 的 `core.team_member` 行 + 主体为
-/// active human（查库核验，不信任 token）+ 项目未软删；`ExplicitGrant` 口径与
-/// 历史完全一致（显式 `core.project_member` 行）。
+/// active human（查库核验，不信任 token）+ 项目未软删；`ExplicitGrant` 口径要求
+/// 显式 `core.project_member` 行且项目未软删，避免生命周期终态后残留授权继续生效。
 pub fn project_visibility_predicate(
     scope: CallerScope,
     project_ref: &str,
@@ -75,8 +75,11 @@ pub fn project_visibility_predicate(
         CallerScope::ExplicitGrant => format!(
             "EXISTS ( \
                  SELECT 1 FROM core.project_member m_vis \
+                 JOIN core.project p_vis \
+                   ON p_vis.id = m_vis.project_id AND p_vis.tenant_id = m_vis.tenant_id \
                   WHERE m_vis.project_id = {project_ref} \
-                    AND m_vis.principal_id = {principal_bind})"
+                    AND m_vis.principal_id = {principal_bind} \
+                    AND p_vis.status <> 'deleted')"
         ),
     }
 }
