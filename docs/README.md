@@ -19,13 +19,14 @@
 | 查找 PA-07 实施审计与当前状态 | [PA-07 实施产物索引](architecture/pa-07-implementation/README.md)（IMP-001~003 + 最终验收报告） |
 | 查找 PA-08 执行可靠性实施计划 | [PA-08 实施索引](architecture/pa-08-implementation/README.md) |
 | 查找 Cognivance 通用 Artifact Service 架构基线 | [ADR-ART-001](architecture/smark-pm-architecture-decisions/ADR-ART-001-artifact-service-v1.0.md) |
+| 查找 AI-PM SDK 与前后端仓库边界提案 | [ADR-IDE-001](architecture/smark-pm-architecture-decisions/ADR-IDE-001-ai-pm-repository-boundaries-v1.0.md)（Proposed，等待 Owner 批准） |
 | 查找 Artifact Service 现状审计与仓库拆分建议 | [ART-00 审计报告](architecture/smark-pm-architecture-decisions/ART-00-artifact-service-current-state-audit-v1.0.md) |
 | 查找 Artifact Service API、数据模型和授权契约 | [ART-01 设计基线](architecture/smark-pm-architecture-decisions/ART-01-artifact-service-api-and-data-model-v1.0.md) |
-| 查找 ART-01 V1 API 增量契约 | [ART-01 V1 API Errata 001](architecture/smark-pm-architecture-decisions/ART-01-V1-API-ERRATA-001.md) |
 | 查找 Artifact Service 实施前置核验与阻断项（含 lmms v1.8.1 上游源码核验 ART-02A） | [ART-02 核验报告](architecture/smark-pm-architecture-decisions/ART-02-artifact-service-pre-implementation-verification-v1.0.md) |
 | 查找 S01–S05 产品场景与 UI 规格 | [scenarios/](scenarios/) |
 | 查找验收记录 | [acceptance/](acceptance/) |
 | 查找历史审查、代码事实和差距证据 | [audit/](audit/) |
+| 管理 AI-PM 自身开发 Goal、Task、Agent、计划和审查记录 | [dev-ai-om 开发管理文档](https://github.com/luqizheng/dev-ai-om/tree/main/docs/dev) |
 
 ## 2. 顶层目录
 
@@ -76,7 +77,6 @@
 - `architecture/smark-pm-architecture-decisions/ADR-ART-001-artifact-service-v1.0.md`：通用 Artifact Service 的独立部署、数据存储、版本和 Generator 架构基线。
 - `architecture/smark-pm-architecture-decisions/ART-00-artifact-service-current-state-audit-v1.0.md`：现有代码、IAM、存储和 Visualization 资产的静态审计。
 - `architecture/smark-pm-architecture-decisions/ART-01-artifact-service-api-and-data-model-v1.0.md`：V1 API、数据模型、授权委托、file-service Adapter、Generator 和迁移契约。
-- `architecture/smark-pm-architecture-decisions/ART-01-V1-API-ERRATA-001.md`：已确认的 GenerationJob 响应字段、409/413 错误和取消语义增量。
 - `architecture/smark-pm-architecture-decisions/ART-02-artifact-service-pre-implementation-verification-v1.0.md`：实施前置核验报告，含 ART-02A 对 lmms v1.8.1 token-service/file-service 源码、SDK 与 OpenAPI 的核验结果，列出已验证能力、P0 阻断项和环境核验任务。
 - `visualization/ai-pm-viz-27-artifact-service-integration-v1.md`：现有 Visualization 与 Artifact Service 的职责拆分和迁移边界。
 
@@ -105,3 +105,7 @@
 4. 实施计划和验收记录应链接对应的正式架构基线。
 5. 文档冲突必须显式登记并裁决；不得通过简单改标题或移动文件制造“已解决”的假象。
 6. 文档状态、变更规则和冲突处理详见 [文档治理规范](governance/documentation-governance.md)。
+
+## 6. AI-PM 自身开发管理
+
+项目自身采用 Goal-driven、Human-triggered / AI-driven 管理方式。**开发治理规范及开发管理记录的权威来源已迁移至独立仓库 `luqizheng/dev-ai-om`**，入口见 [dev-ai-om/docs/dev/README.md](https://github.com/luqizheng/dev-ai-om/blob/main/docs/dev/README.md)。Goal、Requirements、Plans、Work Items、Tasks、Agent Roles、审查、证据和状态报告均在该仓库维护；本仓库不再维护重复的开发管理权威副本。`ai-pm/docs/architecture/` 仍是尚未迁移的正式产品/架构文档权威来源，代码、测试和 CI 仍以本仓库为准。

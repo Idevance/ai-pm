@@ -346,6 +346,7 @@ pub(crate) async fn claim_core(
             "SELECT r.project_id FROM delivery.task_run r \
               WHERE r.run_kind = 'delivery' \
                 AND (r.executor_kind IS NULL OR r.executor_kind <> 'sem') \
+                AND r.sem_request_id IS NULL \
                 AND ((r.status = 'queued'  AND r.next_dispatch_at <= now()) \
                   OR (r.status = 'claimed' AND r.lease_expires_at < now())) \
                 AND NOT EXISTS ( \
@@ -364,6 +365,7 @@ pub(crate) async fn claim_core(
             "SELECT r.project_id FROM delivery.task_run r \
               WHERE r.run_kind = 'delivery' \
                 AND (r.executor_kind IS NULL OR r.executor_kind <> 'sem') \
+                AND r.sem_request_id IS NULL \
                 AND ((r.status = 'queued'  AND r.next_dispatch_at <= now()) \
                   OR (r.status = 'claimed' AND r.lease_expires_at < now())) \
                 AND NOT EXISTS ( \
@@ -444,6 +446,7 @@ async fn claim_core_in_project(
                FROM delivery.task_run r \
               WHERE r.task_id = $1 AND r.project_id = $2 AND r.run_kind = 'delivery' \
                 AND (r.executor_kind IS NULL OR r.executor_kind <> 'sem') \
+                AND r.sem_request_id IS NULL \
                 AND ((r.status = 'queued'  AND r.next_dispatch_at <= now()) \
                   OR (r.status = 'claimed' AND r.lease_expires_at < now())) \
               ORDER BY r.attempt_no DESC, r.created_at \
@@ -462,6 +465,7 @@ async fn claim_core_in_project(
                FROM delivery.task_run r \
               WHERE r.project_id = $1 AND r.run_kind = 'delivery' \
                 AND (r.executor_kind IS NULL OR r.executor_kind <> 'sem') \
+                AND r.sem_request_id IS NULL \
                 AND ((r.status = 'queued'  AND r.next_dispatch_at <= now()) \
                   OR (r.status = 'claimed' AND r.lease_expires_at < now())) \
               ORDER BY r.next_dispatch_at, r.created_at \

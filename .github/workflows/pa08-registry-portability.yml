@@ -1,3 +1,15 @@
+# CI 分级（2026-12-11）：
+#   - 本 workflow 是"完整 workspace 门禁"（tier 2 / L2）的唯一作业定义，
+#     作业命令保持原样、不删不降。
+#   - PR 直接触发已移除：PR 上的完整验证由 CI Tiered（ci.yml）按变更影响
+#     triage 结果通过 workflow_call 调用本文件执行（tier 2）。
+#   - push(master) 的 paths 过滤与 scripts/ci/impact_analysis.py 的 Tier 2
+#     高风险路径集合逐项一致（scripts/ci/impact_verification.py 静态扫描
+#     校验）：PR 上升级为 tier 2 的可枚举路径合并后必然再次全量验证；
+#     crates//apps/** Rust 源码在 push 同样全量；docs-only 不触发。
+#     无法枚举的 fail-safe 路径（新增未知顶层路径）为已登记残余，由 PR 侧
+#     tier 2 全量 + workflow_dispatch + 发布前 Release 回归兜底。
+#   - workflow_dispatch 保留，可随时手动全量。
 name: PA-08 Registry Portability
 
 concurrency:
@@ -5,24 +17,30 @@ concurrency:
   cancel-in-progress: true
 
 on:
-  pull_request:
-    branches: [master]
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".cargo/config.toml"
-      - "crates/**"
-      - "apps/**"
-      - ".github/workflows/pa08-registry-portability.yml"
+  workflow_call: {}
   push:
     branches: [master]
+    # 与 impact_analysis.py 的 Tier 2 集合（TIER2_ROOT_FILES / TIER2_PATTERNS
+    # / TIER2_PREFIXES / scripts/ci/）逐项对应；勿单方面增删——改动须同步
+    # 通过 scripts/ci/impact_verification.py 的覆盖一致性校验。
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
-      - ".cargo/config.toml"
+      - ".cargo/**"
       - "crates/**"
       - "apps/**"
-      - ".github/workflows/pa08-registry-portability.yml"
+      - "migrations/**"
+      - "infrastructure/**"
+      - "services/**"
+      - "skills/**"
+      - "test-case/**"
+      - "tools/**"
+      - "policies/**"
+      - "scripts/ci/**"
+      - ".github/**"
+      - "Dockerfile"
+      - "rust-toolchain*"
+      - "docker-compose*"
   workflow_dispatch:
 
 permissions:
@@ -99,13 +117,49 @@ jobs:
             base="$(git rev-parse HEAD^)"
             head="HEAD"
           fi
-          mapfile -t files < <(git diff --name-only "$base" "$head" -- '*.rs')
+          mapfile -t files < <(git diff --diff-filter=ACMR --name-only "$base" "$head" -- '*.rs')
           if (("${#files[@]}" == 0)); then
             echo "No changed Rust files."
             exit 0
           fi
           echo "Checking ${#files[@]} changed Rust files."
-          rustfmt --edition 2021 --check --config skip_children=true,reorder_modules=false "${files[@]}"
+          python3 - "${files[@]}" <<'PY'
+          import json, os, subprocess, sys
+          meta = json.loads(subprocess.check_output(
+              ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+              text=True,
+          ))
+          root = os.path.abspath(meta["workspace_root"])
+          pkgs = sorted(
+              (
+                  (os.path.dirname(os.path.abspath(p["manifest_path"])), p["edition"])
+                  for p in meta["packages"]
+              ),
+              key=lambda item: len(item[0]),
+              reverse=True,
+          )
+          by_edition = {}
+          for rel in sys.argv[1:]:
+              abs_path = os.path.abspath(os.path.join(root, rel))
+              edition = "2021"
+              for pkg_dir, pkg_edition in pkgs:
+                  if abs_path == pkg_dir or abs_path.startswith(pkg_dir + os.sep):
+                      edition = pkg_edition
+                      break
+              by_edition.setdefault(edition, []).append(rel)
+          for edition in sorted(by_edition):
+              group = by_edition[edition]
+              print(f"rustfmt --edition {edition} ({len(group)} file(s))")
+              subprocess.check_call([
+                  "rustfmt",
+                  "--edition",
+                  edition,
+                  "--check",
+                  "--config",
+                  "skip_children=true,reorder_modules=false",
+                  *group,
+              ])
+          PY
 
   linux-test-archive:
     runs-on: ubuntu-latest

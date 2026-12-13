@@ -41,12 +41,13 @@ IMP-014（Submit 长事务）、IMP-015（LLM token/cost budget）、IMP-017（D
 - 不因清理或重构改变 PA-07 已验收行为及 PA-06 授权边界。
 - 当前结果：静态盘点报告已提交；不是测试结果，也不声称验证了并发缺陷。
 
-### PA08-01 — Registry portability (foundation) — VERIFIED
-- Workspace direct dependencies for `digua_common_jwt`, `digua_common_consul`, and `digua_file_sdk` use crates.io 1.7.0 with `default-features = false` and `tls-native`.
-- `.cargo/config.toml` no longer defines the Kellnr registry or rsproxy source replacement.
-- Cargo.lock source identifiers for all four Digua packages, including transitive `digua_http_client`, point to canonical crates.io; checksums match the published index.
-- Hosted verification: [GitHub Actions Run #4](https://github.com/luqizheng/ai-pm/actions/runs/44967203110) completed successfully. Locked metadata, all four registry-source checks, and `cargo check --workspace --locked` passed.
-- Follow-up CI portability: `.github/workflows/pa07-blast-radius.yml` was moved from the now-unavailable `self-hosted, internal-registry` labels to `ubuntu-latest` for both jobs. The prior queued runs were infrastructure-blocked, not test failures; the new Hosted regression run is [Run #25](https://github.com/luqizheng/ai-pm/actions/runs/44968929358). PostgreSQL integration still explicitly skips unless `AIPM_TEST_DATABASE_URL` is configured.
+### PA08-01 — Registry portability (foundation) — IMPLEMENTED; CURRENT-HEAD HOSTED VERIFICATION PENDING
+- Workspace direct dependencies for `digua_common_jwt`, `digua_common_consul`, and `digua_file_sdk` use public crates.io 1.9.0 with `default-features = false` and `tls-native`.
+- `.cargo/config.toml` contains no private registry configuration; the Docker build no longer requires access to the internal Kellnr endpoint.
+- Cargo.lock source identifiers for all four Digua packages, including transitive `digua_http_client`, point to canonical crates.io. Checksums are retained from the published 1.9.0 artifacts and must be validated by locked hosted resolution.
+- Owner confirmed all four Digua 1.9.0 crates are published on crates.io and independently verified the complete dependency graph resolves from the public registry (187 registry entries, zero Kellnr).
+- The AI-PM workspace migration applies the same public source to the manifests and lockfile. The current PR head must pass the public-registry build, full workspace tests, doctests, and Windows lockfile validation before this section can return to VERIFIED.
+- PostgreSQL integration tests must run where configured; a skipped database test is not counted as a pass.
 
 ### PA08-02 — Runner lifecycle test harness — VERIFIED (initial acceptance slice)
 - Keep the production Runner state machine and MCP contract authoritative; add the smallest test seams needed rather than rewriting the execution model.
