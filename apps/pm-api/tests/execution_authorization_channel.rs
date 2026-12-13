@@ -679,3 +679,77 @@ async fn team_llm_catalog_channel_matrix(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "non-owner member denied");
 }
+
+
+/// TEAM-COLLAB 回归：旧 Tenant Owner 被降级为 Team Member 后，
+/// 即使 tenant_member.role 仍为 owner，也不得管理该 Team 项目的 Run 授权。
+#[sqlx::test(migrations = "../../migrations")]
+async fn demoted_team_owner_cannot_manage_run_authorization(pool: PgPool) {
+    let app = authed_app(pool.clone());
+    let w = seed_team_world(&pool).await;
+    let (project_id, run_id) = seed_project_run(&pool, &w, "055-DEMOTED", false).await;
+
+    // 保留另一位 Team Owner，符合「最后一位 Owner 不可降级」的领域规则。
+    let second_owner: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.principal (kind, display_name, is_active) \\
+         VALUES ('human', 'second-team-owner', true) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \\
+         VALUES ($1, $2, $3, 'owner')",
+    )
+    .bind(w.team_id)
+    .bind(second_owner)
+    .bind(w.tenant_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 模拟合法 Team 角色降级：tenant_member 旧行故意保持 owner。
+    sqlx::query(
+        "UPDATE core.team_member SET role = 'member' \\
+         WHERE team_id = $1 AND tenant_id = $2 AND principal_id = $3",
+    )
+    .bind(w.team_id)
+    .bind(w.tenant_id)
+    .bind(w.owner_pid)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let legacy_tenant_role: String = sqlx::query_scalar(
+        "SELECT role FROM core.tenant_member WHERE tenant_id = $1 AND principal_id = $2",
+    )
+    .bind(w.tenant_id)
+    .bind(w.owner_pid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(legacy_tenant_role, "owner", "fixture must retain stale tenant role");
+
+    let team_role: String = sqlx::query_scalar(
+        "SELECT role FROM core.team_member WHERE team_id = $1 AND tenant_id = $2 AND principal_id = $3",
+    )
+    .bind(w.team_id)
+    .bind(w.tenant_id)
+    .bind(w.owner_pid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(team_role, "member");
+
+    let response = app
+        .oneshot(json_req(
+            &interactive_token("usr-lead", 1),
+            "POST",
+            &grant_uri(run_id),
+            grant_body(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(auth_rows(&pool, run_id).await, 0, "denial has no authorization side effect");
+    assert_eq!(execution_audit_rows(&pool, project_id).await, 0, "denial has no audit side effect");
+}
