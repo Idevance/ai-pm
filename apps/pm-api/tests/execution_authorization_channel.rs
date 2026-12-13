@@ -691,14 +691,14 @@ async fn demoted_team_owner_cannot_manage_run_authorization(pool: PgPool) {
 
     // 保留另一位 Team Owner，符合「最后一位 Owner 不可降级」的领域规则。
     let second_owner: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.principal (kind, display_name, is_active) \\
+        "INSERT INTO core.principal (kind, display_name, is_active) \
          VALUES ('human', 'second-team-owner', true) RETURNING id",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \\
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
          VALUES ($1, $2, $3, 'owner')",
     )
     .bind(w.team_id)
@@ -710,7 +710,7 @@ async fn demoted_team_owner_cannot_manage_run_authorization(pool: PgPool) {
 
     // 模拟合法 Team 角色降级：tenant_member 旧行故意保持 owner。
     sqlx::query(
-        "UPDATE core.team_member SET role = 'member' \\
+        "UPDATE core.team_member SET role = 'member' \
          WHERE team_id = $1 AND tenant_id = $2 AND principal_id = $3",
     )
     .bind(w.team_id)
