@@ -1,4 +1,4 @@
-//! PC 四类 Markdown 模板最小闭环 · 集成测试（migration 0063 + 字典读取 + 写入面兼容行为）。
+//! PC 四类 Markdown 模板最小闭环 · 集成测试（migration 0067 + 字典读取 + 写入面兼容行为）。
 //!
 //! 断言面：
 //! 1. migration：四类对象模板键在位；未配置类型保持 NULL；snapshot 四类仍 deprecated（0027）。
@@ -83,7 +83,7 @@ async fn draft(
     .unwrap()
 }
 
-/// migration 0063：字典模板键 + NULL 兼容 + snapshot 废弃态不回潮。
+/// migration 0067：字典模板键 + NULL 兼容 + snapshot 废弃态不回潮。
 #[sqlx::test(migrations = "../../migrations")]
 async fn dictionary_template_keys_after_migration(pool: PgPool) {
     let expected = [

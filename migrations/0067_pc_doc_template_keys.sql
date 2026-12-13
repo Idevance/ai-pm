@@ -1,4 +1,9 @@
--- 0063_pc_doc_template_keys.sql
+-- 0067_pc_doc_template_keys.sql
+--
+-- 取号史：初取 0063（实施时目录最大 0062 + 1）→ PR #55（TEAM-COLLAB
+-- Greenfield）先落地 0063–0066 → 按台账纪律②顺移 0067；预定合并顺序
+-- PR #55 → PR #34，本迁移仅 UPDATE pc.object_type 字典行，与 0063–0066
+-- 无表级/语义交互。
 --
 -- PC 首批强模板四类（领域裁决 2026-12-06；就绪度报告
 -- docs/audit/pc-markdown-template-readiness-v1.md 阶段 A 范围批准后落地）：
@@ -12,7 +17,7 @@
 --     模板资产与校验器在 crates/pm-application/src/pc/templates.rs（版本化）。
 --   * 仅更新 active 字典行；snapshot 四类（0027 已废弃）与 business_process
 --     （第二批）不配置模板键 → 运行时维持自由 Markdown 行为。
---   * 可重入（按 type_key 幂等 UPDATE）；新库/存量库行为一致（0001→0063 顺序回放）。
+--   * 可重入（按 type_key 幂等 UPDATE）；新库/存量库行为一致（0001→0067 顺序回放）。
 
 UPDATE pc.object_type
     SET doc_template_key = 'business-rule'
