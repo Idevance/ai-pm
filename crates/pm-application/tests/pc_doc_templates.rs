@@ -37,9 +37,11 @@ async fn seed(pool: &PgPool, tag: &str) -> Uuid {
     .fetch_one(pool)
     .await
     .unwrap();
+    // 0063 起 core.project.team_id NOT NULL（PR #55 Team/Project-Ownership）：
+    // 夹具经 core.fixture_team_id 取每租户夹具锚 Team（batch5_gates_and_draft 同款）。
     let project: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (customer_id, code, name, tenant_id) \
-         VALUES ($1, $2, $2, $3) RETURNING id",
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) \
+         VALUES ($1, $2, $2, $3, core.fixture_team_id($3)) RETURNING id",
     )
     .bind(customer)
     .bind(format!("pcmt-{tag}"))
