@@ -1,0 +1,212 @@
+# 分级 CI 入口（CI Tiered）：每次 PR 先做变更影响分析（triage），再按层级执行验证。
+#
+# 层级模型（见 dev-ai-om docs/dev/architecture/ai-pm-ci-tiered-testing.md）：
+#   tier 0  docs-only / 无代码影响      → 仅 triage 报告
+#   tier 1  局部代码影响               → 受影响 crate 闭包的 fmt/check/clippy/全量测试
+#                                        + Windows 闭包编译检查 + 前端（如受影响）
+#   tier 2  高风险/宽闭包/无法识别      → 调用 PA-08 完整 workspace 门禁（reusable）
+#
+# 完整覆盖保障：
+#   - tier 2 复用 PA-08 的原始作业定义（reusable workflow），命令不删不降。
+#   - PA-08 push(master) 的 paths 过滤与 triage 的 Tier 2 高风险路径集合逐项
+#     一致（scripts/ci/impact_verification.py 静态扫描强制校验）：任何在 PR
+#     上升级为 tier 2 的可枚举路径，合并进 master 后必然再次触发 PA-08 全量
+#     门禁；docs-only 等无验证范围的变更不触发（与 tier 0 语义一致）。
+#     无法枚举的 fail-safe 路径（新增的未知顶层路径）是已登记的已知残余：
+#     PR 侧 tier 2 全量 + workflow_dispatch 手动全量 + 发布前 Release 回归
+#     兜底。workflow_dispatch 触发保留。
+#   - 前端验证由独立 Frontend CI workflow 按路径触发，不占用 Rust 分级作业。
+#   - 仅 PA-07 白名单策略文件（policies/ai-pm-ai-lead-v2.yaml）允许 tier 1
+#     且无 crate 闭包：定向回归由 PA-07 自身的 pull_request 路径过滤真实
+#     触发；其余 policies/ 变更一律 tier 2。
+#   - 影响无法判定时 triage 一律放宽为 tier 2（fail-safe）。
+#
+# 本 workflow 自身或 scripts/ci/** 变更时，triage 判为 tier 2 → 完整 CI 验证自身。
+name: CI Tiered
+
+concurrency:
+  group: ci-tiered-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # .cargo/config.toml 将 rustc 包装为 sccache；hosted runner 未安装 sccache
+  # （`cargo metadata`/`cargo check` 经 wrapper 调 rustc 会失败）。空值环境
+  # 变量优先于 config，直通透传——与 PA-08 既有做法一致。
+  CARGO_BUILD_RUSTC_WRAPPER: ""
+
+jobs:
+  triage:
+    name: Change impact triage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tier: ${{ steps.analyze.outputs.tier }}
+      crates: ${{ steps.analyze.outputs.crates }}
+      frontend: ${{ steps.analyze.outputs.frontend }}
+      db: ${{ steps.analyze.outputs.db }}
+      windows: ${{ steps.analyze.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Analyze change impact
+        id: analyze
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base="${PR_BASE:-HEAD^}"
+          python3 scripts/ci/impact_analysis.py \
+            --base "$base" --head "${GITHUB_SHA}" \
+            --format github --summary-file "${GITHUB_STEP_SUMMARY}" \
+            | tee /tmp/impact-outputs.txt
+          cat /tmp/impact-outputs.txt >> "${GITHUB_OUTPUT}"
+
+  # tier 2：完整 workspace 门禁，作业定义复用 PA-08 原文件（workflow_call）。
+  full-suite:
+    name: Full CI (tier 2)
+    needs: triage
+    if: needs.triage.outputs.tier == '2'
+    uses: ./.github/workflows/pa08-registry-portability.yml
+
+  # tier 1：变更文件格式检查 + 受影响闭包编译/静态检查。
+  rust-quick:
+    name: Rust quick checks (affected closure)
+    needs: triage
+    if: needs.triage.outputs.tier == '1' && needs.triage.outputs.crates != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AFFECTED_CRATES: ${{ needs.triage.outputs.crates }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting of changed Rust files
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/rustfmt_changed.py --base "${PR_BASE:-HEAD^}" --head "${GITHUB_SHA}"
+      - name: Compile check affected crates
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          for c in ${AFFECTED_CRATES}; do args+=(-p "$c"); done
+          cargo check --locked "${args[@]}"
+      - name: Clippy affected crates
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          for c in ${AFFECTED_CRATES}; do args+=(-p "$c"); done
+          cargo clippy --locked --all-targets "${args[@]}"
+
+  # tier 1：受影响闭包的全量测试（不使用 fast profile，不跳过任何测试；
+  # 闭包内 crate 的全部单元/集成测试原样执行，含 q10/契约/迁移测试）。
+  rust-tests-affected:
+    name: Rust tests (affected closure)
+    needs: triage
+    if: needs.triage.outputs.tier == '1' && needs.triage.outputs.crates != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      AFFECTED_CRATES: ${{ needs.triage.outputs.crates }}
+      NEEDS_DB: ${{ needs.triage.outputs.db }}
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@nextest
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and archive affected-crate test binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          for c in ${AFFECTED_CRATES}; do args+=(-p "$c"); done
+          cargo nextest archive "${args[@]}" --locked \
+            --archive-file nextest-archive.tar.zst --zstd-level 3
+      - name: Tune disposable PostgreSQL test service
+        if: env.NEEDS_DB == '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg_container="$(docker ps --filter 'ancestor=postgres:16' --format '{{.ID}}' | head -n1)"
+          test -n "$pg_container"
+          docker exec "$pg_container" psql -U postgres -d postgres \
+            -c "ALTER SYSTEM SET fsync = 'off';" \
+            -c "ALTER SYSTEM SET full_page_writes = 'off';" \
+            -c "ALTER SYSTEM SET synchronous_commit = 'off';" \
+            -c "ALTER SYSTEM SET max_locks_per_transaction = '1024';" \
+            -c "ALTER SYSTEM SET max_wal_size = '4GB';" \
+            -c "ALTER SYSTEM SET checkpoint_timeout = '30min';"
+          docker restart "$pg_container" >/dev/null
+          for attempt in $(seq 1 60); do
+            if docker exec "$pg_container" pg_isready -U postgres -d postgres >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "$pg_container" pg_isready -U postgres -d postgres
+      - name: Run affected-crate test suite
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+        run: cargo nextest run --archive-file nextest-archive.tar.zst --test-threads 2 --no-fail-fast
+      - name: Run affected-crate doctests
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          for c in ${AFFECTED_CRATES}; do args+=(-p "$c"); done
+          cargo test --doc --locked "${args[@]}"
+
+  # tier 1：Windows 平台闭包编译检查（保留 Windows 平台检查约束；
+  # 全量 Windows 验证仍由 tier 2 / master push 的 PA-08 执行）。
+  windows-affected:
+    name: Windows checks (affected closure)
+    needs: triage
+    if: needs.triage.outputs.tier == '1' && needs.triage.outputs.windows == '1'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      AFFECTED_CRATES: ${{ needs.triage.outputs.crates }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile check affected crates on Windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          for c in ${AFFECTED_CRATES}; do args+=(-p "$c"); done
+          cargo check --locked "${args[@]}"
+      - name: Verify Windows OS-backed mirror lock semantics
+        if: contains(needs.triage.outputs.crates, 'pm-infrastructure')
+        run: cargo test -p pm-infrastructure --lib active_mirror_lock_cannot_be_stolen_even_when_lockfile_mtime_is_stale --locked

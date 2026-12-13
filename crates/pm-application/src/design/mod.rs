@@ -9,7 +9,7 @@
 //! - AI 主体可以创建设计/修订/ADR 草稿、提交评审、请求批准（`source='ai'`
 //!   留痕）；
 //! - 批准 / 接受 / 冻结一律 `require_human`（真人主体）+ REST 适配层
-//!   `ensure_trusted_context`（api_key 拒绝）双闸，AI 无任何批准路径；
+//!   `require_human_decision_context`（机器通道 Default Deny）双闸，AI 无任何批准路径；
 //! - 审批走专表 `design.design_approval`（R6：不复用 1:1 硬绑
 //!   change_proposal 的 approval_request），`target_hash` 锚定审批人见到的
 //!   内容哈希（跨版本重放防线，S02D-16 同款）。

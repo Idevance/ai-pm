@@ -17,19 +17,25 @@ pub async fn collect_validation_inputs(
     caller: &RetrievalCaller,
     plan: &RetrievalPlan,
 ) -> Result<ValidationInputs, sqlx::Error> {
-    // ① 项目成员可见性（纵深防御：REST 层已做过一次，这里再做一次）。
-    let project_visible: bool = sqlx::query_scalar(
+    // ① 项目可见性（纵深防御：REST 层已做过一次，这里再做一次）。
+    // TEAM-COLLAB：按调用通道分流——交互人类=owning Team 有效成员（AI 检索使用
+    // 当前人类身份的 Team/Tenant 范围）；Agent/凭据通道=显式 project_member 行
+    // （不继承 Team 面，不能因操作者是 Team Member 就枚举兄弟 Project）。
+    let scope = crate::authz::CallerScope::from_auth_mode(&caller.auth_mode);
+    let predicate = crate::authz::project_visibility_predicate(scope, "p.id", "$2");
+    let sql = format!(
         "SELECT EXISTS ( \
-             SELECT 1 FROM core.project_member m \
-             JOIN core.project p ON p.id = m.project_id AND p.tenant_id = m.tenant_id \
-             WHERE m.project_id = $1 AND m.principal_id = $2 AND m.tenant_id = $3 \
-         )",
-    )
-    .bind(caller.project_id)
-    .bind(caller.principal_id)
-    .bind(caller.tenant_id)
-    .fetch_one(pool)
-    .await?;
+             SELECT 1 FROM core.project p \
+             WHERE p.id = $1 AND p.tenant_id = $3 AND p.status <> 'deleted' \
+               AND {predicate} \
+         )"
+    );
+    let project_visible: bool = sqlx::query_scalar(&sql)
+        .bind(caller.project_id)
+        .bind(caller.principal_id)
+        .bind(caller.tenant_id)
+        .fetch_one(pool)
+        .await?;
 
     // ② 跨域：V1 = **同项目内允许**（PC↔KB↔S02 关联检索）；跨项目永久禁止——
     //    跨项目由「项目上下文 = 调用方 project」这一根本边界保证（检索只查本项目

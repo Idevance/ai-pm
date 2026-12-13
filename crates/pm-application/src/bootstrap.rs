@@ -32,6 +32,8 @@ use pm_domain::{PrincipalId, ProjectId};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::authz::CallerScope;
+
 /// 项目创建时的归属主体：真实调用者（T-022）或兼容路径的合成 owner。
 #[derive(Debug, Clone, Copy)]
 enum ProjectOwner {
@@ -42,11 +44,16 @@ enum ProjectOwner {
 }
 
 /// Everything [`bootstrap_project`] needs: the unique project code and its
-/// display name, plus the owning tenant (T-021b：根表由调用方显式给租户).
+/// display name, plus the owning tenant (T-021b：根表由调用方显式给租户) and
+/// the owning Team（TEAM-COLLAB Greenfield：Project 必须在明确 Team 上下文创建；
+/// 服务端校验创建者是该 Team 的有效人类成员，Tenant 永远取认证上下文）.
 pub struct BootstrapRequest {
     pub project_code: String,
     pub project_name: String,
     pub tenant_id: Uuid,
+    /// Owning Team：`core.project.team_id`（NOT NULL，0063）。创建者必须是该
+    /// Team 的 active 人类成员；跨租户 Team 视为不存在（fail-closed）。
+    pub team_id: Uuid,
 }
 
 /// The ids a successful bootstrap created (or reused, for the customer).
@@ -70,6 +77,14 @@ pub enum BootstrapError {
     /// 指定客户不存在，或已归档（0017 起建项必须挂在一个可用的客户上）。
     #[error("customer `{0}` not found or archived")]
     CustomerNotFound(Uuid),
+    /// 指定 Team 不存在/跨租户，或创建者不是该 Team 的有效人类成员
+    /// （TEAM-COLLAB：建项必须在明确 Team 上下文，Team 从认证上下文核验）。
+    #[error("team `{0}` not found or caller is not an active human member")]
+    TeamNotFound(Uuid),
+    /// DEV-TASK-046：机器/委托通道（`ExplicitGrant`）请求 Team-wide 建项——
+    /// 建项是 Team-wide 操作，仅可信交互人类可发起；拒绝发生在任何行写入之前。
+    #[error("project creation requires an interactive human session")]
+    ExplicitGrantDenied,
     #[error("database error: {0}")]
     Db(sqlx::Error),
 }
@@ -120,11 +135,19 @@ pub async fn bootstrap_project_with_status(
 /// T-022：建项时把**真实调用者**写成 `project_member(role='owner')`，不再造
 /// `owner-<code>` 合成 principal。可见性按 `project_member` 过滤后，创建者必须
 /// 在成员表里，否则新项目对他自己不可见。
+///
+/// DEV-TASK-046：`scope` 必填（REST 鉴权层从 `auth_mode` 推导，不接受客户端
+/// 自报）；`ExplicitGrant` 在任何行写入之前以 [`BootstrapError::ExplicitGrantDenied`]
+/// 拒绝——机器凭据不得仅因解析到人类 principal 就继承 Team-wide 建项权。
 pub async fn bootstrap_project_owned(
     pool: &PgPool,
     req: BootstrapRequest,
     owner: PrincipalId,
+    scope: CallerScope,
 ) -> Result<BootstrapOutcome, BootstrapError> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(BootstrapError::ExplicitGrantDenied);
+    }
     bootstrap_inner(
         pool,
         req,
@@ -157,13 +180,19 @@ pub async fn bootstrap_project_for_customer(
 }
 
 /// [`bootstrap_project_for_customer`] 的归属版本：真实调用者写为 owner 成员（T-022）。
+/// DEV-TASK-046：同 [`bootstrap_project_owned`]，`scope` 必填且 `ExplicitGrant`
+/// 在任何行写入之前拒绝。
 pub async fn bootstrap_project_for_customer_owned(
     pool: &PgPool,
     req: BootstrapRequest,
     customer_id: Uuid,
     owner: PrincipalId,
     initial_status: Option<&str>,
+    scope: CallerScope,
 ) -> Result<BootstrapOutcome, BootstrapError> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(BootstrapError::ExplicitGrantDenied);
+    }
     bootstrap_inner(
         pool,
         req,
@@ -247,6 +276,45 @@ async fn bootstrap_inner(
         }
         ProjectOwner::Principal(principal_id) => principal_id,
     };
+
+    // TEAM-COLLAB：Project 归属唯一 owning Team——Team 必须与租户同租户（跨租户
+    // Team 视为不存在，不泄露存在性）；真实调用者路径还要求创建者是该 Team 的
+    // **有效人类成员**（多 Team 用户须显式选 Team，服务端从认证上下文核验资格）。
+    //
+    // V2（TEAM-COLLAB-GREENFIELD-002 / DEV-TASK-030）：合成 owner 路径原先对
+    // 「Team 不存在」惰性回退 `core.fixture_team_id(tenant)`——这使运行时代码
+    // 成为夹具函数的合法调用方（可对任意租户铸造 fixture Team）。现移除该回退：
+    // 所有路径都要求 Team 事先存在于本租户（夹具测试自行用夹具 SQL 建 Team 或
+    // 用 SYSTEM_TENANT 的 FIXTURE_TEAM 锚），bootstrap 不再是 Tenant 引导 API。
+    let team_exists: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM core.team WHERE id = $1 AND tenant_id = $2)",
+    )
+    .bind(req.team_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(BootstrapError::Db)?;
+    if team_exists != Some(true) {
+        return Err(BootstrapError::TeamNotFound(req.team_id));
+    }
+    if matches!(owner, ProjectOwner::Principal(_)) {
+        let member_ok: Option<bool> = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM core.team_member tm \
+                 JOIN core.principal p ON p.id = tm.principal_id \
+                  AND p.kind = 'human' AND p.is_active \
+                  WHERE tm.team_id = $1 AND tm.tenant_id = $2 AND tm.principal_id = $3)",
+        )
+        .bind(req.team_id)
+        .bind(tenant_id)
+        .bind(human_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(BootstrapError::Db)?;
+        if member_ok != Some(true) {
+            return Err(BootstrapError::TeamNotFound(req.team_id));
+        }
+    }
     let ai_principal_id =
         insert_principal(&mut tx, "ai_pm", &format!("ai-pm-{}", req.project_code)).await?;
     // `dev_agent` 是**租户级**实例（ADR-0001 D3）：同一租户的多个项目复用同一组
@@ -267,10 +335,11 @@ async fn bootstrap_inner(
         }
     };
     let project_id: ProjectId = match sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
-         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        "INSERT INTO core.project (tenant_id, team_id, customer_id, code, name, status) \
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
     )
     .bind(tenant_id)
+    .bind(req.team_id)
     .bind(customer_id)
     .bind(&req.project_code)
     .bind(&req.project_name)

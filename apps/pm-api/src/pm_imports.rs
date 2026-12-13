@@ -129,10 +129,9 @@ fn import_error(err: ImportError) -> Response {
 async fn project_in_tenant(
     pool: &sqlx::PgPool,
     project_id: Uuid,
-    tenant_id: Uuid,
-    principal_id: Uuid,
+    caller: &AuthedPrincipal,
 ) -> Result<(), Response> {
-    match crate::support::project_visible(pool, project_id, tenant_id, principal_id).await {
+    match crate::support::project_visible(pool, project_id, caller).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(import_error(ImportError::ProjectNotFound)),
         Err(err) => Err(import_error(ImportError::Db(err))),
@@ -144,14 +143,7 @@ async fn list_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     match list_imports(&state.pool, project_id).await {
@@ -185,14 +177,7 @@ async fn start_handler(
     Path(project_id): Path<Uuid>,
     body: Option<Json<StartBody>>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     let Some(Json(body)) = body else {
@@ -225,14 +210,7 @@ async fn get_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path((project_id, import_id)): Path<(Uuid, Uuid)>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     match get_import(&state.pool, project_id, import_id).await {
@@ -254,14 +232,7 @@ async fn cancel_handler(
     Path((project_id, import_id)): Path<(Uuid, Uuid)>,
     body: Option<Json<CancelBody>>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     let reason = body.and_then(|Json(body)| body.reason);
@@ -286,14 +257,7 @@ async fn terminate_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path((project_id, import_id)): Path<(Uuid, Uuid)>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     let actor = principal.audit_actor();
@@ -312,14 +276,7 @@ async fn proposals_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path((project_id, import_id)): Path<(Uuid, Uuid)>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     match import_proposals(&state.pool, project_id, import_id).await {
@@ -334,14 +291,7 @@ async fn apply_handler(
     Path((project_id, import_id)): Path<(Uuid, Uuid)>,
     Json(req): Json<ApplyRequest>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     match propose_import(&state.pool, project_id, import_id, req).await {

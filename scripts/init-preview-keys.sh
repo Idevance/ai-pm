@@ -3,7 +3,7 @@
 #
 # 产物（不入库；.gitignore 已排除 .env.preview）：
 #   - SEM Ed25519 双向签名对（32 字节裸 seed 与 32 字节裸公钥 Base64，
-#     精确匹配 cognivance-sem-sdk 与 smark-sem SemState::with_keys）
+#     精确匹配 idevance-sem-sdk 与 smark-sem SemState::with_keys）
 #   - AI-PM RS256 委托签发私钥（单行 \n 转义 PKCS#8 PEM + kid，
 #     artifact_publisher::from_env 自动还原换行；docker compose & bash source 通用）
 #   - artifact-service 访问 LMMS file-service 的 bootstrap 凭据

@@ -26,6 +26,7 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::repos::guard_query_repo;
+use crate::support::require_human_decision_context;
 use pm_application::repo::GuardQueryRepo;
 
 /// 租户 + 成员边界（对外入口，T-022）：跨租户或调用者不是项目成员的
@@ -33,10 +34,9 @@ use pm_application::repo::GuardQueryRepo;
 async fn project_in_tenant(
     pool: &sqlx::PgPool,
     project_id: Uuid,
-    tenant_id: Uuid,
-    principal_id: Uuid,
+    caller: &AuthedPrincipal,
 ) -> Result<(), Response> {
-    match crate::support::project_visible(pool, project_id, tenant_id, principal_id).await {
+    match crate::support::project_visible(pool, project_id, caller).await {
         Ok(true) => Ok(()),
         Ok(false) => Err((
             StatusCode::NOT_FOUND,
@@ -93,14 +93,7 @@ pub(crate) async fn goal_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     // 惰性引导（幂等）：显式配置了知识仓根目录才尝试。
@@ -143,14 +136,7 @@ pub(crate) async fn search_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Query(query): Query<SearchQuery>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        query.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, query.project_id, &principal).await {
         return resp;
     }
     let root = KnowledgeRoot::from_env();
@@ -170,14 +156,7 @@ pub(crate) async fn list_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Query(query): Query<ProjectQuery>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        query.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, query.project_id, &principal).await {
         return resp;
     }
     match knowledge::list_documents(&state.pool, query.project_id).await {
@@ -192,14 +171,7 @@ pub(crate) async fn get_handler(
     Path(document_id): Path<Uuid>,
     Query(query): Query<ProjectQuery>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        query.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, query.project_id, &principal).await {
         return resp;
     }
     let root = KnowledgeRoot::from_env();
@@ -236,6 +208,10 @@ pub(crate) struct ProposalBody {
 #[derive(Debug, Deserialize)]
 pub(crate) struct ConfirmRedlineBody {
     pub(crate) project_id: Uuid,
+    /// DEV-TASK-038-SECURITY-04-R1 / R-04-01：**无授权作用**——决策主体唯一
+    /// 真源是认证调用者（`principal.principal_id`），本字段仅为线兼容保留，
+    /// handler 一律忽略（含与认证主体不一致的值，不据此拒绝也不据此落账）。
+    #[allow(dead_code)] // 线兼容保留：反序列化接收但服务层不读（R-04-01）
     pub(crate) confirmed_by: Uuid,
     /// T-060：写入幂等键。
     pub(crate) operation_id: String,
@@ -244,6 +220,8 @@ pub(crate) struct ConfirmRedlineBody {
 #[derive(Debug, Deserialize)]
 pub(crate) struct VetoRevisionBody {
     pub(crate) project_id: Uuid,
+    /// DEV-TASK-038-SECURITY-04-R1 / R-04-01：无授权作用，同 [`ConfirmRedlineBody::confirmed_by`]。
+    #[allow(dead_code)] // 线兼容保留：反序列化接收但服务层不读（R-04-01）
     pub(crate) vetoed_by: Uuid,
     pub(crate) reason: String,
     /// T-060：写入幂等键。
@@ -279,14 +257,7 @@ pub(crate) async fn submit_proposal_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Json(body): Json<ProposalBody>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        body.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, body.project_id, &principal).await {
         return resp;
     }
     let root = KnowledgeRoot::from_env();
@@ -321,14 +292,7 @@ pub(crate) async fn list_proposals_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Query(query): Query<ProposalQuery>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        query.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, query.project_id, &principal).await {
         return resp;
     }
     match pm_application::knowledge_proposal::list_proposals(
@@ -352,15 +316,17 @@ pub(crate) async fn confirm_redline_handler(
     if let Err(resp) = require_interactive_human(&principal) {
         return resp;
     }
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        body.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, body.project_id, &principal).await {
         return resp;
+    }
+    // DEV-TASK-038-SECURITY-04 / F-1：红线确认是正式知识确认的人类面——调用者
+    // 须过统一人工决策通道门（机器通道 Default Deny + 查库 Human 主体）。
+    // DEV-TASK-038-SECURITY-04-R1 / R-04-01：决策主体 = 认证调用者。请求体
+    // `confirmed_by` 无授权作用（见 DTO 注记），一律以 `principal.principal_id`
+    // 传入服务层——审计、`redline_confirmed_by` 与服务层 Human 校验均落在
+    // 认证主体上，绝不以请求体身份落账。
+    if let Err(err) = require_human_decision_context(&state.pool, &principal).await {
+        return err.into_response();
     }
     let root = KnowledgeRoot::from_env();
     // Wire field retained for compatibility; the authenticated principal is
@@ -390,15 +356,14 @@ pub(crate) async fn veto_revision_handler(
     if let Err(resp) = require_interactive_human(&principal) {
         return resp;
     }
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        body.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, body.project_id, &principal).await {
         return resp;
+    }
+    // DEV-TASK-038-SECURITY-04 / F-1：同 confirm_redline_handler——统一人工决策
+    // 通道门。DEV-TASK-038-SECURITY-04-R1 / R-04-01：veto 决策主体同样取认证
+    // 调用者（`vetoed_by` 请求体字段无授权作用，见 DTO 注记）。
+    if let Err(err) = require_human_decision_context(&state.pool, &principal).await {
+        return err.into_response();
     }
     let root = KnowledgeRoot::from_env();
     // Wire field retained for compatibility; the authenticated principal is
@@ -426,14 +391,7 @@ pub(crate) async fn list_references_handler(
     Path(document_id): Path<Uuid>,
     Query(query): Query<ProjectQuery>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        query.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, query.project_id, &principal).await {
         return resp;
     }
     match pm_application::knowledge_reference::list_references(
@@ -454,14 +412,7 @@ pub(crate) async fn add_reference_handler(
     Path(document_id): Path<Uuid>,
     Json(body): Json<AddReferenceBody>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        body.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, body.project_id, &principal).await {
         return resp;
     }
     let id = pm_application::knowledge_reference::add_reference(
@@ -495,14 +446,7 @@ pub(crate) async fn index_state_handler(
     Path(document_id): Path<Uuid>,
     Query(query): Query<ProjectQuery>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        query.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, query.project_id, &principal).await {
         return resp;
     }
     match pm_application::knowledge_indexer::index_states(
@@ -523,14 +467,7 @@ pub(crate) async fn reindex_handler(
     Path(revision_id): Path<Uuid>,
     Json(body): Json<ReindexBody>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        body.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, body.project_id, &principal).await {
         return resp;
     }
     let root = KnowledgeRoot::from_env();
@@ -564,14 +501,7 @@ pub(crate) async fn reindex_project_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Json(body): Json<ReindexBody>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        body.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, body.project_id, &principal).await {
         return resp;
     }
     let root = KnowledgeRoot::from_env();
@@ -627,14 +557,7 @@ pub(crate) async fn migrate_requirement_handler(
     Path(revision_id): Path<Uuid>,
     Json(body): Json<MigrateRequirementBody>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        body.project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, body.project_id, &principal).await {
         return resp;
     }
     let root = KnowledgeRoot::from_env();

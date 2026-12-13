@@ -1,4 +1,4 @@
-//! Artifact 服务发布通道 adapter——用 `cognivance-artifact-client::DelegatingClient` 实现
+//! Artifact 服务发布通道 adapter——用 `idevance-artifact-client::DelegatingClient` 实现
 //! `pm_application::visualization::ArtifactPublisher` 端口。
 //!
 //! 职责边界（与 `sem_sdk_adapter` 同款分工）：
@@ -17,7 +17,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use cognivance_artifact_client::{
+use idevance_artifact_client::{
     contract::{
         CreateArtifactRequest, CreateGenerationJobRequest, CreateVersionSessionRequest,
         SetCurrentVersionRequest,
@@ -36,7 +36,7 @@ use pm_application::visualization::artifact_service::{
 
 use crate::artifact_gateway::ArtifactGatewayConfig;
 
-/// `cognivance-artifact-client::DelegatingClient` 的 viz 产物发布通道 adapter。
+/// `idevance-artifact-client::DelegatingClient` 的 viz 产物发布通道 adapter。
 pub struct DelegatingArtifactPublisher {
     delegating: DelegatingClient,
     signer: Arc<Rs256Signer>,

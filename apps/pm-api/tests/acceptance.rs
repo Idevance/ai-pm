@@ -39,6 +39,7 @@ async fn seed_project(pool: &PgPool, code: &str) -> Uuid {
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -405,13 +406,22 @@ async fn seed_workspace(pool: &PgPool) -> (Uuid, Uuid, Uuid, Uuid, Uuid, Uuid, U
     // 排除态：completed 不属于待验收集合。
     seed_task(pool, project_id, "done task", "completed", 5).await;
 
-    // 第二个项目：dev principal 非成员 → 404。
+    // 第二个项目：归属**另一 Team**（TEAM-COLLAB：交互人类可见边界 =
+    // owning Team；dev-off 仅 FIXTURE_TEAM 成员 → 对本项目 404 不泄露存在性）。
+    let other_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'acc-other-team') RETURNING id",
+    )
+    .bind(SYSTEM_TENANT)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     let other_project = bootstrap_project(
         pool,
         BootstrapRequest {
             project_code: "ACC-OTHER".to_string(),
             project_name: "ACC-OTHER".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: other_team,
         },
     )
     .await

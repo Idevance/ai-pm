@@ -160,7 +160,7 @@ async fn cold_start_import_runs_end_to_end(pool: PgPool) {
             .oneshot(json_request(
                 "POST",
                 "/v1/pm/projects",
-                json!({ "code": "E2E-IMP", "name": "端到端导入", "description": "冷启动验收" }),
+                json!({ "code": "E2E-IMP", "name": "端到端导入", "description": "冷启动验收", "team_id": pm_domain::FIXTURE_TEAM }),
             ))
             .await
             .unwrap(),

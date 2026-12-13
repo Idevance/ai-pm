@@ -109,7 +109,7 @@ async fn check_project(
     project_id: Option<Uuid>,
 ) -> Result<(), Response> {
     let Some(pid) = project_id else { return Ok(()) };
-    match crate::support::project_visible(pool, pid, caller.tenant_id, caller.principal_id).await {
+    match crate::support::project_visible(pool, pid, &caller).await {
         Ok(true) => Ok(()),
         Ok(false) => Err((
             StatusCode::NOT_FOUND,
@@ -122,6 +122,112 @@ async fn check_project(
         )
             .into_response()),
     }
+}
+
+// ── F3 读取边界（TEAM-COLLAB-GREENFIELD-002 / DEV-TASK-030） ─────────────
+//
+// 原缺陷：Documents / Versions / Jobs / Reports / Artifacts 的列表与详情只校验
+// Tenant——同租户他 Team 可读任意文档；`project_id` 缺省时列表退化为
+// Tenant-wide；子对象（Version/Job/Artifact）可按猜测 ID 越权读取。
+//
+// 修复口径（服务端强制，复用 TEAM-COLLAB 授权谓词，按通道分流）：
+// - 项目文档：调用者在文档 project 的授权集内（TrustedHuman = owning Team
+//   有效人类成员；ExplicitGrant = 显式 `core.project_member` 行）；
+// - 无项目文档（project_id IS NULL，D-01 平台级文档）：仅上传者本人可读
+//   ——缺省 project 不再意味着 Tenant-wide；
+// - 子对象沿父链解析（Artifact → Job → Version → Document → Project），
+//   归属一律取服务端事实（不做文件名/调用方输入推断）；
+// - 不可见与不存在一律 404（不泄露存在性）。
+
+/// 文档可见性 EXISTS 谓词：项目文档走授权集；无项目文档仅上传者。
+const DOCUMENT_VISIBILITY_SQL: &str = "((d.project_id IS NOT NULL AND {predicate}) \
+      OR (d.project_id IS NULL AND d.created_by = $3))";
+
+async fn document_visible(
+    pool: &sqlx::PgPool,
+    caller: &AuthedPrincipal,
+    document_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let scope = pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode);
+    let predicate =
+        pm_application::authz::project_visibility_predicate(scope, "d.project_id", "$3");
+    let rule = DOCUMENT_VISIBILITY_SQL.replace("{predicate}", &predicate);
+    let sql = format!(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM docproc.document d \
+              WHERE d.id = $1 AND d.tenant_id = $2 AND {rule})"
+    );
+    sqlx::query_scalar(&sql)
+        .bind(document_id)
+        .bind(caller.tenant_id)
+        .bind(caller.principal_id)
+        .fetch_one(pool)
+        .await
+}
+
+async fn job_document_visible(
+    pool: &sqlx::PgPool,
+    caller: &AuthedPrincipal,
+    job_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let scope = pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode);
+    let predicate =
+        pm_application::authz::project_visibility_predicate(scope, "d.project_id", "$3");
+    let rule = DOCUMENT_VISIBILITY_SQL.replace("{predicate}", &predicate);
+    let sql = format!(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM docproc.processing_job j \
+             JOIN docproc.document_version v ON v.id = j.document_version_id \
+             JOIN docproc.document d ON d.id = v.document_id \
+              WHERE j.id = $1 AND j.tenant_id = $2 AND {rule})"
+    );
+    sqlx::query_scalar(&sql)
+        .bind(job_id)
+        .bind(caller.tenant_id)
+        .bind(caller.principal_id)
+        .fetch_one(pool)
+        .await
+}
+
+async fn artifact_document_visible(
+    pool: &sqlx::PgPool,
+    caller: &AuthedPrincipal,
+    artifact_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let scope = pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode);
+    let predicate =
+        pm_application::authz::project_visibility_predicate(scope, "d.project_id", "$3");
+    let rule = DOCUMENT_VISIBILITY_SQL.replace("{predicate}", &predicate);
+    let sql = format!(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM docproc.artifact a \
+             JOIN docproc.processing_job j ON j.id = a.processing_job_id \
+             JOIN docproc.document_version v ON v.id = j.document_version_id \
+             JOIN docproc.document d ON d.id = v.document_id \
+              WHERE a.id = $1 AND a.tenant_id = $2 AND {rule})"
+    );
+    sqlx::query_scalar(&sql)
+        .bind(artifact_id)
+        .bind(caller.tenant_id)
+        .bind(caller.principal_id)
+        .fetch_one(pool)
+        .await
+}
+
+/// 不可见即 404（fail-closed；与本体 404 同响应，防 ID 猜测探测）。
+macro_rules! require_visible {
+    ($pool:expr, $caller:expr, $check:expr, $id:expr) => {
+        match $check($pool, $caller, $id).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(not_found()),
+            Err(err) => Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": { "code": "visibility_check_failed",
+                    "message": err.to_string() } })),
+            )
+                .into_response()),
+        }
+    };
 }
 
 /* ── 上传（TD-02 §3.1） ────────────────────────────────────────────────── */
@@ -244,6 +350,8 @@ async fn create_job_handler(
     Path(document_id): Path<Uuid>,
     Json(body): Json<ProcessBody>,
 ) -> Result<Json<serde_json::Value>, Response> {
+    // F3：建任务前校验文档在调用者授权集内（否则 404，不泄露存在性）。
+    require_visible!(&state.pool, &caller, document_visible, document_id)?;
     let target = body.target_format.as_deref().unwrap_or("markdown");
     let (processing_type, config): (&'static str, serde_json::Value) = match target {
         "markdown" => ("parse", body.options.clone().unwrap_or_else(|| json!({}))),
@@ -273,11 +381,13 @@ async fn create_job_handler(
 }
 
 /// compare/export：从源 artifact 反查 document_version 绑定 job。
+/// F3：先校验 artifact 在调用者授权集内（父链 Artifact→Job→Version→Document）。
 async fn job_for_artifact(
     state: &AppState,
     caller: &AuthedPrincipal,
     artifact_id: Uuid,
 ) -> Result<Uuid, Response> {
+    require_visible!(&state.pool, caller, artifact_document_visible, artifact_id)?;
     let view = svc::artifact_view(&state.pool, caller.tenant_id, artifact_id)
         .await
         .map_err(|e| err_resp(&e))?;
@@ -322,6 +432,9 @@ async fn compare_handler(
         .and_then(|v| v.as_str())
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| bad_request("right_artifact_id required"))?;
+    // F3：compare 的**两个**产物都必须在授权集内（right 原先未校验，可按
+    // 猜测 ID 把他 Team 产物挂进比较任务）。
+    require_visible!(&state.pool, &caller, artifact_document_visible, right)?;
     let document_id = job_for_artifact(&state, &caller, left).await?;
     let job = svc::create_job(
         &state.pool,
@@ -379,6 +492,8 @@ async fn job_handler(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(job_id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, Response> {
+    // F3：Job 详情走父链授权（Artifact→Job→Version→Document→Project）。
+    require_visible!(&state.pool, &caller, job_document_visible, job_id)?;
     let view = svc::job_view(&state.pool, caller.tenant_id, job_id)
         .await
         .map_err(|e| err_resp(&e))?;
@@ -392,6 +507,8 @@ async fn job_report_handler(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(job_id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, Response> {
+    // F3：Report 是 Job 子对象，同一父链授权。
+    require_visible!(&state.pool, &caller, job_document_visible, job_id)?;
     let view = svc::job_view(&state.pool, caller.tenant_id, job_id)
         .await
         .map_err(|e| err_resp(&e))?;
@@ -414,6 +531,9 @@ async fn artifact_handler(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(artifact_id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, Response> {
+    // F3：先做父链授权（未授权 404），再解析存储（未配置 503）——顺序保证
+    // 存储未配置时不掩盖越权语义，越权也不依赖存储可用性。
+    require_visible!(&state.pool, &caller, artifact_document_visible, artifact_id)?;
     let store = store_of(&state)?;
     let view = svc::artifact_view(&state.pool, caller.tenant_id, artifact_id)
         .await
@@ -462,14 +582,16 @@ async fn list_documents_handler(
     Query(q): Query<ListQuery>,
 ) -> Result<Json<serde_json::Value>, Response> {
     check_project(&state.pool, &caller, q.project_id).await?;
-    let items = svc::list_documents(
-        &state.pool,
-        caller.tenant_id,
-        q.project_id,
-        q.limit.unwrap_or(50),
-    )
-    .await
-    .map_err(|e| err_resp(&e))?;
+    // F3：缺省 project_id 不再退化 Tenant-wide 列表——服务端按调用者授权集
+    // 过滤（授权项目文档 + 上传者本人的无项目文档）。
+    let viewer = svc::DocumentViewer {
+        tenant_id: caller.tenant_id,
+        principal_id: caller.principal_id,
+        scope: pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode),
+    };
+    let items = svc::list_documents(&state.pool, viewer, q.project_id, q.limit.unwrap_or(50))
+        .await
+        .map_err(|e| err_resp(&e))?;
     Ok(Json(json!({ "items": items })))
 }
 
@@ -478,6 +600,9 @@ async fn list_versions_handler(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(document_id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, Response> {
+    // F3：版本是 Document 子对象——先校验文档在授权集内，防止按猜测
+    // document_id 越权读取版本清单。
+    require_visible!(&state.pool, &caller, document_visible, document_id)?;
     let items = svc::list_versions(&state.pool, caller.tenant_id, document_id)
         .await
         .map_err(|e| err_resp(&e))?;
@@ -491,6 +616,8 @@ async fn cancel_job_handler(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(job_id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, Response> {
+    // F3：取消是 Job 写操作，同一父链授权。
+    require_visible!(&state.pool, &caller, job_document_visible, job_id)?;
     svc::cancel_job(&state.pool, caller.tenant_id, job_id)
         .await
         .map_err(|e| err_resp(&e))?;
@@ -502,6 +629,8 @@ async fn retry_job_handler(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(job_id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, Response> {
+    // F3：重试是 Job 写操作，同一父链授权。
+    require_visible!(&state.pool, &caller, job_document_visible, job_id)?;
     svc::retry_job(&state.pool, caller.tenant_id, job_id)
         .await
         .map_err(|e| err_resp(&e))?;

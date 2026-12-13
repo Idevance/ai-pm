@@ -27,6 +27,8 @@ use pm_application::project_member::{
     apply_member_change, caller_can_see_members, list_members, MemberOp, ProjectMemberError,
 };
 
+use pm_application::authz::CallerScope;
+
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 
@@ -89,6 +91,9 @@ async fn grant_handler(
     Path(project_id): Path<Uuid>,
     Json(body): Json<GrantBody>,
 ) -> Response {
+    if let Err(resp) = require_trusted_human(&caller) {
+        return resp;
+    }
     if let Err(resp) = guard_project(&state, &caller, project_id).await {
         return resp;
     }
@@ -108,6 +113,9 @@ async fn revoke_handler(
     Extension(caller): Extension<AuthedPrincipal>,
     Path((project_id, principal_id)): Path<(Uuid, Uuid)>,
 ) -> Response {
+    if let Err(resp) = require_trusted_human(&caller) {
+        return resp;
+    }
     if let Err(resp) = guard_project(&state, &caller, project_id).await {
         return resp;
     }
@@ -131,6 +139,9 @@ async fn transfer_handler(
     Path(project_id): Path<Uuid>,
     Json(body): Json<TransferBody>,
 ) -> Response {
+    if let Err(resp) = require_trusted_human(&caller) {
+        return resp;
+    }
     if let Err(resp) = guard_project(&state, &caller, project_id).await {
         return resp;
     }
@@ -145,12 +156,29 @@ async fn transfer_handler(
     .await
 }
 
+fn require_trusted_human(caller: &AuthedPrincipal) -> Result<(), Response> {
+    if CallerScope::from_auth_mode(&caller.auth_mode) == CallerScope::TrustedHuman {
+        Ok(())
+    } else {
+        Err(forbidden(
+            "project administration requires an interactive human session",
+        ))
+    }
+}
+
 async fn run_change(
     state: &AppState,
     caller: &AuthedPrincipal,
     project_id: Uuid,
     op: MemberOp,
 ) -> Response {
+    // DEV-TASK-049：项目成员管理是 owning-Team Owner 的项目管理操作——
+    // 通道边界同 DEV-TASK-044（机器/委托通道先行 403，先于任何写入/审计）。
+    if pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode)
+        != pm_application::authz::CallerScope::TrustedHuman
+    {
+        return forbidden("project administration requires an interactive human session");
+    }
     let actor = caller.audit_actor();
     match apply_member_change(&state.pool, &actor, caller.tenant_id, project_id, op).await {
         Ok(outcome) => {
@@ -174,7 +202,7 @@ async fn run_change(
 
 /// 项目可见性守卫：不可见即 404（不泄露项目是否存在）。
 ///
-/// 口径：项目成员可见；租户 admin 可见（他们是项目成员的管理者）。
+/// 口径由服务端 CallerScope 决定：TrustedHuman 看 owning-Team 成员；ExplicitGrant 仅看目标 Project 显式成员行。
 async fn guard_project(
     state: &AppState,
     caller: &AuthedPrincipal,
@@ -185,7 +213,7 @@ async fn guard_project(
         caller.tenant_id,
         project_id,
         caller.principal_id,
-        caller.is_admin,
+        CallerScope::from_auth_mode(&caller.auth_mode),
     )
     .await
     .map_err(|err| {

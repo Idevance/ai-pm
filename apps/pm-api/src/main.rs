@@ -42,6 +42,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
 
     let mode = std::env::var("AI_PM_AUTH_MODE").unwrap_or_else(|_| "jwks".to_string());
+    // DEV-TASK-038-SECURITY-04 / F-1 + R1 / R-04-04：off 模式是本地开发/测试
+    // 信任域（dev-off Owner principal 免鉴权），启动守卫为严格允许列表——
+    // AI_PM_ENV 必须显式为 dev/test；未设置、production、未知值一律拒绝启动，
+    // 不依赖部署侧「应该正确设置环境变量」的约定。
+    let deploy_env = std::env::var("AI_PM_ENV").unwrap_or_default();
+    if let Err(msg) = pm_api::auth::ensure_off_mode_allowed(&mode, &deploy_env) {
+        return Err(msg.into());
+    }
     let app = if mode == "off" {
         tracing::warn!("AI_PM_AUTH_MODE=off — bearer auth disabled (local development only)");
         pm_api::routes::router_with_feed(pool, audit_feed)

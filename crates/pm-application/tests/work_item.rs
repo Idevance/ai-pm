@@ -6,6 +6,7 @@
 //! 解除关联记 removed · ADR 注册带版本引用。
 
 use pm_application::actor::AuditActor;
+use pm_application::authz::CallerScope;
 use pm_application::pm_write::{create_task, link_task_requirement, CreateTaskRequest};
 use pm_application::work_item::{
     add_relation, ensure_work_item, list_activity, my_feed_counts, on_task_transition,
@@ -36,8 +37,7 @@ async fn seed_world(pool: &PgPool) -> (Uuid, Uuid, Uuid) {
         .unwrap();
     let project_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO core.project (id, customer_id, code, name, tenant_id) \
-         VALUES ($1, $2, 'PA05', 'PA-05 Project', $3)",
+        "INSERT INTO core.project (id, customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, 'PA05', 'PA-05 Project', $3, core.fixture_team_id($3))",
     )
     .bind(project_id)
     .bind(customer_id)
@@ -538,9 +538,17 @@ async fn my_feed_routes_by_memberships_and_reads_state(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let empty = my_feed(&pool, tenant_id, outsider, None, 50, 0)
-        .await
-        .unwrap();
+    let empty = my_feed(
+        &pool,
+        tenant_id,
+        outsider,
+        CallerScope::TrustedHuman,
+        None,
+        50,
+        0,
+    )
+    .await
+    .unwrap();
     assert!(empty.is_empty());
 
     // 项目成员视角：可见。
@@ -554,9 +562,17 @@ async fn my_feed_routes_by_memberships_and_reads_state(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let feed = my_feed(&pool, tenant_id, principal_id, None, 50, 0)
-        .await
-        .unwrap();
+    let feed = my_feed(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+        None,
+        50,
+        0,
+    )
+    .await
+    .unwrap();
     assert_eq!(feed.len(), 1);
     assert!(feed[0].read_at.is_none());
 
@@ -565,16 +581,32 @@ async fn my_feed_routes_by_memberships_and_reads_state(pool: PgPool) {
     mark_read_state(&pool, tenant_id, principal_id, &[item_id], true)
         .await
         .unwrap();
-    let feed = my_feed(&pool, tenant_id, principal_id, None, 50, 0)
-        .await
-        .unwrap();
+    let feed = my_feed(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+        None,
+        50,
+        0,
+    )
+    .await
+    .unwrap();
     assert!(feed[0].read_at.is_some());
     mark_read_state(&pool, tenant_id, principal_id, &[item_id], false)
         .await
         .unwrap();
-    let feed = my_feed(&pool, tenant_id, principal_id, None, 50, 0)
-        .await
-        .unwrap();
+    let feed = my_feed(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+        None,
+        50,
+        0,
+    )
+    .await
+    .unwrap();
     assert!(feed[0].read_at.is_none());
 }
 
@@ -705,7 +737,7 @@ async fn my_feed_views_counts_and_mark_all(pool: PgPool) {
     .await
     .unwrap();
     seed_task_with_activity(&pool, tenant_id, project_id, principal_id, "Feed V").await;
-    let counts = my_feed_counts(&pool, tenant_id, principal_id)
+    let counts = my_feed_counts(&pool, tenant_id, principal_id, CallerScope::TrustedHuman)
         .await
         .unwrap();
     assert_eq!(counts.total, 1);
@@ -716,6 +748,7 @@ async fn my_feed_views_counts_and_mark_all(pool: PgPool) {
         &pool,
         tenant_id,
         principal_id,
+        CallerScope::TrustedHuman,
         Some(&pm_application::work_item::MyFeedFilter {
             attention_only: true,
             ..Default::default()
@@ -728,10 +761,15 @@ async fn my_feed_views_counts_and_mark_all(pool: PgPool) {
     assert_eq!(attention.len(), 1);
 
     // 全部已读 → unread/attention 清零，总量保留。
-    pm_application::work_item::mark_all_my_feed_read(&pool, tenant_id, principal_id)
-        .await
-        .unwrap();
-    let counts = my_feed_counts(&pool, tenant_id, principal_id)
+    pm_application::work_item::mark_all_my_feed_read(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+    )
+    .await
+    .unwrap();
+    let counts = my_feed_counts(&pool, tenant_id, principal_id, CallerScope::TrustedHuman)
         .await
         .unwrap();
     assert_eq!(counts.total, 1);
@@ -741,6 +779,7 @@ async fn my_feed_views_counts_and_mark_all(pool: PgPool) {
         &pool,
         tenant_id,
         principal_id,
+        CallerScope::TrustedHuman,
         Some(&pm_application::work_item::MyFeedFilter {
             unread_only: true,
             ..Default::default()
@@ -837,4 +876,95 @@ async fn work_item_detail_relations_and_execution_logs(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(row.summary, activity.summary);
+}
+
+/// DEV-TASK-051（043 F-3）：my_feed 过滤值与分页参数全部走绑定占位符——
+/// 注入形 actor_type/activity_type 按字面量过滤（不扩大结果集、不改语句
+/// 语义），单引号不再引发 500；合法过滤值行为不变。
+#[sqlx::test(migrations = "../../migrations")]
+async fn my_feed_filters_are_parameterized_literals(pool: PgPool) {
+    use pm_application::work_item::MyFeedFilter;
+
+    fn filter(actor: Option<&str>, activity: Option<&str>) -> MyFeedFilter {
+        MyFeedFilter {
+            unread_only: false,
+            attention_only: false,
+            actor_type: actor.map(str::to_string),
+            activity_type: activity.map(str::to_string),
+            project_id: None,
+        }
+    }
+
+    let (tenant_id, project_id, principal_id) = seed_world(&pool).await;
+    seed_task_with_activity(&pool, tenant_id, project_id, principal_id, "F3 Feed").await;
+    sqlx::query(
+        "INSERT INTO core.project_member (project_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'owner')",
+    )
+    .bind(project_id)
+    .bind(principal_id)
+    .bind(tenant_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 注入形 actor_type：字面量匹配 → 空结果（修复前会改写 WHERE）。
+    let rows = my_feed(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+        Some(&filter(Some("' OR 1=1 --"), None)),
+        50,
+        0,
+    )
+    .await
+    .unwrap();
+    assert!(rows.is_empty(), "injection payload must filter as literal");
+
+    // 单引号过滤值：合法查询（修复前 500）。
+    let rows = my_feed(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+        Some(&filter(Some("it's"), None)),
+        50,
+        0,
+    )
+    .await
+    .unwrap();
+    assert!(rows.is_empty(), "apostrophe filter is a literal, no 500");
+
+    // 注入形 activity_type 同理。
+    let rows = my_feed(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+        Some(&filter(None, Some("created' OR activity_type <> 'created"))),
+        50,
+        0,
+    )
+    .await
+    .unwrap();
+    assert!(rows.is_empty(), "injection payload must filter as literal");
+
+    // 合法过滤值行为保持：human/created 命中种子活动。
+    let rows = my_feed(
+        &pool,
+        tenant_id,
+        principal_id,
+        CallerScope::TrustedHuman,
+        Some(&filter(Some("human"), Some("created"))),
+        50,
+        0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "legitimate filter still matches the seeded activity"
+    );
 }

@@ -90,13 +90,7 @@ async fn submit_handler(
                 "project context required (?project_id= or X-Project-Id or source_ref.project_id)",
             )
         })?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
 
     // 幂等键：HTTP `Idempotency-Key` header（D-12）。
     let idempotency_key = headers
@@ -179,13 +173,7 @@ async fn intake_view(
         .intake_project_id(caller.tenant_id, intake_id)
         .await?;
     let project_id = project_id.ok_or(ApiError::NotFound("intake not found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     intake::intake_state(&state.pool, intake_id)
         .await
         .map_err(|e| match e {

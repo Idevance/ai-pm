@@ -35,6 +35,8 @@ pub struct CustomerRow {
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct ProjectRow {
     pub id: Uuid,
+    /// Owning Team（TEAM-COLLAB：Project 归属唯一 Team；列表/详情随契约带出）。
+    pub team_id: Uuid,
     pub customer_id: Uuid,
     /// 冗余客户显示名，读端点 LEFT JOIN 得来；写端点插入后同样带出，避免前端二次请求。
     pub customer_name: String,

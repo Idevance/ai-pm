@@ -106,5 +106,6 @@ pub trait AcceptanceReadRepo: Send + Sync {
         principal_id: Uuid,
         project_id: Option<Uuid>,
         page: Page,
+        scope: crate::authz::CallerScope,
     ) -> Result<(Vec<ArtifactRow>, i64), sqlx::Error>;
 }

@@ -43,6 +43,7 @@ async fn seed_project(pool: &PgPool, code: &str) -> Uuid {
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -355,11 +356,19 @@ async fn empty_project_returns_zero_summary(pool: PgPool) {
 async fn invisible_project_is_404(pool: PgPool) {
     let project_id = seed_project(&pool, "PDEL-4").await;
 
-    // 第二个项目（另一个租户上下文不可达——同一调用者非其成员）。
+    // TEAM-COLLAB 边界：第二项目归属另一 Team（移除 project_member 行不再
+    // 构成可见性边界）。
+    let other_team: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'pdel-other') RETURNING id",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let other_id = seed_project(&pool, "PDEL-5").await;
-    // 移除调用者（dev-off）在 other 项目的成员行，使其不可见。
-    sqlx::query("DELETE FROM core.project_member WHERE project_id = $1")
+    sqlx::query("UPDATE core.project SET team_id = $2 WHERE id = $1")
         .bind(other_id)
+        .bind(other_team)
         .execute(&pool)
         .await
         .unwrap();

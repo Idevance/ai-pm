@@ -163,13 +163,7 @@ async fn dependency_graph(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let graph =
         task_read::project_dependency_graph(&state.pool, caller.tenant_id, project_id).await?;
     Ok(Json(serde_json::json!(graph)))
@@ -184,13 +178,7 @@ async fn execution_readiness(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let readiness =
         task_read::project_execution_readiness(&state.pool, caller.tenant_id, project_id).await?;
     Ok(Json(serde_json::json!(readiness)))

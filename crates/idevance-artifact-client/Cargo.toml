@@ -1,0 +1,38 @@
+[package]
+name = "idevance-artifact-client"
+description = "Idevance Artifact Service Rust SDK: typed API client and platform delegation signer (no platform-internal dependencies)"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/Idevance/artifact-service"
+readme = "README.md"
+documentation = "https://docs.rs/idevance-artifact-client"
+keywords = ["artifact", "client", "sdk", "idevance"]
+categories = ["web-programming"]
+
+publish = ["crates-io"]
+
+[dependencies]
+idevance-artifact-contract = "0.1"
+async-trait = "0.1"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+jsonwebtoken = { version = "9", default-features = false, features = ["use_pem"] }
+# TLS backend is selected by the caller; the SDK does not force a platform TLS stack.
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+rsa = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["time"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[features]
+default = ["tls-rustls"]
+tls-native = ["reqwest/native-tls"]
+tls-rustls = ["reqwest/rustls-tls"]
+
+[dev-dependencies]
+rand = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

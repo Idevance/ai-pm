@@ -3,8 +3,8 @@
 //! 契约 = S02-04 V1.2 §11（Q-11~Q-14 / S02D-09~12）：
 //! - 载体 `delivery.requirement_acceptance_criterion` 锚 requirement_id
 //!   （0056；验收语义属需求级治理内容，不绑修订；任务级验收链 0015 不动）；
-//! - 增删改 = 独立受控命令：真人主体（§7.2 A*）+ 治理授权（Lead OR 显式
-//!   Approver，复用 0040 `ensure_governance_authorized`）+ 同事务审计；
+//! - 增删改 = 独立受控命令：真人主体（§7.2 A*）+ 治理授权（owning Team 有效
+//!   人类成员，`ensure_governance_authorized`）+ 同事务审计；
 //! - verification_kind 扩枚举 + params JSONB 承载（Q-13；形状应用层校验，
 //!   V1 仅要求 object——族内 required keys 待消费方定义后收紧）；
 //! - 需求级验收裁决入口 `record_criterion_verdict`（Q-14：不挂 Task 链，

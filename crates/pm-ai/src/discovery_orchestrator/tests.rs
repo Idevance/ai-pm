@@ -327,6 +327,7 @@ async fn seed_project(pool: &sqlx::PgPool) -> Uuid {
             project_code: "DKB".to_string(),
             project_name: "dk-b".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

@@ -578,12 +578,15 @@ async fn project_policy_set_get_and_inheritance(pool: PgPool) {
     .fetch_one(&w.pool)
     .await
     .unwrap();
+    // DEV-TASK-049：项目挂到 usr-owner 实际拥有的 Team（旧夹具挂 fixture Team
+    // 依赖已移除的 Tenant-wide is_admin bypass）。
     let project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
-         VALUES ($1, $2, 'P-LLM', 'P-LLM', 'planning') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) \
+         VALUES ($1, $2, 'P-LLM', 'P-LLM', 'planning', $3) RETURNING id",
     )
     .bind(w.tenant_id)
     .bind(customer_id)
+    .bind(w.team_id)
     .fetch_one(&w.pool)
     .await
     .unwrap();
@@ -672,11 +675,12 @@ async fn project_policy_forbidden_for_plain_member(pool: PgPool) {
     .await
     .unwrap();
     let project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
-         VALUES ($1, $2, 'P-X', 'P-X', 'planning') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) \
+         VALUES ($1, $2, 'P-X', 'P-X', 'planning', $3) RETURNING id",
     )
     .bind(w.tenant_id)
     .bind(customer_id)
+    .bind(w.team_id)
     .fetch_one(&w.pool)
     .await
     .unwrap();
@@ -707,11 +711,12 @@ async fn resolution_role_chain_and_provider_constraint(pool: PgPool) {
     .await
     .unwrap();
     let project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
-         VALUES ($1, $2, 'P-R', 'P-R', 'planning') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) \
+         VALUES ($1, $2, 'P-R', 'P-R', 'planning', $3) RETURNING id",
     )
     .bind(w.tenant_id)
     .bind(customer_id)
+    .bind(w.team_id)
     .fetch_one(&w.pool)
     .await
     .unwrap();
@@ -864,12 +869,13 @@ async fn two_projects_may_share_one_provider(pool: PgPool) {
         .await
         .unwrap();
         let project_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
-             VALUES ($1, $2, $3, $3, 'planning') RETURNING id",
+            "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) \
+             VALUES ($1, $2, $3, $3, 'planning', $4) RETURNING id",
         )
         .bind(w.tenant_id)
         .bind(customer_id)
         .bind(code)
+        .bind(w.team_id)
         .fetch_one(&w.pool)
         .await
         .unwrap();

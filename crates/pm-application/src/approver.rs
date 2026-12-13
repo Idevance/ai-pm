@@ -1,236 +1,54 @@
-//! S02-I6-A · Approver 显式授权基座（O-6 裁决落地，迁移 0040）。
+//! Team-wide 正式知识确认闸（TEAM-COLLAB Greenfield，2026-12-09 重写）。
 //!
-//! 授权矩阵（O-6 配套裁决，Q-A1「Lead+显式 Approver」宽读）：
-//! - **confirm/reject/withdraw/restore/archive** = 真人主体 + 项目成员 +
-//!   （Lead(`project_member.role='owner'`) OR 本模块维护的生效授权行）；
-//! - **grant/revoke/list** = Lead 专属；被授人须为在职成员且非现任 Lead
-//!   （Lead 本身已持权，授权行仅服务于非 Lead 的显式 Approver）；
-//! - 载体 = `core.approver_grant` 单行状态表（每 (project, principal) 一行，
-//!   revoked_at 置空即生效；重复授予=复活行）；历史走 audit_log。
+//! 原「Lead(`project_member.role='owner'`) OR `core.approver_grant` 生效行」双轨
+//! 已废止（Greenfield：不为从未发布的旧权限模型保留兼容层）。现口径：
 //!
-//! 偏差注记：S02-04 §7.4 严格读法（Lead 亦须显式授权）不采纳——新项目会
-//! 陷入无人可确认的冷启动死锁。step-up 确认票据（A* 补齐路径，H-17/H-18
-//! 门禁）另列后续项。MCP 零确认工具维持（R-I6A-1 处置 (a)，H-15）。
+//! - **confirm/reject/withdraw/restore/archive 等正式治理命令** = 可信交互人类
+//!   会话（调用方先验 auth_mode）+ **owning Team 有效人类成员**
+//!   （`core.team_member` 行 + `principal.kind='human'` + `is_active`，事务内
+//!   回库核验）。一名有效人类成员确认即可；作者本人确认允许；无额外审批人、
+//!   无授权行、无 quorum。
+//! - Team Owner 与 Team Member 在普通知识协作/确认上**平权**；Team Owner 专属
+//!   的只有 Team 行政与受保护生命周期操作（见 `authz::is_project_team_owner`）。
+//! - `core.approver_grant` 表与授予/撤销 API 已随迁移 0064 删除（旧模型唯一
+//!   写入面，无存量价值）。历史审计词表 `approver.granted/revoked` 不再产生。
 //!
-//! 审计词表：`approver.granted` / `approver.revoked`（S02D-23 点号式的
-//! I6-A 扩展；target_type='approver_grant'，target_id=被授 principal）。
+//! 锁序不变：调用方持有的项目/提案锁先行，本闸只读 `core.project → core.team_member
+//! → core.principal`；正式写入的事务内复核语义由各消费域保持。
 
-use chrono::{DateTime, Utc};
-use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::actor::AuditActor;
-use crate::pm_write::{append_audit, PmWriteError};
+use crate::pm_write::PmWriteError;
 
-/// 生效授权视图（列表/详情）。
-#[derive(Debug, sqlx::FromRow, Serialize)]
-pub struct ApproverGrantView {
-    pub principal_id: Uuid,
-    pub display_name: Option<String>,
-    pub granted_by: Uuid,
-    pub granted_by_name: Option<String>,
-    pub granted_at: DateTime<Utc>,
-}
-
-/// 是否项目 Lead（role='owner'）。
-pub async fn is_project_lead(
-    db: impl sqlx::PgExecutor<'_>,
-    project_id: Uuid,
-    principal_id: Uuid,
-) -> Result<bool, PmWriteError> {
-    let found: Option<Uuid> = sqlx::query_scalar(
-        "SELECT principal_id FROM core.project_member \
-         WHERE project_id = $1 AND principal_id = $2 AND role = 'owner' LIMIT 1",
-    )
-    .bind(project_id)
-    .bind(principal_id)
-    .fetch_optional(db)
-    .await
-    .map_err(PmWriteError::Db)?;
-    Ok(found.is_some())
-}
-
-/// 确认/治理权限闸（requirement 域唯一入口）：真人主体由调用方先验，
-/// 这里只判 **Lead OR 生效 Approver 授权**。
+/// 确认/治理权限闸（requirement / PC / ProjC / interaction 域唯一入口）：
+/// **owning Team 有效人类成员**。真人主体（auth_mode/interactive）由调用方先验，
+/// 这里在库内核验 principal 种类、激活态与 Team 成员行（与成员移除路径通过
+/// DB 行锁/事务隔离正确串行，移除后无法用旧判定通过后续正式写入）。
 pub async fn ensure_governance_authorized(
     pool: &PgPool,
     project_id: Uuid,
     principal_id: Uuid,
 ) -> Result<(), PmWriteError> {
-    if is_project_lead(pool, project_id, principal_id).await? {
-        return Ok(());
-    }
-    let granted: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM core.approver_grant \
-         WHERE project_id = $1 AND principal_id = $2 AND revoked_at IS NULL LIMIT 1",
+    let ok: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.project p \
+             JOIN core.team_member tm \
+               ON tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \
+             JOIN core.principal pr ON pr.id = tm.principal_id \
+              AND pr.kind = 'human' AND pr.is_active \
+              WHERE p.id = $1 AND tm.principal_id = $2)",
     )
     .bind(project_id)
     .bind(principal_id)
-    .fetch_optional(pool)
+    .fetch_one(pool)
     .await
     .map_err(PmWriteError::Db)?;
-    if granted.is_some() {
-        return Ok(());
-    }
-    Err(PmWriteError::Forbidden(
-        "this action requires the project lead or an explicit approver grant",
-    ))
-}
-
-/// 授予 Approver（Lead 专属）：被授人须为在职成员且非现任 Lead；
-/// 已撤销行复活（granted_by/granted_at 刷新）。
-pub async fn grant_approver(
-    pool: &PgPool,
-    tenant_id: Uuid,
-    project_id: Uuid,
-    grantee: Uuid,
-    actor: &AuditActor,
-) -> Result<ApproverGrantView, PmWriteError> {
-    if grantee == actor.principal_id {
-        return Err(PmWriteError::Validation(
-            "cannot grant approver to yourself (the lead already holds the right)",
-        ));
-    }
-    let mut tx = pool.begin().await?;
-    if !is_project_lead(&mut *tx, project_id, actor.principal_id).await? {
-        return Err(PmWriteError::Forbidden(
-            "approver grants are managed by the project lead",
-        ));
-    }
-    // 被授人须为在职成员（DEF-01：确认是项目域写操作，无成员行的主体不收）。
-    let member: Option<Uuid> = sqlx::query_scalar(
-        "SELECT principal_id FROM core.project_member \
-         WHERE project_id = $1 AND principal_id = $2 LIMIT 1",
-    )
-    .bind(project_id)
-    .bind(grantee)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(PmWriteError::Db)?;
-    if member.is_none() {
-        return Err(PmWriteError::Validation(
-            "approver grantee must be an active project member",
-        ));
-    }
-    // 被授人非现任 Lead（Lead 已持权；避免出现语义空转的授权行）。
-    if is_project_lead(&mut *tx, project_id, grantee).await? {
-        return Err(PmWriteError::Validation(
-            "the project lead already holds confirmation rights",
-        ));
-    }
-
-    sqlx::query(
-        "INSERT INTO core.approver_grant \
-         (project_id, principal_id, granted_by, tenant_id) \
-         VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (project_id, principal_id) DO UPDATE \
-         SET revoked_at = NULL, revoked_by = NULL, granted_by = $3, granted_at = now()",
-    )
-    .bind(project_id)
-    .bind(grantee)
-    .bind(actor.principal_id)
-    .bind(tenant_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(PmWriteError::Db)?;
-
-    append_audit(
-        &mut tx,
-        project_id,
-        actor,
-        "approver.granted",
-        "approver_grant",
-        Some(grantee),
-    )
-    .await?;
-    tx.commit().await?;
-
-    view_of(pool, project_id, grantee)
-        .await?
-        .ok_or(PmWriteError::NotFound(
-            "approver grant not found after grant",
+    if ok.unwrap_or(false) {
+        Ok(())
+    } else {
+        Err(PmWriteError::Forbidden(
+            "this action requires an active human member of the project's owning team",
         ))
-}
-
-/// 撤销 Approver（Lead 专属）：仅对生效行操作；无生效行 404。
-pub async fn revoke_approver(
-    pool: &PgPool,
-    project_id: Uuid,
-    grantee: Uuid,
-    actor: &AuditActor,
-) -> Result<(), PmWriteError> {
-    let mut tx = pool.begin().await?;
-    if !is_project_lead(&mut *tx, project_id, actor.principal_id).await? {
-        return Err(PmWriteError::Forbidden(
-            "approver grants are managed by the project lead",
-        ));
     }
-    let revoked: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE core.approver_grant \
-         SET revoked_at = now(), revoked_by = $3 \
-         WHERE project_id = $1 AND principal_id = $2 AND revoked_at IS NULL \
-         RETURNING id",
-    )
-    .bind(project_id)
-    .bind(grantee)
-    .bind(actor.principal_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(PmWriteError::Db)?;
-    if revoked.is_none() {
-        return Err(PmWriteError::NotFound("no active approver grant"));
-    }
-
-    append_audit(
-        &mut tx,
-        project_id,
-        actor,
-        "approver.revoked",
-        "approver_grant",
-        Some(grantee),
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(())
-}
-
-/// 生效 Approver 列表（成员可见）。
-pub async fn list_approvers(
-    pool: &PgPool,
-    project_id: Uuid,
-) -> Result<Vec<ApproverGrantView>, PmWriteError> {
-    sqlx::query_as(
-        "SELECT g.principal_id, p.display_name, g.granted_by, gb.display_name AS granted_by_name, \
-                g.granted_at \
-         FROM core.approver_grant g \
-         LEFT JOIN core.principal p ON p.id = g.principal_id \
-         LEFT JOIN core.principal gb ON gb.id = g.granted_by \
-         WHERE g.project_id = $1 AND g.revoked_at IS NULL \
-         ORDER BY g.granted_at",
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(PmWriteError::Db)
-}
-
-async fn view_of(
-    pool: &PgPool,
-    project_id: Uuid,
-    grantee: Uuid,
-) -> Result<Option<ApproverGrantView>, PmWriteError> {
-    sqlx::query_as(
-        "SELECT g.principal_id, p.display_name, g.granted_by, gb.display_name AS granted_by_name, \
-                g.granted_at \
-         FROM core.approver_grant g \
-         LEFT JOIN core.principal p ON p.id = g.principal_id \
-         LEFT JOIN core.principal gb ON gb.id = g.granted_by \
-         WHERE g.project_id = $1 AND g.principal_id = $2 AND g.revoked_at IS NULL",
-    )
-    .bind(project_id)
-    .bind(grantee)
-    .fetch_optional(pool)
-    .await
-    .map_err(PmWriteError::Db)
 }

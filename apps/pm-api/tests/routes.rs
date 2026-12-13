@@ -40,6 +40,7 @@ async fn post_events_accepts_then_replays_as_duplicate(pool: PgPool) {
             project_code: "API-1".to_string(),
             project_name: "api project".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -216,6 +217,7 @@ async fn veto_rolls_back_executed_proposal_over_http(pool: PgPool) {
             project_code: "SUP-1".to_string(),
             project_name: "supervision smoke".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -285,6 +287,7 @@ async fn veto_unknown_proposal_answers_404(pool: PgPool) {
             project_code: "SUP-2".to_string(),
             project_name: "supervision smoke 2".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -317,6 +320,7 @@ async fn notifications_feed_over_http(pool: PgPool) {
             project_code: "SUP-FEED".to_string(),
             project_name: "feed smoke".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

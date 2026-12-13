@@ -157,6 +157,7 @@ async fn seed(pool: &PgPool, run_tag: &str) -> anyhow::Result<Corpus> {
             project_code: format!("{PROJECT_CODE}-{run_tag}"),
             project_name: "检索评测合成语料".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await?;

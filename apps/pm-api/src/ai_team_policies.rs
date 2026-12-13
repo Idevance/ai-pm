@@ -96,24 +96,24 @@ async fn require_read_access(
     principal: &AuthedPrincipal,
 ) -> ApiResult<()> {
     require_project_tenant(state, project_id, principal).await?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
+    require_project_visible(&state.pool, project_id, &principal).await
 }
 
-/// 写守卫：租户 owner/admin 或项目 owner（§12「Team Owner/Admin ✓」同款矩阵）。
+/// 写守卫（DEV-TASK-049 语义）：项目租户边界 404 → 可信交互人类 403 →
+/// **目标 Project 归属 Team 的 Owner**（`is_project_manager` 目标关联裁决；
+/// `principal.is_admin` 不再绕过，Project Member Owner 责任行不再是授权）。
 async fn guard_policy_manager(
     state: &AppState,
     principal: &AuthedPrincipal,
     project_id: Uuid,
 ) -> ApiResult<()> {
     require_project_tenant(state, project_id, principal).await?;
-    if principal.is_admin {
-        return Ok(());
+    if pm_application::authz::CallerScope::from_auth_mode(&principal.auth_mode)
+        != pm_application::authz::CallerScope::TrustedHuman
+    {
+        return Err(ApiError::Forbidden(
+            "project administration requires an interactive human session",
+        ));
     }
     match pm_application::project_member::is_project_manager(
         &state.pool,

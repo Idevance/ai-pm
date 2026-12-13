@@ -76,6 +76,16 @@ async fn seed_scene(pool: &PgPool, seq: i64) -> (Uuid, Uuid, Uuid) {
     .execute(pool)
     .await
     .unwrap();
+    // TEAM-COLLAB：owner 加 fixture-team 成员行（普通可见性边界 = owning Team）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES (core.fixture_team_id($1), $2, $1, 'owner') ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant)
+    .bind(principal)
+    .execute(pool)
+    .await
+    .unwrap();
     let customer: Uuid = sqlx::query_scalar(
         "INSERT INTO core.customer (tenant_id, code, name, status) VALUES ($1, $2, $2, 'active') RETURNING id",
     )
@@ -85,7 +95,7 @@ async fn seed_scene(pool: &PgPool, seq: i64) -> (Uuid, Uuid, Uuid) {
     .await
     .unwrap();
     let project: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) VALUES ($1, $2, $3, $3, 'active') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, $3, $3, 'active', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(tenant)
     .bind(customer)
@@ -207,7 +217,7 @@ async fn live_graph_cross_project_edges_do_not_leak(pool: PgPool) {
     .await
     .unwrap();
     let project2: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) VALUES ($1, $2, 'P2-9203', 'P2', 'active') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, 'P2-9203', 'P2', 'active', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(tenant)
     .bind(customer)
@@ -381,7 +391,7 @@ async fn live_architecture_graph_cross_project_baseline_does_not_leak(pool: PgPo
     .await
     .unwrap();
     let project2: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) VALUES ($1, $2, 'P2-9206', 'P2', 'active') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, 'P2-9206', 'P2', 'active', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(tenant)
     .bind(customer)

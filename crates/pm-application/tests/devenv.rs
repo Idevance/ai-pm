@@ -9,7 +9,7 @@
 //! 指向 `tenant_member(tenant_id, principal_id)`，故测试先补成员行。
 
 use pm_application::authz::{
-    require_project_member, resolve_project_executor, AuthzError, ExecutorKind,
+    require_project_member, resolve_project_executor, AuthzError, CallerScope, ExecutorKind,
 };
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::caller::HumanActor;
@@ -34,6 +34,7 @@ async fn seed_project(pool: &PgPool, code: &str) -> Fx {
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -134,17 +135,37 @@ async fn require_project_member_three_states(pool: PgPool) {
     let (other_tenant, other_member) = seed_other_tenant(&pool).await;
 
     // 命中
-    require_project_member(&pool, fx.human_id, SYSTEM_TENANT, fx.project_id)
-        .await
-        .unwrap();
+    require_project_member(
+        &pool,
+        fx.human_id,
+        SYSTEM_TENANT,
+        fx.project_id,
+        CallerScope::ExplicitGrant,
+    )
+    .await
+    .unwrap();
     // 同租户非成员
     assert_eq!(
-        require_project_member(&pool, outsider, SYSTEM_TENANT, fx.project_id).await,
+        require_project_member(
+            &pool,
+            outsider,
+            SYSTEM_TENANT,
+            fx.project_id,
+            CallerScope::ExplicitGrant
+        )
+        .await,
         Err(AuthzError::NotMember)
     );
     // 跨租户
     assert_eq!(
-        require_project_member(&pool, other_member, other_tenant, fx.project_id).await,
+        require_project_member(
+            &pool,
+            other_member,
+            other_tenant,
+            fx.project_id,
+            CallerScope::ExplicitGrant
+        )
+        .await,
         Err(AuthzError::NotMember)
     );
 }
@@ -159,14 +180,27 @@ async fn dev_agent_cannot_pass_member_check_as_authorization_subject(pool: PgPoo
         .await
         .unwrap();
     assert_eq!(
-        require_project_member(&pool, dev_agent, SYSTEM_TENANT, fx.project_id).await,
+        require_project_member(
+            &pool,
+            dev_agent,
+            SYSTEM_TENANT,
+            fx.project_id,
+            CallerScope::ExplicitGrant
+        )
+        .await,
         Err(AuthzError::NotMember),
         "dev_agent must not pass the human member gate"
     );
     // 真人才是授权主体
-    require_project_member(&pool, fx.human_id, SYSTEM_TENANT, fx.project_id)
-        .await
-        .unwrap();
+    require_project_member(
+        &pool,
+        fx.human_id,
+        SYSTEM_TENANT,
+        fx.project_id,
+        CallerScope::ExplicitGrant,
+    )
+    .await
+    .unwrap();
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -182,8 +216,8 @@ async fn resolve_project_executor_both_kinds_and_missing(pool: PgPool) {
 
     // 找不到执行主体 → 报错，不回退真人
     let empty: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (customer_id, code, name, tenant_id) \
-         SELECT customer_id, 'DV-EMPTY', 'empty', tenant_id FROM core.project WHERE id = $1 \
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) \
+         SELECT customer_id, 'DV-EMPTY', 'empty', tenant_id, team_id FROM core.project WHERE id = $1 \
          RETURNING id",
     )
     .bind(fx.project_id)

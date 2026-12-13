@@ -86,6 +86,18 @@ async fn update_handler(
     Path(principal_id): Path<Uuid>,
     Json(body): Json<UpdatePrincipalBody>,
 ) -> Response {
+    // DEV-TASK-051（043 F-1 同族）：激活/停用主体是租户管理保护面；
+    // `is_admin` 是租户角色字段，机器令牌解析到同一管理员主体时不得继承
+    // 人类管理权限——先按服务端权威 `auth_mode` 要求 TrustedHuman。
+    if pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode)
+        != pm_application::authz::CallerScope::TrustedHuman
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "message": "interactive human session required" })),
+        )
+            .into_response();
+    }
     if !caller.is_admin {
         return (
             StatusCode::FORBIDDEN,

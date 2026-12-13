@@ -45,23 +45,31 @@ pub(crate) fn router() -> Router<AppState> {
 
 async fn fetch_customer(
     pool: &sqlx::PgPool,
-    tenant_id: Uuid,
+    caller: &AuthedPrincipal,
     customer_id: Uuid,
-    principal_id: Uuid,
 ) -> Result<Option<CustomerRow>, sqlx::Error> {
     customer_repo(pool)
-        .find_visible_row(tenant_id, customer_id, principal_id)
+        .find_visible_row(
+            caller.tenant_id,
+            customer_id,
+            caller.principal_id,
+            pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode),
+        )
         .await
 }
 
 pub(crate) async fn customer_visible_to(
     pool: &sqlx::PgPool,
-    tenant_id: Uuid,
+    caller: &AuthedPrincipal,
     customer_id: Uuid,
-    principal_id: Uuid,
 ) -> Result<bool, sqlx::Error> {
     customer_repo(pool)
-        .visible_to(tenant_id, customer_id, principal_id)
+        .visible_to(
+            caller.tenant_id,
+            customer_id,
+            caller.principal_id,
+            pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode),
+        )
         .await
 }
 
@@ -92,6 +100,7 @@ async fn list_customers(
                 size: page.size,
                 offset: page.offset,
             },
+            pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode),
         )
         .await?;
 
@@ -103,14 +112,7 @@ async fn get_customer(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(customer_id): Path<Uuid>,
 ) -> ApiResult<Response> {
-    match fetch_customer(
-        &state.pool,
-        caller.tenant_id,
-        customer_id,
-        caller.principal_id,
-    )
-    .await?
-    {
+    match fetch_customer(&state.pool, &caller, customer_id).await? {
         Some(row) => Ok(Json(row).into_response()),
         None => Err(crate::support::ApiError::NotFound("customer not found")),
     }
@@ -168,14 +170,7 @@ async fn create_customer(
     };
 
     if let Some(parent_id) = body.parent_id {
-        match customer_visible_to(
-            &state.pool,
-            caller.tenant_id,
-            parent_id,
-            caller.principal_id,
-        )
-        .await
-        {
+        match customer_visible_to(&state.pool, &caller, parent_id).await {
             Ok(true) => {}
             Ok(false) => return bad_request("parent customer not found".into()),
             Err(err) => return internal(err),
@@ -202,14 +197,7 @@ async fn create_customer(
         Err(err) => return internal(err),
     };
 
-    match fetch_customer(
-        &state.pool,
-        caller.tenant_id,
-        customer_id,
-        caller.principal_id,
-    )
-    .await
-    {
+    match fetch_customer(&state.pool, &caller, customer_id).await {
         Ok(Some(row)) => (StatusCode::CREATED, Json(row)).into_response(),
         Ok(None) => internal(sqlx::Error::RowNotFound),
         Err(err) => internal(err),
@@ -241,14 +229,7 @@ async fn update_customer(
     Path(customer_id): Path<Uuid>,
     Json(body): Json<UpdateCustomerBody>,
 ) -> Response {
-    let current = match fetch_customer(
-        &state.pool,
-        caller.tenant_id,
-        customer_id,
-        caller.principal_id,
-    )
-    .await
-    {
+    let current = match fetch_customer(&state.pool, &caller, customer_id).await {
         Ok(Some(row)) => row,
         Ok(None) => {
             return crate::support::ApiError::NotFound("customer not found").into_response()
@@ -290,14 +271,11 @@ async fn update_customer(
         Some(pid) if pid == customer_id => {
             return bad_request("customer cannot be its own parent".into());
         }
-        Some(pid) => {
-            match customer_visible_to(&state.pool, caller.tenant_id, pid, caller.principal_id).await
-            {
-                Ok(true) => Some(pid),
-                Ok(false) => return bad_request("parent customer not found".into()),
-                Err(err) => return internal(err),
-            }
-        }
+        Some(pid) => match customer_visible_to(&state.pool, &caller, pid).await {
+            Ok(true) => Some(pid),
+            Ok(false) => return bad_request("parent customer not found".into()),
+            Err(err) => return internal(err),
+        },
     };
 
     let updated = customer_repo(&state.pool)
@@ -324,14 +302,7 @@ async fn update_customer(
         };
     }
 
-    match fetch_customer(
-        &state.pool,
-        caller.tenant_id,
-        customer_id,
-        caller.principal_id,
-    )
-    .await
-    {
+    match fetch_customer(&state.pool, &caller, customer_id).await {
         Ok(Some(row)) => Json(row).into_response(),
         Ok(None) => crate::support::ApiError::NotFound("customer not found").into_response(),
         Err(err) => internal(err),

@@ -815,9 +815,34 @@ pub struct DocumentListItem {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// 文档列表的调用者视角（F3 读取边界，DEV-TASK-030）：缺省 project 过滤时
+/// 由服务端按授权集裁剪，不退化为 Tenant-wide。
+#[derive(Debug, Clone, Copy)]
+pub struct DocumentViewer {
+    pub tenant_id: Uuid,
+    pub principal_id: Uuid,
+    /// 通道口径（TEAM-COLLAB）：TrustedHuman = owning Team 有效人类成员；
+    /// ExplicitGrant = 显式 `core.project_member` 行。
+    pub scope: crate::authz::CallerScope,
+}
+
+/// 项目/无项目文档的组合可见性 EXISTS 片段（嵌入外层 WHERE）：
+/// - 项目文档：调用者在文档 project 的授权集内；
+/// - 无项目文档（D-01 平台级）：仅上传者本人。
+/// `principal_bind` 为调用者 principal 的绑定占位（同一值同时用于授权谓词与
+/// 上传者比对）。
+fn document_viewer_predicate(scope: crate::authz::CallerScope, principal_bind: &str) -> String {
+    let project_predicate =
+        crate::authz::project_visibility_predicate(scope, "d.project_id", principal_bind);
+    format!(
+        "((d.project_id IS NOT NULL AND {project_predicate}) \
+             OR (d.project_id IS NULL AND d.created_by = {principal_bind}))"
+    )
+}
+
 pub async fn list_documents(
     pool: &sqlx::PgPool,
-    tenant_id: Uuid,
+    viewer: DocumentViewer,
     project_id: Option<Uuid>,
     limit: i64,
 ) -> Result<Vec<DocumentListItem>, DocprocError> {
@@ -830,19 +855,27 @@ pub async fn list_documents(
         Option<i32>,
         chrono::DateTime<chrono::Utc>,
     );
-    let rows: Vec<DocRow> = sqlx::query_as(
+    // 显式 project 过滤：handler 已做 `project_visible` 前置（不可见 404），
+    // 这里直接按 project_id 精确过滤。缺省过滤：按授权集裁剪（两个分支共用
+    // 同一组绑定，$3 始终在语句文本中）。
+    let authorized = document_viewer_predicate(viewer.scope, "$3");
+    let sql = format!(
         "SELECT d.id, d.filename, d.mime_type, d.file_extension, d.project_id, \
              v.version_number, d.created_at \
              FROM docproc.document d \
              LEFT JOIN docproc.document_version v ON v.id = d.current_version_id \
-             WHERE d.tenant_id = $1 AND ($2::uuid IS NULL OR d.project_id = $2) \
-             ORDER BY d.created_at DESC LIMIT $3",
-    )
-    .bind(tenant_id)
-    .bind(project_id)
-    .bind(limit.clamp(1, 200))
-    .fetch_all(pool)
-    .await?;
+             WHERE d.tenant_id = $1 \
+               AND (($2::uuid IS NOT NULL AND d.project_id = $2::uuid) \
+                    OR ($2::uuid IS NULL AND {authorized})) \
+             ORDER BY d.created_at DESC LIMIT $4"
+    );
+    let rows: Vec<DocRow> = sqlx::query_as(&sql)
+        .bind(viewer.tenant_id)
+        .bind(project_id)
+        .bind(viewer.principal_id)
+        .bind(limit.clamp(1, 200))
+        .fetch_all(pool)
+        .await?;
     Ok(rows
         .into_iter()
         .map(

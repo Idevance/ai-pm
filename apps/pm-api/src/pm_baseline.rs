@@ -47,13 +47,7 @@ async fn overview(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
 
     let current = repo(&state)
         .current_version(caller.tenant_id, project_id)
@@ -96,14 +90,7 @@ async fn create_proposal(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> Response {
-    if let Err(err) = require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await
-    {
+    if let Err(err) = require_project_visible(&state.pool, project_id, &caller).await {
         return err.into_response();
     }
 
@@ -140,13 +127,7 @@ async fn decide_item(
     Path((project_id, item_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<DecisionBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     // SEC-P1-1：逐项决策与 cognition 同门（交互式真人 + 查库 kind='human'）；
     // `confirm_baseline` 的三重门继续独立生效（版本正式化）。
     require_human_decision_context(&state.pool, &caller).await?;
@@ -230,13 +211,7 @@ async fn confirm_baseline(
         })?;
 
     // ③ 项目可见性（非成员 404）。
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
 
     let confirmed = repo(&state)
         .confirm_pending(caller.tenant_id, project_id, caller.principal_id)

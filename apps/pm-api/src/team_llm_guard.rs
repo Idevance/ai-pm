@@ -77,3 +77,11 @@ pub(crate) fn err_not_found(message: &str) -> Response {
 pub(crate) fn err_forbidden(message: &str) -> Response {
     (StatusCode::FORBIDDEN, Json(json!({ "message": message }))).into_response()
 }
+
+/// DEV-TASK-046：请求通道的类型化真源——REST 鉴权层从签名 `auth_mode` 推导
+/// `CallerScope`，客户端不可自报（body/query/header 一律不采信）。
+/// 服务端事实源与 `CallerScope::from_auth_mode` 同一实现，禁止缺省：
+/// 调用方必须显式传递结果，服务层不再从 principal kind/ID 推断通道。
+pub(crate) fn caller_scope(caller: &AuthedPrincipal) -> pm_application::authz::CallerScope {
+    pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode)
+}

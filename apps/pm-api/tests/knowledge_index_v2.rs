@@ -50,6 +50,7 @@ async fn k12_and_k20_search_response_contract_and_failure_grading(pool: PgPool) 
             project_code: "KN-R2".to_string(),
             project_name: "kn-r2".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

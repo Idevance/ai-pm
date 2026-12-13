@@ -35,17 +35,58 @@ const PRIVATE_PEM: &str = include_str!("keys/private.pem");
 const PUBLIC_PEM: &str = include_str!("keys/public.pem");
 
 async fn seed_project(pool: &PgPool, tenant_id: Uuid, code: &str) -> Uuid {
+    // TEAM-COLLAB：每租户解析 fixture-team（铺 dev-off 资格锚）。
+    let team = ensure_fixture_team(pool, tenant_id).await;
     bootstrap_project(
         pool,
         BootstrapRequest {
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id,
+            team_id: team,
         },
     )
     .await
     .expect("bootstrap project")
     .project_id
+}
+/// TEAM-COLLAB 夹具：为新租户铺 dev-off 主体 + fixture-team + Owner 成员行，
+/// 供 bootstrap（真实调用者路径要求 owning Team 有效人类成员资格）使用。
+async fn ensure_fixture_team(pool: &sqlx::PgPool, tenant_id: Uuid) -> Uuid {
+    sqlx::query(
+        "INSERT INTO core.principal (id, kind, display_name, is_active) \
+         VALUES ('00000000-0000-0000-0000-0000000000ff', 'human', 'dev-off', true) \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'fixture-team') \
+         ON CONFLICT (tenant_id, name) WHERE name = 'fixture-team' DO UPDATE SET updated_at = now()",
+    )
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let team: Uuid = sqlx::query_scalar(
+        "SELECT id FROM core.team WHERE tenant_id = $1 AND name = 'fixture-team'",
+    )
+    .bind(tenant_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, '00000000-0000-0000-0000-0000000000ff', $2, 'owner') \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(team)
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    team
 }
 
 fn get(uri: &str) -> Request<Body> {
@@ -346,7 +387,9 @@ async fn p5_forbids_plain_members_and_ai_principals(pool: PgPool) {
     let uri = format!("/v1/pc/proposals/{proposal}/decision?project_id={project}");
     let approve = json!({ "action": "approve", "reason": "测试理由", "expected_version_no": 0 });
 
-    // 普通成员：可读（P4 200）不可确认（P5 403，A3 闸）
+    // TEAM-COLLAB（2026-12-09）：project_member 角色不再是确认闸——owning Team
+    // 有效人类成员即可确认。dev-off（FIXTURE_TEAM 成员）降级为项目普通成员后
+    // 仍可读、可确认（200）。
     sqlx::query(
         "UPDATE core.project_member SET role = 'member' WHERE project_id = $1 AND principal_id = $2",
     )
@@ -362,7 +405,9 @@ async fn p5_forbids_plain_members_and_ai_principals(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "members can read proposals");
     let (status, body) = send(&pool, post_json(&uri, approve.clone())).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // 团队外真人被拒（服务层 Team 闸单测覆盖 403 分支，见
+    // team_project_ownership::team_member_confirms_without_grant_or_membership）。
     sqlx::query(
         "UPDATE core.project_member SET role = 'owner' WHERE project_id = $1 AND principal_id = $2",
     )
@@ -372,26 +417,30 @@ async fn p5_forbids_plain_members_and_ai_principals(pool: PgPool) {
     .await
     .unwrap();
 
-    // AI 主体（同一调用方改为 ai_pm）：Lead 身份亦不放行——服务层真人闸（Q2-C）
+    // AI 主体（同一调用方改为 ai_pm）：Team 成员身份亦不放行——真人闸（Q2-C）
     sqlx::query("UPDATE core.principal SET kind = 'ai_pm' WHERE id = $1")
         .bind(pm_api::auth::DEV_OFF_PRINCIPAL)
         .execute(&pool)
         .await
         .unwrap();
-    let (status, body) = send(&pool, post_json(&uri, approve.clone())).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let proposal2 = submitted_proposal(&pool, project, &dev(), &["gate-b"], 0).await;
+    let uri2 = format!("/v1/pc/proposals/{proposal2}/decision?project_id={project}");
+    // TEAM-COLLAB 可见性：ai_pm 主体不再满足 TrustedHuman 谓词（kind!=='human'）
+    // ——项目对其按不存在处理（404 先于真人闸 403，fail-closed 双层一致）。
+    let (status, body) = send(&pool, post_json(&uri2, approve.clone())).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     let (status, body) = send(
         &pool,
         post_json(
-            &uri,
+            &uri2,
             json!({ "action": "reject", "reason": "测试理由", "expected_version_no": 0 }),
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
     let state: String = sqlx::query_scalar("SELECT status FROM pc.proposal WHERE id = $1")
-        .bind(proposal)
+        .bind(proposal2)
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -466,6 +515,16 @@ async fn p5_rejects_api_key_context(pool: PgPool) {
     )
     .bind(tenant_id)
     .bind(project)
+    .bind(lead)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // TEAM-COLLAB：Lead 主体加 fixture-team 成员行（普通可见性/确认边界）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES (core.fixture_team_id($1), $2, $1, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant_id)
     .bind(lead)
     .execute(&pool)
     .await
