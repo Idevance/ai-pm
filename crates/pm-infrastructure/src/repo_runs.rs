@@ -32,14 +32,17 @@ impl RunRepo for PgRunRepo {
         principal_id: Uuid,
         run_id: Uuid,
     ) -> Result<Option<RunAuthorizationCtx>, sqlx::Error> {
-        // DEV-TASK-051（043 F-1）：此前 `_principal_id` 未绑定，`tm.principal_id = $2`
-        // 误比 tenant_id，租户 Owner 角色分支恒空。现按 $3 正确绑定调用者主体；
-        // 通道校验在 API/应用层（该角色分支仅 TrustedHuman 可达）。
+        // TEAM-COLLAB：Run execution authorization 的管理员角色必须来自
+        // Run 所属 Project 的 owning Team。tenant_member 是旧租户级角色源，
+        // 不随 Team 降级同步；继续读取会让已降级的旧 Tenant Owner 保留管理权。
+        // 仅 TrustedHuman 通道会进入该角色分支（Handler + service 双重门禁）。
         let row: Option<(Uuid, Option<String>)> = sqlx::query_as(
-            "SELECT r.project_id, tm.role \
-             FROM delivery.task_run r \
-             LEFT JOIN core.tenant_member tm \
-               ON tm.tenant_id = r.tenant_id AND tm.principal_id = $3 \
+            "SELECT r.project_id, tm.role \\
+             FROM delivery.task_run r \\
+             JOIN core.project p ON p.id = r.project_id AND p.tenant_id = r.tenant_id \\
+             LEFT JOIN core.team_member tm \\
+               ON tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \\
+              AND tm.principal_id = $3 \\
              WHERE r.id = $1 AND r.tenant_id = $2",
         )
         .bind(run_id)
