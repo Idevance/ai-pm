@@ -706,9 +706,10 @@ async fn provision_interactive_usr1(pool: &PgPool) -> (Uuid, Uuid) {
     .expect("warm-up must provision the interactive principal")
 }
 
-/// 种子：customer + project + project_member(owner) + `redline_pending` 提案。
-/// 列名与 NOT NULL 约束对齐 `migrations/0001_baseline.sql` 的
-/// `ai.document_proposal`（doc_type 值域含 'knowledge'）。
+/// 种子：customer + owning team + project + project_member(owner) +
+/// `redline_pending` 提案。列名与 NOT NULL 约束对齐当前 migrations（#55 起
+/// `core.project.team_id` NOT NULL；`ai.document_proposal` doc_type 值域含
+/// 'knowledge'）。
 struct RedlineFixture {
     project_id: Uuid,
     proposal_id: Uuid,
@@ -726,12 +727,21 @@ async fn seed_redline_fixture(
     .fetch_one(pool)
     .await
     .unwrap();
+    // #55 起 `core.project.team_id` NOT NULL：夹具种子 owning team 并挂到项目上。
+    let team_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'kb-actor-e2e-team') RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     let project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
-         VALUES ($1, $2, 'KB-ACTOR-E2E', 'kb audit actor e2e', 'planning') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, team_id, code, name, status) \
+         VALUES ($1, $2, $3, 'KB-ACTOR-E2E', 'kb audit actor e2e', 'planning') RETURNING id",
     )
     .bind(tenant_id)
     .bind(customer_id)
+    .bind(team_id)
     .fetch_one(pool)
     .await
     .unwrap();
@@ -742,6 +752,17 @@ async fn seed_redline_fixture(
     .bind(tenant_id)
     .bind(project_id)
     .bind(principal_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    // #55 起 Team-wide 可见性 = owning Team 成员；可见性校验走 Team 关系。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'owner')",
+    )
+    .bind(team_id)
+    .bind(principal_id)
+    .bind(tenant_id)
     .execute(pool)
     .await
     .unwrap();

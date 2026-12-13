@@ -580,13 +580,15 @@ async fn c184_only_tools_call_triggers_device_layer(pool: PgPool) {
         "非 tools/call 不写忽略审计"
     );
 
-    // tools/call（非法设备头）→ 写一条忽略审计（工具本身报 not found，但 HTTP 200）
+    // tools/call（非法设备头）→ 写一条忽略审计。探针用已注册的 READ 类工具
+    // `pm_get_task_context`（PR #48 起 unclassified 工具名在权限门 fail-closed
+    // 403，到不了设备层）；参数不完整只会报工具级错误，HTTP 仍 200。
     let status = mcp_post(
         app.clone(),
         &token,
         json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": {"name": "pm_no_such_tool", "arguments": {}}
+            "params": {"name": "pm_get_task_context", "arguments": {}}
         }),
         Some("not-a-uuid"),
     )
@@ -604,7 +606,7 @@ async fn c184_only_tools_call_triggers_device_layer(pool: PgPool) {
         &token,
         json!({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": {"name": "pm_no_such_tool", "arguments": {}}
+            "params": {"name": "pm_get_task_context", "arguments": {}}
         }),
         None,
     )
@@ -646,7 +648,7 @@ async fn c176_http_side_ignored_variants_and_valid_claim(pool: PgPool) {
                 &token,
                 json!({
                     "jsonrpc": "2.0", "id": 9, "method": "tools/call",
-                    "params": {"name": "pm_no_such_tool", "arguments": {}}
+                    "params": {"name": "pm_get_task_context", "arguments": {}}
                 }),
                 device.as_deref(),
             )
