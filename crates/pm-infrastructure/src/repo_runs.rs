@@ -37,12 +37,12 @@ impl RunRepo for PgRunRepo {
         // 不随 Team 降级同步；继续读取会让已降级的旧 Tenant Owner 保留管理权。
         // 仅 TrustedHuman 通道会进入该角色分支（Handler + service 双重门禁）。
         let row: Option<(Uuid, Option<String>)> = sqlx::query_as(
-            "SELECT r.project_id, tm.role \\
-             FROM delivery.task_run r \\
-             JOIN core.project p ON p.id = r.project_id AND p.tenant_id = r.tenant_id \\
-             LEFT JOIN core.team_member tm \\
-               ON tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \\
-              AND tm.principal_id = $3 \\
+            "SELECT r.project_id, tm.role \
+             FROM delivery.task_run r \
+             JOIN core.project p ON p.id = r.project_id AND p.tenant_id = r.tenant_id \
+             LEFT JOIN core.team_member tm \
+               ON tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \
+              AND tm.principal_id = $3 \
              WHERE r.id = $1 AND r.tenant_id = $2",
         )
         .bind(run_id)
