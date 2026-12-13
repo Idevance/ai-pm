@@ -54,8 +54,8 @@ async fn section_index_rejects_duplicate_section_numbers(pool: PgPool) {
     .await
     .unwrap();
     let project: uuid::Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (customer_id, code, name, tenant_id) \
-         VALUES ($1, 'M24', 'm24', $2) RETURNING id",
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) \
+         VALUES ($1, 'M24', 'm24', $2, core.fixture_team_id($2)) RETURNING id",
     )
     .bind(customer)
     .bind(SYSTEM_TENANT)
@@ -123,8 +123,8 @@ async fn write_ledger_is_unique_per_project_and_operation(pool: PgPool) {
     .await
     .unwrap();
     let project: uuid::Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (customer_id, code, name, tenant_id) \
-         VALUES ($1, 'M24-L', 'm24-l', $2) RETURNING id",
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) \
+         VALUES ($1, 'M24-L', 'm24-l', $2, core.fixture_team_id($2)) RETURNING id",
     )
     .bind(customer)
     .bind(SYSTEM_TENANT)
@@ -158,8 +158,8 @@ async fn write_ledger_rejects_unknown_commands(pool: PgPool) {
     .await
     .unwrap();
     let project: uuid::Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (customer_id, code, name, tenant_id) \
-         VALUES ($1, 'M24-C', 'm24-c', $2) RETURNING id",
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) \
+         VALUES ($1, 'M24-C', 'm24-c', $2, core.fixture_team_id($2)) RETURNING id",
     )
     .bind(customer)
     .bind(SYSTEM_TENANT)
@@ -189,8 +189,8 @@ async fn section_rows_are_cascaded_with_the_revision(pool: PgPool) {
     .await
     .unwrap();
     let project: uuid::Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (customer_id, code, name, tenant_id) \
-         VALUES ($1, 'M24-CAS', 'm24-cas', $2) RETURNING id",
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) \
+         VALUES ($1, 'M24-CAS', 'm24-cas', $2, core.fixture_team_id($2)) RETURNING id",
     )
     .bind(customer)
     .bind(SYSTEM_TENANT)
@@ -265,8 +265,8 @@ async fn section_rows_cannot_cross_tenants(pool: PgPool) {
     .await
     .unwrap();
     let project: uuid::Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (customer_id, code, name, tenant_id) \
-         VALUES ($1, 'M24-XT', 'm24-xt', $2) RETURNING id",
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) \
+         VALUES ($1, 'M24-XT', 'm24-xt', $2, core.fixture_team_id($2)) RETURNING id",
     )
     .bind(customer)
     .bind(SYSTEM_TENANT)

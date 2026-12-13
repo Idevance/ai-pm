@@ -6,6 +6,7 @@
 use async_trait::async_trait;
 use uuid::Uuid;
 
+use crate::authz::CallerScope;
 use crate::rows::CustomerRow;
 
 /// 分页参数（size/offset）。
@@ -17,12 +18,14 @@ pub struct Page {
 
 #[async_trait]
 pub trait CustomerRepo: Send + Sync {
-    /// T-022 可见性判定（建项挂接/父子校验共用）。
+    /// 可见性判定（建项挂接/父子校验共用；按 [`CallerScope`] 分流——
+    /// TEAM-COLLAB：交互人类经由 owning Team 项目可见客户，显式通道走成员行）。
     async fn visible_to(
         &self,
         tenant_id: Uuid,
         customer_id: Uuid,
         principal_id: Uuid,
+        scope: CallerScope,
     ) -> Result<bool, sqlx::Error>;
 
     async fn find_visible_row(
@@ -30,6 +33,7 @@ pub trait CustomerRepo: Send + Sync {
         tenant_id: Uuid,
         customer_id: Uuid,
         principal_id: Uuid,
+        scope: CallerScope,
     ) -> Result<Option<CustomerRow>, sqlx::Error>;
 
     async fn list_visible(
@@ -39,6 +43,7 @@ pub trait CustomerRepo: Send + Sync {
         query: Option<&str>,
         status: Option<&str>,
         page: Page,
+        scope: CallerScope,
     ) -> Result<(Vec<CustomerRow>, i64), sqlx::Error>;
 
     /// 建客户（status='active'）；唯一键冲突原样上抛。

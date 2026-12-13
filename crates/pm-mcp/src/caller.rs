@@ -13,7 +13,7 @@
 
 use pm_application::actor::AuditActor;
 use pm_application::authz::{
-    require_project_member, resolve_project_executor, AuthzError, ExecutorKind,
+    require_project_member, resolve_project_executor, AuthzError, CallerScope, ExecutorKind,
 };
 use pm_application::caller::{CallerContext, ClientChannel, DeviceClaim, HumanActor};
 use rmcp::service::RequestContext;
@@ -54,7 +54,11 @@ pub fn caller_from_ctx(ctx: &RequestContext<RoleServer>) -> Result<CallerContext
     })
 }
 
-/// 仅做真人成员校验（不取执行主体）——供只读与 discovery 类工具使用。
+/// 仅做可访问性校验（不取执行主体）——供只读与 discovery 类工具使用。
+///
+/// TEAM-COLLAB：按调用人 `auth_mode` 分流——交互人类 JWT 走 owning Team 口径
+/// （人类用自己的身份经 MCP 检索时保持其 Team 范围）；Agent/设备凭据/服务通道
+/// （`client_credential` / `api_key`）仍限显式成员行，不继承 Team-wide 面。
 pub async fn ensure_member(
     pool: &PgPool,
     caller: &CallerContext,
@@ -65,6 +69,7 @@ pub async fn ensure_member(
         caller.human.principal_id,
         caller.human.tenant_id,
         project_id,
+        CallerScope::from_auth_mode(&caller.human.auth_mode),
     )
     .await
     .map_err(|e| match e {
@@ -76,9 +81,39 @@ pub async fn ensure_member(
     })
 }
 
-/// 成员校验 + 执行主体解析 → 项目级审计身份。
+/// 正式人工决策的**统一通道门**（DEV-TASK-038-SECURITY-05，Default Deny）。
 ///
-/// 顺序固定：先用**真人**校验成员资格（非成员 404），再解析执行主体。
+/// MCP 侧的正式人类决策工具（`pm_confirm_document_proposal` /
+/// `pm_veto_document_revision`）与 REST `require_human_decision_context`
+/// （pm-api support.rs，F-1）共用同一通道矩阵。真源 = 鉴权层 `auth_mode`
+/// （客户端不可自报）：
+///
+/// | auth_mode | 判定 |
+/// |---|---|
+/// | `interactive` | 允许（继续成员可见性与域内 Human 校验）|
+/// | `off` | 仅限显式 dev/test 信任域（`auth::ensure_off_mode_allowed` 启动守卫）|
+/// | `api_key` / `client_credential` / `service` / `unknown` | **一律拒绝** |
+///
+/// 边界依据：CPK（client_credential）解析出的授权主体是**凭据 owner**
+/// （`device_credential::resolve` → `owner_principal_id`）——Owner 授予 Runner
+/// 的 CPK 会以 Owner 的真人 principal 通过成员校验与域内 `require_human`。
+/// 携带 Owner 授权的机器凭据 ≠ Owner 本人操作：CPK 的普通授权
+/// （DOCUMENT_WRITE 等普通读写工具）到此为止，不得越过人工决策边界。
+/// 域服务 `require_human`（查库 kind='human'）继续承担主体种类校验，与 REST
+/// 的分层一致（通道在工具层、主体在域内）。判定失败发生在任何写入/状态
+/// 迁移/审计落账之前。
+pub fn ensure_human_decision_channel(caller: &CallerContext) -> Result<(), ToolError> {
+    match caller.human.auth_mode.as_str() {
+        "interactive" | "off" => Ok(()),
+        _ => Err(ToolError::Forbidden(
+            "confirmation requires an interactive human session".into(),
+        )),
+    }
+}
+
+/// 可访问性校验 + 执行主体解析 → 项目级审计身份。
+///
+/// 顺序固定：先按通道口径校验可访问性（不可见 404），再解析执行主体。
 pub async fn authorize(
     pool: &PgPool,
     caller: &CallerContext,
@@ -90,6 +125,7 @@ pub async fn authorize(
         caller.human.principal_id,
         caller.human.tenant_id,
         project_id,
+        CallerScope::from_auth_mode(&caller.human.auth_mode),
     )
     .await
     .map_err(|e| match e {

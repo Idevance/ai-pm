@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{device_owner, BindingRow, DeviceError};
 use crate::actor::AuditActor;
-use crate::authz::require_project_member;
+use crate::authz::{require_project_member, CallerScope};
 use crate::caller::HumanActor;
 
 /// 绑定项目（幂等）。
@@ -36,10 +36,17 @@ pub async fn bind_project(
     if tenant_id != caller.tenant_id || owner != caller.principal_id {
         return Err(DeviceError::NotFound);
     }
-    // 绑定人必须是对该项目的成员——绑定由有权限的成员确认，不由 Skill 自行决定。
-    require_project_member(pool, caller.principal_id, caller.tenant_id, project_id)
-        .await
-        .map_err(|_| DeviceError::NotFound)?;
+    // 绑定人必须可访问该项目（TEAM-COLLAB：交互人类=owning Team 成员；凭据
+    // 通道=显式成员行）——绑定由有权限的成员确认，不由 Skill 自行决定。
+    require_project_member(
+        pool,
+        caller.principal_id,
+        caller.tenant_id,
+        project_id,
+        CallerScope::from_auth_mode(&caller.auth_mode),
+    )
+    .await
+    .map_err(|_| DeviceError::NotFound)?;
 
     // 声明的仓库必须属于该项目（服务端校验项目归属）。
     let project_repos = project_repository_ids(pool, project_id).await?;

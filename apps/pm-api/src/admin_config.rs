@@ -37,8 +37,19 @@ pub(crate) fn router() -> Router<AppState> {
         )
 }
 
-/// 系统级写门（is_admin；多租户 SaaS 化时此处收紧——见模块注释）。
+/// 系统级写门（多租户 SaaS 化时此处收紧——见模块注释）。
+///
+/// DEV-TASK-051（043 F-1 同族）：`is_admin` 是租户角色字段，不区分调用通道；
+/// 机器令牌（api_key/service/unknown）解析到同一管理员主体时不得继承人类
+/// 管理权限。先按服务端权威 `auth_mode` 要求 TrustedHuman，再查角色。
 fn require_system_admin(caller: &AuthedPrincipal) -> ApiResult<()> {
+    if pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode)
+        != pm_application::authz::CallerScope::TrustedHuman
+    {
+        return Err(ApiError::Forbidden(
+            "embedding config requires an interactive human administrator",
+        ));
+    }
     if !caller.is_admin {
         return Err(ApiError::Forbidden(
             "embedding config requires a system administrator",

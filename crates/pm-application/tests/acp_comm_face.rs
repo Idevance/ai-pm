@@ -87,6 +87,7 @@ async fn seed(pool: &PgPool, code: &str) -> (Uuid, Uuid, Uuid) {
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -1006,7 +1007,21 @@ async fn cmd_id(pool: &PgPool, run_id: Uuid) -> Uuid {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn acp448_needs_approval_requires_lead_or_approver(pool: PgPool) {
+    // TEAM-COLLAB（2026-12-09）：介入裁决闸 = owning Team 有效人类成员
+    // （原 Lead OR approver_grant 双轨废止，0064 删表）。
     let fx = claimed_run(&pool, "ACP-448").await;
+    // bootstrap human 加 fixture-team 成员行（owning Team 成员）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         SELECT t.id, $2, t.tenant_id, 'owner' FROM core.project p \
+         JOIN core.team t ON t.id = p.team_id WHERE p.id = $1 \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(fx.project_id)
+    .bind(fx.human_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     let mut inp = input(&fx, "evt-1");
     inp.reason = "needs_approval".into();
     let reported = report_interaction(&pool, &inp, &AuditActor::dispatch())
@@ -1020,12 +1035,12 @@ async fn acp448_needs_approval_requires_lead_or_approver(pool: PgPool) {
     );
     sub.interaction_id = reported.interaction_id;
 
-    // Lead（owner）放行。
+    // owning Team 成员（bootstrap owner）放行。
     submit_interaction_response(&pool, &sub, &AuditActor::principal(fx.human_id))
         .await
         .unwrap();
 
-    // 第二条介入链（retry 语义此处直接用新 run 太重——改用另一项目验证非 Lead 拒绝）。
+    // 第二条介入链：非 owning Team 真人拒绝。
     let fx2 = claimed_run(&pool, "ACP-448b").await;
     let mut inp2 = input(&fx2, "evt-1");
     inp2.reason = "needs_approval".into();
@@ -1054,10 +1069,12 @@ async fn acp448_needs_approval_requires_lead_or_approver(pool: PgPool) {
         pm_application::interaction::InteractionError::Forbidden(_)
     ));
 
-    // 显式 Approver 授权（0040 approver_grant）后放行。
+    // outsider 加入 owning Team（fixture-team）后放行——Team 成员即有权。
     sqlx::query(
-        "INSERT INTO core.approver_grant (project_id, principal_id, granted_by, tenant_id) \
-         VALUES ($1, $2, $2, (SELECT tenant_id FROM core.project WHERE id = $1))",
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         SELECT t.id, $2, t.tenant_id, 'member' FROM core.project p \
+         JOIN core.team t ON t.id = p.team_id WHERE p.id = $1 \
+         ON CONFLICT DO NOTHING",
     )
     .bind(fx2.project_id)
     .bind(outsider)

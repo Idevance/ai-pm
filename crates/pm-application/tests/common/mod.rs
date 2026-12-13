@@ -18,6 +18,7 @@ pub async fn bootstrap_system_project(pool: &PgPool, code: &str) -> (Uuid, Uuid)
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

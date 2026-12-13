@@ -20,6 +20,7 @@ async fn seed(pool: &PgPool) -> (Uuid, Uuid) {
             project_code: "DKH".to_string(),
             project_name: "dk-handler".to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

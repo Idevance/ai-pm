@@ -94,6 +94,17 @@ async fn seed_member(pool: &PgPool, tenant_id: Uuid, sub: &str) -> Uuid {
     .execute(pool)
     .await
     .unwrap();
+    // TEAM-COLLAB：主体加 fixture-team 成员行（普通可见性边界 = owning Team；
+    // 项目创建闸同样要求创建者是 owning Team 有效人类成员）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES (core.fixture_team_id($1), $2, $1, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant_id)
+    .bind(principal)
+    .execute(pool)
+    .await
+    .unwrap();
     principal
 }
 
@@ -128,8 +139,7 @@ async fn seed_project(
     member: Uuid,
 ) -> Uuid {
     let project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
-         VALUES ($1, $2, $3, $3, 'planning') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, $3, $3, 'planning', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(tenant_id)
     .bind(customer_id)
@@ -179,12 +189,27 @@ async fn projects_and_customers_are_scoped_by_membership(pool: PgPool) {
     let alice = seed_member(&pool, tenant, "alice").await;
     let bob = seed_member(&pool, tenant, "bob").await;
 
-    // C1 → P1（alice 成员）；C2 零项目；C3 → P2（bob 成员）。
+    // TEAM-COLLAB 边界：P2 归属**另一 Team**（bob 专属），alice（fixture-team）
+    // 不得跨 Team 可见。
+    let other_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'vis-other') RETURNING id",
+    )
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // C1 → P1（alice 成员）；C2 零项目；C3 → P2（bob 成员，异 Team）。
     let c1 = seed_customer(&pool, tenant, "C1").await;
     let p1 = seed_project(&pool, tenant, c1, "P1", alice).await;
     let c2 = seed_customer(&pool, tenant, "C2").await;
     let c3 = seed_customer(&pool, tenant, "C3").await;
     let p2 = seed_project(&pool, tenant, c3, "P2", bob).await;
+    sqlx::query("UPDATE core.project SET team_id = $2 WHERE id = $1")
+        .bind(p2)
+        .bind(other_team)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let app = router_with_auth_config(pool.clone(), test_jwks(), AuthConfig::default());
     let alice_token = token_for("alice", 1);
@@ -239,7 +264,8 @@ async fn projects_and_customers_are_scoped_by_membership(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // bob 的视角与 alice 对称。
+    // bob 的视角（TEAM-COLLAB）：bob 与 alice 同属 fixture-team → 同样可见 P1；
+    // P2 属 vis-other Team → 两人都不可见（跨 Team 边界）。
     let bob_token = token_for("bob", 1);
     let (status, body) = body_json(
         app.clone()
@@ -250,8 +276,8 @@ async fn projects_and_customers_are_scoped_by_membership(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK);
     let ids = ids_of(&body);
-    assert!(ids.contains(&p2.to_string()));
-    assert!(!ids.contains(&p1.to_string()));
+    assert!(ids.contains(&p1.to_string()));
+    assert!(!ids.contains(&p2.to_string()), "跨 Team 项目不得可见");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -260,10 +286,24 @@ async fn project_scoped_lists_do_not_leak_other_projects(pool: PgPool) {
     let alice = seed_member(&pool, tenant, "alice").await;
     let bob = seed_member(&pool, tenant, "bob").await;
 
+    // TEAM-COLLAB 边界：P2 归属另一 Team（bob 专属）。
+    let other_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'vis2-other') RETURNING id",
+    )
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let c1 = seed_customer(&pool, tenant, "C1").await;
     let p1 = seed_project(&pool, tenant, c1, "P1", alice).await;
     let c2 = seed_customer(&pool, tenant, "C2").await;
     let p2 = seed_project(&pool, tenant, c2, "P2", bob).await;
+    sqlx::query("UPDATE core.project SET team_id = $2 WHERE id = $1")
+        .bind(p2)
+        .bind(other_team)
+        .execute(&pool)
+        .await
+        .unwrap();
     let t1 = seed_task(&pool, p1, "alice-task").await;
     let t2 = seed_task(&pool, p2, "bob-task").await;
 
@@ -317,6 +357,12 @@ async fn project_creator_becomes_owner_member(pool: PgPool) {
     let app = router_with_auth_config(pool.clone(), test_jwks(), AuthConfig::default());
     let bob_token = token_for("bob", 1);
 
+    // TEAM-COLLAB：创建须显式 Team 上下文（bob 已是 fixture-team 成员）。
+    let fixture_team: Uuid = sqlx::query_scalar("SELECT core.fixture_team_id($1)")
+        .bind(tenant)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let (status, created) = body_json(
         app.clone()
             .oneshot(request(
@@ -327,6 +373,7 @@ async fn project_creator_becomes_owner_member(pool: PgPool) {
                     "code": "NEW-P",
                     "name": "new project",
                     "customer_id": customer,
+                    "team_id": fixture_team,
                 })),
             ))
             .await
@@ -360,6 +407,7 @@ async fn project_creator_becomes_owner_member(pool: PgPool) {
         "创建者必须看得见自己的新项目"
     );
 
+    // TEAM-COLLAB：alice 与创建者同属 fixture-team → 同样可见新项目。
     let alice_token = token_for("alice", 1);
     let (status, body) = body_json(
         app.clone()
@@ -370,7 +418,38 @@ async fn project_creator_becomes_owner_member(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        !ids_of(&body).contains(&project_id),
-        "同租户非成员不得看见新项目"
+        ids_of(&body).contains(&project_id),
+        "同 Team 成员可见新项目"
+    );
+
+    // 负向：无任何 Team 成员行的同租户真人 → 不可见（404 不泄露存在性）。
+    let loner: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.principal (kind, display_name, is_active) \
+         VALUES ('human', 'carol', true) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.principal_identity (provider, tenant_id, subject, principal_id) \
+         VALUES ('lmms', $1, 'carol', $2)",
+    )
+    .bind(tenant)
+    .bind(loner)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let carol_token = token_for("carol", 1);
+    let (status, carol_body) = body_json(
+        app.clone()
+            .oneshot(get("/v1/pm/projects", &carol_token))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !ids_of(&carol_body).contains(&project_id),
+        "无 Team 成员行者不得看见新项目"
     );
 }

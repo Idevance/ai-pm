@@ -108,6 +108,16 @@ async fn seed_tenant_member(pool: &PgPool, tenant_id: Uuid, sub: &str) -> Uuid {
     .execute(pool)
     .await
     .unwrap();
+    // TEAM-COLLAB：主体加 fixture-team 成员行（普通可见性边界 = owning Team）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES (core.fixture_team_id($1), $2, $1, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant_id)
+    .bind(principal)
+    .execute(pool)
+    .await
+    .unwrap();
     principal
 }
 
@@ -133,8 +143,7 @@ async fn seed_project(pool: &PgPool, tenant_id: Uuid, code: &str) -> Uuid {
     .await
     .unwrap();
     sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
-         VALUES ($1, $2, $3, $3, 'planning') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, $3, $3, 'planning', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(tenant_id)
     .bind(customer_id)
@@ -461,7 +470,16 @@ async fn monitor_non_member_and_cross_tenant_404(pool: PgPool) {
     let project = seed_project(&pool, tenant, "p-guard").await;
     seed_project_member(&pool, tenant, project, alice).await;
     // 同租户非成员
-    seed_tenant_member(&pool, tenant, "mallory").await;
+    let mallory = seed_tenant_member(&pool, tenant, "mallory").await;
+    // TEAM-COLLAB 边界：同租户**跨 Team** outsider——移除其 fixture-team 行。
+    sqlx::query(
+        "DELETE FROM core.team_member tm USING core.team t           WHERE tm.team_id = t.id AND t.tenant_id = $1 AND tm.principal_id = $2",
+    )
+    .bind(tenant)
+    .bind(mallory)
+    .execute(&pool)
+    .await
+    .unwrap();
     // 跨租户
     let tenant2 = seed_tenant(&pool, "2").await;
     seed_tenant_member(&pool, tenant2, "bob").await;
@@ -695,7 +713,16 @@ async fn overview_non_member_404(pool: PgPool) {
     let alice = seed_tenant_member(&pool, tenant, "alice").await;
     let project = seed_project(&pool, tenant, "p-ov-guard").await;
     seed_project_member(&pool, tenant, project, alice).await;
-    seed_tenant_member(&pool, tenant, "mallory").await;
+    let mallory = seed_tenant_member(&pool, tenant, "mallory").await;
+    // TEAM-COLLAB 边界：同租户**跨 Team** outsider——移除其 fixture-team 行。
+    sqlx::query(
+        "DELETE FROM core.team_member tm USING core.team t           WHERE tm.team_id = t.id AND t.tenant_id = $1 AND tm.principal_id = $2",
+    )
+    .bind(tenant)
+    .bind(mallory)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let tenant2 = seed_tenant(&pool, "2").await;
     seed_tenant_member(&pool, tenant2, "bob").await;

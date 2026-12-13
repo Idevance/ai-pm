@@ -116,10 +116,9 @@ fn discovery_error(err: DiscoveryError) -> Response {
 async fn project_in_tenant(
     pool: &sqlx::PgPool,
     project_id: Uuid,
-    tenant_id: Uuid,
-    principal_id: Uuid,
+    caller: &AuthedPrincipal,
 ) -> Result<(), Response> {
-    match crate::support::project_visible(pool, project_id, tenant_id, principal_id).await {
+    match crate::support::project_visible(pool, project_id, caller).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(discovery_error(DiscoveryError::ProjectNotFound)),
         Err(err) => Err(discovery_error(DiscoveryError::Db(err))),
@@ -157,14 +156,7 @@ async fn list_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     match list_sessions(&state.pool, principal.tenant_id, project_id).await {
@@ -186,14 +178,7 @@ async fn start_handler(
     Path(project_id): Path<Uuid>,
     body: Option<Json<StartSessionBody>>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     let import_id = body.and_then(|Json(b)| b.import_id);
@@ -224,14 +209,7 @@ async fn get_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path((project_id, session_id)): Path<(Uuid, Uuid)>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     match get_session_detail(&state.pool, principal.tenant_id, session_id).await {
@@ -251,14 +229,7 @@ async fn status_handler(
     Path((project_id, session_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<StatusBody>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     // 人工处理入口（B03-01：REVIEW_REQUIRED/NEEDS_USER_INPUT 的完结/退回）。
@@ -303,14 +274,7 @@ async fn add_finding_handler(
     Path((project_id, session_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<AddFindingBody>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     match add_finding(
@@ -350,14 +314,7 @@ async fn verification_handler(
     Path((project_id, session_id, finding_id)): Path<(Uuid, Uuid, Uuid)>,
     Json(body): Json<VerificationBody>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     match record_finding_verification(
@@ -393,14 +350,7 @@ async fn add_question_handler(
     Path((project_id, session_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<AddQuestionBody>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     match add_question(
@@ -429,14 +379,7 @@ async fn answer_handler(
     Path((project_id, session_id, question_id)): Path<(Uuid, Uuid, Uuid)>,
     Json(body): Json<AnswerBody>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     if let Err(resp) =
@@ -463,14 +406,7 @@ async fn defer_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path((project_id, session_id, question_id)): Path<(Uuid, Uuid, Uuid)>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     if let Err(resp) =

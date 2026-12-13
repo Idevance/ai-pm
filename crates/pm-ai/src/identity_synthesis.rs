@@ -206,6 +206,7 @@ mod tests {
                 project_code: "IDY-A".into(),
                 project_name: "IDY-A".into(),
                 tenant_id: SYSTEM_TENANT,
+                team_id: pm_domain::FIXTURE_TEAM,
             },
         )
         .await
@@ -247,6 +248,7 @@ mod tests {
                 project_code: "IDY-B".into(),
                 project_name: "IDY-B".into(),
                 tenant_id: SYSTEM_TENANT,
+                team_id: pm_domain::FIXTURE_TEAM,
             },
         )
         .await

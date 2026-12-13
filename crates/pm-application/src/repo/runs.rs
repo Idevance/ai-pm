@@ -1,12 +1,14 @@
 //! 任务执行 Run 读模型 port（任务书批 B 域 6，自 pm-api `pm_runs.rs` 收口）。
 //!
 //! 域语义（spec §19.5/§20、T-070 §5.2、S05 0013，见 pm_runs 模块头）：Run
-//! 列表/详情/事件时间线/项目汇总全部只读；可见性 = 调用者在
-//! `core.project_member`；ACP-07 重授权守卫（租户 admin 或项目 owner）的
+//! 列表/详情/事件时间线/项目汇总全部只读；可见性按 [`CallerScope`] 分流
+//! （TEAM-COLLAB：交互人类=owning Team 有效成员；显式通道=project_member 行）；ACP-07 重授权守卫（租户 admin 或项目 owner）的
 //! 两个读原语也在此（角色判定裁决留 HTTP 层）。
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+
+use crate::authz::CallerScope;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -151,14 +153,16 @@ pub trait RunRepo: Send + Sync {
         task_id: Option<Uuid>,
         run_kind: Option<&str>,
         page: Page,
+        scope: CallerScope,
     ) -> Result<(Vec<TaskRunRow>, i64), sqlx::Error>;
 
-    /// 详情头（不存在 / 跨租户 / 非成员 → None）。
+    /// 详情头（不存在 / 跨租户 / 不可见 → None）。
     async fn find_run_detail(
         &self,
         tenant_id: Uuid,
         principal_id: Uuid,
         run_id: Uuid,
+        scope: CallerScope,
     ) -> Result<Option<TaskRunDetailRow>, sqlx::Error>;
 
     async fn run_repositories(&self, run_id: Uuid) -> Result<Vec<RunRepositoryRow>, sqlx::Error>;
@@ -169,6 +173,7 @@ pub trait RunRepo: Send + Sync {
         tenant_id: Uuid,
         principal_id: Uuid,
         run_id: Uuid,
+        scope: CallerScope,
     ) -> Result<Option<Uuid>, sqlx::Error>;
 
     async fn list_run_events(

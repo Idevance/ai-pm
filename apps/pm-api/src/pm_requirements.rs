@@ -16,7 +16,9 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::repos::guard_query_repo;
-use crate::support::{ensure_trusted_context, require_project_visible, ApiError, ApiResult};
+use crate::support::{
+    require_human_decision_context, require_project_visible, ApiError, ApiResult,
+};
 use pm_application::repo::GuardQueryRepo;
 use pm_application::requirement::{
     self, ConfirmRevisionRequest, CreateRequirementRequest, DraftRevisionRequest, LifecycleAction,
@@ -40,13 +42,7 @@ async fn require_requirement_visible(
         .requirement_project_id(principal.tenant_id, requirement_id)
         .await?
         .ok_or(ApiError::NotFound("requirement not found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     Ok(project_id)
 }
 
@@ -57,13 +53,7 @@ async fn list_requirements(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let items = requirement::list_requirements(&state.pool, caller.tenant_id, project_id).await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
@@ -74,13 +64,7 @@ async fn create_requirement(
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateRequirementRequest>,
 ) -> ApiResult<(axum::http::StatusCode, Json<serde_json::Value>)> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let entry = requirement::create_requirement(
         &state.pool,
         caller.tenant_id,
@@ -179,7 +163,7 @@ async fn confirm_revision(
     Json(body): Json<ConfirmRevisionRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     require_requirement_visible(&state, requirement_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     let entry = requirement::confirm_revision(
         &state.pool,
         caller.tenant_id,
@@ -210,7 +194,7 @@ async fn reject_revision(
     Json(body): Json<RejectRevisionRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     require_requirement_visible(&state, requirement_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     let revision = requirement::reject_revision(
         &state.pool,
         caller.tenant_id,
@@ -256,7 +240,7 @@ async fn lifecycle(
     action: LifecycleAction,
 ) -> ApiResult<Json<serde_json::Value>> {
     require_requirement_visible(&state, requirement_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     let entry = requirement::transition_lifecycle(
         &state.pool,
         caller.tenant_id,
@@ -276,13 +260,7 @@ async fn register_source_input(
     Path(project_id): Path<Uuid>,
     Json(body): Json<RegisterSourceInputRequest>,
 ) -> ApiResult<(axum::http::StatusCode, Json<serde_json::Value>)> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let entry = requirement_traceability::register_source_input(
         &state.pool,
         caller.tenant_id,
@@ -451,7 +429,7 @@ async fn add_criterion(
     Json(body): Json<AddCriterionRequest>,
 ) -> ApiResult<(axum::http::StatusCode, Json<serde_json::Value>)> {
     require_requirement_visible(&state, requirement_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     let view = requirement_acceptance::add_criterion(
         &state.pool,
         caller.tenant_id,
@@ -473,7 +451,7 @@ async fn update_criterion(
     Json(body): Json<UpdateCriterionRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     require_requirement_visible(&state, requirement_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     let view = requirement_acceptance::update_criterion(
         &state.pool,
         caller.tenant_id,
@@ -492,7 +470,7 @@ async fn remove_criterion(
     Path((requirement_id, criterion_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<axum::http::StatusCode> {
     require_requirement_visible(&state, requirement_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     requirement_acceptance::remove_criterion(
         &state.pool,
         caller.tenant_id,
@@ -512,7 +490,7 @@ async fn record_criterion_verdict(
     Json(body): Json<CriterionVerdictRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     require_requirement_visible(&state, requirement_id, &caller).await?;
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     let view = requirement_acceptance::record_criterion_verdict(
         &state.pool,
         caller.tenant_id,

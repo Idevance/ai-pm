@@ -6,6 +6,10 @@
 //! listener owns one dedicated connection and reconnects with exponential
 //! backoff; SSE subscribers only depend on the broadcast channel, so a PG blip
 //! never drops the HTTP stream.
+//!
+//! 作用域（F1，DEV-TASK-030）：广播是进程内的原始信道，**不是授权边界**——
+//! 每个订阅者按其认证主体在服务端过滤（见 [`stream_handler`]），跨租户与
+//! 非 owning-Team 事件永不发出。
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -13,14 +17,15 @@ use std::time::Duration;
 
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::PgListener;
 use sqlx::PgPool;
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
-use tokio_stream::Stream;
 use tokio_stream::StreamExt;
 
+use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 
 /// Notification channel shared with `governance.notify_audit_insert()`.
@@ -115,24 +120,79 @@ pub async fn run_listener(pool: PgPool, feed: AuditFeed) {
     }
 }
 
+/// 服务端事件作用域过滤（TEAM-COLLAB-GREENFIELD-002 / F1，DEV-TASK-030）：
+/// 每个 SSE 订阅都绑定经过认证的主体，Tenant 与 Team/Project 可见范围一律由
+/// 服务端决定——事件在**序列化发送之前**完成权限过滤，前端过滤不是缓解手段。
+///
+/// 判定复用 `support::project_visible`（TEAM-COLLAB 授权谓词，按通道分流）：
+/// - 交互人类（interactive/off）：owning Team 的有效人类成员才收得到；
+/// - 机器/凭据通道（api_key/service/…）：仅显式 `core.project_member` 行；
+/// - Tenant 配对始终成立（绑定主体租户，跨租户事件必然不可见）。
+///
+/// 项目不存在/事件解析失败/查询失败一律丢弃（fail-closed，不给错误帧——
+/// 帧内容可能携带标识符）。断线重连与 keepalive 行为不变：过滤只作用于
+/// broadcast 帧到 HTTP 帧的转换层，`?access_token=` 重连语义保持。
+async fn event_visible_to(
+    pool: &PgPool,
+    principal: &AuthedPrincipal,
+    log: &AuditLog,
+) -> Result<bool, sqlx::Error> {
+    let Ok(project_id) = log.project_id.parse::<uuid::Uuid>() else {
+        return Ok(false);
+    };
+    crate::support::project_visible(pool, project_id, principal).await
+}
+
 /// `GET /v1/pm/events/stream` — one `event: audit` frame per new audit row.
+///
+/// F1 修复（原缺陷：不读取主体、不做任何作用域过滤，所有租户的所有事件对
+/// 任意订阅者广播）。主体缺失（未走鉴权层）fail-closed 401。
 pub(crate) async fn stream_handler(
     State(state): State<AppState>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    principal: Option<axum::Extension<AuthedPrincipal>>,
+) -> Response {
+    let Some(axum::Extension(principal)) = principal else {
+        return (
+            axum::http::StatusCode::UNAUTHORIZED,
+            axum::Json(serde_json::json!({
+                "code": "IAM_AUTH_1005", "message": "missing bearer token"
+            })),
+        )
+            .into_response();
+    };
     let receiver = state.audit_feed.subscribe();
-    let stream = BroadcastStream::new(receiver).filter_map(|item| match item {
-        Ok(log) => Event::default()
-            .event("audit")
-            .json_data(&*log)
-            .ok()
-            .map(Ok::<_, Infallible>),
-        Err(err) => {
-            // A lagging client skips frames; the stream itself stays open.
-            tracing::warn!(error = %err, "sse subscriber lagged; frame skipped");
-            None
-        }
-    });
-    Sse::new(stream).keep_alive(KeepAlive::new().interval(KEEPALIVE).text("keepalive"))
+    let pool = state.pool.clone();
+    let stream = BroadcastStream::new(receiver)
+        .then(move |item| {
+            let pool = pool.clone();
+            let principal = principal.clone();
+            async move {
+                match item {
+                    Ok(log) => match event_visible_to(&pool, &principal, &log).await {
+                        Ok(true) => Event::default()
+                            .event("audit")
+                            .json_data(&*log)
+                            .ok()
+                            .map(Ok::<_, Infallible>),
+                        // 不可见/查询失败：静默丢弃，不产生任何帧。
+                        Ok(false) => None,
+                        Err(err) => {
+                            tracing::warn!(error = %err, "audit stream visibility check failed; frame dropped");
+                            None
+                        }
+                    },
+                    Err(err) => {
+                        // A lagging client skips frames; the stream itself stays open.
+                        tracing::warn!(error = %err, "sse subscriber lagged; frame skipped");
+                        None
+                    }
+                }
+            }
+        })
+        .filter_map(|frame| frame);
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(KEEPALIVE).text("keepalive"))
+        .into_response()
 }
 
 #[cfg(test)]

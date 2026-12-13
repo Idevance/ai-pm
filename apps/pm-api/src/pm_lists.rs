@@ -21,6 +21,7 @@ use crate::routes::AppState;
 use crate::support::{
     customer_filter, paging, project_filter, require_project_visible, ApiError, ApiResult, Paging,
 };
+use pm_application::authz::CallerScope;
 use pm_application::bootstrap::{
     bootstrap_project_for_customer_owned, bootstrap_project_owned, BootstrapError, BootstrapRequest,
 };
@@ -67,6 +68,7 @@ fn repo(state: &AppState) -> PgPmListRepo {
 
 async fn principals(
     State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let page: Paging = paging(&params);
@@ -75,6 +77,7 @@ async fn principals(
         .and_then(|value| value.parse::<bool>().ok());
     let (items, total) = repo(&state)
         .list_principals(
+            caller.tenant_id,
             is_active,
             ListPage {
                 size: page.size,
@@ -101,6 +104,7 @@ async fn projects(
                 size: page.size,
                 offset: page.offset,
             },
+            CallerScope::from_auth_mode(&caller.auth_mode),
         )
         .await?;
     Ok(Json(page.to_response(items, total)))
@@ -115,6 +119,10 @@ struct CreateProjectBody {
     /// 0017：挂到已有客户主数据。缺省时退回旧行为（按 code 隐式造 placeholder 客户）。
     #[serde(default)]
     customer_id: Option<Uuid>,
+    /// TEAM-COLLAB：建项必须在明确 Team 上下文（ owning Team 必填）；多 Team 用户
+    /// 须显式选择。服务端从认证上下文取 tenant，并核验创建者是该 Team 的有效
+    /// 人类成员——不信任客户端传入的 Tenant/Team 配对。
+    team_id: Uuid,
 }
 
 /// `POST /v1/pm/projects`：建项目并自动落 5 人编制（owner/ai_pm/architect/developer/tester）。
@@ -132,22 +140,16 @@ async fn create_project_handler(
         )
             .into_response();
     }
-    // T-022：调用者必须是 owner 成员，且只能挂到自己可见的客户上。
+    // T-022：调用者必须是 owning Team 的有效人类成员，且只能挂到自己可见的客户上。
     let request = BootstrapRequest {
         project_code: code.to_string(),
         project_name: name.to_string(),
         tenant_id: caller.tenant_id,
+        team_id: body.team_id,
     };
     let outcome = match body.customer_id {
         Some(customer_id) => {
-            match crate::customers::customer_visible_to(
-                &state.pool,
-                caller.tenant_id,
-                customer_id,
-                caller.principal_id,
-            )
-            .await
-            {
+            match crate::customers::customer_visible_to(&state.pool, &caller, customer_id).await {
                 Ok(true) => {}
                 // 与 `BootstrapError::CustomerNotFound` 同一响应：不可见客户等同
                 // 不存在，保持建项接口既有的 400 契约。
@@ -168,10 +170,21 @@ async fn create_project_handler(
                 customer_id,
                 caller.principal_id,
                 None,
+                CallerScope::from_auth_mode(&caller.auth_mode),
             )
             .await
         }
-        None => bootstrap_project_owned(&state.pool, request, caller.principal_id).await,
+        None => {
+            // DEV-TASK-046：建项是 Team-wide 操作——scope 必填、由认证上下文推导；
+            // 机器/委托通道在服务层任何行写入之前被拒绝（403）。
+            bootstrap_project_owned(
+                &state.pool,
+                request,
+                caller.principal_id,
+                CallerScope::from_auth_mode(&caller.auth_mode),
+            )
+            .await
+        }
     };
     match outcome {
         Ok(outcome) => {
@@ -205,6 +218,21 @@ async fn create_project_handler(
             })),
         )
             .into_response(),
+        Err(BootstrapError::TeamNotFound(team_id)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "message": format!("team `{team_id}` not found or caller is not an active member of it")
+            })),
+        )
+            .into_response(),
+        // DEV-TASK-046：机器/委托通道请求 Team-wide 建项 → 403（先于任何行写入）。
+        Err(BootstrapError::ExplicitGrantDenied) => (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "message": "project creation requires an interactive human session"
+            })),
+        )
+            .into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "message": err.to_string() })),
@@ -221,13 +249,7 @@ async fn requirements(
     let page = paging(&params);
     let project_id = project_filter(&params);
     if let Some(project_id) = project_id {
-        require_project_visible(
-            &state.pool,
-            project_id,
-            caller.tenant_id,
-            caller.principal_id,
-        )
-        .await?;
+        require_project_visible(&state.pool, project_id, &caller).await?;
     }
     let (items, total) = repo(&state)
         .list_requirements(
@@ -238,6 +260,7 @@ async fn requirements(
                 size: page.size,
                 offset: page.offset,
             },
+            CallerScope::from_auth_mode(&caller.auth_mode),
         )
         .await?;
     Ok(Json(page.to_response(items, total)))
@@ -251,13 +274,7 @@ async fn tasks(
     let page = paging(&params);
     let project_id = project_filter(&params);
     if let Some(project_id) = project_id {
-        require_project_visible(
-            &state.pool,
-            project_id,
-            caller.tenant_id,
-            caller.principal_id,
-        )
-        .await?;
+        require_project_visible(&state.pool, project_id, &caller).await?;
     }
     let (items, total) = repo(&state)
         .list_tasks(
@@ -268,6 +285,7 @@ async fn tasks(
                 size: page.size,
                 offset: page.offset,
             },
+            CallerScope::from_auth_mode(&caller.auth_mode),
         )
         .await?;
     Ok(Json(page.to_response(items, total)))
@@ -281,13 +299,7 @@ async fn milestones(
     let page = paging(&params);
     let project_id = project_filter(&params);
     if let Some(project_id) = project_id {
-        require_project_visible(
-            &state.pool,
-            project_id,
-            caller.tenant_id,
-            caller.principal_id,
-        )
-        .await?;
+        require_project_visible(&state.pool, project_id, &caller).await?;
     }
     let (items, total) = repo(&state)
         .list_milestones(
@@ -298,6 +310,7 @@ async fn milestones(
                 size: page.size,
                 offset: page.offset,
             },
+            CallerScope::from_auth_mode(&caller.auth_mode),
         )
         .await?;
     Ok(Json(page.to_response(items, total)))
@@ -311,13 +324,7 @@ async fn approvals(
     let page = paging(&params);
     let project_id = project_filter(&params);
     if let Some(project_id) = project_id {
-        require_project_visible(
-            &state.pool,
-            project_id,
-            caller.tenant_id,
-            caller.principal_id,
-        )
-        .await?;
+        require_project_visible(&state.pool, project_id, &caller).await?;
     }
     let (items, total) = repo(&state)
         .list_approvals(
@@ -328,6 +335,7 @@ async fn approvals(
                 size: page.size,
                 offset: page.offset,
             },
+            CallerScope::from_auth_mode(&caller.auth_mode),
         )
         .await?;
     Ok(Json(page.to_response(items, total)))
@@ -342,13 +350,7 @@ async fn decisions(
     let page = paging(&params);
     let project_id = project_filter(&params);
     if let Some(project_id) = project_id {
-        require_project_visible(
-            &state.pool,
-            project_id,
-            caller.tenant_id,
-            caller.principal_id,
-        )
-        .await?;
+        require_project_visible(&state.pool, project_id, &caller).await?;
     }
     let (items, total) = repo(&state)
         .list_decisions(
@@ -359,6 +361,7 @@ async fn decisions(
                 size: page.size,
                 offset: page.offset,
             },
+            CallerScope::from_auth_mode(&caller.auth_mode),
         )
         .await?;
     Ok(Json(page.to_response(items, total)))
@@ -372,13 +375,7 @@ async fn audit_logs(
     let page = paging(&params);
     let project_id = project_filter(&params);
     if let Some(project_id) = project_id {
-        require_project_visible(
-            &state.pool,
-            project_id,
-            caller.tenant_id,
-            caller.principal_id,
-        )
-        .await?;
+        require_project_visible(&state.pool, project_id, &caller).await?;
     }
     let (items, total) = repo(&state)
         .list_audit_logs(
@@ -389,6 +386,7 @@ async fn audit_logs(
                 size: page.size,
                 offset: page.offset,
             },
+            CallerScope::from_auth_mode(&caller.auth_mode),
         )
         .await?;
     Ok(Json(page.to_response(items, total)))
@@ -401,7 +399,12 @@ async fn revisions(
     Path(requirement_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let items = repo(&state)
-        .list_requirement_revisions(caller.tenant_id, caller.principal_id, requirement_id)
+        .list_requirement_revisions(
+            caller.tenant_id,
+            caller.principal_id,
+            requirement_id,
+            CallerScope::from_auth_mode(&caller.auth_mode),
+        )
         .await?;
     let total = items.len() as i64;
     Ok(Json(serde_json::json!({ "items": items, "total": total })))

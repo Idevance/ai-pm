@@ -56,6 +56,7 @@ async fn boot_project(pool: &PgPool, code: &str) -> Boot {
             project_code: code.to_string(),
             project_name: format!("{code} project"),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -1254,12 +1255,20 @@ async fn k22_search_is_scoped_by_tenant(pool: PgPool) {
 
     let mut boots = Vec::new();
     for (tenant, code) in [(tenant_a, "IDX-22-A"), (tenant_b, "IDX-22-B")] {
+        let team: Uuid = sqlx::query_scalar(
+            "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'idx-team') RETURNING id",
+        )
+        .bind(tenant)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let outcome = bootstrap_project(
             &pool,
             BootstrapRequest {
                 project_code: code.to_string(),
                 project_name: format!("{code} project"),
                 tenant_id: tenant,
+                team_id: team,
             },
         )
         .await

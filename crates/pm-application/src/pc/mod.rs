@@ -11,8 +11,8 @@
 //!   提案起草（KP-2，`proposal.rs`）。
 //!
 //! 门禁不破（fail-closed）：
-//! * 正式写入（审批 approve/reject + 发布）= 真人主体（`kind='human'`）+ A3 权限闸
-//!   （Lead OR `core.approver_grant` 生效行）——AI/服务主体恒 403（Q2-C / 01A §9.3）；
+//! * 正式写入（审批 approve/reject + 发布）= 真人主体（`kind='human'`）+ 治理授权闸
+//!   （owning Team 有效人类成员）——AI/服务主体恒 403（Q2-C / 01A §9.3）；
 //! * 提案面（create/submit）与草稿面（对象/关系/来源/证据）不判主体身份——AI 只能
 //!   提案、产物恒 draft，`lifecycle_status` 永不入 active（仅发布事务推进）；
 //! * L3 冻结：提案目标命中未解决冲突 → submit / approve / 发布 403（三处同口径）。
@@ -148,7 +148,8 @@ pub fn canonical_proposal_hash(
 
 // ── 主体门禁（正式写入）──────────────────────────────────────────────────
 
-/// 真人主体 + A3 权限（正式写入唯一门：审批裁决 + 发布；AI/服务主体恒 403，Q2-C）。
+/// 真人主体 + 治理授权（owning Team 有效人类成员；正式写入唯一门：审批裁决 +
+/// 发布；AI/服务主体恒 403，Q2-C）。
 pub(crate) async fn ensure_formal_authorized(
     pool: &PgPool,
     project_id: Uuid,

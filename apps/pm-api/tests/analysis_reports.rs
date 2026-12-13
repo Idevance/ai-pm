@@ -34,17 +34,59 @@ const PUBLIC_PEM: &str = include_str!("keys/public.pem");
 const COMMIT: &str = "e105e9b97ca8de118a847aec97de7abdc676662a";
 
 async fn seed_project(pool: &PgPool, tenant_id: Uuid, code: &str) -> Uuid {
+    // TEAM-COLLAB：每租户解析 fixture-team（铺 dev-off 资格锚）。
+    let team = ensure_fixture_team(pool, tenant_id).await;
     bootstrap_project(
         pool,
         BootstrapRequest {
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id,
+            team_id: team,
         },
     )
     .await
     .expect("bootstrap project")
     .project_id
+}
+
+/// TEAM-COLLAB 夹具：为租户铺 dev-off 主体 + fixture-team + Owner 成员行，
+/// 供 bootstrap（真实调用者路径要求 owning Team 有效人类成员资格）使用。
+async fn ensure_fixture_team(pool: &sqlx::PgPool, tenant_id: Uuid) -> Uuid {
+    sqlx::query(
+        "INSERT INTO core.principal (id, kind, display_name, is_active) \
+         VALUES ('00000000-0000-0000-0000-0000000000ff', 'human', 'dev-off', true) \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'fixture-team') \
+         ON CONFLICT (tenant_id, name) WHERE name = 'fixture-team' DO UPDATE SET updated_at = now()",
+    )
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let team: Uuid = sqlx::query_scalar(
+        "SELECT id FROM core.team WHERE tenant_id = $1 AND name = 'fixture-team'",
+    )
+    .bind(tenant_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, '00000000-0000-0000-0000-0000000000ff', $2, 'owner') \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(team)
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    team
 }
 
 async fn seed_verified_repo(pool: &PgPool, project: Uuid) -> Uuid {
@@ -488,6 +530,16 @@ async fn close_disposes_pending_items_and_releases_gate(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    // TEAM-COLLAB：Lead 主体加 fixture-team 成员行（普通可见性/确认边界）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES (core.fixture_team_id($1), $2, $1, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant_id)
+    .bind(lead)
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let repo = seed_verified_repo(&pool, project).await;
     let (_doc, kb_rev) = seed_kb_draft(&pool, project).await;
@@ -628,7 +680,25 @@ async fn close_disposes_pending_items_and_releases_gate(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn list_and_detail_are_project_scoped(pool: PgPool) {
     let project = seed_project(&pool, SYSTEM_TENANT, "D5-D").await;
-    let stranger = seed_project(&pool, SYSTEM_TENANT, "D5-D2").await;
+    // TEAM-COLLAB 边界：stranger 项目归属另一 Team（原「同租户非成员」前提废止）。
+    let other_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'd5-other') RETURNING id",
+    )
+    .bind(SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let stranger: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.project (tenant_id, team_id, customer_id, code, name, status) \
+         SELECT $1, $2, customer_id, 'D5-D2', 'D5-D2', 'planning' FROM core.project WHERE id = $3 \
+         RETURNING id",
+    )
+    .bind(SYSTEM_TENANT)
+    .bind(other_team)
+    .bind(project)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     common::join_dev(&pool, project).await;
     let repo = seed_verified_repo(&pool, project).await;
     let (doc, kb_rev) = seed_kb_draft(&pool, project).await;
@@ -720,7 +790,25 @@ async fn identity_synthesis_gates(pool: PgPool) {
     .await
     .unwrap();
     let project = seed_project(&pool, tenant_id, "D5-G").await;
-    let stranger = seed_project(&pool, tenant_id, "D5-G2").await;
+    // TEAM-COLLAB 边界：stranger 项目归属另一 Team。
+    let other_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'd5g-other') RETURNING id",
+    )
+    .bind(tenant_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let stranger: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.project (tenant_id, team_id, customer_id, code, name, status) \
+         SELECT $1, $2, customer_id, 'D5-G2', 'D5-G2', 'planning' FROM core.project WHERE id = $3 \
+         RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(other_team)
+    .bind(project)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let app = router_with_auth_config(
         pool.clone(),
         Arc::new(JWKSCache::from_pem(PUBLIC_PEM).unwrap()),
@@ -770,6 +858,15 @@ async fn identity_synthesis_gates(pool: PgPool) {
     )
     .bind(tenant_id)
     .bind(project)
+    .bind(lead)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // TEAM-COLLAB：Lead 主体加 fixture-team 成员行（普通可见性/确认边界）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role)          VALUES (core.fixture_team_id($1), $2, $1, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant_id)
     .bind(lead)
     .execute(&pool)
     .await

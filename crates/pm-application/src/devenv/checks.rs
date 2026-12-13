@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::binding::project_repository_ids;
 use super::{device_owner, fetch_device, list_bindings, DeviceError, DeviceReadiness, DeviceRow};
-use crate::authz::require_project_member;
+use crate::authz::{require_project_member, CallerScope};
 use crate::caller::HumanActor;
 
 /// 客户端上报的自检结果。
@@ -64,6 +64,7 @@ pub async fn report_checks(
             caller.principal_id,
             caller.tenant_id,
             binding.project_id,
+            CallerScope::from_auth_mode(&caller.auth_mode),
         )
         .await
         .is_ok();

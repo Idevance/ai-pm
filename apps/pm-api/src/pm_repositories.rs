@@ -193,10 +193,9 @@ fn repository_error(err: RepositoryError) -> Response {
 async fn project_in_tenant(
     pool: &sqlx::PgPool,
     project_id: Uuid,
-    tenant_id: Uuid,
-    principal_id: Uuid,
+    caller: &AuthedPrincipal,
 ) -> Result<(), Response> {
-    match crate::support::project_visible(pool, project_id, tenant_id, principal_id).await {
+    match crate::support::project_visible(pool, project_id, caller).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(repository_error(RepositoryError::ProjectNotFound)),
         Err(err) => Err(repository_error(RepositoryError::Db(err))),
@@ -224,14 +223,7 @@ async fn list_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     match list_repositories(&state.pool, project_id).await {
@@ -253,14 +245,7 @@ async fn create_handler(
     Path(project_id): Path<Uuid>,
     Json(req): Json<CreateRepositoryRequest>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     let actor = principal.audit_actor();
@@ -390,14 +375,7 @@ async fn list_keys_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     match list_ssh_keys(&state.pool, project_id).await {
@@ -425,14 +403,7 @@ async fn create_key_handler(
     Path(project_id): Path<Uuid>,
     body: Option<Json<CreateKeyRequest>>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     let rotate = body.map(|Json(req)| req.rotate).unwrap_or(false);
@@ -459,14 +430,7 @@ async fn import_key_handler(
     Path(project_id): Path<Uuid>,
     Json(req): Json<ImportKeyRequest>,
 ) -> Response {
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     let actor = principal.audit_actor();
@@ -530,14 +494,7 @@ async fn rename_key_handler(
     let Some(project_id) = key_project else {
         return repository_error(RepositoryError::SshKeyNotFound);
     };
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     let actor = principal.audit_actor();
@@ -560,14 +517,7 @@ async fn revoke_one_key_handler(
     let Some(project_id) = key_project else {
         return repository_error(RepositoryError::SshKeyNotFound);
     };
-    if let Err(resp) = project_in_tenant(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
         return resp;
     }
     let actor = principal.audit_actor();
