@@ -13,6 +13,8 @@ on:
       - ".cargo/config.toml"
       - "crates/**"
       - "apps/**"
+      - "migrations/**"
+      - "docs/reference/ai-pm-migration-ledger.md"
       - ".github/workflows/pa08-registry-portability.yml"
   push:
     branches: [master]
