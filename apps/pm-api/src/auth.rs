@@ -613,7 +613,10 @@ const MCP_TOOL_PERMISSIONS: [(&str, McpToolPermission); 26] = [
         "pm_submit_technical_design",
         McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
     ),
-    ("pm_get_submission_status", McpToolPermission::ReadCapability),
+    (
+        "pm_get_submission_status",
+        McpToolPermission::ReadCapability,
+    ),
     ("pm_get_task_context", McpToolPermission::ReadCapability),
     ("pm_list_tasks", McpToolPermission::ReadCapability),
     (
@@ -624,10 +627,19 @@ const MCP_TOOL_PERMISSIONS: [(&str, McpToolPermission); 26] = [
         "pm_propose_document",
         McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
     ),
-    ("pm_confirm_document_proposal", McpToolPermission::HumanInteractiveOnly),
-    ("pm_veto_document_revision", McpToolPermission::HumanInteractiveOnly),
+    (
+        "pm_confirm_document_proposal",
+        McpToolPermission::HumanInteractiveOnly,
+    ),
+    (
+        "pm_veto_document_revision",
+        McpToolPermission::HumanInteractiveOnly,
+    ),
     ("pm_discovery_get", McpToolPermission::ReadCapability),
-    ("pm_discovery_get_context", McpToolPermission::ReadCapability),
+    (
+        "pm_discovery_get_context",
+        McpToolPermission::ReadCapability,
+    ),
     (
         "pm_discovery_submit_findings",
         McpToolPermission::ReadAndRequires("PM_MCP_DOCUMENT_WRITE"),
@@ -649,14 +661,26 @@ const MCP_TOOL_PERMISSIONS: [(&str, McpToolPermission); 26] = [
         "pm_report_interaction",
         McpToolPermission::Requires("PM_MCP_AGENT_REPORT"),
     ),
-    ("pm_poll_commands", McpToolPermission::Requires("PM_MCP_COMMAND")),
-    ("pm_ack_command", McpToolPermission::Requires("PM_MCP_COMMAND")),
+    (
+        "pm_poll_commands",
+        McpToolPermission::Requires("PM_MCP_COMMAND"),
+    ),
+    (
+        "pm_ack_command",
+        McpToolPermission::Requires("PM_MCP_COMMAND"),
+    ),
     (
         "pm_report_checkpoint",
         McpToolPermission::Requires("PM_MCP_AGENT_REPORT"),
     ),
-    ("pm_discover_runs", McpToolPermission::Requires("PM_MCP_COMMAND")),
-    ("pm_reacquire_lease", McpToolPermission::Requires("PM_MCP_COMMAND")),
+    (
+        "pm_discover_runs",
+        McpToolPermission::Requires("PM_MCP_COMMAND"),
+    ),
+    (
+        "pm_reacquire_lease",
+        McpToolPermission::Requires("PM_MCP_COMMAND"),
+    ),
     (
         "pm_report_consumption",
         McpToolPermission::Requires("PM_MCP_AGENT_REPORT"),
@@ -687,10 +711,7 @@ pub async fn require_mcp_permission(
         // The GET/SSE transport is read-side only; keep its historical READ gate
         // for Client Credentials. LMMS JWTs continue through the L2 member gate.
         if is_client_credential && !identity.has_permission(MCP_READ_PERMISSION) {
-            return forbidden(
-                "IAM_PERM_3001",
-                "permission denied: PM_MCP_READ required",
-            );
+            return forbidden("IAM_PERM_3001", "permission denied: PM_MCP_READ required");
         }
         return next.run(request).await;
     }
@@ -720,18 +741,12 @@ pub async fn require_mcp_permission(
         }
         Some(McpToolPermission::ReadCapability) if is_client_credential => {
             if !identity.has_permission(MCP_READ_PERMISSION) {
-                return forbidden(
-                    "IAM_PERM_3001",
-                    "permission denied: PM_MCP_READ required",
-                );
+                return forbidden("IAM_PERM_3001", "permission denied: PM_MCP_READ required");
             }
         }
         Some(McpToolPermission::ReadAndRequires(permission)) if is_client_credential => {
             if !identity.has_permission(MCP_READ_PERMISSION) {
-                return forbidden(
-                    "IAM_PERM_3001",
-                    "permission denied: PM_MCP_READ required",
-                );
+                return forbidden("IAM_PERM_3001", "permission denied: PM_MCP_READ required");
             }
             if !identity.has_permission(permission) {
                 return forbidden(

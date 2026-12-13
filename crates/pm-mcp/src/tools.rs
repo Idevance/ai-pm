@@ -1855,7 +1855,7 @@ pub async fn report_checkpoint(
     .map_err(|e| ToolError::InvalidRequest(e.to_string()))?;
     let _ = device;
     Ok(json!({ "checkpoint_id": id, "replayed": false }))
-} 
+}
 
 #[cfg(test)]
 mod human_confirmation_auth_tests {
