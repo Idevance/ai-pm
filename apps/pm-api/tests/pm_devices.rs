@@ -105,6 +105,16 @@ async fn seed_member(pool: &PgPool, tenant_id: Uuid, sub: &str) -> Uuid {
     .execute(pool)
     .await
     .unwrap();
+    // TEAM-COLLAB：主体加 fixture-team 成员行（普通可见性边界 = owning Team）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES (core.fixture_team_id($1), $2, $1, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant_id)
+    .bind(principal)
+    .execute(pool)
+    .await
+    .unwrap();
     principal
 }
 
@@ -127,8 +137,7 @@ async fn seed_project(
     member: Uuid,
 ) -> Uuid {
     let project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
-         VALUES ($1, $2, $3, $3, 'planning') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, $3, $3, 'planning', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(tenant_id)
     .bind(customer_id)
@@ -385,9 +394,17 @@ async fn bind_checks_revoke_flow(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // 非成员项目 → 404（bob 不是任何项目成员）
+    // TEAM-COLLAB 边界：bob 是另一 Team 的成员（fixture-team 行移除）→ 404
     let bob = token_for("bob", 1);
-    seed_member(&pool, tenant, "bob").await;
+    let bob_id = seed_member(&pool, tenant, "bob").await;
+    sqlx::query(
+        "DELETE FROM core.team_member tm USING core.team t           WHERE tm.team_id = t.id AND t.tenant_id = $1 AND tm.principal_id = $2",
+    )
+    .bind(tenant)
+    .bind(bob_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     let (status, _) = body_json(
         app.clone()
             .oneshot(request(

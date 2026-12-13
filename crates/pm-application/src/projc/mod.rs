@@ -18,7 +18,7 @@
 //!
 //! 门禁不破（fail-closed，与 pc 同口径）：
 //! * 正式写入（审批 approve/reject + 发布 + 冲突处置）= 真人主体（`kind='human'`）
-//!   + A3 权限闸（Lead OR `core.approver_grant` 生效行）——AI/服务主体恒 403；
+//!   + 治理授权闸（owning Team 有效人类成员）——AI/服务主体恒 403；
 //! * 提案面（create/submit）与草稿面（对象/关系/来源/证据）不判主体身份——AI 只能
 //!   提案、产物恒 draft，`lifecycle_status` 永不入 active（正式推进只发生在 ProjC
 //!   自己的发布事务）；
@@ -148,8 +148,8 @@ pub fn canonical_proposal_hash(
 
 // ── 主体门禁（正式写入）──────────────────────────────────────────────────
 
-/// 真人主体 + A3 权限（正式写入唯一门：审批裁决 + 发布 + 冲突处置；AI/服务主体
-/// 恒 403，pc::ensure_formal_authorized 同款模式）。
+/// 真人主体 + 治理授权（owning Team 有效人类成员；正式写入唯一门：审批裁决 +
+/// 发布 + 冲突处置；AI/服务主体恒 403，pc::ensure_formal_authorized 同款模式）。
 pub(crate) async fn ensure_formal_authorized(
     pool: &PgPool,
     project_id: Uuid,

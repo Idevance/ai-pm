@@ -1457,8 +1457,7 @@ mod tests {
             project_id.simple().to_string()[..8].to_uppercase()
         );
         sqlx::query(
-            "INSERT INTO core.project (id, customer_id, code, name, description, tenant_id) \
-             VALUES ($1, $2, $3, 'Interview Project', '访谈注入投影项目', $4)",
+            "INSERT INTO core.project (id, customer_id, code, name, description, tenant_id, team_id) VALUES ($1, $2, $3, 'Interview Project', '访谈注入投影项目', $4, core.fixture_team_id($4))",
         )
         .bind(project_id)
         .bind(customer_id)

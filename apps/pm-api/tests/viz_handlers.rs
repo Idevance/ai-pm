@@ -148,6 +148,16 @@ async fn seed_member(pool: &PgPool, tenant_id: Uuid, sub: &str) -> Uuid {
     .execute(pool)
     .await
     .unwrap();
+    // TEAM-COLLAB：主体加 fixture-team 成员行（普通可见性边界 = owning Team）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES (core.fixture_team_id($1), $2, $1, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant_id)
+    .bind(principal)
+    .execute(pool)
+    .await
+    .unwrap();
     principal
 }
 
@@ -182,8 +192,7 @@ async fn seed_project(
     member: Uuid,
 ) -> Uuid {
     let project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (tenant_id, customer_id, code, name, status) \
-         VALUES ($1, $2, $3, $3, 'active') RETURNING id",
+        "INSERT INTO core.project (tenant_id, customer_id, code, name, status, team_id) VALUES ($1, $2, $3, $3, 'active', core.fixture_team_id($1)) RETURNING id",
     )
     .bind(tenant_id)
     .bind(customer_id)

@@ -82,6 +82,7 @@ async fn tasks_pagination_clamps_and_slices(pool: PgPool) {
             project_code: "PG-1".into(),
             project_name: "pg".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -133,6 +134,7 @@ async fn project_scoped_lists_filter_by_project(pool: PgPool) {
             project_code: "FLT-A".into(),
             project_name: "a".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -144,6 +146,7 @@ async fn project_scoped_lists_filter_by_project(pool: PgPool) {
             project_code: "FLT-B".into(),
             project_name: "b".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -174,6 +177,7 @@ async fn lists_order_created_at_desc(pool: PgPool) {
             project_code: "ORD-1".into(),
             project_name: "o".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -207,6 +211,7 @@ async fn task_row_shape_matches_frontend_contract(pool: PgPool) {
             project_code: "SHP-1".into(),
             project_name: "s".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -243,6 +248,7 @@ async fn milestones_list_scopes_orders_and_carries_task_link(pool: PgPool) {
             project_code: "MS-1".into(),
             project_name: "ms".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -254,6 +260,7 @@ async fn milestones_list_scopes_orders_and_carries_task_link(pool: PgPool) {
             project_code: "MS-2".into(),
             project_name: "ms2".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -343,6 +350,7 @@ async fn decisions_join_change_proposal_fields(pool: PgPool) {
             project_code: "DEC-1".into(),
             project_name: "dec".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -469,6 +477,7 @@ async fn revisions_list_orders_by_version_desc(pool: PgPool) {
             project_code: "REV-1".into(),
             project_name: "r".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -605,6 +614,7 @@ async fn task_list_exposes_pa07_scheduling_material(pool: PgPool) {
             project_code: "PA07-L".into(),
             project_name: "pa07".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

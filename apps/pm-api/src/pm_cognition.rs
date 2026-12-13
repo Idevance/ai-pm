@@ -28,8 +28,7 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::{
-    ensure_trusted_context, require_human_decision_context, require_project_visible, ApiError,
-    ApiResult,
+    require_human_decision_context, require_project_visible, ApiError, ApiResult,
 };
 use pm_ai::identity_synthesis::LlmIdentitySynthesis;
 use pm_application::identity::{apply_identity_drafts, assemble_identity_input, IdentityError};
@@ -55,13 +54,7 @@ async fn overview(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
 
     let runs = repo(&state)
         .recent_runs(caller.tenant_id, project_id, 20)
@@ -175,7 +168,7 @@ async fn identity_synthesis(
     Path(project_id): Path<Uuid>,
     Query(query): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    ensure_trusted_context(&caller)?;
+    require_human_decision_context(&state.pool, &caller).await?;
     // round_id 调用方生成透传（GAP-02/D6.6 §4）：同一轮重试携带同 round_id →
     // 槽位键幂等；缺省=服务端生成（新轮）。
     let round_id = match query.get("round_id") {
@@ -184,13 +177,7 @@ async fn identity_synthesis(
         }
         None => Uuid::new_v4(),
     };
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let actor = caller.audit_actor();
 
     let input = assemble_identity_input(&state.pool, project_id)
@@ -252,13 +239,7 @@ async fn start_run(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
 
     let (repo_versions, items) = derive_items(&state, caller.tenant_id, project_id).await?;
     let scope = json!({
@@ -302,13 +283,7 @@ async fn decide_item(
     Path((project_id, item_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<DecisionBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     // SEC-P1-1：正式决策 = 交互式真人主体（查库 kind='human'）；Agent/Service 可提案不可确认。
     require_human_decision_context(&state.pool, &caller).await?;
 
@@ -345,13 +320,7 @@ async fn knowledge(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
 
     let items = repo(&state)
         .active_knowledge(caller.tenant_id, project_id)

@@ -64,6 +64,12 @@ async fn list_handler(
     {
         return resp;
     }
+    // DEV-TASK-046：名册是 Team-wide 读面——机器/委托通道不继承成员可见性。
+    if crate::team_llm_guard::caller_scope(&caller)
+        != pm_application::authz::CallerScope::TrustedHuman
+    {
+        return err_forbidden("interactive human session required");
+    }
     // 名册只读对所有 ACTIVE 成员开放（基线 §3：Member 可读名册；管理动作
     // 仍走下方各写端点的 Owner 闸）。
     match member_repo(&state.pool).list_members(team_id).await {
@@ -95,6 +101,12 @@ async fn detail_handler(
         crate::team_llm_guard::verify_active_team_member(&state.pool, &caller, team_id).await
     {
         return resp;
+    }
+    // DEV-TASK-046：成员详情（Owner-only）同名册——机器/委托通道先行拒绝。
+    if crate::team_llm_guard::caller_scope(&caller)
+        != pm_application::authz::CallerScope::TrustedHuman
+    {
+        return err_forbidden("interactive human session required");
     }
     if !caller.is_admin {
         return err_forbidden("team owner required");
@@ -260,11 +272,17 @@ async fn run_change(
     let outcome_cell = std::sync::Mutex::new(None::<Value>);
     // 事务管线（锁序/级联/审计）在仓储；authorize 纯函数在锁内回调裁决。
     let result = member_repo(pool)
-        .apply_change(team_id, &actor, op.target(), &|snap: ChangeSnapshot| {
-            let (outcome, writes, audits) = authorize(snap, &op, caller.principal_id)?;
-            *outcome_cell.lock().unwrap() = Some(outcome);
-            Ok((writes, audits))
-        })
+        .apply_change(
+            team_id,
+            &actor,
+            op.target(),
+            crate::team_llm_guard::caller_scope(caller),
+            &|snap: ChangeSnapshot| {
+                let (outcome, writes, audits) = authorize(snap, &op, caller.principal_id)?;
+                *outcome_cell.lock().unwrap() = Some(outcome);
+                Ok((writes, audits))
+            },
+        )
         .await;
     match result {
         Ok(_) => {
@@ -276,7 +294,9 @@ async fn run_change(
         Err(MemberRepoError::RuleRejected(code, message)) => {
             // 规则拒绝：错误码契约（权限类 403，缺失 404，角色值非法 400，其余 409）。
             match code.as_str() {
-                "TEAM_OWNER_REQUIRED" | "OWNER_REMOVE_OWNER" => err_forbidden(&message),
+                "TEAM_OWNER_REQUIRED" | "OWNER_REMOVE_OWNER" | "TRUSTED_HUMAN_REQUIRED" => {
+                    err_forbidden(&message)
+                }
                 "MEMBER_NOT_FOUND" => err_not_found(&message),
                 "ROLE_MUST_BE_MEMBER" => bad_request(&message),
                 _ => conflict(&code, &message),

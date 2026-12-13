@@ -38,6 +38,28 @@ pub trait GuardQueryRepo: Send + Sync {
         run_id: Uuid,
     ) -> Result<Option<Uuid>, sqlx::Error>;
 
+    /// Issue 归属项目（DEV-TASK-038-SECURITY-04-R1 / R-04-03：ID 级写操作
+    /// 可见性前置——不存在/跨租户 → None，HTTP 层统一 404）。
+    async fn issue_project_id(
+        &self,
+        tenant_id: Uuid,
+        issue_id: Uuid,
+    ) -> Result<Option<Uuid>, sqlx::Error>;
+
+    /// Risk 归属项目（同 [`GuardQueryRepo::issue_project_id`] 口径）。
+    async fn risk_project_id(
+        &self,
+        tenant_id: Uuid,
+        risk_id: Uuid,
+    ) -> Result<Option<Uuid>, sqlx::Error>;
+
+    /// Blocker 归属项目（同 [`GuardQueryRepo::issue_project_id`] 口径）。
+    async fn blocker_project_id(
+        &self,
+        tenant_id: Uuid,
+        blocker_id: Uuid,
+    ) -> Result<Option<Uuid>, sqlx::Error>;
+
     /// 项目存在性（pm_write 任务创建的归属前置）。
     async fn project_exists(&self, tenant_id: Uuid, project_id: Uuid) -> Result<bool, sqlx::Error>;
 

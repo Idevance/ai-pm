@@ -31,8 +31,7 @@ async fn seed_task(pool: &PgPool, code: &str, status: &str, assigned: bool) -> S
     .await
     .unwrap();
     let project_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO core.project (customer_id, code, name, tenant_id) \
-         VALUES ($1, $2, 'oh', $3) RETURNING id",
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) VALUES ($1, $2, 'oh', $3, core.fixture_team_id($3)) RETURNING id",
     )
     .bind(customer_id)
     .bind(code.to_string())
@@ -418,6 +417,7 @@ async fn auto_resolves_assignee_and_creates_run_for_role_anchored_task(pool: PgP
             project_code: "OH-D2A".into(),
             project_name: "d2a".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -471,6 +471,7 @@ async fn no_qualified_executor_records_waiting_and_skips_run(pool: PgPool) {
             project_code: "OH-D2B".into(),
             project_name: "d2b".into(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await

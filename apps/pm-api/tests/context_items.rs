@@ -78,31 +78,36 @@ async fn seed(pool: &PgPool, code: &str) -> (axum::Router, Uuid, Uuid) {
     .await
     .unwrap();
 
-    let outcome = pm_application::bootstrap::bootstrap_project(
-        pool,
-        pm_application::bootstrap::BootstrapRequest {
-            project_code: code.to_string(),
-            project_name: format!("Project {code}"),
-            tenant_id,
-        },
-    )
-    .await
-    .unwrap();
-    let project_id = outcome.project_id;
-
     let a = app(pool.clone());
-    // 首管理员激活（真人主体）并加入项目。
+    // 首管理员激活（真人主体）。
     let me = send(&a, req("GET", "/v1/pm/me", None)).await;
     assert_eq!(me.0, StatusCode::OK, "activate: {}", me.1);
     let human: Uuid = me.1["principal_id"].as_str().unwrap().parse().unwrap();
-    // P4-ORG Phase 2：first_admin 只落预登记行，管理操作（激活他人）要求
-    // Team Owner——先认领建团。
+    // TEAM-COLLAB：先认领建团（每租户一队），Project bootstrap 以该真实 Team
+    // 为 owning Team（synthetic 路径仅校验同租户存在性）。
     let (team_status, team_body) = send(
         &a,
         req("POST", "/v1/pm/teams", Some(json!({ "name": "Ctx Team" }))),
     )
     .await;
     assert_eq!(team_status, StatusCode::CREATED, "{team_body}");
+    let fixture_team: Uuid = team_body["id"]
+        .as_str()
+        .expect("team id in create response")
+        .parse()
+        .unwrap();
+    let outcome = pm_application::bootstrap::bootstrap_project(
+        pool,
+        pm_application::bootstrap::BootstrapRequest {
+            project_code: code.to_string(),
+            project_name: format!("Project {code}"),
+            tenant_id,
+            team_id: fixture_team,
+        },
+    )
+    .await
+    .unwrap();
+    let project_id = outcome.project_id;
     sqlx::query(
         "INSERT INTO core.project_member (tenant_id, project_id, principal_id, role) \
          SELECT tenant_id, $1, $2, 'owner' FROM core.project WHERE id = $1 \
@@ -583,4 +588,43 @@ async fn cross_owner_access_is_404_same_shape(pool: PgPool) {
     let (status, listed) = send(&a, req("GET", &base, None)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+}
+
+/// TEAM-COLLAB 夹具：为新租户铺 dev-off 主体 + fixture-team + Owner 成员行，
+/// 供 bootstrap（真实调用者路径要求 owning Team 有效人类成员资格）使用。
+async fn ensure_fixture_team(pool: &sqlx::PgPool, tenant_id: Uuid) -> Uuid {
+    sqlx::query(
+        "INSERT INTO core.principal (id, kind, display_name, is_active) \
+         VALUES ('00000000-0000-0000-0000-0000000000ff', 'human', 'dev-off', true) \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'fixture-team') \
+         ON CONFLICT (tenant_id, name) WHERE name = 'fixture-team' DO UPDATE SET updated_at = now()",
+    )
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let team: Uuid = sqlx::query_scalar(
+        "SELECT id FROM core.team WHERE tenant_id = $1 AND name = 'fixture-team'",
+    )
+    .bind(tenant_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, '00000000-0000-0000-0000-0000000000ff', $2, 'owner') \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(team)
+    .bind(tenant_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    team
 }

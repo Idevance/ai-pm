@@ -187,7 +187,7 @@ async fn flow_00_url_hardening_rejects_non_ssh(pool: PgPool) {
             .oneshot(json_request(
                 "POST",
                 "/v1/pm/projects",
-                json!({ "code": "E2E-FLOW-URL", "name": "URL 硬化门" }),
+                json!({ "code": "E2E-FLOW-URL", "name": "URL 硬化门", "team_id": pm_domain::FIXTURE_TEAM }),
             ))
             .await
             .unwrap(),
@@ -242,7 +242,7 @@ async fn flow_01_verify_real_remotes(pool: PgPool) {
             .oneshot(json_request(
                 "POST",
                 "/v1/pm/projects",
-                json!({ "code": "E2E-FLOW-01", "name": "真实远端接入" }),
+                json!({ "code": "E2E-FLOW-01", "name": "真实远端接入", "team_id": pm_domain::FIXTURE_TEAM }),
             ))
             .await
             .unwrap(),
@@ -370,7 +370,7 @@ async fn flow_04_cold_start_import_from_real_repo(pool: PgPool) {
             .oneshot(json_request(
                 "POST",
                 "/v1/pm/projects",
-                json!({ "code": "E2E-FLOW-04", "name": "冷启动导入" }),
+                json!({ "code": "E2E-FLOW-04", "name": "冷启动导入", "team_id": pm_domain::FIXTURE_TEAM }),
             ))
             .await
             .unwrap(),
@@ -631,7 +631,7 @@ async fn flow_06_requirement_design_plan_task_flow(pool: PgPool) {
             .oneshot(json_request(
                 "POST",
                 "/v1/pm/projects",
-                json!({ "code": "E2E-FLOW-06", "name": "状态机主链" }),
+                json!({ "code": "E2E-FLOW-06", "name": "状态机主链", "team_id": pm_domain::FIXTURE_TEAM }),
             ))
             .await
             .unwrap(),
@@ -1065,7 +1065,7 @@ async fn flow_14_cross_tenant_isolation(pool: PgPool) {
             .oneshot(json_request(
                 "POST",
                 "/v1/pm/projects",
-                json!({ "code": "E2E-FLOW-14", "name": "隔离门" }),
+                json!({ "code": "E2E-FLOW-14", "name": "隔离门", "team_id": pm_domain::FIXTURE_TEAM }),
             ))
             .await
             .unwrap(),
@@ -1111,7 +1111,7 @@ async fn flow_15_archive_and_no_key_leak(pool: PgPool) {
             .oneshot(json_request(
                 "POST",
                 "/v1/pm/projects",
-                json!({ "code": "E2E-FLOW-15", "name": "归档门" }),
+                json!({ "code": "E2E-FLOW-15", "name": "归档门", "team_id": pm_domain::FIXTURE_TEAM }),
             ))
             .await
             .unwrap(),

@@ -406,6 +406,38 @@ fn is_self_service_path(path: &str) -> bool {
         || path == "/v1/pm/invitation-links/accept"
 }
 
+/// off 模式允许的非生产环境名（DEV-TASK-038-SECURITY-04-R1 / R-04-04 严格
+/// 允许列表）。仓库与部署面未使用其他非生产环境名（`AI_PM_ENV` 仅
+/// `production` 标记一种取值在用），因此不设扩展点：新增环境名必须显式
+/// 修改此处并走审查，不得默默扩大。
+const OFF_MODE_ALLOWED_ENVS: [&str; 2] = ["dev", "test"];
+
+/// off 模式启动守卫（fail-to-start，R-04-04 严格允许列表）：`AI_PM_AUTH_MODE=off`
+/// 只允许在**显式声明的**开发/测试环境运行——`AI_PM_ENV` 必须精确等于 `dev`
+/// 或 `test`。未设置、空串、`production`、未知值一律**拒绝启动**：不能依赖
+/// 「生产部署应该正确设置环境变量」的约定兜底，也不能让未标记环境静默以
+/// dev-off Owner principal 免鉴权跑起来。其余 auth_mode（`jwks` 等，默认
+/// fail-closed）与任意 env 组合不受影响。
+///
+/// 矩阵：
+///
+/// | AI_PM_AUTH_MODE | AI_PM_ENV | 结果 |
+/// |---|---|---|
+/// | off | dev / test | 允许 |
+/// | off | production | 拒绝 |
+/// | off | 未设置/空/未知值 | 拒绝 |
+/// | jwks（或其他） | 任意 | 正常启动 |
+pub fn ensure_off_mode_allowed(auth_mode: &str, deploy_env: &str) -> Result<(), &'static str> {
+    if auth_mode != "off" {
+        return Ok(());
+    }
+    if OFF_MODE_ALLOWED_ENVS.contains(&deploy_env) {
+        Ok(())
+    } else {
+        Err("AI_PM_AUTH_MODE=off requires AI_PM_ENV to be explicitly 'dev' or 'test' (got unset, empty, or unknown value)")
+    }
+}
+
 /// `AI_PM_AUTH_MODE=off`: inject the fixed `dev-off` principal instead of
 /// removing the gates. The row is materialised only for write requests so an
 /// empty test database keeps answering zero totals for `GET /v1/pm/principals`.
@@ -844,5 +876,29 @@ mod tests {
         let id = identity(c);
         assert_eq!(id.purpose.as_deref(), Some("42"));
         assert_eq!(id.auth_mode(), "unknown");
+    }
+
+    #[test]
+    fn off_mode_env_matrix_is_strict_allowlist() {
+        // DEV-TASK-038-SECURITY-04-R1 / R-04-04 全矩阵（fail-to-start）：
+        // off 只在显式 dev/test 放行；production、未设置（空串）、未知值一律
+        // 拒绝——不依赖「生产应该正确设置环境变量」的约定兜底。
+        assert!(ensure_off_mode_allowed("off", "dev").is_ok());
+        assert!(ensure_off_mode_allowed("off", "test").is_ok());
+
+        assert!(ensure_off_mode_allowed("off", "production").is_err());
+        assert!(ensure_off_mode_allowed("off", "").is_err()); // 未设置（unwrap_or_default）
+        assert!(ensure_off_mode_allowed("off", "staging").is_err()); // 未知值
+        assert!(ensure_off_mode_allowed("off", "prod").is_err());
+        assert!(ensure_off_mode_allowed("off", " dev").is_err()); // 不 trim：精确匹配
+        assert!(ensure_off_mode_allowed("off", "DEV").is_err()); // 大小写敏感
+    }
+
+    #[test]
+    fn jwks_mode_always_starts() {
+        // jwks（默认 fail-closed）+ 任意 env → 放行（R-04-04 不影响非 off 模式）。
+        assert!(ensure_off_mode_allowed("jwks", "production").is_ok());
+        assert!(ensure_off_mode_allowed("jwks", "").is_ok());
+        assert!(ensure_off_mode_allowed("jwks", "unknown-env").is_ok());
     }
 }

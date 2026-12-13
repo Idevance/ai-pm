@@ -13,7 +13,7 @@
 //!
 //! 纪律：
 //! - 全端点先 `require_project_visible`（或 artifact→project→成员链）；
-//! - 写侧 `ensure_trusted_context`（机器凭据 403）；
+//! - 写侧统一人工决策通道门 `require_human_decision_context`（机器通道 403）；
 //! - 错误体只带 `{message}`（仓库惯例），`VizError` 映射 404/409/400/500。
 
 use axum::{
@@ -30,7 +30,7 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::{
-    ensure_trusted_context, paging, require_project_visible, ApiError, ApiResult,
+    paging, require_human_decision_context, require_project_visible, ApiError, ApiResult,
 };
 use pm_application::actor::AuditActor;
 use pm_application::repo::viz_read::VizReadRepo;
@@ -122,13 +122,7 @@ async fn slots(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
 
     let rows = list_slot_summaries(&state.pool, project_id, caller.tenant_id).await?;
 
@@ -146,13 +140,7 @@ async fn artifact_detail(
     let artifact = svc_get_artifact(&state.pool, artifact_id)
         .await
         .map_err(map_error)?;
-    require_project_visible(
-        &state.pool,
-        artifact.project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, artifact.project_id, &caller).await?;
 
     // spec 正身优先经服务读取；取不到时回退本地非空投影快照并标 spec_stale=true
     // （避免前端详情页与编辑器丢失 spec）。
@@ -215,13 +203,7 @@ async fn artifact_output(
     let artifact = svc_get_artifact(&state.pool, artifact_id)
         .await
         .map_err(map_error)?;
-    require_project_visible(
-        &state.pool,
-        artifact.project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, artifact.project_id, &caller).await?;
 
     let publisher = state
         .viz_publisher
@@ -271,13 +253,7 @@ async fn list_artifacts(
     Path(project_id): Path<Uuid>,
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
 
     let page = paging(&params);
     let slot_key = params.get("slot_key").filter(|s| !s.trim().is_empty());
@@ -337,14 +313,8 @@ async fn create_artifact(
     Path(project_id): Path<Uuid>,
     Json(body): Json<CreateArtifactBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
-    ensure_trusted_context(&caller)?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
+    require_human_decision_context(&state.pool, &caller).await?;
 
     let computed_hash = sha256_json_hex(&body.spec);
     let spec_hash = body
@@ -395,14 +365,8 @@ async fn approval_request(
     let artifact = svc_get_artifact(&state.pool, artifact_id)
         .await
         .map_err(map_error)?;
-    require_project_visible(
-        &state.pool,
-        artifact.project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
-    ensure_trusted_context(&caller)?;
+    require_project_visible(&state.pool, artifact.project_id, &caller).await?;
+    require_human_decision_context(&state.pool, &caller).await?;
 
     let approval_id = request_approval(&state.pool, artifact_id, &audit_actor(&caller))
         .await
@@ -430,14 +394,8 @@ async fn approval_decision(
     let project_id = approval_project(&state.pool, approval_id)
         .await?
         .ok_or(ApiError::NotFound("visualization approval not found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
-    ensure_trusted_context(&caller)?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
+    require_human_decision_context(&state.pool, &caller).await?;
 
     decide_approval(
         &state.pool,
@@ -463,13 +421,7 @@ async fn artifact_refresh(
     let artifact = svc_get_artifact(&state.pool, artifact_id)
         .await
         .map_err(map_error)?;
-    require_project_visible(
-        &state.pool,
-        artifact.project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, artifact.project_id, &caller).await?;
 
     // 当前实现：比对 source_hash 与源对象现状（重算），失配则置 stale。
     // 源对象重算属 V0-3 后续接线（needs DB aggregation）；此处先落标记路径。
@@ -491,13 +443,7 @@ async fn live_graph(
     Extension(caller): Extension<AuthedPrincipal>,
     Path((project_id, view_kind)): Path<(Uuid, String)>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
 
     let repo = crate::support::repos::viz_read_repo(&state.pool);
     let (spec, truncated) = match view_kind.as_str() {

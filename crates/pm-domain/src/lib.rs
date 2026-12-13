@@ -34,7 +34,7 @@ pub use task_run::{
 pub use task_transition::{
     allowed_edges, validate_transition, SupersedeIntent, TransitionError, TransitionInput,
 };
-pub use team::{TeamRole, SYSTEM_TENANT};
+pub use team::{TeamRole, FIXTURE_TEAM, SYSTEM_TENANT};
 pub use visualization::{
     validate, DerivedTrace, Nature, RelationRegistry, RelationStatus, Severity, SourceRef,
     ValidationReport, VizProblem, VizSpec,

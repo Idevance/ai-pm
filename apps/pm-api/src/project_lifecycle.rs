@@ -1,15 +1,15 @@
-//! `POST /v1/pm/projects/{project_id}/close`、`POST .../reopen`（P4-ORG Phase 5，
-//! DR-PA-05）、`DELETE /v1/pm/projects/{project_id}`（软删终态）与
+//! `POST /v1/pm/projects/{project_id}/close`、`POST .../reopen`、
+//! `DELETE /v1/pm/projects/{project_id}`（软删终态）与
 //! `POST /v1/pm/task-runs/{run_id}/cancel`（P2：cancel_run 外部入口）。
 //!
-//! 关闭：**关联 Products 的任意有效 Product Owner**（DR-PA-05②，2026-11-21
-//! 裁决——Project Owner 已废止，Product 生命周期 Owner 延伸至 Project 生命周期）；
-//! 单事务收口 queued Run（P1 条件取消）+ 在飞 Import 终态化（N-2）+ 名额释放（P4），
+//! 关闭/重开/删除（TEAM-COLLAB Greenfield，2026-12-09）：**owning Team 的
+//! Team Owner**（受保护生命周期操作；原「关联 Products 的有效 Product Owner」
+//! 守卫废止——Product↔Project Link 是业务关联，不是授权边）。单事务收口
+//! queued Run（P1 条件取消）+ 在飞 Import 终态化（N-2）+ 名额释放（P4），
 //! 事务外按取消协议处理活跃 Run（P2，reason=project_closed）。
-//! 重开：同一守卫；closed → active，恢复原有写入与 AI 执行能力（基线 §10.3）。
-//! 删除：同一守卫；软删 `status → 'deleted'` 终态（复用关闭的收口事务），可见性
+//! 删除：软删 `status → 'deleted'` 终态（复用关闭的收口事务），可见性
 //! 与列表全链排除，不可恢复；重复删除 409 ALREADY_DELETED。
-//! Run 取消：项目成员可见即可取消自己的项目 Run；reason 透传审计。
+//! Run 取消：项目可见（Team 口径）即可取消自己的项目 Run；reason 透传审计。
 
 use axum::{
     extract::{Extension, Path, State},
@@ -22,9 +22,8 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use pm_application::archive::{
-    close_project, delete_project, is_project_lifecycle_manager, reopen_project,
-};
+use pm_application::archive::{close_project, delete_project, reopen_project};
+use pm_application::authz::{is_project_team_owner, CallerScope};
 use pm_application::run_executor;
 
 use crate::auth::AuthedPrincipal;
@@ -57,21 +56,21 @@ async fn close_handler(
     Path(project_id): Path<Uuid>,
     body: Option<Json<CloseBody>>,
 ) -> Response {
-    // 生命周期守卫：关联 Products 的任意有效 Product Owner；其余 404（不可见即不存在）。
-    match is_project_lifecycle_manager(
+    // 生命周期守卫：owning Team 的 Team Owner；其余 404（不可见即不存在）。
+    match is_project_team_owner(
         &state.pool,
         caller.tenant_id,
         project_id,
         caller.principal_id,
+        CallerScope::from_auth_mode(&caller.auth_mode),
     )
     .await
-    {
+    .map_err(|err| {
+        tracing::error!(error = %err, "team owner check failed");
+    }) {
         Ok(true) => {}
         Ok(false) => return not_found(),
-        Err(err) => {
-            tracing::error!(error = %err, "close manager check failed");
-            return internal_error();
-        }
+        Err(_) => return internal_error(),
     }
 
     let reason = body
@@ -128,21 +127,21 @@ async fn delete_project_handler(
     Path(project_id): Path<Uuid>,
     body: Option<Json<DeleteBody>>,
 ) -> Response {
-    // 生命周期守卫：关联 Products 的任意有效 Product Owner；其余 404（不可见即不存在）。
-    match is_project_lifecycle_manager(
+    // 生命周期守卫：owning Team 的 Team Owner；其余 404（不可见即不存在）。
+    match is_project_team_owner(
         &state.pool,
         caller.tenant_id,
         project_id,
         caller.principal_id,
+        CallerScope::from_auth_mode(&caller.auth_mode),
     )
     .await
-    {
+    .map_err(|err| {
+        tracing::error!(error = %err, "team owner check failed");
+    }) {
         Ok(true) => {}
         Ok(false) => return not_found(),
-        Err(err) => {
-            tracing::error!(error = %err, "delete manager check failed");
-            return internal_error();
-        }
+        Err(_) => return internal_error(),
     }
 
     let reason = body
@@ -189,20 +188,20 @@ async fn reopen_handler(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> Response {
-    match is_project_lifecycle_manager(
+    match is_project_team_owner(
         &state.pool,
         caller.tenant_id,
         project_id,
         caller.principal_id,
+        CallerScope::from_auth_mode(&caller.auth_mode),
     )
     .await
-    {
+    .map_err(|err| {
+        tracing::error!(error = %err, "team owner check failed");
+    }) {
         Ok(true) => {}
         Ok(false) => return not_found(),
-        Err(err) => {
-            tracing::error!(error = %err, "reopen manager check failed");
-            return internal_error();
-        }
+        Err(_) => return internal_error(),
     }
     let actor = caller.audit_actor();
     match reopen_project(&state.pool, &actor, caller.tenant_id, project_id).await {
@@ -247,14 +246,7 @@ async fn cancel_run_handler(
     let Some(project_id) = project_id else {
         return not_found();
     };
-    if let Err(resp) = require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await
-    {
+    if let Err(resp) = require_project_visible(&state.pool, project_id, &caller).await {
         return resp.into_response();
     }
 

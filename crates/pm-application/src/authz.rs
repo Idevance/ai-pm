@@ -1,16 +1,163 @@
-//! 授权判定（T-088）：项目成员资格 + 项目执行主体解析。
+//! 授权判定（T-088 → TEAM-COLLAB Greenfield 扩展）：项目可见性 + Team 授权原语
+//! + 项目执行主体解析。
 //!
-//! 两件事，都是服务端强制、不可由客户端自称：
+//! 三件事，都是服务端强制、不可由客户端自称：
 //!
-//! 1. [`require_project_member`]——**真人**是否是目标项目的成员。口径照 pm-api
-//!    既有过滤（`pm_lists.rs:99`：`p.tenant_id = $5 AND EXISTS(project_member)`）。
-//!    非成员 → `NotMember`（上层映射为 **404**，与 T-022「不可见即不存在」一致，
-//!    防项目/任务 ID 探测）。
-//! 2. [`resolve_project_executor`]——该项目的**执行主体**（dev_agent / ai_pm）。
+//! 1. [`CallerScope`] + [`project_visibility_predicate`]——**项目可见性谓词**按
+//!    请求通道分流（TEAM-COLLAB 目标模型）：
+//!    - `TrustedHuman`（interactive/off 会话）：owning Team 的**有效人类成员**
+//!      即可见（Team-wide 读与普通协作；Product/Project Member 只是责任记录）；
+//!    - `ExplicitGrant`（api_key / client_credential / service / unknown）：
+//!      仅显式 `core.project_member` 行——AI、Agent、Runner、Service **不继承**
+//!      人类的 Team-wide 可见性，仍受显式执行范围约束。
+//! 2. [`ensure_active_human_team_member`] / [`ensure_project_team_owner`]——
+//!    Team 授权原语：普通协作 = owning Team 有效人类成员；受保护操作
+//!    （close/delete/reopen、成员管理等）= owning Team **Owner**。
+//!    正式知识确认走 [`crate::approver::ensure_governance_authorized`]（同一
+//!    Team 口径的域内唯一入口）。
+//! 3. [`resolve_project_executor`]——该项目的**执行主体**（dev_agent / ai_pm）。
 //!    **找不到即报错**，不得回退真人 Principal（会破 ADR-0001 D2 的执行主体口径）。
+//!
+//! 跨租户一律按不存在处理（谓词内均带 tenant 配对；DB 层另有 0063 复合外键兜底）。
 
 use sqlx::PgPool;
 use uuid::Uuid;
+
+/// 请求通道的可见性口径（TEAM-COLLAB Greenfield，2026-12-09）。
+///
+/// 分流真源 = 鉴权层的 `auth_mode`（`AuthedPrincipal::auth_mode`）：
+/// - `interactive` / `off`：可信交互人类会话 → [`CallerScope::TrustedHuman`]；
+/// - `api_key` / `client_credential` / `service` / `unknown`：机器或委托凭据 →
+///   [`CallerScope::ExplicitGrant`]（保守降级：人类 API Key 也只保留显式授权行，
+///   与 Agent 同通道口径，杜绝凭据通道借用 Team-wide 面扩大可见性）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallerScope {
+    /// 可信交互人类会话：owning Team 的有效人类成员即可见/可协作（Team-wide）。
+    TrustedHuman,
+    /// 显式授权主体：仅显式 `core.project_member` 行（Agent/Service/设备凭据）。
+    ExplicitGrant,
+}
+
+impl CallerScope {
+    /// 按 `auth_mode` 分流（服务端事实源，不信任任何客户端自称）。
+    pub fn from_auth_mode(auth_mode: &str) -> Self {
+        match auth_mode {
+            "interactive" | "off" => Self::TrustedHuman,
+            _ => Self::ExplicitGrant,
+        }
+    }
+}
+
+/// 项目可见性 EXISTS 谓词（嵌入外层查询；两种通道口径同一绑定形状）。
+///
+/// - `project_ref`：外层查询中 project_id 的表达式（如 `p.id`、`r.project_id`）。
+/// - `principal_bind`：principal_id 绑定占位（如 `$4`）。
+///
+/// `TrustedHuman` 口径：项目归属 Team 的 `core.team_member` 行 + 主体为
+/// active human（查库核验，不信任 token）+ 项目未软删；`ExplicitGrant` 口径要求
+/// 显式 `core.project_member` 行且项目未软删，避免生命周期终态后残留授权继续生效。
+pub fn project_visibility_predicate(
+    scope: CallerScope,
+    project_ref: &str,
+    principal_bind: &str,
+) -> String {
+    match scope {
+        CallerScope::TrustedHuman => format!(
+            "EXISTS ( \
+                 SELECT 1 FROM core.project p_vis \
+                 JOIN core.team_member tm_vis \
+                   ON tm_vis.team_id = p_vis.team_id AND tm_vis.tenant_id = p_vis.tenant_id \
+                 JOIN core.principal pr_vis ON pr_vis.id = tm_vis.principal_id \
+                  AND pr_vis.kind = 'human' AND pr_vis.is_active \
+                  WHERE p_vis.id = {project_ref} AND p_vis.status <> 'deleted' \
+                    AND tm_vis.principal_id = {principal_bind})"
+        ),
+        CallerScope::ExplicitGrant => format!(
+            "EXISTS ( \
+                 SELECT 1 FROM core.project_member m_vis \
+                 JOIN core.project p_vis \
+                   ON p_vis.id = m_vis.project_id AND p_vis.tenant_id = m_vis.tenant_id \
+                  WHERE m_vis.project_id = {project_ref} \
+                    AND m_vis.principal_id = {principal_bind} \
+                    AND p_vis.status <> 'deleted')"
+        ),
+    }
+}
+
+/// 判断主体是否为指定 Team 的**有效人类成员**（kind='human' + is_active + 成员行）。
+/// 跨租户一律 false（DB 复合外键 + 显式 tenant 配对双保险）。
+pub async fn is_active_human_team_member(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    team_id: Uuid,
+    principal_id: Uuid,
+) -> Result<bool, AuthzError> {
+    let ok: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.team_member tm \
+             JOIN core.principal p ON p.id = tm.principal_id \
+              AND p.kind = 'human' AND p.is_active \
+              WHERE tm.team_id = $1 AND tm.tenant_id = $2 AND tm.principal_id = $3)",
+    )
+    .bind(team_id)
+    .bind(tenant_id)
+    .bind(principal_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| AuthzError::Db(e.to_string()))?;
+    Ok(ok.unwrap_or(false))
+}
+
+/// 要求主体是指定 Team 的有效人类成员（普通读/协作/普通知识确认的唯一资格闸）。
+pub async fn ensure_active_human_team_member(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    team_id: Uuid,
+    principal_id: Uuid,
+) -> Result<(), AuthzError> {
+    if is_active_human_team_member(pool, tenant_id, team_id, principal_id).await? {
+        Ok(())
+    } else {
+        Err(AuthzError::NotMember)
+    }
+}
+
+/// 判断主体是否为**项目归属 Team** 的 Owner（受保护生命周期操作闸）。
+/// 项目不存在/跨租户 → false（不泄露存在性）。
+///
+/// DEV-TASK-046：`scope` 必填、由 REST 鉴权层从 `auth_mode` 推导后透传，
+/// 不允许缺省或由 principal kind/ID 推断。机器/委托通道
+///（`ExplicitGrant`）一律 false——关闭/重开/删除是 Team-wide 受保护
+/// 生命周期操作，不因 token 解析到人类 principal 而继承；handler 保持
+/// 「其余 404」契约（false → 404，不泄露存在性）。
+pub async fn is_project_team_owner(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    principal_id: Uuid,
+    scope: CallerScope,
+) -> Result<bool, AuthzError> {
+    if scope != CallerScope::TrustedHuman {
+        return Ok(false);
+    }
+    let ok: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.project p \
+             JOIN core.team_member tm \
+               ON tm.team_id = p.team_id AND tm.tenant_id = p.tenant_id \
+              AND tm.role = 'owner' \
+             JOIN core.principal pr ON pr.id = tm.principal_id \
+              AND pr.kind = 'human' AND pr.is_active \
+              WHERE p.id = $1 AND p.tenant_id = $2 AND tm.principal_id = $3)",
+    )
+    .bind(project_id)
+    .bind(tenant_id)
+    .bind(principal_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| AuthzError::Db(e.to_string()))?;
+    Ok(ok.unwrap_or(false))
+}
 
 /// 授权判定失败。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -26,29 +173,35 @@ pub enum AuthzError {
     Db(String),
 }
 
-/// 校验真人是否为目标项目的成员。
+/// 校验调用者是否可访问目标项目（TEAM-COLLAB 口径：按 [`CallerScope`] 分流）。
 ///
-/// **必须传真人 principal_id**——`dev_agent` 本身就是 `core.project_member` 的一行，
-/// 用它校验恒真，等于没校验。
+/// - `TrustedHuman`：owning Team 有效人类成员即可（无需 project_member 行）；
+/// - `ExplicitGrant`：显式 `core.project_member` 行（Agent/Service/设备凭据通道）。
+///
+/// 不可见 → `NotMember`（上层映射 **404**，与 T-022「不可见即不存在」一致，
+/// 防项目/任务 ID 探测）。**不要传 Agent/Service principal 走 TrustedHuman**——
+/// 谓词内 `kind='human'` 恒假，天然 fail-closed。
 pub async fn require_project_member(
     pool: &PgPool,
     caller_principal_id: Uuid,
     caller_tenant_id: Uuid,
     project_id: Uuid,
+    scope: CallerScope,
 ) -> Result<(), AuthzError> {
-    let ok: Option<bool> = sqlx::query_scalar(
+    let predicate = project_visibility_predicate(scope, "p.id", "$2");
+    let sql = format!(
         "SELECT EXISTS ( \
-            SELECT 1 FROM core.project_member m \
-            JOIN core.project p ON p.id = m.project_id AND p.tenant_id = m.tenant_id \
-            WHERE m.project_id = $1 AND m.principal_id = $2 AND m.tenant_id = $3 \
-         )",
-    )
-    .bind(project_id)
-    .bind(caller_principal_id)
-    .bind(caller_tenant_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| AuthzError::Db(e.to_string()))?;
+             SELECT 1 FROM core.project p \
+              WHERE p.id = $1 AND p.tenant_id = $3 AND p.status <> 'deleted' \
+                AND {predicate})"
+    );
+    let ok: Option<bool> = sqlx::query_scalar(&sql)
+        .bind(project_id)
+        .bind(caller_principal_id)
+        .bind(caller_tenant_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| AuthzError::Db(e.to_string()))?;
     if ok.unwrap_or(false) {
         Ok(())
     } else {

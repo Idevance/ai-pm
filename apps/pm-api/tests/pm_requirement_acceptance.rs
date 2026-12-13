@@ -77,6 +77,7 @@ async fn seed(pool: &PgPool, code: &str) -> Uuid {
             project_code: code.to_string(),
             project_name: format!("Project {code}"),
             tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -232,11 +233,26 @@ async fn non_member_governance_and_ai_gates(pool: PgPool) {
             project_code: "REQ-OUT2".to_string(),
             project_name: "Outsider 2".to_string(),
             tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
     .unwrap()
     .project_id;
+    // TEAM-COLLAB 边界：outsider 项目归属另一 Team（dev-off 在 FIXTURE_TEAM 内）。
+    let other_team: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'reqacc-other') RETURNING id",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE core.project SET team_id = $2 WHERE id = $1")
+        .bind(outsider)
+        .bind(other_team)
+        .execute(&pool)
+        .await
+        .unwrap();
     let actor = pm_application::actor::AuditActor::principal(pm_api::auth::DEV_OFF_PRINCIPAL);
     // principal 行须先在（created_by FK），但不入项目 B 成员——保持非成员语境。
     sqlx::query(
@@ -274,28 +290,43 @@ async fn non_member_governance_and_ai_gates(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "非成员写 criteria 必须 404");
 
-    // ── 成员但非治理授权 → 403（Lead OR 显式 Approver，复用 0040 闸）。
+    // ── 非 owning Team 成员 → 404/403（TEAM-COLLAB：治理授权 = owning Team
+    //    有效人类成员；服务层闸单测见 team_project_ownership）。HTTP 面锁
+    //    「Team 外真人不可写」口径：stranger 项目移出 fixture-team。
     let project_id = seed(&pool, "REQ-ACC2").await;
     let requirement_id = create_requirement(&pool, project_id, "REQ-1").await;
     let base = format!("/v1/pm/requirements/{requirement_id}/acceptance-criteria");
-    sqlx::query(
-        "UPDATE core.project_member SET role = 'member' \
-         WHERE project_id = $1 AND principal_id = $2",
+    let non_team: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'reqacc-nonmember') RETURNING id",
     )
-    .bind(project_id)
-    .bind(pm_api::auth::DEV_OFF_PRINCIPAL)
-    .execute(&pool)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .fetch_one(&pool)
     .await
     .unwrap();
+    sqlx::query("UPDATE core.project SET team_id = $2 WHERE id = $1")
+        .bind(project_id)
+        .bind(non_team)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (status, _) = send(
         &pool,
         post_json(
             &base,
-            serde_json::json!({ "statement": "普通成员不得立验收" }),
+            serde_json::json!({ "statement": "Team 外不得立验收" }),
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "criteria 写须治理授权");
+    assert!(
+        status == StatusCode::NOT_FOUND || status == StatusCode::FORBIDDEN,
+        "criteria 写须 owning Team 成员授权（got {status})",
+    );
+    sqlx::query("UPDATE core.project SET team_id = core.fixture_team_id($1) WHERE id = $2")
+        .bind(pm_domain::SYSTEM_TENANT)
+        .bind(project_id)
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query(
         "UPDATE core.project_member SET role = 'owner' \
          WHERE project_id = $1 AND principal_id = $2",

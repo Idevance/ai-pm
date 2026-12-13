@@ -51,6 +51,7 @@ async fn seed(pool: &PgPool, code: &str) -> (Uuid, Uuid) {
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -63,6 +64,17 @@ async fn seed(pool: &PgPool, code: &str) -> (Uuid, Uuid) {
          VALUES ($1, $2, 'owner', $3)",
     )
     .bind(project_id)
+    .bind(human_id)
+    .bind(SYSTEM_TENANT)
+    .execute(pool)
+    .await
+    .unwrap();
+    // TEAM-COLLAB：human 加 fixture-team 成员行（检索 TrustedHuman 可见性）。
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'owner') ON CONFLICT DO NOTHING",
+    )
+    .bind(pm_domain::FIXTURE_TEAM)
     .bind(human_id)
     .bind(SYSTEM_TENANT)
     .execute(pool)

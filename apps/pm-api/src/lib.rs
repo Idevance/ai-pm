@@ -33,7 +33,6 @@ pub mod metrics;
 pub mod onboarding;
 pub mod outbox_ops;
 pub mod pm_acceptance;
-pub mod pm_approvers;
 pub mod pm_artifacts;
 pub mod pm_baseline;
 pub mod pm_cognition;

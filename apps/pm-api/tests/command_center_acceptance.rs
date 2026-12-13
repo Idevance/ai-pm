@@ -50,6 +50,7 @@ async fn seed_project(pool: &PgPool, code: &str) -> (Uuid, Uuid) {
             project_code: code.to_string(),
             project_name: code.to_string(),
             tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
         },
     )
     .await
@@ -358,11 +359,18 @@ async fn missing_data_is_distinguished_from_not_applicable_and_forbidden(pool: P
     assert_eq!(find("repository_access")["status"], json!("not_started"));
     assert_eq!(find("code_analysis")["status"], json!("not_applicable"));
 
-    // 无权限：非成员 → 404（不泄露存在性），且**不是**「加载失败」语义。
+    // 无权限：跨 Team → 404（不泄露存在性），且**不是**「加载失败」语义。
     let (other_project, _other) = seed_project(&pool, "I5E-4-OTHER").await;
-    sqlx::query("DELETE FROM core.project_member WHERE project_id = $1 AND principal_id = $2")
+    let other_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'i5e-other') RETURNING id",
+    )
+    .bind(SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE core.project SET team_id = $2 WHERE id = $1")
         .bind(other_project)
-        .bind(pm_api::auth::DEV_OFF_PRINCIPAL)
+        .bind(other_team)
         .execute(&pool)
         .await
         .unwrap();

@@ -12,8 +12,8 @@
 //! - 确认/拒绝/撤回/恢复/归档（I6-A 终态，O-6 裁决）：真人主体
 //!   （`core.principal.kind='human'`，S02D-02 #2）+ 可信交互上下文（REST
 //!   适配层拒 `api_key` 鉴权，§7.2 A*）+ 项目成员 +
-//!   （Lead OR `core.approver_grant` 生效行——`approver::ensure_governance_authorized`；
-//!   Q-A1「Lead+显式 Approver」宽读，§7.4 严格读法偏差已在迁移 0040 注记）。
+//!   （owning Team 有效人类成员——`approver::ensure_governance_authorized`；
+//!   Team-wide 人工确认规则：一名有效人类成员确认即可，作者本人确认允许）。
 //!
 //! 并发（DEF-03 修复方向，I1 §7）：CAS 双令牌 `expected_row_revision` +
 //! `expected_current_revision_id`，后至者显式 409；确认请求必须携带
@@ -168,7 +168,7 @@ pub struct RejectRevisionRequest {
     pub reason: Option<String>,
 }
 
-/// 需求级生命周期治理命令（§5.2；Approver/Lead 职责）。
+/// 需求级生命周期治理命令（§5.2；owning Team 有效人类成员）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleAction {
     Withdraw,
@@ -824,7 +824,7 @@ pub async fn confirm_revision(
     let (project_id, lifecycle, current_revision_id, row_revision) =
         lock_requirement(&mut tx, tenant_id, requirement_id).await?;
     ensure_active(&lifecycle)?;
-    // I6-A：确认 = Lead OR 显式 Approver（成员闸由 REST 层 require_project_visible 已过）。
+    // I6-A：确认 = owning Team 有效人类成员（成员闸由 REST 层 require_project_visible 已过）。
     crate::approver::ensure_governance_authorized(pool, project_id, actor.principal_id).await?;
 
     // CAS 双令牌（I1 §7）：任一令牌漂移 → 显式 409（DEF-03 修复方向）。
@@ -952,7 +952,7 @@ pub async fn reject_revision(
     let (project_id, lifecycle, _, _) =
         lock_requirement(&mut tx, tenant_id, requirement_id).await?;
     ensure_active(&lifecycle)?;
-    // I6-A：拒绝与确认同权（Lead OR 显式 Approver）。
+    // I6-A：拒绝与确认同权（owning Team 有效人类成员）。
     crate::approver::ensure_governance_authorized(pool, project_id, actor.principal_id).await?;
 
     let (_, state, content_hash, markdown_version_ref) =
@@ -1011,8 +1011,8 @@ pub async fn reject_revision(
     .map_err(PmWriteError::Db)
 }
 
-/// 需求级生命周期治理（§5.2）：Withdraw / Restore / Archive。V1 = Lead
-/// （`project_member.role='owner'`）；显式 Approver 载体归 I6-A（O-6）。
+/// 需求级生命周期治理（§5.2）：Withdraw / Restore / Archive。与确认同闸：
+/// owning Team 有效人类成员（`ensure_governance_authorized`）。
 pub async fn transition_lifecycle(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -1026,7 +1026,7 @@ pub async fn transition_lifecycle(
     let (project_id, lifecycle, _, _) =
         lock_requirement(&mut tx, tenant_id, requirement_id).await?;
 
-    // I6-A：生命周期治理 = Lead OR 显式 Approver。
+    // I6-A：生命周期治理 = owning Team 有效人类成员（与确认同闸）。
     crate::approver::ensure_governance_authorized(pool, project_id, actor.principal_id).await?;
 
     let next = match (action, lifecycle.as_str()) {

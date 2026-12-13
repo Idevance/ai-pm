@@ -38,6 +38,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::actor::AuditActor;
+use crate::authz::CallerScope;
 
 /// 邀请/链接默认有效期（设计稿 §3.3 建议 7 天起步；产品化配置留后续）。
 pub const DEFAULT_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -321,10 +322,28 @@ fn map_pending_conflict(err: sqlx::Error) -> TeamOnboardingError {
 // ─────────────────────────────────────────────────────────── 团队档案
 
 /// 团队档案读（成员可见；跨团队由 handler 的 guard_team 收口）。
+/// DEV-TASK-046：Team-wide 读面 = 可信交互人类 + owning Team 有效人类成员；
+/// `scope` 必填（服务端推导）。非成员/机器通道一律 `None`（上层 404，
+/// 不泄露 Team 存在性）。
 pub async fn team_profile(
     pool: &PgPool,
     team_id: Uuid,
+    principal_id: Uuid,
+    scope: CallerScope,
 ) -> Result<Option<TeamProfile>, sqlx::Error> {
+    if scope != CallerScope::TrustedHuman {
+        return Ok(None);
+    }
+    let member: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS (              SELECT 1 FROM core.team_member tm              JOIN core.principal p ON p.id = tm.principal_id               AND p.kind = 'human' AND p.is_active               WHERE tm.team_id = $1 AND tm.principal_id = $2)",
+    )
+    .bind(team_id)
+    .bind(principal_id)
+    .fetch_one(pool)
+    .await?;
+    if !member.unwrap_or(false) {
+        return Ok(None);
+    }
     sqlx::query_as(
         "SELECT t.id, t.name, tn.slug, t.description            FROM core.team t            JOIN core.tenant tn ON tn.id = t.tenant_id           WHERE t.id = $1",
     )
@@ -341,7 +360,15 @@ pub async fn create_team(
     principal_id: Uuid,
     tenant_id: Uuid,
     req: CreateTeamRequest,
+    scope: CallerScope,
 ) -> Result<TeamProfile, TeamOnboardingError> {
+    // DEV-TASK-046：建团认领是 Team-wide bootstrap 操作——先于任何租户改写/
+    // Team 行/member 行/审计拒绝机器/委托通道（scope 必填，服务端推导）。
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamOnboardingError::Forbidden(
+            "team creation requires an interactive human session",
+        ));
+    }
     let name = req.name.trim();
     validate_team_name(name)?;
     if let Some(slug) = req.slug.as_deref() {
@@ -450,7 +477,14 @@ pub async fn update_team_profile(
     actor: &AuditActor,
     team_id: Uuid,
     req: UpdateTeamRequest,
+    scope: CallerScope,
 ) -> Result<TeamProfile, TeamOnboardingError> {
+    // DEV-TASK-046：Team-wide 资料变更拒绝机器/委托通道（先于任何写入/审计）。
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamOnboardingError::Forbidden(
+            "team administration requires an interactive human session",
+        ));
+    }
     if let Some(name) = req.name.as_deref() {
         validate_team_name(name)?;
     }
@@ -546,7 +580,14 @@ pub async fn create_invitation(
     actor: &AuditActor,
     team_id: Uuid,
     req: CreateInvitationRequest,
+    scope: CallerScope,
 ) -> Result<InvitationCreated, TeamOnboardingError> {
+    // DEV-TASK-046：Team-wide onboarding 管理拒绝机器/委托通道。
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamOnboardingError::Forbidden(
+            "team administration requires an interactive human session",
+        ));
+    }
     let email = req.email.trim().to_string();
     if !valid_email(&email) {
         return Err(TeamOnboardingError::Validation("invalid email"));
@@ -614,7 +655,12 @@ pub async fn create_invitation(
 pub async fn list_invitations(
     pool: &PgPool,
     team_id: Uuid,
+    scope: CallerScope,
 ) -> Result<Vec<InvitationRow>, sqlx::Error> {
+    // DEV-TASK-046：管理列表面拒绝机器/委托通道（空集语义不泄露）。
+    if scope != CallerScope::TrustedHuman {
+        return Ok(Vec::new());
+    }
     sqlx::query_as(
         "SELECT i.id, i.email, i.role, \
                 CASE WHEN i.status = 'PENDING' AND i.expires_at < now() \
@@ -637,7 +683,14 @@ pub async fn revoke_invitation(
     actor: &AuditActor,
     team_id: Uuid,
     invitation_id: Uuid,
+    scope: CallerScope,
 ) -> Result<(), TeamOnboardingError> {
+    // DEV-TASK-046：Team-wide onboarding 管理拒绝机器/委托通道。
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamOnboardingError::Forbidden(
+            "team administration requires an interactive human session",
+        ));
+    }
     let mut tx = pool.begin().await?;
     let locked: Option<(String,)> = sqlx::query_as(
         "SELECT status FROM core.tenant_invitation \
@@ -734,7 +787,15 @@ pub async fn accept_invitation(
     principal_id: Uuid,
     caller_tenant_id: Uuid,
     req: AcceptInvitationRequest,
+    scope: CallerScope,
 ) -> Result<AcceptOutcome, TeamOnboardingError> {
+    // DEV-TASK-046：接受邀请是身份绑定的 Team 加入动作——仅可信交互人类；
+    // 机器/委托通道在任何 token 解析/状态翻转/成员写入之前拒绝。
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamOnboardingError::Forbidden(
+            "invitation acceptance requires an interactive human session",
+        ));
+    }
     let mut tx = pool.begin().await?;
     // 锁定即取全决策所需列：id/租户/角色/状态/有效期/规范化邮箱/邀请人。
     type Row = Option<(
@@ -902,7 +963,14 @@ pub async fn create_invitation_link(
     actor: &AuditActor,
     team_id: Uuid,
     req: CreateLinkRequest,
+    scope: CallerScope,
 ) -> Result<LinkCreated, TeamOnboardingError> {
+    // DEV-TASK-046：Team-wide onboarding 管理拒绝机器/委托通道（先于任何写入）。
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamOnboardingError::Forbidden(
+            "team administration requires an interactive human session",
+        ));
+    }
     let role = req
         .default_role
         .as_deref()
@@ -976,7 +1044,12 @@ pub async fn create_invitation_link(
 pub async fn list_invitation_links(
     pool: &PgPool,
     team_id: Uuid,
+    scope: CallerScope,
 ) -> Result<Vec<InvitationLinkRow>, sqlx::Error> {
+    // DEV-TASK-046：管理列表面拒绝机器/委托通道（空集语义不泄露）。
+    if scope != CallerScope::TrustedHuman {
+        return Ok(Vec::new());
+    }
     sqlx::query_as(
         "SELECT l.id, l.default_role, \
                 CASE WHEN l.status = 'ACTIVE' AND l.expires_at < now() THEN 'EXPIRED' \
@@ -999,7 +1072,14 @@ pub async fn revoke_invitation_link(
     actor: &AuditActor,
     team_id: Uuid,
     link_id: Uuid,
+    scope: CallerScope,
 ) -> Result<(), TeamOnboardingError> {
+    // DEV-TASK-046：Team-wide onboarding 管理拒绝机器/委托通道。
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamOnboardingError::Forbidden(
+            "team administration requires an interactive human session",
+        ));
+    }
     let mut tx = pool.begin().await?;
     let locked: Option<(String,)> = sqlx::query_as(
         "SELECT status FROM core.tenant_invitation_link \
@@ -1085,7 +1165,14 @@ pub async fn accept_invitation_link(
     principal_id: Uuid,
     caller_tenant_id: Uuid,
     token: &str,
+    scope: CallerScope,
 ) -> Result<AcceptOutcome, TeamOnboardingError> {
+    // DEV-TASK-046：同 accept_invitation——身份绑定加入动作，机器通道先行拒绝。
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamOnboardingError::Forbidden(
+            "invitation acceptance requires an interactive human session",
+        ));
+    }
     let mut tx = pool.begin().await?;
     type Row = Option<(
         Uuid,

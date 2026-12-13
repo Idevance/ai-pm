@@ -57,13 +57,7 @@ async fn require_run_project(
         .run_project_id(principal.tenant_id, run_id)
         .await?
         .ok_or(ApiError::NotFound("run_not_found"))?;
-    require_project_visible(
-        &state.pool,
-        project_id,
-        principal.tenant_id,
-        principal.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &principal).await?;
     Ok(project_id)
 }
 
@@ -73,13 +67,7 @@ async fn project_waiting(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let queue = execution_read::project_waiting(&state.pool, caller.tenant_id, project_id).await?;
     Ok(Json(serde_json::json!(queue)))
 }
@@ -90,13 +78,7 @@ async fn project_execution_overview(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let overview =
         execution_read::project_execution_overview(&state.pool, caller.tenant_id, project_id)
             .await?;
@@ -110,13 +92,7 @@ async fn project_run_events(
     Path(project_id): Path<Uuid>,
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let limit = params
         .get("limit")
         .and_then(|value| value.parse::<i64>().ok())
@@ -133,13 +109,7 @@ async fn project_agents(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(project_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_project_visible(
-        &state.pool,
-        project_id,
-        caller.tenant_id,
-        caller.principal_id,
-    )
-    .await?;
+    require_project_visible(&state.pool, project_id, &caller).await?;
     let items = execution_read::project_agents(&state.pool, caller.tenant_id, project_id).await?;
     Ok(Json(serde_json::json!({ "items": items })))
 }
