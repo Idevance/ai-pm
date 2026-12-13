@@ -37,7 +37,7 @@
 | 0063 | `0063_team_project_ownership.sql` | TEAM-COLLAB Greenfield：Project 归属唯一 owning Team（`core.project.team_id` NOT NULL + (tenant_id,team_id) 复合外键）+ Team/Product (tenant_id,id) 复合唯一锚 + Product/TeamMember/ProductMember/ProductProjectLink 同租户复合外键 + project(team_id,status) 索引——设计 `dev-ai-om/docs/designs/PROJECT-TEAM-OWNERSHIP-MODEL-V1.md`（物理 SQL 以本仓实际迁移链为准，不照抄设计稿） | 已实施（2026-12-09，TEAM-COLLAB 批；分支 `feat/team-wide-collaboration-greenfield`） |
 | 0064 | `0064_drop_approver_grant.sql` | TEAM-COLLAB Greenfield：废止 Project Approver 显式授权模型（正式知识确认统一为 owning Team 有效人类成员；`core.approver_grant` 删表，grant/revoke/list REST 面随批删除） | 已实施（2026-12-09，TEAM-COLLAB 批） |
 | 0065 | `0065_system_team_fixture_anchor.sql` | SYSTEM_TENANT 夹具锚扩展：dev-off 人类主体 + System Team（FIXTURE_TEAM=0x7ea1）+ Owner 成员行（幂等种子；仅供集成测试/本地种子，生产租户不受影响） | 已实施（2026-12-09，TEAM-COLLAB 批） |
-| 0066 | `0066_fixture_team_lockdown.sql` | TEAM-COLLAB Greenfield-002 / DEV-TASK-030：撤销 `PUBLIC` 对 `core.fixture_team_id(uuid)` 的 EXECUTE 权限，并显式保持 `SECURITY INVOKER`；配套移除 bootstrap 合成路径对 fixture-team 的惰性回退，防止运行时通过夹具函数为任意租户铸造 Team | 已实施（2026-12-13，DEV-TASK-030；`bootstrap_fixture_lockdown.rs` 覆盖权限、函数安全属性及缺失 Team 时 fail-closed） |
+| 0066 | `0066_fixture_team_lockdown.sql` | TEAM-COLLAB Greenfield-002 / DEV-TASK-030：撤销 `PUBLIC` 对 `core.fixture_team_id(uuid)` 的 EXECUTE 权限，并显式保持 `SECURITY INVOKER`；配套移除 bootstrap 合成路径对 fixture-team 的惰性回退，防止运行时通过夹具函数为任意租户铸造 Team | 已实施（2026-12-09，DEV-TASK-030，经 #57 入分支；2026-12-13 补登台账；`bootstrap_fixture_lockdown.rs` 覆盖权限、函数安全属性及缺失 Team 时 fail-closed） |
 
 ## 一、已应用（历史审计——文件已并入 0001_baseline.sql）
 
