@@ -680,7 +680,6 @@ async fn team_llm_catalog_channel_matrix(pool: PgPool) {
     assert_eq!(status, StatusCode::FORBIDDEN, "non-owner member denied");
 }
 
-
 /// TEAM-COLLAB 回归：旧 Tenant Owner 被降级为 Team Member 后，
 /// 即使 tenant_member.role 仍为 owner，也不得管理该 Team 项目的 Run 授权。
 #[sqlx::test(migrations = "../../migrations")]
@@ -727,7 +726,10 @@ async fn demoted_team_owner_cannot_manage_run_authorization(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(legacy_tenant_role, "owner", "fixture must retain stale tenant role");
+    assert_eq!(
+        legacy_tenant_role, "owner",
+        "fixture must retain stale tenant role"
+    );
 
     let team_role: String = sqlx::query_scalar(
         "SELECT role FROM core.team_member WHERE team_id = $1 AND tenant_id = $2 AND principal_id = $3",
@@ -750,6 +752,14 @@ async fn demoted_team_owner_cannot_manage_run_authorization(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert_eq!(auth_rows(&pool, run_id).await, 0, "denial has no authorization side effect");
-    assert_eq!(execution_audit_rows(&pool, project_id).await, 0, "denial has no audit side effect");
+    assert_eq!(
+        auth_rows(&pool, run_id).await,
+        0,
+        "denial has no authorization side effect"
+    );
+    assert_eq!(
+        execution_audit_rows(&pool, project_id).await,
+        0,
+        "denial has no audit side effect"
+    );
 }
