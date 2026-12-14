@@ -675,9 +675,14 @@ fn template_inner(trimmed: &str) -> Option<&str> {
 /// `{8,200}` 下限会让 `{{password=abc}}` 这类短字面值赋值根本匹配不到
 /// （P1-8 绕过面之一）。本模式只服务于 [`has_literal_credential_assignment`]
 /// 的敏感子树豁免判定，**不参与普通文本扫描**（全局阈值不变）。
+///
+/// SEC-01：键名白名单补齐通用 `token` 与 `credentials?`——此前仅
+/// [`RE_ASSIGNMENT`] 与敏感 JSON 键白名单收录两者，`{{token=abc}}` /
+/// `{{credentials=abc}}` 会借「完整模板」豁免同时逃逸 ingress 拒绝与
+/// egress 遮蔽（裸值低于全局扫描 ≥8 下限，直接扫描也不命中）。
 const RE_SENSITIVE_TEMPLATE_ASSIGNMENT: &str = concat!(
     r#"(?i)\b(?:pass(?:word|wd)?|pwd|secret(?:_key)?|client_secret|api[_-]?key|api[_-]?secret|"#,
-    r#"access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key)\b[ \t]*["']?[ \t]*[:=][ \t]*"#,
+    r#"access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key|token|credentials?)\b[ \t]*["']?[ \t]*[:=][ \t]*"#,
     r#"("((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`([^`\n]{1,200})`|([^\s"'`<>()\[\]{};]{1,200}))"#,
 );
 
@@ -692,7 +697,8 @@ fn sensitive_template_assignment_regex() -> &'static Regex {
 /// 赋值正则：值必须收窄为完整占位符才豁免——`{{password=actual-secret}}`
 /// 这类把赋值伪装成模板的形态不算引用；`{{password=$DB_PASSWORD}}` 的赋值值
 /// 仍是完整引用，不误判；`{{password=abc}}` 的**短字面值**赋值（FIX6）不因
-/// 全局扫描器 ≥8 裸词下限而漏检。
+/// 全局扫描器 ≥8 裸词下限而漏检。SEC-01 起 `{{token=abc}}` /
+/// `{{credentials=abc}}` 的通用键名赋值同样命中。
 fn has_literal_credential_assignment(text: &str) -> bool {
     for caps in sensitive_template_assignment_regex().captures_iter(text) {
         let Some(value) = caps.get(1) else { continue };
@@ -2432,5 +2438,79 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ── SEC-01：模板内部通用 `token` / `credentials?` 赋值检测 ────────────────
+    //
+    // [`RE_SENSITIVE_TEMPLATE_ASSIGNMENT`] 键名白名单此前缺通用 `token` /
+    // `credentials?`，而 [`RE_ASSIGNMENT`] 与敏感 JSON 键白名单均已收录——
+    // `{"token":"{{token=abc}}"}` 借「完整模板」豁免同时逃逸 ingress 拒绝与
+    // egress 遮蔽（裸值 `abc` 低于全局扫描 ≥8 下限，直接扫描也不命中）。
+
+    /// A：伪装成模板的通用凭据赋值——`{{token=abc}}` / `${token=abc}` /
+    /// `{{credentials=abc}}` 等不得借「完整模板」豁免：ingress 拒绝（固定
+    /// 错误文案 + 零原文）、egress 整串遮蔽、幂等、输出扫描干净。
+    #[test]
+    fn sec01_disguised_generic_credential_assignment_templates_are_rejected() {
+        let cases = [
+            "{{token=abc}}",
+            "${token=abc}",
+            "{{credentials=abc}}",
+            "{{credential=abc}}",
+            "{{Token=abc}}",
+            "{{credentials = abc}}",
+            "{{token=\"abc\"}}",
+        ];
+        for value in cases {
+            let payload = serde_json::json!({ "token": value });
+            assert_sensitive_leaf_rejected(
+                &format!("template_assignment:{value}"),
+                payload.clone(),
+                &[value],
+            );
+            let once = redact_json(&payload);
+            assert_eq!(
+                once["token"],
+                serde_json::json!("[REDACTED:password_assignment]"),
+                "{value}"
+            );
+            assert_eq!(redact_json(&once), once, "{value}: must be idempotent");
+            assert!(scan_json(&once).is_empty(), "{value}");
+        }
+
+        // `credentials` 键同样进入敏感子树并拒绝。
+        let payload = serde_json::json!({ "credentials": "{{credentials=abc}}" });
+        assert_sensitive_leaf_rejected(
+            "credentials_key_template_assignment",
+            payload.clone(),
+            &["{{credentials=abc}}"],
+        );
+        let once = redact_json(&payload);
+        assert_eq!(
+            once["credentials"],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+        assert_eq!(redact_json(&once), once, "must be idempotent");
+        assert!(scan_json(&once).is_empty());
+    }
+
+    /// B：合法环境变量引用模板与普通占位符——`{{token=$DB_TOKEN}}` 的赋值值
+    /// 仍是完整引用，不误判为字面凭据；普通非敏感字段模板行为不变。
+    #[test]
+    fn sec01_token_env_reference_templates_and_ordinary_placeholders_still_pass() {
+        let payload = serde_json::json!({
+            "token": [
+                "{{token=$DB_TOKEN}}",
+                "${token=$DB_TOKEN}",
+                "{{credentials=$DB_CREDENTIALS}}"
+            ],
+            "credentials": "{{credentials=$ENV_CREDENTIALS}}",
+            "note": "Hello {{project}}, deploy ${ENV}"
+        });
+        assert!(
+            reject_json(&payload).is_ok(),
+            "legal env-reference templates must still pass"
+        );
+        assert_eq!(redact_json(&payload), payload);
     }
 }
