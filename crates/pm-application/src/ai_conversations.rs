@@ -429,6 +429,9 @@ pub(crate) async fn insert_message_in(
     metadata: serde_json::Value,
 ) -> Result<MessageView, ConversationError> {
     // now() 在 Postgres 里是事务时间戳：消息 created_at 与会话刷新值同源。
+    // Persist only the safe metadata projection; internal callers must not be able
+    // to store credentials in the observation envelope.
+    let metadata = secret_gate::redact_json(&metadata);
     let row = sqlx::query(
         "INSERT INTO ai.conversation_message \
              (conversation_id, role, content, content_type, metadata) \
@@ -637,6 +640,8 @@ pub(crate) fn message_from_row(
     source_project_id: Uuid,
     author_principal_id: Uuid,
 ) -> MessageView {
+    // Defense in depth for legacy rows written before metadata ingress was sanitized.
+    let metadata: serde_json::Value = row.get("metadata");
     MessageView {
         id: row.get("id"),
         conversation_id: row.get("conversation_id"),
@@ -645,7 +650,7 @@ pub(crate) fn message_from_row(
         role: row.get("role"),
         content: row.get("content"),
         content_type: row.get("content_type"),
-        metadata: row.get("metadata"),
+        metadata: secret_gate::redact_json(&metadata),
         created_at: row.get("created_at"),
     }
 }
