@@ -24,6 +24,7 @@ uuid.workspace = true
 quick-xml.workspace = true
 zip.workspace = true
 flate2.workspace = true
+regex.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true

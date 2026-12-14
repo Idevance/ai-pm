@@ -240,18 +240,20 @@ pub async fn build_chat_context_with_objects(
     let mut remaining = CHAT_CAP_OBJECT_CONTEXT;
     let mut object_sections: Vec<ContextSection> = Vec::new();
     for item in objects {
+        // PDO-03C-FIX1（P1-1）：对象标题/元数据/正文在预算截断前先过统一 Secret Gate，
+        // 避免截断切碎凭据形态；最终模型边界 `conversation_reply::build_messages` 会再兜底。
+        let safe_title = pm_application::secret_gate::redact(&item.title);
+        let safe_meta = pm_application::secret_gate::redact(&item.meta);
         // 元数据行必带（标题 + meta）；正文仅在预算内追加。
-        let meta_line = format!("{} · {}", item.title, item.meta);
+        let meta_line = format!("{safe_title} · {safe_meta}");
         let mut body_chars = meta_line.chars().count();
         let mut body = meta_line;
         if let Some(text) = &item.body {
+            let safe_text = pm_application::secret_gate::redact(text);
             let room = remaining.saturating_sub(body_chars);
             if room > 0 {
-                let taken: String = text.chars().take(room).collect();
-                body.push_str(
-                    "
-",
-                );
+                let taken: String = safe_text.chars().take(room).collect();
+                body.push('\n');
                 body.push_str(&taken);
                 body_chars += taken.chars().count() + 1;
             }
@@ -264,7 +266,7 @@ pub async fn build_chat_context_with_objects(
         remaining -= body_chars;
         object_sections.push(ContextSection {
             key: item.section_key.clone(),
-            title: item.title.clone(),
+            title: safe_title,
             body,
             chars: body_chars,
             truncated: false,

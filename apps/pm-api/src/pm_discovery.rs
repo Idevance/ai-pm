@@ -101,6 +101,11 @@ fn discovery_error(err: DiscoveryError) -> Response {
             StatusCode::UNPROCESSABLE_ENTITY,
             json!({ "error": "validation_error", "detail": detail }),
         ),
+        // PDO-03C Secret Gate：400（错误文本只含分类码与偏移，无原文）。
+        DiscoveryError::SecretRejected(detail) => (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "secret_gate_rejected", "detail": detail }),
+        ),
         DiscoveryError::Db(err) => {
             tracing::error!(error = %err, "discovery endpoint database error");
             (

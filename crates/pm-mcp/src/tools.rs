@@ -1050,6 +1050,10 @@ fn map_discovery_error(err: pm_application::discovery::DiscoveryError) -> ToolEr
             "stale discovery round: the session moved on; retry against the latest message".into(),
         ),
         E::Validation(message) => ToolError::InvalidRequest(message),
+        // PDO-03C Secret Gate：错误文本只含分类码与偏移，不含命中原文。
+        E::SecretRejected(message) => {
+            ToolError::InvalidRequest(format!("rejected by secret gate: {message}"))
+        }
         E::Db(err) => ToolError::Db(err),
     }
 }

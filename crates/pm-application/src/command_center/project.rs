@@ -162,6 +162,7 @@ pub(super) async fn load_initialization_progress(
          FROM devenv.device_project_binding b \
          JOIN devenv.device d ON d.id = b.device_id \
          WHERE b.project_id = $1 AND b.tenant_id = $2 AND b.unbound_at IS NULL \
+           AND d.status = 'active' \
          GROUP BY d.readiness",
     )
     .bind(project_id)

@@ -58,6 +58,8 @@ serde_yaml = "0.9"
 # IDs and time
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
+# Secret gate pattern matching (PDO-03C)
+regex = "1"
 # Errors and traits
 thiserror = "2"
 async-trait = "0.1"

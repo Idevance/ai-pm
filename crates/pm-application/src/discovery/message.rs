@@ -9,7 +9,12 @@ fn to_message(row: MessageRow) -> DiscoveryMessageView {
         session_id: row.1,
         speaker: row.2,
         source: row.3,
-        content: row.4,
+        // PDO-03C-FIX1（P1-2）：Discovery Message 共享读取投影统一执行
+        // `secret_gate::redact`——覆盖 `list_messages()`、`get_session_detail()`、
+        // REST `GET /discovery/sessions/{id}` 与 MCP `pm_discovery_get*`，
+        // 防止 ingress 门禁上线前的历史污染行经读取面外泄；
+        // id / session_id / speaker / source / seq / created_at 原样保留。
+        content: crate::secret_gate::redact(&row.4),
         seq: row.5,
         created_at: row.6,
     }
@@ -87,6 +92,17 @@ pub(crate) async fn append_message_in_tx(
             "content must not be blank".to_string(),
         ));
     }
+    // PDO-03C Secret Gate（强制执行位置 ③，本函数是 discovery 消息唯一写点）：
+    // user 话语命中即拒绝（不落库）；ai 话语先遮蔽再落库（编排器复述用户输入
+    // 或模型输出携带凭据时不得进入存储）。
+    let content = match speaker {
+        "user" => {
+            crate::secret_gate::reject(content)
+                .map_err(|e| DiscoveryError::SecretRejected(e.to_string()))?;
+            content.to_string()
+        }
+        _ => crate::secret_gate::redact(content),
+    };
     let row: MessageRow = sqlx::query_as(&format!(
         "INSERT INTO discovery.discovery_message \
          (tenant_id, session_id, speaker, source, content, seq) \

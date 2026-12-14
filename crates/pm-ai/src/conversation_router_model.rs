@@ -99,7 +99,14 @@ impl IntentClassifier for LlmIntentClassifier {
                 return Err(ClassifierError::NoProvider(reason))
             }
         };
-        let input: String = content.chars().take(MAX_CLASSIFIER_INPUT_CHARS).collect();
+        // PDO-03C-FIX1（P1-1 纵深防御）：`send_message` 已在调用分类器前执行
+        // `secret_gate::reject`；此处在最终模型输入边界再执行统一遮蔽（且先于截断），
+        // 防止任何直接调用 `LlmIntentClassifier::classify` 的路径绕过门禁。
+        let safe_content = pm_application::secret_gate::redact(content);
+        let input: String = safe_content
+            .chars()
+            .take(MAX_CLASSIFIER_INPUT_CHARS)
+            .collect();
         let messages = [
             ConversationTurn::new("system", INTENT_SYSTEM_PROMPT),
             ConversationTurn::new("user", format!("<message>\n{input}\n</message>")),

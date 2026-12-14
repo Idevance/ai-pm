@@ -298,7 +298,9 @@ pub fn assemble_prompt(
         if !entry.is_empty() {
             entry.push('\n');
         }
-        entry.push_str(&section.text);
+        // PDO-03C-FIX1（P1-2）：所有动态小节（S1~S6 与 supplemental）在按节截断
+        // 与进入最终系统 Prompt 前统一过 Secret Gate 遮蔽。
+        entry.push_str(&pm_application::secret_gate::redact(&section.text));
     }
     let mut candidates: Vec<(SectionId, String)> = Vec::new();
     let mut absent: Vec<&'static str> = Vec::new();
@@ -308,6 +310,18 @@ pub fn assemble_prompt(
             _ => absent.push(id.key()),
         }
     }
+
+    // PDO-03C-FIX1（P1-2）：最终模型输入边界对全部对话轮次（含历史 Discovery
+    // Message）再次执行统一 Secret Gate 遮蔽，确保任何调用路径均无法绕过。
+    let turns: Vec<ConversationTurn> = turns
+        .into_iter()
+        .map(|turn| {
+            ConversationTurn::new(
+                &turn.role,
+                pm_application::secret_gate::redact(&turn.content),
+            )
+        })
+        .collect();
 
     // 2) 超预算 → 按 DROP_ORDER 整节丢（渲染 stub 也计入总字数）。
     let turns_chars: usize = turns.iter().map(|t| t.content.chars().count()).sum();
@@ -1787,7 +1801,10 @@ impl DiscoveryOrchestratorWorker {
             .map(|(id, speaker, content, created_at)| RecentMessage {
                 id,
                 speaker,
-                content,
+                // PDO-03C-FIX1（P1-2）：直读 discovery_message 的编排轮同样走统一
+                // Secret Gate 遮蔽，防止历史污染行绕过 list_messages 进入 Prompt、
+                // quote 匹配或 answer_text 写入。
+                content: pm_application::secret_gate::redact(&content),
                 created_at,
             })
             .collect())
@@ -1814,6 +1831,8 @@ impl DiscoveryOrchestratorWorker {
         });
 
         // 最近 K 轮原始问答（含本轮用户消息本身；时间升序）。
+        // 先遮蔽再截断，避免 MAX_TURN_CHARS 切碎历史凭据；`assemble_prompt`
+        // 在最终模型输入边界会再做一次幂等兜底。
         let start = messages.len().saturating_sub(RECENT_TURNS_K);
         let turns: Vec<ConversationTurn> = messages[start..]
             .iter()
@@ -1823,7 +1842,8 @@ impl DiscoveryOrchestratorWorker {
                 } else {
                     "assistant"
                 };
-                ConversationTurn::new(role, cap_chars(&message.content, MAX_TURN_CHARS))
+                let safe = pm_application::secret_gate::redact(&message.content);
+                ConversationTurn::new(role, cap_chars(&safe, MAX_TURN_CHARS))
             })
             .collect();
         assemble_prompt(&sections, turns)

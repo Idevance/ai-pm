@@ -15,8 +15,12 @@
 //!   before/after 同给 400。Batch H `latest=true`：首屏「最新窗口」——
 //!   DESC 取 limit 行再反转为 ASC（与 before/after 同给 400）。
 //!
-//! 边界：项目不可见（非成员 / 跨租户 / 软删）→ 404；会话不存在或**跨属主**
-//! 一律 404（防探测）。发送入口在开关 on 时可能同步调用意图分类器（失败落 chat）。
+//! 边界：项目不可见（非成员 / 跨租户 / 软删）→ 404；**写路径**会话不存在或
+//! 跨属主一律 404（防探测）；**读路径**（列表 / 消息）自 PDO-03C 起为同 Product
+//! 一跳 scope 共享（scope 外 / 撤回后 sibling / 跨租户同样 404 防探测），共享
+//! 读取不等于共享写入。发送入口在开关 on 时可能同步调用意图分类器（失败落
+//! chat）；PDO-03C Secret Gate 在其之前拒绝含凭据消息（400，错误文本只含
+//! 分类码与偏移）。
 
 use axum::{
     extract::{Path, Query, State},
@@ -26,13 +30,13 @@ use axum::{
     Extension, Json, Router,
 };
 use pm_application::ai_conversations::{
-    create_conversation, list_conversations, list_messages, ContextAnchor, ConversationError,
-    ConversationView, MessageView,
+    create_conversation, ContextAnchor, ConversationError, ConversationView, MessageView,
 };
 use pm_application::ai_interactions::{submit_interaction, InteractionError, InteractionRequest};
 use pm_application::conversation_router::{
     send_message, undo_handoff, RouterError, SendMessageRequest, UndoOutcome,
 };
+use pm_application::conversation_sharing::{list_conversations_in_scope, list_messages_in_scope};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -43,9 +47,11 @@ use crate::support::{require_project_visible, ApiError, ApiResult};
 impl From<ConversationError> for ApiError {
     fn from(e: ConversationError) -> Self {
         match e {
-            // 不存在与跨属主同形 404（不泄露存在性）。
+            // 不存在与跨属主 / scope 外同形 404（不泄露存在性）。
             ConversationError::NotFound => ApiError::NotFound("conversation_not_found"),
             ConversationError::Validation(m) => ApiError::Text(StatusCode::BAD_REQUEST, m),
+            // PDO-03C Secret Gate：400，错误文本只含分类码与偏移（无原文）。
+            ConversationError::SecretRejected(m) => ApiError::Text(StatusCode::BAD_REQUEST, m),
             ConversationError::Db(detail) => ApiError::Internal(sqlx::Error::Protocol(detail)),
         }
     }
@@ -78,6 +84,8 @@ impl From<InteractionError> for ApiError {
                 ApiError::BadRequest("message has no interaction envelope")
             }
             InteractionError::Validation(m) => ApiError::Text(StatusCode::BAD_REQUEST, m),
+            // PDO-03C-FIX2 Secret Gate：400，错误文本只含分类码与安全偏移（无原文）。
+            InteractionError::SecretRejected(m) => ApiError::Text(StatusCode::BAD_REQUEST, m),
             InteractionError::Conflict(code) => ApiError::Conflict(code),
             InteractionError::Db(detail) => ApiError::Internal(sqlx::Error::Protocol(detail)),
         }
@@ -90,6 +98,8 @@ impl From<RouterError> for ApiError {
             RouterError::ConversationNotFound => ApiError::NotFound("conversation_not_found"),
             RouterError::SessionNotFound => ApiError::NotFound("discovery_session_not_found"),
             RouterError::Validation(m) => ApiError::Text(StatusCode::BAD_REQUEST, m),
+            // PDO-03C Secret Gate：400，错误文本只含分类码与偏移（无原文）。
+            RouterError::SecretRejected(m) => ApiError::Text(StatusCode::BAD_REQUEST, m),
             RouterError::Conflict(code) => ApiError::Conflict(code),
             RouterError::Db(detail) => ApiError::Internal(sqlx::Error::Protocol(detail)),
         }
@@ -169,7 +179,9 @@ async fn list_conversations_handler(
         principal.principal_id,
     )
     .await?;
-    let items = list_conversations(
+    // PDO-03C：列表放宽为同 Product scope（anchor + 一跳 sibling，跨属主），
+    // 每条带 project_id / principal_id 溯源；写路径仍属主私有。
+    let items = list_conversations_in_scope(
         &state.pool,
         principal.tenant_id,
         project_id,
@@ -314,7 +326,7 @@ async fn list_messages_handler(
         },
         None => None,
     };
-    let items = list_messages(
+    let items = list_messages_in_scope(
         &state.pool,
         principal.tenant_id,
         project_id,

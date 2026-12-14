@@ -10,6 +10,7 @@ import {
   envMetrics,
   healthRows,
   readinessChainSteps,
+  filterDevices,
   readinessVariant
 } from "./domain";
 
@@ -189,5 +190,37 @@ describe("banner", () => {
     expect(bannerKeyPrefix(device({ status: "revoked" }))).toBe(
       "environments.banner.revoked"
     );
+  });
+});
+
+describe("filterDevices", () => {
+  const active = device({ id: "a", name: "Active PC", status: "active" });
+  const revoked = device({
+    id: "r",
+    name: "Revoked PC",
+    status: "revoked",
+    readiness: null,
+    revoked_at: "2026-12-03T00:00:00Z"
+  });
+  const devices = [active, revoked];
+  const filters = (status: string) => ({
+    query: "",
+    status,
+    platform: "all"
+  });
+
+  it("all 默认隐藏已吊销设备", () => {
+    const visible = filterDevices(devices, filters("all"));
+    expect(visible.map(d => d.id)).toEqual(["a"]);
+  });
+
+  it("revoked 档只看已吊销设备", () => {
+    const visible = filterDevices(devices, filters("revoked"));
+    expect(visible.map(d => d.id)).toEqual(["r"]);
+  });
+
+  it("readiness 档同样排除已吊销", () => {
+    const visible = filterDevices(devices, filters("ready"));
+    expect(visible.map(d => d.id)).toEqual(["a"]);
   });
 });

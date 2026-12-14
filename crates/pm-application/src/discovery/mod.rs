@@ -59,6 +59,10 @@ pub enum DiscoveryError {
     },
     #[error("{0}")]
     Validation(String),
+    /// PDO-03C Secret Gate 拒绝（错误文本只含分类码与偏移，不含命中原文）。
+    /// user 话语命中即拒绝；ai 话语先遮蔽再落库（见 `message::append_message_in_tx`）。
+    #[error("message rejected by secret gate: {0}")]
+    SecretRejected(String),
     #[error("database error: {0}")]
     Db(sqlx::Error),
 }
