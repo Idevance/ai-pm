@@ -135,7 +135,7 @@ const RE_PEM: &str = r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?
 /// 命中后仍须过 [`is_placeholder_value`] 占位符/代码引用过滤才算数。
 const RE_ASSIGNMENT: &str = concat!(
     r#"(?i)\b(?:pass(?:word|wd)?|pwd|secret(?:_key)?|client_secret|api[_-]?key|api[_-]?secret|"#,
-    r#"access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key)\b[ \t]*["']?[ \t]*[:=][ \t]*"#,
+    r#"access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key|token|credentials?)\b[ \t]*["']?[ \t]*[:=][ \t]*"#,
     r#"("((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`([^`\n]{6,200})`|([^\s"'`<>()\[\]{};]{8,200}))"#,
 );
 
@@ -234,7 +234,7 @@ fn sensitive_key_regex() -> &'static Regex {
     RE.get_or_init(|| {
         Regex::new(concat!(
             r"(?i)^(?:pass(?:word|wd)?|pwd|secret(?:_key)?|client_secret|api[_-]?key|api[_-]?secret|",
-            r"access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key)$",
+            r"access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key|token|credentials?)$",
         ))
         .unwrap()
     })
@@ -802,6 +802,34 @@ mod tests {
                 kinds(case).contains(&SecretKind::PasswordAssignment),
                 "should detect: {case}"
             );
+        }
+    }
+
+    #[test]
+    fn generic_token_and_credential_assignments_detect_opaque_values() {
+        // Opaque canaries deliberately have no vendor prefix or JWT structure.
+        // Cover both a relatively short value and a longer value.
+        let cases = [
+            r#"token = "opaqueShort9""#,
+            r#"credential: "opaqueCredentialCanaryValue123456789""#,
+            r#"credentials = "opaquePluralCredentialCanary987654321""#,
+        ];
+        for case in cases {
+            assert!(
+                kinds(case).contains(&SecretKind::PasswordAssignment),
+                "generic credential field must be detected: {case}"
+            );
+            let redacted = redact(case);
+            assert!(!redacted.contains("opaque"), "redaction leaked canary: {redacted}");
+            assert!(redacted.contains("[REDACTED:password_assignment]"), "{redacted}");
+        }
+
+        let short = serde_json::json!({"token": "opaqueShort9"});
+        let long = serde_json::json!({"credential": "opaqueCredentialCanaryValue123456789"});
+        for payload in [short, long] {
+            assert!(reject_json(&payload).is_err(), "opaque credential JSON must be rejected");
+            let redacted = redact_json(&payload);
+            assert!(!redacted.to_string().contains("opaque"), "{redacted}");
         }
     }
 
