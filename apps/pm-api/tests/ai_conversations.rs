@@ -891,3 +891,52 @@ async fn context_anchor_rejects_invalid_values(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+/// PDO-03C security regression: GET messages must redact secrets in legacy metadata.
+#[sqlx::test(migrations = "../../migrations")]
+async fn get_messages_redacts_legacy_metadata(pool: PgPool) {
+    let tenant = seed_tenant(&pool, "1").await;
+    let alice = seed_member(&pool, tenant, "alice").await;
+    let customer = seed_customer(&pool, tenant, "c1").await;
+    let project = seed_project(&pool, tenant, customer, "p1", alice).await;
+    let app = app(pool.clone());
+    let token = token_for("alice", 1);
+
+    let (status, conversation) = create_conversation(app.clone(), &token, project).await;
+    assert_eq!(status, StatusCode::CREATED, "{conversation}");
+    let conversation_id: Uuid = conversation["id"].as_str().unwrap().parse().unwrap();
+
+    let secret = "legacyOpaqueTokenCanary123456789";
+    sqlx::query(
+        "INSERT INTO ai.conversation_message (conversation_id, role, content, content_type, metadata) \
+         VALUES ($1, 'assistant', 'legacy metadata row', 'markdown', $2)",
+    )
+    .bind(conversation_id)
+    .bind(json!({"token": secret, "safe": "keep"}))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, messages) = body_json(
+        app.oneshot(request(
+            "GET",
+            &format!("/v1/pm/projects/{project}/conversations/{conversation_id}/messages"),
+            &token,
+            None,
+        ))
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{messages}");
+    assert_eq!(messages.as_array().map(Vec::len), Some(1), "{messages}");
+    assert_eq!(
+        messages[0]["metadata"]["token"],
+        json!("[REDACTED:password_assignment]")
+    );
+    assert_eq!(messages[0]["metadata"]["safe"], json!("keep"));
+    assert!(
+        !messages.to_string().contains(secret),
+        "REST response leaked legacy metadata: {messages}"
+    );
+}
