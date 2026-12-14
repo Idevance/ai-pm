@@ -538,3 +538,85 @@ async fn latest_validation_and_small_window(pool: PgPool) {
         "{with_after:?}"
     );
 }
+
+/// Metadata is sanitized before persistence and again when legacy rows are projected.
+#[sqlx::test(migrations = "../../migrations")]
+async fn message_metadata_is_redacted_on_write_and_legacy_read(pool: PgPool) {
+    let project = seed_project(&pool).await;
+    let owner = seed_owner(&pool).await;
+    seed_member(&pool, project, owner).await;
+    let conversation = create_conversation(&pool, SYSTEM_TENANT, project, owner, "metadata", None)
+        .await
+        .unwrap()
+        .id;
+
+    let opaque = "opaqueMetadataTokenCanary123456789";
+    let inserted = append_message(
+        &pool,
+        SYSTEM_TENANT,
+        project,
+        owner,
+        conversation,
+        "assistant",
+        "assistant observation",
+        "markdown",
+        serde_json::json!({"token": opaque, "safe": "keep"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        inserted.metadata["token"],
+        serde_json::json!("[REDACTED:password_assignment]")
+    );
+    assert_eq!(inserted.metadata["safe"], serde_json::json!("keep"));
+
+    // The persistence boundary itself stores the sanitized projection.
+    let stored: serde_json::Value =
+        sqlx::query_scalar("SELECT metadata FROM ai.conversation_message WHERE id = $1")
+            .bind(inserted.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        stored["token"],
+        serde_json::json!("[REDACTED:password_assignment]")
+    );
+    assert!(!stored.to_string().contains(opaque));
+
+    // Simulate a pre-fix row inserted before metadata ingress sanitization existed.
+    let legacy_secret = "legacyOpaqueCredentialCanary987654321";
+    sqlx::query(
+        "INSERT INTO ai.conversation_message (conversation_id, role, content, content_type, metadata) \
+         VALUES ($1, 'assistant', 'legacy metadata row', 'markdown', $2)",
+    )
+    .bind(conversation)
+    .bind(serde_json::json!({"credential": legacy_secret, "safe": "legacy-safe"}))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let views = list_messages(
+        &pool,
+        SYSTEM_TENANT,
+        project,
+        owner,
+        conversation,
+        None,
+        None,
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    let legacy = views
+        .iter()
+        .find(|message| message.content == "legacy metadata row")
+        .expect("legacy message must be returned");
+    assert_eq!(
+        legacy.metadata["credential"],
+        serde_json::json!("[REDACTED:password_assignment]")
+    );
+    assert_eq!(legacy.metadata["safe"], serde_json::json!("legacy-safe"));
+    assert!(!legacy.metadata.to_string().contains(legacy_secret));
+}
