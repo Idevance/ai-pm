@@ -453,6 +453,79 @@ fn is_complete_placeholder(value: &str) -> bool {
     uuid::Uuid::parse_str(trimmed).is_ok()
 }
 
+/// URL query 语义上下文下允许豁免的非凭据值形态（纯数字游标/订单号或纯 UUID）。
+/// 仅用于 URL query 参数值，绝不用于普通文本赋值或 JSON 敏感字段。
+fn is_url_query_exempt_value(value: &str) -> bool {
+    !value.is_empty()
+        && (value.bytes().all(|b| b.is_ascii_digit()) || uuid::Uuid::parse_str(value).is_ok())
+}
+
+/// 判定 `?` 之前的部分是否为合理的 URL 基底（`scheme://authority` 或以 `/` 开头的路径）。
+fn is_url_base(base: &str) -> bool {
+    if let Some((before_sep, rest)) = base.split_once("://") {
+        let scheme = before_sep.rsplit_once('=').map_or(before_sep, |(_, s)| s);
+        let mut chars = scheme.chars();
+        let valid_scheme = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+        return valid_scheme && !rest.is_empty() && !rest.contains('#');
+    }
+    base.starts_with('/') && !base.contains('#') && !base.contains('=')
+}
+
+/// 判定 [`RE_ASSIGNMENT`] 的某次命中是否处于 URL query 参数的语义上下文中
+/// （如 `https://api.example.com/items?token=…&page=2` 或 `/items?page=2&token=…`）。
+///
+/// 命中时返回参数键名切片；普通文本赋值 / JSON / 非 URL 语境一律返回 `None`。
+fn url_query_assignment_key<'a>(
+    content: &'a str,
+    match_start: usize,
+    value_start: usize,
+    raw_value: &str,
+) -> Option<&'a str> {
+    if raw_value.starts_with(['"', '\'', '`']) {
+        return None;
+    }
+    let key = content[match_start..value_start].strip_suffix('=')?;
+    if key.is_empty()
+        || key
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || matches!(b, b':' | b'"' | b'\'' | b'`'))
+    {
+        return None;
+    }
+
+    let before = &content[..match_start];
+    let prev_byte = *before.as_bytes().last()?;
+    if prev_byte != b'?' && prev_byte != b'&' {
+        return None;
+    }
+    if prev_byte == b'&' && before.ends_with("&&") {
+        return None;
+    }
+
+    let token_start = before
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| {
+            !c.is_ascii_graphic()
+                || matches!(
+                    c,
+                    '"' | '\'' | '`' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}' | ';' | ','
+                )
+        })
+        .map_or(0, |(idx, c)| idx + c.len_utf8());
+    let prefix = &content[token_start..match_start];
+
+    let q_pos = prefix.find('?')?;
+    let url_base = &prefix[..q_pos];
+    let prior_query = &prefix[q_pos + 1..];
+    if prior_query.contains('#') {
+        return None;
+    }
+
+    is_url_base(url_base).then_some(key)
+}
+
 // ─────────────────────────────────────────────────────────── 扫描 / 拒绝 / 遮蔽
 
 /// 扫描文本，返回按起点排序、去重叠后的命中清单（永不包含原文）。
@@ -474,37 +547,74 @@ pub fn scan(content: &str) -> Vec<SecretFinding> {
             });
         }
     }
-    for caps in assignment_regex().captures_iter(content) {
-        let Some(value) = caps.get(1) else { continue };
-        if is_placeholder_value(value.as_str()) {
-            continue;
-        }
-        findings.push(SecretFinding {
-            kind: SecretKind::PasswordAssignment,
-            start: value.start(),
-            end: value.end(),
-        });
-    }
-    for m in dsn_regex().find_iter(content) {
-        findings.push(SecretFinding {
-            kind: SecretKind::ConnectionStringCredentials,
-            start: m.start(),
-            end: m.end(),
-        });
-    }
     for caps in query_regex().captures_iter(content) {
         let Some(value) = caps.get(1) else { continue };
         // 纯数字长串更像分页游标 / 订单号，不是凭据；纯 UUID（SSO 回跳等
         // 常见形态）同样不误报（高置信度纪律）。
-        if value.as_str().chars().all(|c| c.is_ascii_digit())
-            || uuid::Uuid::parse_str(value.as_str()).is_ok()
-        {
+        if is_url_query_exempt_value(value.as_str()) {
             continue;
         }
         findings.push(SecretFinding {
             kind: SecretKind::QueryToken,
             start: value.start(),
             end: value.end(),
+        });
+    }
+    let assignment_re = assignment_regex();
+    let mut pos = 0usize;
+    while pos < content.len() {
+        let Some(caps) = assignment_re.captures_at(content, pos) else {
+            break;
+        };
+        let Some(full) = caps.get(0) else { break };
+        let Some(value) = caps.get(1) else {
+            pos = full.end();
+            continue;
+        };
+        if let Some(key) =
+            url_query_assignment_key(content, full.start(), value.start(), value.as_str())
+        {
+            // 在 URL query 语义上下文中，参数值以 `&` 或 `#` 结束，避免吞并后续参数；
+            // cursor 仅推进到当前参数末尾，确保同一 URL 内后续参数仍被逐一检查。
+            let rel_end = value.as_str().find(['&', '#']).unwrap_or(value.len());
+            let param_end = value.start() + rel_end;
+            let param_val = &content[value.start()..param_end];
+            pos = param_end;
+
+            if param_val.len() < 8 {
+                continue;
+            }
+            // 仅对 URL query 中的 `token` 参数继承原 query 路径的纯数字/UUID 豁免
+            // （分页游标 / SSO 回跳）；不放宽 `?password=` / `?secret=` / `?credential=`
+            // 等既有赋值检测强度。UUID 仍由下方 `is_placeholder_value` 统一放行。
+            if key.eq_ignore_ascii_case("token") && is_url_query_exempt_value(param_val) {
+                continue;
+            }
+            if is_placeholder_value(param_val) {
+                continue;
+            }
+            findings.push(SecretFinding {
+                kind: SecretKind::PasswordAssignment,
+                start: value.start(),
+                end: param_end,
+            });
+        } else {
+            pos = full.end();
+            if is_placeholder_value(value.as_str()) {
+                continue;
+            }
+            findings.push(SecretFinding {
+                kind: SecretKind::PasswordAssignment,
+                start: value.start(),
+                end: value.end(),
+            });
+        }
+    }
+    for m in dsn_regex().find_iter(content) {
+        findings.push(SecretFinding {
+            kind: SecretKind::ConnectionStringCredentials,
+            start: m.start(),
+            end: m.end(),
         });
     }
     // 稳定排序 + 去重叠：同起点取最长（PEM 等大块优先吞并内部小命中）。
@@ -820,16 +930,192 @@ mod tests {
                 "generic credential field must be detected: {case}"
             );
             let redacted = redact(case);
-            assert!(!redacted.contains("opaque"), "redaction leaked canary: {redacted}");
-            assert!(redacted.contains("[REDACTED:password_assignment]"), "{redacted}");
+            assert!(
+                !redacted.contains("opaque"),
+                "redaction leaked canary: {redacted}"
+            );
+            assert!(
+                redacted.contains("[REDACTED:password_assignment]"),
+                "{redacted}"
+            );
         }
 
         let short = serde_json::json!({"token": "opaqueShort9"});
         let long = serde_json::json!({"credential": "opaqueCredentialCanaryValue123456789"});
         for payload in [short, long] {
-            assert!(reject_json(&payload).is_err(), "opaque credential JSON must be rejected");
+            assert!(
+                reject_json(&payload).is_err(),
+                "opaque credential JSON must be rejected"
+            );
             let redacted = redact_json(&payload);
             assert!(!redacted.to_string().contains("opaque"), "{redacted}");
+        }
+    }
+
+    #[test]
+    fn url_query_numeric_and_uuid_exemptions_stay_scoped_to_url_query_context() {
+        // 1 & 2: 纯数字分页游标 URL — ingress 放行、egress 不误脱敏。
+        let cursor_urls = [
+            "https://api.example.com/items?token=12345678901234567890&page=2",
+            "https://api.example.com/items?page=2&token=12345678901234567890",
+            "https://api.example.com/items?token=12345678901234567890",
+            "/api/items?token=12345678901234567890&page=2",
+        ];
+        for url in cursor_urls {
+            assert!(
+                scan(url).is_empty(),
+                "numeric cursor URL false positive: {url}"
+            );
+            assert!(
+                reject(url).is_ok(),
+                "numeric cursor URL must pass ingress: {url}"
+            );
+            assert_eq!(
+                redact(url),
+                url,
+                "numeric cursor URL must not be redacted: {url}"
+            );
+        }
+
+        // 3: URL query 中 UUID 值继续遵循原有豁免（含后续 query 参数形态）。
+        let uuid_urls = [
+            "https://sso.example.com/cb?token=6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+            "https://sso.example.com/cb?token=6ba7b810-9dad-11d1-80b4-00c04fd430c8&next=home",
+            "https://sso.example.com/cb?state=ok&token=6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+        ];
+        for url in uuid_urls {
+            assert!(scan(url).is_empty(), "UUID query URL false positive: {url}");
+            assert!(
+                reject(url).is_ok(),
+                "UUID query URL must pass ingress: {url}"
+            );
+            assert_eq!(
+                redact(url),
+                url,
+                "UUID query URL must not be redacted: {url}"
+            );
+        }
+
+        // 4: URL query 中非纯数字、非 UUID 的真实 token 仍被识别，且仅脱敏值不破坏后续参数。
+        let real_long_query = "https://api.example.com/items?token=AbCdEfGh1234567890XyZ&page=2";
+        assert!(
+            kinds(real_long_query).contains(&SecretKind::QueryToken),
+            "real query token must be detected as QueryToken"
+        );
+        assert!(reject(real_long_query).is_err());
+        assert_eq!(
+            redact(real_long_query),
+            "https://api.example.com/items?token=[REDACTED:query_token]&page=2"
+        );
+
+        let real_short_query = "https://api.example.com/items?token=opaqueShort9&page=2";
+        assert!(
+            kinds(real_short_query).contains(&SecretKind::PasswordAssignment),
+            "real shorter query token must still be detected"
+        );
+        assert!(reject(real_short_query).is_err());
+        assert_eq!(
+            redact(real_short_query),
+            "https://api.example.com/items?token=[REDACTED:password_assignment]&page=2"
+        );
+
+        // 同一 URL 中前置豁免游标不得遮蔽后续真实凭据参数；非 `token` 凭据键（如
+        // `password` / `credential`）即便在 URL query 中使用纯数字亦不放宽检测。
+        let mixed_query =
+            "https://api.example.com/items?token=12345678901234567890&credential=opaqueShort9&page=2";
+        assert!(reject(mixed_query).is_err());
+        assert_eq!(
+            redact(mixed_query),
+            "https://api.example.com/items?token=12345678901234567890&credential=[REDACTED:password_assignment]&page=2"
+        );
+        for non_cursor_query in [
+            "https://api.example.com/items?password=12345678901234567890&page=2",
+            "https://api.example.com/items?credential=12345678901234567890&page=2",
+        ] {
+            assert!(
+                reject(non_cursor_query).is_err(),
+                "non-token numeric query param must remain rejected: {non_cursor_query}"
+            );
+            let redacted = redact(non_cursor_query);
+            assert!(
+                !redacted.contains("12345678901234567890") && redacted.ends_with("&page=2"),
+                "unexpected redaction for {non_cursor_query}: {redacted}"
+            );
+        }
+
+        // 5: 普通文本中的 `token=12345678901234567890`（以及非 URL 伪造 `?`/`&` 前缀）
+        //    仍按凭据赋值规则检测，不得享受 URL query 豁免。
+        let plain_cases = [
+            "token=12345678901234567890",
+            "a=1&token=12345678901234567890",
+            "what?token=12345678901234567890",
+            "?token=12345678901234567890",
+        ];
+        for case in plain_cases {
+            assert!(
+                kinds(case).contains(&SecretKind::PasswordAssignment),
+                "non-URL numeric token assignment must be detected: {case}"
+            );
+            assert!(reject(case).is_err(), "must reject non-URL token: {case}");
+            let redacted = redact(case);
+            assert!(
+                !redacted.contains("12345678901234567890"),
+                "redaction leaked numeric token: {redacted}"
+            );
+            assert!(
+                redacted.contains("[REDACTED:password_assignment]"),
+                "{redacted}"
+            );
+        }
+
+        // 6 & 7: JSON 敏感字段中的纯数字 token / credential 不得获得豁免（结构化 JSON 与原始 JSON 文本均如此）。
+        let json_token = serde_json::json!({"token": "12345678901234567890"});
+        assert!(
+            reject_json(&json_token).is_err(),
+            "JSON numeric token must be rejected"
+        );
+        let redacted_json_token = redact_json(&json_token);
+        assert!(
+            !redacted_json_token
+                .to_string()
+                .contains("12345678901234567890"),
+            "{redacted_json_token}"
+        );
+        assert_eq!(
+            redacted_json_token["token"],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+
+        let json_cred = serde_json::json!({"credential": "12345678901234567890"});
+        assert!(
+            reject_json(&json_cred).is_err(),
+            "JSON numeric credential must be rejected"
+        );
+        let redacted_json_cred = redact_json(&json_cred);
+        assert!(
+            !redacted_json_cred
+                .to_string()
+                .contains("12345678901234567890"),
+            "{redacted_json_cred}"
+        );
+        assert_eq!(
+            redacted_json_cred["credential"],
+            serde_json::json!("[REDACTED:password_assignment]")
+        );
+
+        for raw_json in [
+            r#"{"token":"12345678901234567890"}"#,
+            r#"{"credential":"12345678901234567890"}"#,
+        ] {
+            assert!(
+                reject(raw_json).is_err(),
+                "raw JSON text numeric secret must be rejected: {raw_json}"
+            );
+            let redacted = redact(raw_json);
+            assert!(
+                !redacted.contains("12345678901234567890"),
+                "raw JSON redaction leaked numeric secret: {redacted}"
+            );
         }
     }
 
