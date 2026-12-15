@@ -15,6 +15,10 @@ AI 原生智能决策与知识管理平台（Rust + PostgreSQL）。Cognivance �
 
 Cargo Workspace，含 5 个核心库 crate（crates/）与 3 个服务（apps/）。
 
+## Central Idevance Protocol Registry
+
+Cross-repository communication contracts are indexed in the [Idevance Protocol Registry](https://github.com/Idevance/dev-ai-om/tree/main/protocol). Before implementing or changing an integration, consult the [Protocol Catalog](https://github.com/Idevance/dev-ai-om/blob/main/protocol/catalog/README.md), use its Protocol ID, and follow the repository's AGENTS.md protocol-first rule. Local OpenAPI/schema files remain linked implementation artifacts; the central registry records the bilateral behavioral contract and lifecycle.
+
 ## 本地演示环境（账号密码）
 
 **演示账号：`admin` / `Admin@123456`**
