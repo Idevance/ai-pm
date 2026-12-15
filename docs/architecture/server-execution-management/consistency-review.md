@@ -151,3 +151,10 @@ D-12 目标凭据边界已写明，但实际 Codex/Harness 启动器的环境变
 本轮修正将 HIR 最小闭环前移至 Phase 0，E3/WSS 与 Detached reconnect 放入 Phase 1，Phase 2 增加完整 Interaction/HIR/重启验收，Phase 3 分离三种 Session continuity，Phase 4 只扩展高级 handoff 与 E6。旧文档冲突处以 corrective-design 文档为准，直到全部专题文档完成逐项一致性复核。
 
 当前状态仍为 Design In Progress / Review Pending；没有新增已批准 ADR，Phase 0 未启动。
+
+
+## 12. Owner reaffirmation — multi-Run admission on one Computer (2026-12-16)
+
+The Owner selected multiple independent Task/Run executions concurrently on the same Computer for Idevance V1. The former single-active-slot-per-Computer assumption is superseded. See the cross-repository Owner decision [DEV-DECISION-008](https://github.com/Idevance/dev-ai-om/blob/main/docs/dev/decisions/DEV-DECISION-008-multi-task-parallel-execution.md) and this repository's [ADR-SEM-26 Owner reaffirmation](./adr-sem-26-owner-reaffirmation-multi-run-2026-12-16.md).
+
+ADR-SEM-26 remains the resource-aware admission basis: fresh CPU/memory/Workspace-volume telemetry, Task resource profiles, atomic per-Runner reservations before Claim, and conservative handling of stale/unknown metrics. Historical WSS transport wording is not normative for current V1: reconcile resource reports and reservation semantics to the ratified HTTP POST/JSON + SEM-held long-poll data channel before protocol freeze. This reaffirmation is design direction only; implementation and acceptance remain unproven.
