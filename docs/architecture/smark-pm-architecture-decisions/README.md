@@ -1,3 +1,5 @@
+> **中央权威声明（2026-12-16）**：本目录是历史 PA 架构决策与来源证据的保留位置。Idevance 项目级架构权威统一位于 [Idevance/dev-ai-om](https://github.com/Idevance/dev-ai-om)，当前迁移摘要见 [AI-PM Product and System Architecture Baseline V1](https://github.com/Idevance/dev-ai-om/blob/main/docs/architecture/IDEVANCE-AI-PM-PRODUCT-AND-SYSTEM-ARCHITECTURE-BASELINE-V1.md)。本目录尚未逐篇迁移的内容保留原始状态和来源，不构成并行权威。
+
 # smark-pm 架构决策文档
 
 **文档集版本：** 1.5  
