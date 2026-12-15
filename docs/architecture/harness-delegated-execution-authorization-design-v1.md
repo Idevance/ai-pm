@@ -3,6 +3,7 @@
 - Date: 2026-12-15
 - Status: **Proposed design / owner review required / not approved for implementation**
 - Review scope: AI-PM-owned Task bootstrap-reference resolution, per-execution Harness authorization, Runner-bound ticket redemption, and MCP enforcement.
+- Prior related discovery: DEV-GOAL-001 D-06 / AOR-07 (PR #29, closed unmerged); current master evidence is freshly rechecked here.
 - Authorization: project owner authorized the AI-PM-side authorization/reference API design audit on 2026-12-15.
 - Explicit exclusions: no code, migration, API/schema, credential, deployment, production or runtime changes are authorized by this document.
 - Central protocols: `IVP-RUNNER-HARNESS-BOOTSTRAP-001`, `IVP-MCP-AGENT-001`, `IVP-SEM-RUNNER-DATA-001`; related amendment proposal in `Idevance/dev-ai-om/protocol/IVP-RUNNER-HARNESS-DELEGATED-BOOTSTRAP-AMENDMENT-PROPOSAL-2026-12-15.md`.
@@ -10,6 +11,8 @@
 ## 1. Executive conclusion
 
 AI-PM is the correct authority to issue and resolve a Task bootstrap reference and to issue/enforce a per-execution Harness grant. The current AI-PM implementation does not yet provide either capability.
+
+This audit also reconciles the earlier AOR-07 / D-06 finding recorded in the 2026-12-06 [DEV-GOAL-001 current-state discovery report](../dev/reports/DEV-GOAL-001-current-state-discovery-2026-12-06.md). That earlier evidence originated in PR #29, which is now **closed without merge**; its branch-only content is not treated as current master authority. The present report independently rechecks the current AI-PM source and refines the earlier finding with concrete current code/schema boundaries and the exact AI-PM integration gaps.
 
 The existing mechanisms are useful building blocks but are not substitutes:
 
@@ -87,7 +90,7 @@ The audited `delivery.task_run` schema contains:
 
 The current SEM protocol/snapshot has its own `runner_id` and `binding_epoch`. These are infrastructure identity/fencing facts and are not interchangeable with the Platform Run's lease generation.
 
-**Implication:** the grant must bind the exact Run attempt and current lease context, while separately binding the SEM Runner and binding epoch. Introduce a distinct authorization generation (or another explicit revocation/version mechanism); do not silently overload `lease_generation` or `binding_epoch`.
+**Implication:** the grant must bind the exact Run attempt and SEM Runner/binding epoch. Introduce a distinct authorization generation (or another explicit revocation/version mechanism); do not silently overload `lease_generation` or `binding_epoch`. Important nuance: current SEM dispatch is Platform-owned and uses `execution_id = run_id`; it does not itself claim a legacy Runner lease. Therefore `lease_generation` must not be assumed to be the SEM execution fence or made a mandatory Harness-grant claim unless the final AI-PM/SEM execution contract explicitly retains a lease-bound step. The grant's mandatory identity tuple is Run/attempt/execution + authorization_generation + SEM binding_epoch.
 
 ### 2.6 Machine/service token paths are deliberately restricted
 
@@ -170,7 +173,9 @@ Required logical claims/record fields:
 
 - issuer and audience (AI-PM business/MCP authorization);
 - tenant_id, project_id, task_id, run_id, attempt_no, execution_id;
-- authorization_generation and current lease_generation;
+- authorization_generation;
+- SEM binding_epoch;
+- current `lease_generation` only if the ratified execution path explicitly uses a Platform lease for this Harness execution (not assumed by the current SEM dispatch code);
 - Harness executor identity;
 - Runner identity, enrolled key thumbprint and SEM binding_epoch;
 - explicit operation allow-list;
@@ -283,12 +288,12 @@ A missing or stale binding snapshot, authorization-store failure, unknown caller
 |---|---|---|---|
 | `attempt_no` | AI-PM Run model | Logical attempt number for a Task | Identifies the Run attempt |
 | `run_id` / `execution_id` | AI-PM / SEM contract | Current code uses Run primary key as SEM execution_id | Exact execution identity |
-| `lease_generation` | AI-PM | Lease/claim generation on the Run | Reject stale lease-bound execution calls |
+| `lease_generation` | AI-PM | Legacy Platform lease/claim generation on the Run | Validate only if the ratified execution path actually uses a lease; current SEM dispatch does not establish one |
 | `authorization_generation` | AI-PM (new proposal) | Delegated authority generation/revocation fence | Invalidate prior grants and references |
 | `binding_epoch` | SEM | Runner binding epoch/fencing token | Reject tickets/grants from a stale Runner binding |
 | Runner key version | AI-PM enrollment | Cryptographic key rotation/revocation | Verify current Runner proof of possession |
 
-A new attempt, cancellation, explicit revocation, Runner replacement, binding-epoch change or authorization-policy change must invalidate the affected grant before any successor grant becomes active.
+A new attempt, cancellation, explicit revocation, Runner replacement, binding-epoch change or authorization-policy change must invalidate the affected grant before any successor grant becomes active. Do not increment or compare `lease_generation` as a substitute for `authorization_generation`; only bind the lease dimension where a real lease exists in the selected execution path.
 
 The current AI-PM polling snapshot path is not, by itself, proof that binding changes are observed synchronously. The owner-approved protocol must define an authenticated binding event/callback or a bounded-freshness check that fails closed when stale.
 
