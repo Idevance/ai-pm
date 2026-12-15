@@ -89,3 +89,16 @@
    - `luqizheng/dev-ai-om/docs/dev/` 保存开发管理记录；本仓库 `docs/architecture/` 保存正式架构决策；代码和测试保存实现与验证事实。不得在本仓库重新维护一份与 dev-ai-om 重复的开发管理权威记录，也不得将计划、Agent 输出或推断写成正式架构事实。
    - Agent Role 是职责契约，不等于独立 Agent 服务或内部专业执行引擎。专业执行仍由第 8 条规定的外部成熟 Agent 工具承担。
    - 当前完整管理运行时尚未全部实现；现阶段通过 Git、Markdown、外部 Agent、MCP 和人类授权模拟，不得宣称未实现能力已可用。
+
+
+## Cross-repository protocol registry (mandatory)
+
+- Central Idevance protocol registry: https://github.com/Idevance/dev-ai-om/tree/main/protocol
+- Before designing, implementing, changing, testing or reviewing communication across repositories, services, processes, agents, Runner, MCP or independently deployed programs, consult the central [Protocol Catalog](https://github.com/Idevance/dev-ai-om/blob/main/protocol/catalog/README.md) and the exact Protocol ID specification.
+- This includes HTTP/REST, RPC, events/message buses, webhooks, MCP/tool calls, streaming, CLI/process invocation, file/artifact handoff and agent task handoff.
+- Record the Protocol ID and version in the Task/PR/change description. Identify whether this repository is provider, consumer or both.
+- If no matching protocol exists, create a Draft from the central protocol template and register it in the catalog before implementing the integration. Mark unknowns TBD; never guess fields, auth semantics, retries, idempotency or lifecycle behavior.
+- Every externally observable contract change updates the central detailed protocol record and the provider-owned machine-readable schema (OpenAPI/JSON Schema/AsyncAPI/protobuf/etc.) in the same coordinated change. Notify affected consumers and document compatibility, rollout and rollback.
+- The provider owns the semantics of its API, event, resource or command. Consumers must not silently redefine them. A protocol record being present does not mean it is Approved or Active.
+- Keep local schemas, generated clients and conformance tests in the owning implementation repository, linked to the central Protocol ID. Do not create an unlinked competing contract copy.
+- Do not implement against Draft/Proposed protocols unless a Task explicitly authorizes a bounded prototype and labels it non-production.
