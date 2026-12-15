@@ -2,7 +2,7 @@
 
 > 本索引对应 `master` 分支，整理基准：2026-11-24。当前统计为本次整理前后的目录快照；新增或移动文件后应重新核对。
 
-本目录包含产品定义、架构决策、实施设计、场景规格、审查证据、验收记录、运维手册及 UI 设计。**目录归属不等于文档权威级别**：判断某项规则是否有效，必须先看文档状态和对应决策索引，不能仅凭文件名或版本号。
+本目录包含历史产品定义、架构决策、实施设计、场景规格、审查证据、验收记录、运维手册及 UI 设计。**Idevance 项目级架构、决策、协议和治理权威已统一迁移至 Idevance/dev-ai-om**。本仓库尚未逐篇迁移的项目级文档均作为带原始状态和来源的迁移材料；本仓库代码、迁移、测试、CI 和运行证据仍是实现事实的权威。
 
 ## 1. 从哪里开始
 
@@ -106,6 +106,6 @@
 5. 文档冲突必须显式登记并裁决；不得通过简单改标题或移动文件制造“已解决”的假象。
 6. 文档状态、变更规则和冲突处理详见 [文档治理规范](governance/documentation-governance.md)。
 
-## 6. AI-PM 自身开发管理
+## 6. Idevance 项目级文档权威与迁移
 
-项目自身采用 Goal-driven、Human-triggered / AI-driven 管理方式。**开发治理规范及开发管理记录的权威来源已迁移至独立仓库 `luqizheng/dev-ai-om`**，入口见 [dev-ai-om/docs/dev/README.md](https://github.com/luqizheng/dev-ai-om/blob/main/docs/dev/README.md)。Goal、Requirements、Plans、Work Items、Tasks、Agent Roles、审查、证据和状态报告均在该仓库维护；本仓库不再维护重复的开发管理权威副本。`ai-pm/docs/architecture/` 仍是尚未迁移的正式产品/架构文档权威来源，代码、测试和 CI 仍以本仓库为准。
+Idevance 全项目的项目级开发治理、产品/系统架构、Owner 决策、跨仓库协议和审计记录均以 [Idevance/dev-ai-om](https://github.com/Idevance/dev-ai-om) 为唯一权威来源。入口见 [开发治理索引](https://github.com/Idevance/dev-ai-om/blob/main/docs/dev/README.md) 与 [中央架构索引](https://github.com/Idevance/dev-ai-om/tree/main/docs/architecture)。本仓库 `docs/architecture/`、`docs/product/`、`docs/adr/` 中尚未迁移的项目级文档仅作为原始迁移材料，保留其来源和历史状态，不再构成并行权威。本仓库继续权威维护代码、数据库迁移、自动化测试、CI 和实际运行证据。迁移进度见 [中央迁移登记表](https://github.com/Idevance/dev-ai-om/blob/main/docs/governance/CROSS-REPOSITORY-DOCUMENTATION-MIGRATION-REGISTER.md)。
