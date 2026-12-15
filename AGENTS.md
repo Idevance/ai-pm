@@ -81,7 +81,7 @@
    - **保持统一执行契约。** 外部工具可以不同，平台仍统一管理 Task / Run / Delivery / Review；通过 Runner Adapter 适配工具差异，通过 MCP 暴露授权的任务上下文和提交接口。不得把某一家厂商的内部 Agent 组织、Session 或私有协议固化为 AI-PM 的核心领域模型。
 
 9. **AI-PM 自身开发必须遵循项目级 AI 管理工作方式。**
-   - 开始 AI-PM 自身开发管理工作前，阅读 [dev-ai-om 开发管理入口](https://github.com/Idevance/dev-ai-om/blob/main/docs/dev/README.md) 和 [Operating Model](https://github.com/Idevance/dev-ai-om/blob/main/docs/dev/operating-model.md)。开发治理规范、Goal/Task/Agent 管理记录及审查证据以 `luqizheng/dev-ai-om` 仓库为权威来源。
+   - 开始 AI-PM 自身开发管理工作前，阅读 [dev-ai-om 开发管理入口](https://github.com/Idevance/dev-ai-om/blob/main/docs/dev/README.md) 和 [Operating Model](https://github.com/Idevance/dev-ai-om/blob/main/docs/dev/operating-model.md)。开发治理规范、Goal/Task/Agent 管理记录及审查证据以 `Idevance/dev-ai-om` 仓库为权威来源。
    - 人类负责 Goal、目标与授权边界、必要专业判断、关键审批和最终验收；AI 负责理解现状、调查、分析、规划、组织、协调、跟踪风险和评估结果。
    - 在授权范围内，AI 主动形成 Requirements、Work Items、Tasks、依赖和计划；不得要求人类手工拆分普通工作。Task 可含多个步骤；仅在步骤可独立分派/负责/验收或有独立生命周期时拆分。
    - AI 可处理原 Goal 范围内发现的问题，不得擅自启动新 Goal、扩大范围、提高权限或将建议当成批准决定。置信度不构成授权。
