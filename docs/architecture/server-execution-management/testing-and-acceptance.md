@@ -158,3 +158,18 @@ For each exact Harness/version: collect native session ID; controlled supervisor
 - Runner 本机采集 native session id 并上报；SEM 不读取 Runner CODEX_HOME。
 - Interaction Continuation（checkpoint/reply 注入 + Fresh Session）、Process Reattachment、Harness Native Resume 分别测试。
 - Native Resume 默认 false；跨设备仅复制 session id 必须失败/降级 Fresh Session。
+
+
+## 12. Same-Computer concurrent Run acceptance (Owner decision 2026-12-16)
+
+The former single-active-execution-slot-per-Computer assumption is superseded by [DEV-DECISION-008](https://github.com/Idevance/dev-ai-om/blob/main/docs/dev/decisions/DEV-DECISION-008-multi-task-parallel-execution.md). V1 acceptance must prove:
+
+- At least two independent Runs can be admitted and supervised concurrently on one Computer, each with a separate execution Workspace, per-repository Worktree/branch, Harness Session, process identity, and durable journal.
+- Concurrent admission races cannot oversubscribe capacity or create duplicate reservations/Claims; reservations are atomic and scoped to dispatch operation plus Run+Generation.
+- Stale/unknown resource telemetry blocks new admission only and does not stop active Runs.
+- CPU, memory, or Workspace-volume exhaustion queues/rejects new work without disrupting active executions.
+- Crash/restart/replay reconciles each Run independently and never starts a duplicate Harness process.
+- Termination, release, failure, or cleanup of one Run cannot affect another Run's process, Workspace, journal, or reservation.
+- Windows and Linux each provide independent process-containment, Workspace-isolation, resource-load, and recovery evidence before that platform is enabled for concurrent admission.
+
+Historical ADR-SEM-26 WSS resource-report wording must be reconciled to the current HTTP V1 data channel. Do not treat this acceptance section as evidence that tests have passed or as implementation authorization.
