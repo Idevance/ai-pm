@@ -1,3 +1,5 @@
+> **中央权威声明（2026-12-16）**：本目录中的项目级 SEM 架构与跨仓库执行规则以 [Idevance/dev-ai-om](https://github.com/Idevance/dev-ai-om) 中央架构、决策和协议文档为准。当前执行边界见 [Execution Boundary](https://github.com/Idevance/dev-ai-om/blob/main/docs/cognition/EXECUTION-BOUNDARY-SEM-RUNNER-HARNESS-MCP.md)，同机多任务并行见 [DEV-DECISION-008](https://github.com/Idevance/dev-ai-om/blob/main/docs/dev/decisions/DEV-DECISION-008-multi-task-parallel-execution.md)。本目录旧设计在逐篇审阅前仅作为原始迁移材料和实现证据，不构成并行权威。
+
 # Server Execution Management Architecture V1（总览）
 
 - 日期：2026-11-24
