@@ -73,7 +73,8 @@ type CarriedRow = (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>);
 ///
 /// 门禁链（顺序即锁序）：advisory(project) → write_operation(幂等) → proposal
 /// FOR UPDATE → approval FOR UPDATE + 锚定重算 → 真人+A3 → L3 冻结 → 成员构建
-/// （携带 + 目标 + 端点并入）→ snapshot_hash 先算后插 → version → members →
+/// （携带 + 目标 + 端点并入）→ snapshot_hash 先算后插 → confirmed_at
+/// clock_timestamp()（WP-5 §4.5：全部锁与最终校验后捕获）→ version → members →
 /// 闭合断言 → 审计 → outbox → proposal applied + 生命周期推进 → 账本 completed。
 pub async fn publish_version(
     pool: &PgPool,
@@ -102,12 +103,12 @@ pub(super) async fn publish_inner(
     // 与 close 链同款；调用方不得给定任意键）。
     let operation_id = format!("projc-decision:{}", input.proposal_id);
 
-    // R38/GAP-33 字段级分离：confirmed_at=发布确认决策时刻（授权通过后捕获，
-    // 与锁等待无关）；created_at 维持插入默认承载发布生效时间——两语义不再
-    // 共用同一默认值（D7.1；列已有不可变触发器保护，零 DDL 变更）。
-    let confirmed_at: (chrono::DateTime<chrono::Utc>,) =
-        sqlx::query_as("SELECT now()").fetch_one(pool).await?;
-    let confirmed_at = confirmed_at.0;
+    // WP-5 §4.5（Owner-approved 2026-12-16；取代 R38 旧行为）：confirmed_at 不得
+    // 在授权/事务/锁之前以 now() 事务起点语义捕获（PUB-12 动态证据=时间戳先于
+    // 锁释放）。捕获点移至事务内：全部必需锁与最终校验通过后、发布写入前以
+    // clock_timestamp() 捕获，锁等待不回拨时间戳。created_at 维持插入默认
+    // （事务起点 now()）承载发布生效时间——两语义分离（D7.1；列已有不可变
+    // 触发器保护，零 DDL 变更）。
 
     // ④ 前置门禁（事务外只读判定；事务内不再重判——与 H-11 已知窗口一致）
     ensure_formal_authorized(pool, project_id, actor).await?;
@@ -480,6 +481,16 @@ pub(super) async fn publish_inner(
 
     // ⑦ snapshot_hash 先算后插（V1.1 R2：消除占位回填矛盾）
     let snapshot_hash = canonical_members_hash(&members);
+
+    // WP-5 §4.5 捕获点：此刻已持 advisory(project) → write_operation → proposal
+    // FOR UPDATE → approval FOR UPDATE 全部必需锁，且提案哈希重算、审批锚点、
+    // CAS 基线、L3 冻结与成员集构建校验全部通过；在发布写入（建立不可变已发布
+    // 版本成员关系）之前、事务内以 clock_timestamp() 捕获——锁等待不得回拨
+    // （WP-6 PUB-12 验收断言：confirmed_at >= 放锁时刻）。
+    let confirmed_at: (chrono::DateTime<chrono::Utc>,) = sqlx::query_as("SELECT clock_timestamp()")
+        .fetch_one(&mut *tx)
+        .await?;
+    let confirmed_at = confirmed_at.0;
 
     // ⑧⑨ 版本 + 成员（发布即原子）
     let version_id: Uuid = sqlx::query_scalar(
