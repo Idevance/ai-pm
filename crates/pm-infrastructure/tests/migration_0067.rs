@@ -27,6 +27,8 @@
 //! - F-11：对象 / 关系禁止自我承接；
 //! - F-12：document 稳定身份冻结；
 //! - F-13：cognition_version 版本号连续（head + 1）。
+//! - F-15：对象/关系行 id 与所有权锚冻结（id 换写自承接绕过拒绝）；
+//! - F-16：write_operation 预留门（INSERT 仅允许 pending）。
 
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -1994,6 +1996,38 @@ async fn pcprod_write_operation_identity_anchors(pool: PgPool) {
         touch_terminal.is_err(),
         "completed write_operation remains row-frozen (FIX-4)"
     );
+
+    // F-16：账本行只能以 pending 预留——直插伪终态/中间态一律拒绝
+    for status in ["git_committed", "completed", "failed", "abandoned"] {
+        let forged = sqlx::query(&format!(
+            "INSERT INTO pcprod.write_operation \
+             (tenant_id, product_id, operation_id, command, expected_content_hash, status) \
+             VALUES ($1, $2, $3, 'pcprod_commit_object_revision', 'h', '{status}')"
+        ))
+        .bind(tenant)
+        .bind(product)
+        .bind(format!("forged-op-{}-{}", status, Uuid::new_v4().simple()))
+        .execute(&pool)
+        .await;
+        assert!(
+            forged.is_err(),
+            "write_operation must not be inserted as '{status}' (F-16 reservation gate)"
+        );
+    }
+    sqlx::query(
+        "INSERT INTO pcprod.write_operation \
+         (tenant_id, product_id, operation_id, command, expected_content_hash, \
+          request_fingerprint, created_by) \
+         VALUES ($1, $2, $3, 'pcprod_commit_object_revision', 'h', $5, $4)",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(format!("pending-ok-{}", Uuid::new_v4().simple()))
+    .bind(human)
+    .bind(format!("fp-{}", Uuid::new_v4().simple()))
+    .execute(&pool)
+    .await
+    .expect("a pending reservation is the only legal insert path (F-16)");
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -2232,6 +2266,46 @@ async fn pcprod_identity_and_history_anchor_hardening(pool: PgPool) {
     assert!(
         rel_self_supersede.is_err(),
         "a relationship cannot supersede itself (F-11)"
+    );
+
+    // F-15：同语句换写行 id 使 OLD.id 自承接比较失效的绕过构造必须被拒
+    // （行 id 与所有权锚冻结 + 比较锚改 NEW.id 双闸）
+    let obj3 = seed_object(&pool, tenant, product, "scenario", human).await;
+    let id_swap_supersede = sqlx::query(
+        "UPDATE pcprod.cognition_object \
+          SET id = gen_random_uuid(), superseded_by_id = id, \
+              lifecycle_status = 'superseded' WHERE id = $1",
+    )
+    .bind(obj3)
+    .execute(&pool)
+    .await;
+    assert!(
+        id_swap_supersede.is_err(),
+        "id-rewrite must not bypass the self-supersede guard (F-15)"
+    );
+    let obj4 = seed_object(&pool, tenant, product, "business_process", human).await;
+    let rel3 = seed_relationship(&pool, tenant, product, obj4, obj2, human).await;
+    let rel_id_swap = sqlx::query(
+        "UPDATE pcprod.cognition_relationship \
+          SET id = gen_random_uuid(), superseded_by_id = id, \
+              lifecycle_status = 'superseded' WHERE id = $1",
+    )
+    .bind(rel3)
+    .execute(&pool)
+    .await;
+    assert!(
+        rel_id_swap.is_err(),
+        "relationship id-rewrite must not bypass the self-supersede guard (F-15)"
+    );
+    // 行 id 单纯换写（无承接语义）同样拒绝（身份锚冻结，F-15）
+    let plain_id_swap =
+        sqlx::query("UPDATE pcprod.cognition_object SET id = gen_random_uuid() WHERE id = $1")
+            .bind(obj)
+            .execute(&pool)
+            .await;
+    assert!(
+        plain_id_swap.is_err(),
+        "object row id is an immutable identity anchor (F-15)"
     );
 
     // F-12：document 稳定身份冻结；被修订引用的文档不可删除；空身份行可清理

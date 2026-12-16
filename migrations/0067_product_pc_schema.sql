@@ -48,6 +48,20 @@
 --        submit / withdraw / expire / terminalize 不再可能交错胜出（READ
 --        COMMITTED 下「读 draft / 并行提交 / 落成员」窗口关闭）。
 --
+-- WP1-A 独立审计后同轮追加修复（2026-12-16）：
+--   F-15 cognition_object / cognition_relationship 行 id 与所有权锚
+--        (tenant_id, product_id) 冻结；自我承接比较改以 NEW.id 判定——
+--        关闭「同语句换写行 id 使 OLD.id 比较失效」的自承接绕过；
+--   F-16 write_operation 预留门（trg_write_op_insert_pending）：账本行
+--        只能以 pending 创建，禁止直插伪造 git_committed / completed /
+--        failed / abandoned 终态行（与审批行「必须建为 pending」同一
+--        处置口径）；
+--   锁强度对账（审计 CONCERN）：中央设计 §15.1 步骤 5/6 的 Proposal /
+--        Approval row FOR UPDATE 属 WP1-C 应用事务编排；本迁移触发器侧
+--        对同一行取 FOR SHARE 作读钉定（同事务内自兼容；FOR SHARE 亦
+--        阻断并发 UPDATE/DELETE，钉定语义成立），两者分层而非替代，
+--        不构成对 §15.1 的偏离。
+--
 -- 边界（任务契约 Non-goals）：
 --   * 不改 legacy pc.* / projc.* / ai.cognition_item（A10）；本迁移只新建 pcprod
 --     schema 内对象，对既有 schema 零 ALTER。
@@ -879,13 +893,18 @@ BEGIN
 END;
 $$;
 
--- ── 对象生命周期：终态不可复活；superseded 必填承接对象；身份锚不可变 ──
+-- ── 对象生命周期：终态不可复活；superseded 必填承接对象；身份锚不可变
+--    （object_type / object_key / 行 id / 所有权锚，F-15：行 id 冻结关闭
+--    「同语句换写 id 使自我承接比较失效」的绕过路径）──
 CREATE FUNCTION pcprod.enforce_object_lifecycle() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
     IF (OLD.object_type IS DISTINCT FROM NEW.object_type)
-       OR (OLD.object_key IS DISTINCT FROM NEW.object_key) THEN
+       OR (OLD.object_key IS DISTINCT FROM NEW.object_key)
+       OR (OLD.id IS DISTINCT FROM NEW.id)
+       OR (OLD.tenant_id IS DISTINCT FROM NEW.tenant_id)
+       OR (OLD.product_id IS DISTINCT FROM NEW.product_id) THEN
         RAISE EXCEPTION 'pcprod.cognition_object % identity anchors are immutable', OLD.id;
     END IF;
     IF OLD.lifecycle_status IN ('deprecated','superseded')
@@ -895,21 +914,25 @@ BEGIN
     IF NEW.lifecycle_status = 'superseded' AND NEW.superseded_by_id IS NULL THEN
         RAISE EXCEPTION 'superseded object % must reference its successor', NEW.id;
     END IF;
-    IF NEW.lifecycle_status = 'superseded' AND NEW.superseded_by_id = OLD.id THEN
-        RAISE EXCEPTION 'object % cannot supersede itself', OLD.id;  -- F-11
+    IF NEW.lifecycle_status = 'superseded' AND NEW.superseded_by_id = NEW.id THEN
+        RAISE EXCEPTION 'object % cannot supersede itself', OLD.id;  -- F-11/F-15
     END IF;
     RETURN NEW;
 END;
 $$;
 
--- ── 关系生命周期：端点/类型锚不可变；终态规则同对象 ──
+-- ── 关系生命周期：端点/类型锚不可变；终态规则同对象；行 id / 所有权锚
+--    同步冻结（F-15，理由同对象）──
 CREATE FUNCTION pcprod.enforce_relationship_anchors() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
     IF (OLD.relationship_type_key IS DISTINCT FROM NEW.relationship_type_key)
        OR (OLD.source_object_id IS DISTINCT FROM NEW.source_object_id)
-       OR (OLD.target_object_id IS DISTINCT FROM NEW.target_object_id) THEN
+       OR (OLD.target_object_id IS DISTINCT FROM NEW.target_object_id)
+       OR (OLD.id IS DISTINCT FROM NEW.id)
+       OR (OLD.tenant_id IS DISTINCT FROM NEW.tenant_id)
+       OR (OLD.product_id IS DISTINCT FROM NEW.product_id) THEN
         RAISE EXCEPTION 'pcprod.cognition_relationship % endpoint anchors are immutable', OLD.id;
     END IF;
     IF OLD.lifecycle_status IN ('deprecated','superseded')
@@ -919,8 +942,8 @@ BEGIN
     IF NEW.lifecycle_status = 'superseded' AND NEW.superseded_by_id IS NULL THEN
         RAISE EXCEPTION 'superseded relationship % must reference its successor', NEW.id;
     END IF;
-    IF NEW.lifecycle_status = 'superseded' AND NEW.superseded_by_id = OLD.id THEN
-        RAISE EXCEPTION 'relationship % cannot supersede itself', OLD.id;  -- F-11
+    IF NEW.lifecycle_status = 'superseded' AND NEW.superseded_by_id = NEW.id THEN
+        RAISE EXCEPTION 'relationship % cannot supersede itself', OLD.id;  -- F-11/F-15
     END IF;
     RETURN NEW;
 END;
@@ -1466,6 +1489,23 @@ BEGIN
 END;
 $$;
 
+-- ── 写账本预留门（F-16/§15.7 步骤 1）：账本行只能以 pending 预留状态创建，
+--    与审批行「必须建为 pending」（F-08）同一处置口径——禁止直插伪造
+--    git_committed / completed / failed / abandoned 行绕过账本状态机
+--    （状态机演进与身份锚不可变由 UPDATE 侧 trg_write_op_anchors /
+--    trg_write_op_state 保证）。──
+CREATE FUNCTION pcprod.enforce_write_op_insert_pending() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF NEW.status IS DISTINCT FROM 'pending' THEN
+        RAISE EXCEPTION 'pcprod.write_operation % must be created pending (got %)',
+            NEW.id, NEW.status;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
 -- ── 证据主体锚不可变（复核可改判状态/结论，不换主体）──
 CREATE FUNCTION pcprod.enforce_evidence_anchors() RETURNS trigger
     LANGUAGE plpgsql
@@ -1583,6 +1623,10 @@ CREATE TRIGGER trg_receipt_publisher_human
 CREATE TRIGGER trg_receipt_consistency
     BEFORE INSERT ON pcprod.publication_receipt
     FOR EACH ROW EXECUTE FUNCTION pcprod.enforce_receipt_consistency();
+
+CREATE TRIGGER trg_write_op_insert_pending
+    BEFORE INSERT ON pcprod.write_operation
+    FOR EACH ROW EXECUTE FUNCTION pcprod.enforce_write_op_insert_pending();
 
 CREATE TRIGGER trg_write_op_anchors
     BEFORE UPDATE ON pcprod.write_operation
