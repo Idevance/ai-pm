@@ -1,229 +1,1205 @@
-//! 0067_retire_kb_pc_projc 迁移验证：旧 PC/KB/ProjC 领域对象已物理删除，
-//! 近邻的 AI-PM 共享对象完整保留。真实数据库，不 Mock。
+//! pcprod.* Product PC 物理 schema DDL 断言（DEV-TASK-066 / WP1-A；真实数据库，
+//! 不 Mock）。设计权威 = dev-ai-om PRODUCT-PC-PHYSICAL-SCHEMA-DESIGN-V1-2026-12-16
+//! §§3–8/12/15；验收矩阵 = 中央任务契约 DEV-TASK-066 §6/§7（A1–A14）。
+//!
+//! 覆盖：
+//! - A2：pcprod 恰 19 表、无 object_document 平行对；
+//! - A3：19 表逐一挂 (tenant_id, product_id) → core.product(tenant_id,id) 复合 FK；
+//! - A4：索引全 B-tree（无 GIN/trigram/vector），§15.6 关键唯一键在位；
+//! - A5：跨租户/跨 Product/错对象修订引用被拒；
+//! - A6：关系成员两端精确修订必须同版本闭合（DEFERRED 约束触发器）；
+//! - A7：revision/version/成员/审批/回执不可变；提交后提案成员冻结；
+//! - A8：suspended/archived 拒绝发布；历史可读；Product 删除不级联；
+//! - A9：document_revision 无正文列（Git 唯一权威，仅 Git 元数据）；
+//! - A11：SQLx 迁移链含 0067（sqlx::test 全链重放即 A1 证据）。
 
-use pm_application::outbox::handled_event_types;
 use sqlx::PgPool;
+use uuid::Uuid;
 
-async fn schema_exists(pool: &PgPool, name: &str) -> bool {
-    sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)")
-        .bind(name)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
+// ────────────────────────────────────────────────────────────────────────
+// 种子助手
+// ────────────────────────────────────────────────────────────────────────
 
-async fn table_exists(pool: &PgPool, qualified: &str) -> bool {
-    let (schema, table) = qualified.split_once('.').expect("schema.table");
-    sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (
-            SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind = 'r')",
+async fn seed_tenant(pool: &PgPool, tag: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO core.tenant (provider, external_key, display_name) \
+         VALUES ('system', $1, $1) RETURNING id",
     )
-    .bind(schema)
-    .bind(table)
+    .bind(format!("pc67-{tag}-{}", Uuid::new_v4().simple()))
     .fetch_one(pool)
     .await
     .unwrap()
 }
 
-/// 0067 `DELETE outbox_event` 的退役事件类型清单（与迁移 SQL 逐条对应；
-/// 见迁移注释：DDL 无 event_type 约束，纯数据清理，含已删目录行
-/// `KnowledgeBaseWriteRequested`）。
-const RETIRED_EVENT_TYPES: &[&str] = &[
-    "intake.received",
-    "kb.analysis.requested",
-    "kb.analysis.completed",
-    "kb.cognition_signal.emitted",
-    "kb.memory.approved",
-    "kb.document_revision.published",
-    "pc.analyze.requested",
-    "pc.decision.submitted",
-    "pc.analysis.completed",
-    "pc.change_proposed",
-    "pc.conflict.detected",
-    "pc.cognition.version_published",
-    "pc.evidence_requested",
-    "projc.change_proposed",
-    "projc.cognition.version_published",
-    "processing.failed",
-    "KnowledgeBaseWriteRequested",
-];
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn retired_kb_pc_projc_objects_are_gone(pool: PgPool) {
-    for schema in ["kb", "pc", "projc", "platform"] {
-        assert!(
-            !schema_exists(&pool, schema).await,
-            "schema `{schema}` must be dropped by 0067"
-        );
-    }
-    for table in [
-        "integration.intake_task",
-        "integration.intake_record",
-        "integration.repo_analysis_report",
-        "ai.baseline_proposal",
-        "ai.baseline_item",
-        "ai.project_baseline",
-    ] {
-        assert!(
-            !table_exists(&pool, table).await,
-            "table `{table}` must be dropped by 0067"
-        );
-    }
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn adjacent_aipm_objects_survive(pool: PgPool) {
-    for table in [
-        "ai.project_document",
-        "ai.document_revision",
-        "ai.project_knowledge",
-        "ai.cognition_run",
-        "ai.cognition_item",
-        "integration.inbound_event",
-        "integration.outbox_event",
-        "source.source_input",
-        "delivery.requirement_source_input",
-        "integration.project_repository",
-    ] {
-        assert!(
-            table_exists(&pool, table).await,
-            "table `{table}` is an AI-PM asset and must survive 0067"
-        );
-    }
-}
-
-#[sqlx::test(migrations = "../../migrations")]
-async fn retired_outbox_events_are_absent_and_current_catalog_is_excluded(pool: PgPool) {
-    let migration = include_str!("../../../migrations/0067_retire_kb_pc_projc.sql");
-    assert!(migration.contains("DELETE FROM integration.outbox_event"));
-    for event_type in RETIRED_EVENT_TYPES {
-        assert!(
-            migration.contains(&format!("'{event_type}'")),
-            "missing reviewed legacy event {event_type}"
-        );
-    }
-    for event_type in handled_event_types() {
-        assert!(
-            !migration.contains(&format!("'{event_type}'")),
-            "migration targets current event {event_type}"
-        );
-    }
-    let remaining: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM integration.outbox_event WHERE event_type = ANY($1)",
+/// 建队 + Product（lifecycle 走 core.product.status，默认 normal；key 为 0049
+/// 起的必填稳定业务标识）。
+async fn seed_product(pool: &PgPool, tenant: Uuid, name: &str, status: &str) -> (Uuid, Uuid) {
+    let team: Uuid = sqlx::query_scalar("SELECT core.fixture_team_id($1)")
+        .bind(tenant)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let product: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.product (tenant_id, team_id, name, key, status) \
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
     )
-    .bind(RETIRED_EVENT_TYPES)
-    .fetch_one(&pool)
+    .bind(tenant)
+    .bind(team)
+    .bind(format!("{name}-{}", Uuid::new_v4().simple()))
+    .bind(format!("P-{}", Uuid::new_v4().simple().to_string().to_uppercase()))
+    .bind(status)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (team, product)
+}
+
+async fn seed_principal(pool: &PgPool, kind: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO core.principal (kind, display_name, is_active) \
+         VALUES ($1, $2, true) RETURNING id",
+    )
+    .bind(kind)
+    .bind(format!("pc67-p-{}", Uuid::new_v4().simple()))
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn add_team_member(pool: &PgPool, tenant: Uuid, team: Uuid, principal: Uuid) {
+    sqlx::query(
+        "INSERT INTO core.team_member (tenant_id, team_id, principal_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(tenant)
+    .bind(team)
+    .bind(principal)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn seed_project(pool: &PgPool, tenant: Uuid, tag: &str) -> Uuid {
+    let customer: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.customer (name, tenant_id) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(format!("pc67-c-{tag}-{}", Uuid::new_v4().simple()))
+    .bind(tenant)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO core.project (customer_id, code, name, tenant_id, team_id) \
+         VALUES ($1, $2, $2, $3, core.fixture_team_id($3)) RETURNING id",
+    )
+    .bind(customer)
+    .bind(format!("pc67-{tag}-{}", Uuid::new_v4().simple()))
+    .bind(tenant)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn seed_object(
+    pool: &PgPool,
+    tenant: Uuid,
+    product: Uuid,
+    object_type: &str,
+    creator: Uuid,
+) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO pcprod.cognition_object \
+         (tenant_id, product_id, object_type, object_key, display_name, created_by) \
+         VALUES ($1, $2, $3, $4, $4, $5) RETURNING id",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(object_type)
+    .bind(format!("{object_type}-{}", Uuid::new_v4().simple()))
+    .bind(creator)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// 1 文档 + 1 文档修订（Git 元数据定位，无正文列）+ 1 对象修订。
+/// creator_kind 与 creator 的 principal.kind 必须一致（库层核验）。
+async fn seed_revision(
+    pool: &PgPool,
+    tenant: Uuid,
+    product: Uuid,
+    object_id: Uuid,
+    creator_kind: &str,
+    creator: Uuid,
+) -> Uuid {
+    let doc: Uuid = sqlx::query_scalar(
+        "INSERT INTO pcprod.document (tenant_id, product_id, doc_key, canonical_path) \
+         VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(format!("pc67-doc-{}", Uuid::new_v4().simple()))
+    .bind(format!(
+        "tenants/{tenant}/products/{product}/pc/feature/{}.md",
+        Uuid::new_v4().simple()
+    ))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let doc_rev: Uuid = sqlx::query_scalar(
+        "INSERT INTO pcprod.document_revision \
+         (tenant_id, product_id, document_id, revision_no, git_commit_sha, \
+          canonical_path, content_hash, created_by) \
+         VALUES ($1, $2, $3, 1, $4, $5, $6, $7) RETURNING id",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(doc)
+    .bind(format!("{:040x}", Uuid::new_v4().as_u128()))
+    .bind(format!(
+        "tenants/{tenant}/products/{product}/pc/feature/{}.md",
+        Uuid::new_v4().simple()
+    ))
+    .bind(format!("sha256:{}", Uuid::new_v4().simple()))
+    .bind(creator)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO pcprod.object_revision \
+         (tenant_id, product_id, object_id, revision_no, content_hash, \
+          document_id, document_revision_id, creator_kind, created_by) \
+         VALUES ($1, $2, $3, 1, $4, $5, $6, $7, $8) RETURNING id",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(object_id)
+    .bind(format!("sha256:{}", Uuid::new_v4().simple()))
+    .bind(doc)
+    .bind(doc_rev)
+    .bind(creator_kind)
+    .bind(creator)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn seed_relationship(
+    pool: &PgPool,
+    tenant: Uuid,
+    product: Uuid,
+    source: Uuid,
+    target: Uuid,
+    creator: Uuid,
+) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO pcprod.cognition_relationship \
+         (tenant_id, product_id, relationship_type_key, lifecycle_status, \
+          source_object_id, target_object_id, created_by) \
+         VALUES ($1, $2, 'contains', 'draft', $3, $4, $5) RETURNING id",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(source)
+    .bind(target)
+    .bind(creator)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn seed_rel_revision(
+    pool: &PgPool,
+    tenant: Uuid,
+    product: Uuid,
+    relationship: Uuid,
+    source: Uuid,
+    source_rev: Uuid,
+    target: Uuid,
+    target_rev: Uuid,
+    creator: Uuid,
+) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO pcprod.relationship_revision \
+         (tenant_id, product_id, relationship_id, revision_no, relationship_type_key, \
+          directionality, source_object_id, source_object_revision_id, \
+          target_object_id, target_object_revision_id, content_hash, created_by) \
+         VALUES ($1, $2, $3, 1, 'contains', 'directed', $4, $5, $6, $7, $8, $9) RETURNING id",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(relationship)
+    .bind(source)
+    .bind(source_rev)
+    .bind(target)
+    .bind(target_rev)
+    .bind(format!("sha256:{}", Uuid::new_v4().simple()))
+    .bind(creator)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// 提案（status 可直接落 submitted：submit_anchor CHECK 要求严格提交后状态带
+/// submitted_at，CASE 内联满足）。
+async fn seed_proposal(
+    pool: &PgPool,
+    tenant: Uuid,
+    product: Uuid,
+    status: &str,
+    proposer_kind: &str,
+    proposer: Uuid,
+) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO pcprod.proposal \
+         (tenant_id, product_id, title, rationale, origin_kind, governance_level, \
+          expected_version_no, proposal_content_hash, status, proposer_kind, \
+          created_by, submitted_at) \
+         VALUES ($1, $2, 't', 'r', 'manual_input', 'L1', 0, $3, $4, $5, $6, \
+                 CASE WHEN $4 = 'draft' THEN NULL ELSE now() END) \
+         RETURNING id",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(format!("h-{}", Uuid::new_v4().simple()))
+    .bind(status)
+    .bind(proposer_kind)
+    .bind(proposer)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn submit_proposal(pool: &PgPool, proposal: Uuid) {
+    sqlx::query(
+        "UPDATE pcprod.proposal SET status = 'submitted', submitted_at = now() WHERE id = $1",
+    )
+    .bind(proposal)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// 提交 + 建审批行 + 指定人类成员终态批准（库层门最小通过路径）。
+async fn submit_and_approve(pool: &PgPool, tenant: Uuid, product: Uuid, proposal: Uuid, decider: Uuid) {
+    submit_proposal(pool, proposal).await;
+    sqlx::query(
+        "INSERT INTO pcprod.approval_decision \
+         (tenant_id, product_id, proposal_id, proposal_content_hash, expected_version_no) \
+         SELECT tenant_id, product_id, id, proposal_content_hash, expected_version_no \
+         FROM pcprod.proposal WHERE id = $1",
+    )
+    .bind(proposal)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE pcprod.approval_decision \
+          SET status = 'approved', decided_by = $2, decided_at = now() \
+          WHERE proposal_id = $1",
+    )
+    .bind(proposal)
+    .bind(decider)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// seed_version 返回 Result：发布门触发器（suspended/archived 拒绝）以 Err 暴露。
+async fn seed_version(
+    pool: &PgPool,
+    tenant: Uuid,
+    product: Uuid,
+    version_no: i64,
+    proposal: Uuid,
+    publisher: Uuid,
+) -> Result<Uuid, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO pcprod.cognition_version \
+         (tenant_id, product_id, version_no, published_by, snapshot_hash, source_proposal_id) \
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(version_no)
+    .bind(publisher)
+    .bind(format!("snap-{}", Uuid::new_v4().simple()))
+    .bind(proposal)
+    .fetch_one(pool)
+    .await
+}
+
+async fn add_version_object_member(
+    pool: &PgPool,
+    tenant: Uuid,
+    product: Uuid,
+    version: Uuid,
+    object: Uuid,
+    revision: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO pcprod.version_object_member \
+         (tenant_id, product_id, version_id, object_id, object_revision_id) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(version)
+    .bind(object)
+    .bind(revision)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
+async fn add_version_rel_member(
+    pool: &PgPool,
+    tenant: Uuid,
+    product: Uuid,
+    version: Uuid,
+    relationship: Uuid,
+    revision: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO pcprod.version_relationship_member \
+         (tenant_id, product_id, version_id, relationship_id, relationship_revision_id) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(version)
+    .bind(relationship)
+    .bind(revision)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
+/// `UPDATE core.product.status`（测试面直接落库；生命周期命令属应用层）。
+async fn set_product_status(pool: &PgPool, product: Uuid, status: &str) {
+    sqlx::query("UPDATE core.product SET status = $2 WHERE id = $1")
+        .bind(product)
+        .bind(status)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+// ────────────────────────────────────────────────────────────────────────
+// 用例 1：schema 目录断言（A2/A3/A4/A9/A11）
+// ────────────────────────────────────────────────────────────────────────
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn pcprod_schema_catalog(pool: PgPool) {
+    // A2：恰 19 表，名册精确匹配
+    let tables: Vec<(String,)> = sqlx::query_as(
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'pcprod' ORDER BY tablename",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let names: Vec<String> = tables.into_iter().map(|r| r.0).collect();
+    assert_eq!(
+        names,
+        [
+            "approval_decision",
+            "cognition_object",
+            "cognition_relationship",
+            "cognition_version",
+            "document",
+            "document_revision",
+            "evidence_assessment",
+            "object_revision",
+            "object_revision_source",
+            "proposal",
+            "proposal_object_member",
+            "proposal_relationship_member",
+            "publication_receipt",
+            "relationship_revision",
+            "relationship_revision_source",
+            "source_reference",
+            "version_object_member",
+            "version_relationship_member",
+            "write_operation",
+        ],
+        "pcprod must contain exactly the 19-table WP-1 inventory"
+    );
+    assert!(
+        !names.iter().any(|n| n.contains("object_document")),
+        "no parallel object_document pair (F-01/A2)"
+    );
+
+    // A3：每表一条 (tenant_id, product_id) → core.product(tenant_id, id) 复合 FK
+    let fk_tables: Vec<(String,)> = sqlx::query_as(
+        "SELECT t.relname \
+         FROM pg_constraint c \
+         JOIN pg_class t ON c.conrelid = t.oid \
+         JOIN pg_namespace n ON t.relnamespace = n.oid \
+         JOIN pg_class p ON c.confrelid = p.oid \
+         JOIN pg_namespace pn ON p.relnamespace = pn.oid \
+         WHERE n.nspname = 'pcprod' AND pn.nspname = 'core' \
+           AND p.relname = 'product' AND c.contype = 'f' \
+           AND c.conkey = ARRAY[
+               (SELECT attnum::smallint FROM pg_attribute \
+                 WHERE attrelid = t.oid AND attname = 'tenant_id'), \
+               (SELECT attnum::smallint FROM pg_attribute \
+                 WHERE attrelid = t.oid AND attname = 'product_id')] \
+           AND c.confkey = ARRAY[
+               (SELECT attnum::smallint FROM pg_attribute \
+                 WHERE attrelid = p.oid AND attname = 'tenant_id'), \
+               (SELECT attnum::smallint FROM pg_attribute \
+                 WHERE attrelid = p.oid AND attname = 'id')] \
+         GROUP BY t.relname ORDER BY t.relname",
+    )
+    .fetch_all(&pool)
     .await
     .unwrap();
     assert_eq!(
-        remaining, 0,
-        "retired legacy event rows must not survive 0067"
+        fk_tables.len(),
+        19,
+        "all 19 pcprod tables must carry the composite product owner FK"
     );
-}
 
-/// 真实数据用例：在 0067 之前（0001..0066）播种旧领域事件行与当前目录事件行，
-/// 手工应用 0067 后验证旧行被物理 DELETE、当前目录行不受影响。
-/// `#[sqlx::test]` 不带 `migrations` 参数（pm-infrastructure 下无 crate 级
-/// migrations 目录）→ 不跑迁移；但 CREATE DATABASE 缺省克隆 template1，本机
-/// （wp6-pg16）的 template1 已被 seed_test_template 预置为全链已迁移状态
-/// （含 0067），CI 的 template1 则是处女库。为两端确定性一致，先把本用例的
-/// 测试库重置为 template0 空库，再经 `raw_sql` 分段手工应用迁移序列，
-/// 以便在 0067 之前插入迁移前数据。
-#[sqlx::test]
-async fn migration_0067_deletes_seeded_legacy_rows_and_spares_current_rows(pool: PgPool) {
-    let test_db: String = sqlx::query_scalar("SELECT current_database()")
+    // A4：索引全 B-tree（无 GIN/trigram/vector —— WP-3 范围）
+    let non_btree: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_index i \
+         JOIN pg_class c ON i.indexrelid = c.oid \
+         JOIN pg_namespace n ON c.relnamespace = n.oid \
+         JOIN pg_am am ON c.relam = am.oid \
+         WHERE n.nspname = 'pcprod' AND am.amname <> 'btree'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(non_btree, 0, "no speculative GIN/trigram/vector indexes");
+
+    // §15.6 关键索引在位
+    for idx in ["uq_object_singleton", "idx_proposal_inbox", "idx_vom_object_reverse"] {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_indexes WHERE schemaname = 'pcprod' AND indexname = $1",
+        )
+        .bind(idx)
         .fetch_one(&pool)
         .await
         .unwrap();
-    let admin_url = std::env::var("DATABASE_URL").expect("sqlx::test requires DATABASE_URL");
-    let admin_opts: sqlx::postgres::PgConnectOptions =
-        admin_url.parse().expect("DATABASE_URL must parse");
-    let admin_pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with(admin_opts.clone().database("postgres"))
-        .await
-        .expect("admin connection to postgres database");
-    sqlx::query(&format!(
-        "DROP DATABASE IF EXISTS \"{test_db}\" WITH (FORCE)"
-    ))
-    .execute(&admin_pool)
+        assert_eq!(n, 1, "index {idx} must exist (§15.6)");
+    }
+
+    // A9：document_revision 只有 Git 元数据，无正文列
+    let doc_rev_cols: Vec<(String,)> = sqlx::query_as(
+        "SELECT column_name FROM information_schema.columns \
+         WHERE table_schema = 'pcprod' AND table_name = 'document_revision' \
+         ORDER BY column_name",
+    )
+    .fetch_all(&pool)
     .await
     .unwrap();
-    sqlx::query(&format!("CREATE DATABASE \"{test_db}\" TEMPLATE template0"))
-        .execute(&admin_pool)
+    let cols: Vec<String> = doc_rev_cols.into_iter().map(|r| r.0).collect();
+    assert!(
+        cols.contains(&"git_commit_sha".to_string())
+            && cols.contains(&"canonical_path".to_string())
+            && cols.contains(&"content_hash".to_string()),
+        "document_revision pins exact Git commit/path/hash"
+    );
+    assert!(
+        !cols.contains(&"content".to_string()),
+        "Markdown body must NOT be stored in PostgreSQL (A9/P1-04)"
+    );
+
+    // cognition_version 无 status 列：发布行即终态不可变（A7/A8）
+    let version_status: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.columns \
+         WHERE table_schema = 'pcprod' AND table_name = 'cognition_version' \
+           AND column_name = 'status'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(version_status, 0, "version rows are immutable by shape");
+
+    // A11：SQLx 迁移账本推进到 0067（宏编译期列表已含新文件）
+    let (max_version, n_migrations): (i64, i64) = sqlx::query_as(
+        "SELECT max(version)::bigint, count(*)::bigint FROM _sqlx_migrations",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(max_version, 67, "migration head must be 0067");
+    assert_eq!(n_migrations, 67, "0001..0067 chain fully applied");
+}
+
+// ────────────────────────────────────────────────────────────────────────
+// 用例 2：所有权 / 修订完整性负面 + 单例 + 身份锚（A5 + 边界）
+// ────────────────────────────────────────────────────────────────────────
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn pcprod_ownership_and_revision_negatives(pool: PgPool) {
+    let tenant = seed_tenant(&pool, "a").await;
+    let (_team, product) = seed_product(&pool, tenant, "prod-a", "normal").await;
+    let tenant_b = seed_tenant(&pool, "b").await;
+    let (_team_b, product_b) = seed_product(&pool, tenant_b, "prod-b", "normal").await;
+    let human = seed_principal(&pool, "human").await;
+    let service = seed_principal(&pool, "service").await;
+
+    // 边界：无 project 锚即可建对象（原则 5：可选溯源、绝不要求 project_id）
+    let obj = seed_object(&pool, tenant, product, "feature", human).await;
+    let rev = seed_revision(&pool, tenant, product, obj, "human", human).await;
+
+    // 可选溯源：同租户 origin project 可挂（provenance only，可空可回填）
+    let project = seed_project(&pool, tenant, "origin").await;
+    sqlx::query(
+        "UPDATE pcprod.cognition_object SET origin_project_id = $2 WHERE id = $1",
+    )
+    .bind(obj)
+    .bind(project)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 边界负面：跨租户 origin project 被复合 FK 拒绝
+    let project_b = seed_project(&pool, tenant_b, "origin-b").await;
+    let cross_origin = sqlx::query(
+        "INSERT INTO pcprod.cognition_object \
+         (tenant_id, product_id, object_type, object_key, display_name, \
+          origin_project_id, created_by) \
+         VALUES ($1, $2, 'feature', 'x1', 'x1', $3, $4)",
+    )
+    .bind(tenant) // 租户 A 的对象行
+    .bind(product)
+    .bind(project_b) // 租户 B 的 Project
+    .bind(human)
+    .execute(&pool)
+    .await;
+    assert!(
+        cross_origin.is_err(),
+        "cross-tenant origin project must violate composite FK"
+    );
+
+    // A5：跨租户 Product 引用拒绝（租户 B 行挂租户 A 的 Product）
+    let cross_tenant = sqlx::query(
+        "INSERT INTO pcprod.cognition_object \
+         (tenant_id, product_id, object_type, object_key, display_name, created_by) \
+         VALUES ($1, $2, 'feature', 'x2', 'x2', $3)",
+    )
+    .bind(tenant_b)
+    .bind(product)
+    .bind(human)
+    .execute(&pool)
+    .await;
+    assert!(cross_tenant.is_err(), "cross-tenant product FK must reject");
+
+    // A5：跨 Product 子引用拒绝（租户 B 修订行引用租户 A 的对象修订元组）
+    let cross_product = sqlx::query(
+        "INSERT INTO pcprod.object_revision \
+         (tenant_id, product_id, object_id, revision_no, content_hash, \
+          document_id, document_revision_id, creator_kind, created_by) \
+         SELECT $1, $2, r.object_id, 1, 'h', r.document_id, r.document_revision_id, \
+                'human', $4 \
+         FROM pcprod.object_revision r WHERE r.id = $3",
+    )
+    .bind(tenant_b)
+    .bind(product_b)
+    .bind(rev)
+    .bind(human)
+    .execute(&pool)
+    .await;
+    assert!(
+        cross_product.is_err(),
+        "cross-product revision reference must violate composite FK"
+    );
+
+    // 对象本地修订号唯一
+    let dup_no = sqlx::query(
+        "INSERT INTO pcprod.object_revision \
+         (tenant_id, product_id, object_id, revision_no, content_hash, \
+          document_id, document_revision_id, creator_kind, created_by) \
+         SELECT tenant_id, product_id, object_id, 1, 'h2', document_id, \
+                document_revision_id, creator_kind, created_by \
+         FROM pcprod.object_revision WHERE id = $1",
+    )
+    .bind(rev)
+    .execute(&pool)
+    .await;
+    assert!(dup_no.is_err(), "duplicate object-local revision_no must reject");
+
+    // creator_kind 必须与 core.principal.kind 权威事实一致（caller flag 不得冒充）
+    let svc_obj = seed_object(&pool, tenant, product, "page", human).await;
+    let svc_rev = seed_revision(&pool, tenant, product, svc_obj, "service", service).await;
+    let svc_lying = sqlx::query(
+        "INSERT INTO pcprod.object_revision \
+         (tenant_id, product_id, object_id, revision_no, content_hash, \
+          document_id, document_revision_id, creator_kind, created_by) \
+         SELECT tenant_id, product_id, $2, 2, 'h', document_id, \
+                document_revision_id, 'human', created_by \
+         FROM pcprod.object_revision WHERE id = $1",
+    )
+    .bind(svc_rev)
+    .bind(svc_obj)
+    .execute(&pool)
+    .await;
+    assert!(
+        svc_lying.is_err(),
+        "creator_kind 'human' must be rejected when principal is service (no caller-supplied flags)"
+    );
+
+    // 单例（§15.6）：product_profile 第二活跃实例拒绝；终态让位后可再建
+    let _p1 = seed_object(&pool, tenant, product, "product_profile", human).await;
+    let dup_singleton = sqlx::query(
+        "INSERT INTO pcprod.cognition_object \
+         (tenant_id, product_id, object_type, object_key, display_name, created_by) \
+         VALUES ($1, $2, 'product_profile', 'p2', 'p2', $3)",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(human)
+    .execute(&pool)
+    .await;
+    assert!(dup_singleton.is_err(), "singleton slot must be exclusive");
+    sqlx::query(
+        "UPDATE pcprod.cognition_object SET lifecycle_status = 'deprecated', deprecated_at = now() \
+          WHERE tenant_id = $1 AND product_id = $2 AND object_type = 'product_profile'",
+    )
+    .bind(tenant)
+    .bind(product)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO pcprod.cognition_object \
+         (tenant_id, product_id, object_type, object_key, display_name, created_by) \
+         VALUES ($1, $2, 'product_profile', 'p3', 'p3', $3)",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(human)
+    .execute(&pool)
+    .await
+    .expect("deprecated singleton frees the slot");
+
+    // 对象生命周期：终态不可复活；superseded 必填承接对象；身份锚不可变
+    let revived = sqlx::query(
+        "UPDATE pcprod.cognition_object SET lifecycle_status = 'active' \
+          WHERE tenant_id = $1 AND product_id = $2 AND object_type = 'product_profile' \
+            AND lifecycle_status = 'deprecated'",
+    )
+    .bind(tenant)
+    .bind(product)
+    .execute(&pool)
+    .await;
+    assert!(revived.is_err(), "terminal object cannot revive");
+
+    let m3 = seed_object(&pool, tenant, product, "feature_module", human).await;
+    let sup = sqlx::query(
+        "UPDATE pcprod.cognition_object SET lifecycle_status = 'superseded' WHERE id = $1",
+    )
+    .bind(m3)
+    .execute(&pool)
+    .await;
+    assert!(sup.is_err(), "superseded requires superseded_by_id");
+
+    let rekey = sqlx::query(
+        "UPDATE pcprod.cognition_object SET object_key = 'hijacked' WHERE id = $1",
+    )
+    .bind(obj)
+    .execute(&pool)
+    .await;
+    assert!(rekey.is_err(), "object identity anchors are immutable");
+
+    // 非 identity 态删除被拒（§4.4 无清除路径）
+    let del = sqlx::query("DELETE FROM pcprod.cognition_object WHERE id = $1")
+        .bind(obj)
+        .execute(&pool)
+        .await;
+    assert!(del.is_err(), "draft/active object deletion is forbidden");
+
+    // 修订 append-only（A7）
+    let touched = sqlx::query(
+        "UPDATE pcprod.object_revision SET change_summary = 'x' WHERE id = $1",
+    )
+    .bind(rev)
+    .execute(&pool)
+    .await;
+    assert!(touched.is_err(), "object_revision must be append-only");
+}
+
+// ────────────────────────────────────────────────────────────────────────
+// 用例 3：版本成员精确性 / 端点闭合 / 发布门 / 不可变 / 归档可读（A5/A6/A7/A8）
+// ────────────────────────────────────────────────────────────────────────
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn pcprod_version_closure_and_publication_gate(pool: PgPool) {
+    let tenant = seed_tenant(&pool, "v").await;
+    let (team, product) = seed_product(&pool, tenant, "prod-v", "normal").await;
+    let tenant_b = seed_tenant(&pool, "vb").await;
+    let (_team_b, product_b) = seed_product(&pool, tenant_b, "prod-vb", "normal").await;
+    let human = seed_principal(&pool, "human").await;
+    add_team_member(&pool, tenant, team, human).await;
+
+    let obj1 = seed_object(&pool, tenant, product, "feature", human).await;
+    let rev1 = seed_revision(&pool, tenant, product, obj1, "human", human).await;
+    let obj2 = seed_object(&pool, tenant, product, "actor", human).await;
+    let rev2 = seed_revision(&pool, tenant, product, obj2, "human", human).await;
+    let rel = seed_relationship(&pool, tenant, product, obj1, obj2, human).await;
+    let rel_rev =
+        seed_rel_revision(&pool, tenant, product, rel, obj1, rev1, obj2, rev2, human).await;
+
+    // 版本 1：提交 + 人类成员批准 + 发布；端点成员后置补齐（DEFERRED 闭合）
+    let proposal = seed_proposal(&pool, tenant, product, "draft", "human", human).await;
+    submit_and_approve(&pool, tenant, product, proposal, human).await;
+    let v1 = seed_version(&pool, tenant, product, 1, proposal, human)
         .await
         .unwrap();
-    admin_pool.close().await;
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(5)
-        .connect_with(admin_opts.database(&test_db))
+    add_version_object_member(&pool, tenant, product, v1, obj1, rev1)
         .await
-        .expect("reconnect to reset test database");
+        .unwrap();
+    add_version_object_member(&pool, tenant, product, v1, obj2, rev2)
+        .await
+        .unwrap();
+    add_version_rel_member(&pool, tenant, product, v1, rel, rel_rev)
+        .await
+        .unwrap();
 
-    let migrator = sqlx::migrate!("../../migrations");
-    for m in migrator.iter().filter(|m| m.version < 67) {
-        sqlx::raw_sql(&m.sql)
+    // A6 负面：端点成员缺失的关系成员在提交点被闭合触发器拒绝
+    let obj3 = seed_object(&pool, tenant, product, "scenario", human).await;
+    let rev3 = seed_revision(&pool, tenant, product, obj3, "human", human).await;
+    let rel2 = seed_relationship(&pool, tenant, product, obj1, obj3, human).await;
+    let rel_rev2 =
+        seed_rel_revision(&pool, tenant, product, rel2, obj1, rev1, obj3, rev3, human).await;
+
+    let proposal2 = seed_proposal(&pool, tenant, product, "draft", "human", human).await;
+    submit_and_approve(&pool, tenant, product, proposal2, human).await;
+    let v2 = seed_version(&pool, tenant, product, 2, proposal2, human)
+        .await
+        .unwrap();
+    let broken = add_version_rel_member(&pool, tenant, product, v2, rel2, rel_rev2).await;
+    assert!(
+        broken.is_err(),
+        "trg_vrm_closure must reject relationship member with endpoints missing"
+    );
+    // 补齐两端对象成员后同一关系成员可入库
+    add_version_object_member(&pool, tenant, product, v2, obj1, rev1)
+        .await
+        .unwrap();
+    add_version_object_member(&pool, tenant, product, v2, obj3, rev3)
+        .await
+        .unwrap();
+    add_version_rel_member(&pool, tenant, product, v2, rel2, rel_rev2)
+        .await
+        .unwrap();
+
+    // A5：跨 Product 版本成员拒绝（租户 B 版本行引用租户 A 的对象修订）
+    let proposal_b = seed_proposal(&pool, tenant_b, product_b, "draft", "human", human).await;
+    submit_proposal(&pool, proposal_b).await;
+    let v_b = seed_version(&pool, tenant_b, product_b, 1, proposal_b, human)
+        .await
+        .unwrap();
+    let cross = add_version_object_member(&pool, tenant_b, product_b, v_b, obj1, rev1).await;
+    assert!(cross.is_err(), "cross-product version member must be rejected");
+
+    // A5：错对象修订元组拒绝（member 声称 obj2 却带 obj3 的修订）
+    let wrong_pin = sqlx::query(
+        "INSERT INTO pcprod.version_object_member \
+         (tenant_id, product_id, version_id, object_id, object_revision_id) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(v2)
+    .bind(obj2)
+    .bind(rev3) // rev3 属于 obj3 —— (tenant,product,obj2,rev3) 无精确匹配
+    .execute(&pool)
+    .await;
+    assert!(
+        wrong_pin.is_err(),
+        "member must pin a revision of its own object (exact-tuple FK)"
+    );
+
+    // §15.2：每提案至多一个成功版本（UNIQUE source_proposal_id）
+    let dup_version = seed_version(&pool, tenant, product, 3, proposal, human).await;
+    assert!(
+        dup_version.is_err(),
+        "uq_version_source_proposal must forbid a second version per proposal"
+    );
+
+    // A7：版本/成员/回执不可变
+    let touch_version = sqlx::query(
+        "UPDATE pcprod.cognition_version SET snapshot_hash = 'x' WHERE id = $1",
+    )
+    .bind(v1)
+    .execute(&pool)
+    .await;
+    assert!(touch_version.is_err(), "published version is immutable");
+    let del_version = sqlx::query("DELETE FROM pcprod.cognition_version WHERE id = $1")
+        .bind(v1)
+        .execute(&pool)
+        .await;
+    assert!(del_version.is_err(), "published version cannot be deleted");
+    let touch_member = sqlx::query(
+        "UPDATE pcprod.version_object_member SET object_revision_id = object_revision_id \
+          WHERE version_id = $1",
+    )
+    .bind(v1)
+    .execute(&pool)
+    .await;
+    assert!(touch_member.is_err(), "version members are immutable");
+    let del_member = sqlx::query(
+        "DELETE FROM pcprod.version_object_member WHERE version_id = $1",
+    )
+    .bind(v1)
+    .execute(&pool)
+    .await;
+    assert!(del_member.is_err(), "version members cannot be deleted");
+
+    // 发布回执：唯一性 + 不可变
+    sqlx::query(
+        "INSERT INTO pcprod.publication_receipt \
+         (tenant_id, product_id, proposal_id, idempotency_key, proposal_content_hash, \
+          version_id, snapshot_hash, published_by) \
+         SELECT p.tenant_id, p.product_id, p.id, $2, p.proposal_content_hash, \
+                $3, v.snapshot_hash, $4 \
+         FROM pcprod.proposal p \
+         JOIN pcprod.cognition_version v \
+           ON v.tenant_id = p.tenant_id AND v.product_id = p.product_id \
+          AND v.source_proposal_id = p.id \
+         WHERE p.id = $1",
+    )
+    .bind(proposal)
+    .bind(format!("pcprod-publish:{}", proposal))
+    .bind(v1)
+    .bind(human)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let dup_receipt = sqlx::query(
+        "INSERT INTO pcprod.publication_receipt \
+         (tenant_id, product_id, proposal_id, idempotency_key, proposal_content_hash, \
+          version_id, snapshot_hash, published_by) \
+         VALUES ($1, $2, $3, 'other-key', 'h', $4, 'snap', $5)",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(proposal)
+    .bind(v1)
+    .bind(human)
+    .execute(&pool)
+    .await;
+    assert!(dup_receipt.is_err(), "one receipt per proposal (§15.2)");
+    let touch_receipt = sqlx::query(
+        "UPDATE pcprod.publication_receipt SET snapshot_hash = 'x' WHERE proposal_id = $1",
+    )
+    .bind(proposal)
+    .execute(&pool)
+    .await;
+    assert!(touch_receipt.is_err(), "receipt is append-only");
+
+    // A8：suspended / archived 拒绝新版本；既有历史仍可读
+    let proposal3 = seed_proposal(&pool, tenant, product, "draft", "human", human).await;
+    submit_proposal(&pool, proposal3).await;
+    set_product_status(&pool, product, "suspended").await;
+    let suspended = seed_version(&pool, tenant, product, 3, proposal3, human).await;
+    assert!(suspended.is_err(), "suspended product must not publish");
+    set_product_status(&pool, product, "archived").await;
+    let archived = seed_version(&pool, tenant, product, 3, proposal3, human).await;
+    assert!(archived.is_err(), "archived product must not publish");
+    let history: (i64, i64) = sqlx::query_as(
+        "SELECT count(*)::bigint, \
+                count(*) FILTER (WHERE version_no = 2)::bigint \
+         FROM pcprod.cognition_version \
+         WHERE tenant_id = $1 AND product_id = $2",
+    )
+    .bind(tenant)
+    .bind(product)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        history,
+        (2, 1),
+        "archived product history remains intact and readable"
+    );
+
+    // O-5/§4.4：Product 删除不得级联删除 PC 历史（NO ACTION FK）
+    let del_product = sqlx::query("DELETE FROM core.product WHERE id = $1")
+        .bind(product)
+        .execute(&pool)
+        .await;
+    assert!(del_product.is_err(), "product delete must not cascade PC history");
+}
+
+// ────────────────────────────────────────────────────────────────────────
+// 用例 4：提案冻结 / 状态机 / 人类审批门 / 写账本（A7 + Permissions）
+// ────────────────────────────────────────────────────────────────────────
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn pcprod_proposal_approval_guards(pool: PgPool) {
+    let tenant = seed_tenant(&pool, "g").await;
+    let (team, product) = seed_product(&pool, tenant, "prod-g", "normal").await;
+    let human = seed_principal(&pool, "human").await;
+    let member = seed_principal(&pool, "human").await;
+    let outsider = seed_principal(&pool, "human").await;
+    let service = seed_principal(&pool, "service").await;
+    add_team_member(&pool, tenant, team, member).await;
+
+    // 提案人 kind 一致性：service 身份不得标 proposer_kind='human'
+    let lying = sqlx::query(
+        "INSERT INTO pcprod.proposal \
+         (tenant_id, product_id, title, rationale, origin_kind, governance_level, \
+          expected_version_no, proposal_content_hash, status, proposer_kind, created_by) \
+         VALUES ($1, $2, 't', 'r', 'ai_agent', 'L1', 0, 'h0', 'draft', 'human', $3)",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(service)
+    .execute(&pool)
+    .await;
+    assert!(
+        lying.is_err(),
+        "proposer_kind must match core.principal.kind (no caller-supplied flags)"
+    );
+
+    // 成员锚定：draft 可写；submitted 后增/改/删全部冻结（A7）
+    let p1 = seed_proposal(&pool, tenant, product, "draft", "human", human).await;
+    let obj = seed_object(&pool, tenant, product, "feature", human).await;
+    let rev = seed_revision(&pool, tenant, product, obj, "human", human).await;
+    sqlx::query(
+        "INSERT INTO pcprod.proposal_object_member \
+         (tenant_id, product_id, proposal_id, object_id, object_revision_id) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(p1)
+    .bind(obj)
+    .bind(rev)
+    .execute(&pool)
+    .await
+    .unwrap();
+    submit_proposal(&pool, p1).await;
+    let frozen_add = sqlx::query(
+        "INSERT INTO pcprod.proposal_object_member \
+         (tenant_id, product_id, proposal_id, object_id, object_revision_id) \
+         SELECT tenant_id, product_id, proposal_id, object_id, object_revision_id \
+         FROM pcprod.proposal_object_member WHERE proposal_id = $1",
+    )
+    .bind(p1)
+    .execute(&pool)
+    .await;
+    assert!(
+        frozen_add.is_err(),
+        "submitted proposal member set is frozen (add)"
+    );
+    let frozen_del = sqlx::query(
+        "DELETE FROM pcprod.proposal_object_member WHERE proposal_id = $1",
+    )
+    .bind(p1)
+    .execute(&pool)
+    .await;
+    assert!(
+        frozen_del.is_err(),
+        "submitted proposal member set is frozen (delete)"
+    );
+    let frozen_content =
+        sqlx::query("UPDATE pcprod.proposal SET title = 'hijack' WHERE id = $1")
+            .bind(p1)
             .execute(&pool)
-            .await
-            .expect("pre-0067 migration chain must apply cleanly");
-    }
-
-    // 取退役清单前 3 个类型播种旧事件；当前目录取 2 个 has_handler 类型播种对照行。
-    let seeded_legacy = &RETIRED_EVENT_TYPES[..3];
-    let current_types: Vec<&str> = handled_event_types().take(2).collect();
-    assert_eq!(
-        current_types.len(),
-        2,
-        "event catalog must expose at least two handled types"
+            .await;
+    assert!(
+        frozen_content.is_err(),
+        "submitted proposal content anchors frozen"
     );
-    for event_type in seeded_legacy.iter().chain(current_types.iter()) {
-        // project_id 自 0016 起可空；NULL 使 (tenant_id, project_id) 复合外键
-        // 按缺省 MATCH SIMPLE 语义直接满足，无需构造 core.project 行；
-        // tenant_id 无独立外键。
-        sqlx::query(
-            "INSERT INTO integration.outbox_event \
-             (project_id, event_type, aggregate_type, aggregate_id, payload, \
-              idempotency_key, tenant_id) \
-             VALUES (NULL, $1, 'seed', 'seed', '{}'::jsonb, $1, gen_random_uuid())",
-        )
-        .bind(event_type)
+
+    // 状态机（0034 allowlist 同款）：非法迁移拒绝；终态冻结
+    let p2 = seed_proposal(&pool, tenant, product, "draft", "human", human).await;
+    let jump = sqlx::query("UPDATE pcprod.proposal SET status = 'applied' WHERE id = $1")
+        .bind(p2)
+        .execute(&pool)
+        .await;
+    assert!(jump.is_err(), "draft -> applied must be rejected");
+    sqlx::query(
+        "UPDATE pcprod.proposal SET status = 'withdrawn' WHERE id = $1",
+    )
+    .bind(p2)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let resurrect =
+        sqlx::query("UPDATE pcprod.proposal SET status = 'submitted' WHERE id = $1")
+            .bind(p2)
+            .execute(&pool)
+            .await;
+    assert!(resurrect.is_err(), "withdrawn is terminal");
+
+    // 审批门：
+    // 1) 草稿不可审批
+    let p3 = seed_proposal(&pool, tenant, product, "draft", "human", human).await;
+    let draft_approval = sqlx::query(
+        "INSERT INTO pcprod.approval_decision \
+         (tenant_id, product_id, proposal_id, proposal_content_hash, expected_version_no) \
+         SELECT tenant_id, product_id, id, proposal_content_hash, expected_version_no \
+         FROM pcprod.proposal WHERE id = $1",
+    )
+    .bind(p3)
+    .execute(&pool)
+    .await;
+    assert!(
+        draft_approval.is_err(),
+        "approval requires a submitted proposal"
+    );
+    submit_proposal(&pool, p3).await;
+
+    // 2) 哈希漂移不可审批
+    let bad_hash = sqlx::query(
+        "INSERT INTO pcprod.approval_decision \
+         (tenant_id, product_id, proposal_id, proposal_content_hash, expected_version_no) \
+         VALUES ($1, $2, $3, 'drifted-hash', 0)",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(p3)
+    .execute(&pool)
+    .await;
+    assert!(bad_hash.is_err(), "approval must pin the submitted hash");
+
+    // 3) 非 pending 起建拒绝；每提案恰一行
+    let wrong_state = sqlx::query(
+        "INSERT INTO pcprod.approval_decision \
+         (tenant_id, product_id, proposal_id, proposal_content_hash, expected_version_no, \
+          status, decided_by, decided_at) \
+         SELECT tenant_id, product_id, id, proposal_content_hash, expected_version_no, \
+                'approved', $2, now() FROM pcprod.proposal WHERE id = $1",
+    )
+    .bind(p3)
+    .bind(member)
+    .execute(&pool)
+    .await;
+    assert!(
+        wrong_state.is_err(),
+        "approval_decision must be created pending"
+    );
+
+    sqlx::query(
+        "INSERT INTO pcprod.approval_decision \
+         (tenant_id, product_id, proposal_id, proposal_content_hash, expected_version_no) \
+         SELECT tenant_id, product_id, id, proposal_content_hash, expected_version_no \
+         FROM pcprod.proposal WHERE id = $1",
+    )
+    .bind(p3)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let second_row = sqlx::query(
+        "INSERT INTO pcprod.approval_decision \
+         (tenant_id, product_id, proposal_id, proposal_content_hash, expected_version_no) \
+         SELECT tenant_id, product_id, id, proposal_content_hash, expected_version_no \
+         FROM pcprod.proposal WHERE id = $1",
+    )
+    .bind(p3)
+    .execute(&pool)
+    .await;
+    assert!(
+        second_row.is_err(),
+        "exactly one decision per proposal (§15.2)"
+    );
+
+    // 4) 机器身份冒充人类 → 拒；非 Team 成员人类 → 拒（权威表核验）
+    let svc_decide = sqlx::query(
+        "UPDATE pcprod.approval_decision \
+          SET status = 'approved', decided_by = $2, decided_at = now() WHERE proposal_id = $1",
+    )
+    .bind(p3)
+    .bind(service)
+    .execute(&pool)
+    .await;
+    assert!(svc_decide.is_err(), "service principal cannot approve");
+    let outsider_decide = sqlx::query(
+        "UPDATE pcprod.approval_decision \
+          SET status = 'approved', decided_by = $2, decided_at = now() WHERE proposal_id = $1",
+    )
+    .bind(p3)
+    .bind(outsider)
+    .execute(&pool)
+    .await;
+    assert!(outsider_decide.is_err(), "non-member human cannot approve");
+
+    // 5) Team 成员人类可批；单向；锚列不可变；append-only
+    sqlx::query(
+        "UPDATE pcprod.approval_decision \
+          SET status = 'approved', decided_by = $2, decided_at = now() WHERE proposal_id = $1",
+    )
+    .bind(p3)
+    .bind(member)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let flip = sqlx::query(
+        "UPDATE pcprod.approval_decision SET status = 'rejected' WHERE proposal_id = $1",
+    )
+    .bind(p3)
+    .execute(&pool)
+    .await;
+    assert!(flip.is_err(), "decided approval is one-way");
+    let reanchor = sqlx::query(
+        "UPDATE pcprod.approval_decision SET proposal_content_hash = 'x' WHERE proposal_id = $1",
+    )
+    .bind(p3)
+    .execute(&pool)
+    .await;
+    assert!(reanchor.is_err(), "approval anchors are immutable");
+    let del_decision = sqlx::query(
+        "DELETE FROM pcprod.approval_decision WHERE proposal_id = $1",
+    )
+    .bind(p3)
+    .execute(&pool)
+    .await;
+    assert!(del_decision.is_err(), "approval decision is append-only");
+
+    // 写账本状态机：pending→git_committed→completed；终态不可回退；幂等键唯一
+    let op_id = format!("op-{}", Uuid::new_v4().simple());
+    let op: Uuid = sqlx::query_scalar(
+        "INSERT INTO pcprod.write_operation \
+         (tenant_id, product_id, operation_id, command, expected_content_hash, created_by) \
+         VALUES ($1, $2, $3, 'pcprod_publish_version', 'h', $4) RETURNING id",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(&op_id)
+    .bind(human)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE pcprod.write_operation \
+          SET status = 'git_committed', git_commit_sha = $2 WHERE id = $1",
+    )
+    .bind(op)
+    .bind(format!("{:040x}", Uuid::new_v4().as_u128()))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE pcprod.write_operation SET status = 'completed' WHERE id = $1")
+        .bind(op)
         .execute(&pool)
         .await
         .unwrap();
-    }
-
-    let m67 = migrator
-        .iter()
-        .find(|m| m.version == 67)
-        .expect("migration 0067 must exist");
-    sqlx::raw_sql(&m67.sql)
-        .execute(&pool)
-        .await
-        .expect("migration 0067 must apply over seeded data");
-
-    let legacy_left: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM integration.outbox_event WHERE event_type = ANY($1)",
+    let rewound = sqlx::query(
+        "UPDATE pcprod.write_operation SET status = 'pending' WHERE id = $1",
     )
-    .bind(seeded_legacy)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        legacy_left, 0,
-        "seeded legacy event rows must be deleted by 0067"
-    );
+    .bind(op)
+    .execute(&pool)
+    .await;
+    assert!(rewound.is_err(), "completed write_operation is terminal");
 
-    let current_left: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM integration.outbox_event WHERE event_type = ANY($1)",
+    let dup_op = sqlx::query(
+        "INSERT INTO pcprod.write_operation \
+         (tenant_id, product_id, operation_id, command, expected_content_hash, created_by) \
+         VALUES ($1, $2, $3, 'pcprod_publish_version', 'h', $4)",
     )
-    .bind(&current_types)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        current_left as usize,
-        current_types.len(),
-        "current catalog event rows must not be touched by 0067"
-    );
+    .bind(tenant)
+    .bind(product)
+    .bind(&op_id)
+    .bind(human)
+    .execute(&pool)
+    .await;
+    assert!(dup_op.is_err(), "operation_id idempotency key must be unique");
 }
