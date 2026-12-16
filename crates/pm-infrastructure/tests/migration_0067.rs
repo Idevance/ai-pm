@@ -12,6 +12,11 @@
 //! - A8：suspended/archived 拒绝发布；历史可读；Product 删除不级联；
 //! - A9：document_revision 无正文列（Git 唯一权威，仅 Git 元数据）；
 //! - A11：SQLx 迁移链含 0067（sqlx::test 全链重放即 A1 证据）。
+//! - FIX-1：成员锚定 DELETE 以 OLD 为锚（draft 可删成员，提交后冻结）；
+//! - FIX-2：approval_decision 终态整行冻结（含同状态改字段）；
+//! - FIX-3：发布门完整化（approved proposal + approved 决策行 + hash /
+//!   expected-version 一致 + 人类 publisher；版本与回执双侧）；
+//! - FIX-4：write_operation 状态机全矩阵（§15.7）。
 
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -46,7 +51,10 @@ async fn seed_product(pool: &PgPool, tenant: Uuid, name: &str, status: &str) -> 
     .bind(tenant)
     .bind(team)
     .bind(format!("{name}-{}", Uuid::new_v4().simple()))
-    .bind(format!("P-{}", Uuid::new_v4().simple().to_string().to_uppercase()))
+    .bind(format!(
+        "P-{}",
+        Uuid::new_v4().simple().to_string().to_uppercase()
+    ))
     .bind(status)
     .fetch_one(pool)
     .await
@@ -242,7 +250,8 @@ async fn seed_rel_revision(
 }
 
 /// 提案（status 可直接落 submitted：submit_anchor CHECK 要求严格提交后状态带
-/// submitted_at，CASE 内联满足）。
+/// submitted_at，CASE 内联满足）。expected = 提交冻结的预期已发布 head 版本号
+///（0 = 尚无已发布版本；发布门 CAS 依据，FIX-3）。
 async fn seed_proposal(
     pool: &PgPool,
     tenant: Uuid,
@@ -250,13 +259,14 @@ async fn seed_proposal(
     status: &str,
     proposer_kind: &str,
     proposer: Uuid,
+    expected: i64,
 ) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO pcprod.proposal \
          (tenant_id, product_id, title, rationale, origin_kind, governance_level, \
           expected_version_no, proposal_content_hash, status, proposer_kind, \
           created_by, submitted_at) \
-         VALUES ($1, $2, 't', 'r', 'manual_input', 'L1', 0, $3, $4, $5, $6, \
+         VALUES ($1, $2, 't', 'r', 'manual_input', 'L1', $7, $3, $4, $5, $6, \
                  CASE WHEN $4 = 'draft' THEN NULL ELSE now() END) \
          RETURNING id",
     )
@@ -266,6 +276,7 @@ async fn seed_proposal(
     .bind(status)
     .bind(proposer_kind)
     .bind(proposer)
+    .bind(expected)
     .fetch_one(pool)
     .await
     .unwrap()
@@ -281,8 +292,9 @@ async fn submit_proposal(pool: &PgPool, proposal: Uuid) {
     .unwrap();
 }
 
-/// 提交 + 建审批行 + 指定人类成员终态批准（库层门最小通过路径）。
-async fn submit_and_approve(pool: &PgPool, tenant: Uuid, product: Uuid, proposal: Uuid, decider: Uuid) {
+/// 提交 + 建审批行 + 指定人类成员终态批准 + 提案推进到 approved（库层门最小
+/// 通过路径；发布门要求提案自身处于 approved，FIX-3）。
+async fn submit_and_approve(pool: &PgPool, proposal: Uuid, decider: Uuid) {
     submit_proposal(pool, proposal).await;
     sqlx::query(
         "INSERT INTO pcprod.approval_decision \
@@ -304,6 +316,11 @@ async fn submit_and_approve(pool: &PgPool, tenant: Uuid, product: Uuid, proposal
     .execute(pool)
     .await
     .unwrap();
+    sqlx::query("UPDATE pcprod.proposal SET status = 'approved' WHERE id = $1")
+        .bind(proposal)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 /// seed_version 返回 Result：发布门触发器（suspended/archived 拒绝）以 Err 暴露。
@@ -475,7 +492,13 @@ async fn pcprod_schema_catalog(pool: PgPool) {
     assert_eq!(non_btree, 0, "no speculative GIN/trigram/vector indexes");
 
     // §15.6 关键索引在位
-    for idx in ["uq_object_singleton", "idx_proposal_inbox", "idx_vom_object_reverse"] {
+    for idx in [
+        "uq_object_singleton",
+        "idx_proposal_inbox",
+        "idx_vom_object_reverse",
+        "uq_version_source_proposal",
+        "uq_receipt_proposal",
+    ] {
         let n: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM pg_indexes WHERE schemaname = 'pcprod' AND indexname = $1",
         )
@@ -519,12 +542,11 @@ async fn pcprod_schema_catalog(pool: PgPool) {
     assert_eq!(version_status, 0, "version rows are immutable by shape");
 
     // A11：SQLx 迁移账本推进到 0067（宏编译期列表已含新文件）
-    let (max_version, n_migrations): (i64, i64) = sqlx::query_as(
-        "SELECT max(version)::bigint, count(*)::bigint FROM _sqlx_migrations",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let (max_version, n_migrations): (i64, i64) =
+        sqlx::query_as("SELECT max(version)::bigint, count(*)::bigint FROM _sqlx_migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(max_version, 67, "migration head must be 0067");
     assert_eq!(n_migrations, 67, "0001..0067 chain fully applied");
 }
@@ -548,14 +570,12 @@ async fn pcprod_ownership_and_revision_negatives(pool: PgPool) {
 
     // 可选溯源：同租户 origin project 可挂（provenance only，可空可回填）
     let project = seed_project(&pool, tenant, "origin").await;
-    sqlx::query(
-        "UPDATE pcprod.cognition_object SET origin_project_id = $2 WHERE id = $1",
-    )
-    .bind(obj)
-    .bind(project)
-    .execute(&pool)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE pcprod.cognition_object SET origin_project_id = $2 WHERE id = $1")
+        .bind(obj)
+        .bind(project)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     // 边界负面：跨租户 origin project 被复合 FK 拒绝
     let project_b = seed_project(&pool, tenant_b, "origin-b").await;
@@ -621,7 +641,10 @@ async fn pcprod_ownership_and_revision_negatives(pool: PgPool) {
     .bind(rev)
     .execute(&pool)
     .await;
-    assert!(dup_no.is_err(), "duplicate object-local revision_no must reject");
+    assert!(
+        dup_no.is_err(),
+        "duplicate object-local revision_no must reject"
+    );
 
     // creator_kind 必须与 core.principal.kind 权威事实一致（caller flag 不得冒充）
     let svc_obj = seed_object(&pool, tenant, product, "page", human).await;
@@ -698,12 +721,11 @@ async fn pcprod_ownership_and_revision_negatives(pool: PgPool) {
     .await;
     assert!(sup.is_err(), "superseded requires superseded_by_id");
 
-    let rekey = sqlx::query(
-        "UPDATE pcprod.cognition_object SET object_key = 'hijacked' WHERE id = $1",
-    )
-    .bind(obj)
-    .execute(&pool)
-    .await;
+    let rekey =
+        sqlx::query("UPDATE pcprod.cognition_object SET object_key = 'hijacked' WHERE id = $1")
+            .bind(obj)
+            .execute(&pool)
+            .await;
     assert!(rekey.is_err(), "object identity anchors are immutable");
 
     // 非 identity 态删除被拒（§4.4 无清除路径）
@@ -714,12 +736,11 @@ async fn pcprod_ownership_and_revision_negatives(pool: PgPool) {
     assert!(del.is_err(), "draft/active object deletion is forbidden");
 
     // 修订 append-only（A7）
-    let touched = sqlx::query(
-        "UPDATE pcprod.object_revision SET change_summary = 'x' WHERE id = $1",
-    )
-    .bind(rev)
-    .execute(&pool)
-    .await;
+    let touched =
+        sqlx::query("UPDATE pcprod.object_revision SET change_summary = 'x' WHERE id = $1")
+            .bind(rev)
+            .execute(&pool)
+            .await;
     assert!(touched.is_err(), "object_revision must be append-only");
 }
 
@@ -732,7 +753,7 @@ async fn pcprod_version_closure_and_publication_gate(pool: PgPool) {
     let tenant = seed_tenant(&pool, "v").await;
     let (team, product) = seed_product(&pool, tenant, "prod-v", "normal").await;
     let tenant_b = seed_tenant(&pool, "vb").await;
-    let (_team_b, product_b) = seed_product(&pool, tenant_b, "prod-vb", "normal").await;
+    let (team_b, product_b) = seed_product(&pool, tenant_b, "prod-vb", "normal").await;
     let human = seed_principal(&pool, "human").await;
     add_team_member(&pool, tenant, team, human).await;
 
@@ -745,8 +766,8 @@ async fn pcprod_version_closure_and_publication_gate(pool: PgPool) {
         seed_rel_revision(&pool, tenant, product, rel, obj1, rev1, obj2, rev2, human).await;
 
     // 版本 1：提交 + 人类成员批准 + 发布；端点成员后置补齐（DEFERRED 闭合）
-    let proposal = seed_proposal(&pool, tenant, product, "draft", "human", human).await;
-    submit_and_approve(&pool, tenant, product, proposal, human).await;
+    let proposal = seed_proposal(&pool, tenant, product, "draft", "human", human, 0).await;
+    submit_and_approve(&pool, proposal, human).await;
     let v1 = seed_version(&pool, tenant, product, 1, proposal, human)
         .await
         .unwrap();
@@ -767,8 +788,9 @@ async fn pcprod_version_closure_and_publication_gate(pool: PgPool) {
     let rel_rev2 =
         seed_rel_revision(&pool, tenant, product, rel2, obj1, rev1, obj3, rev3, human).await;
 
-    let proposal2 = seed_proposal(&pool, tenant, product, "draft", "human", human).await;
-    submit_and_approve(&pool, tenant, product, proposal2, human).await;
+    // expected=1：发布门 CAS 依据当前 head（v1 已发布）
+    let proposal2 = seed_proposal(&pool, tenant, product, "draft", "human", human, 1).await;
+    submit_and_approve(&pool, proposal2, human).await;
     let v2 = seed_version(&pool, tenant, product, 2, proposal2, human)
         .await
         .unwrap();
@@ -788,14 +810,20 @@ async fn pcprod_version_closure_and_publication_gate(pool: PgPool) {
         .await
         .unwrap();
 
-    // A5：跨 Product 版本成员拒绝（租户 B 版本行引用租户 A 的对象修订）
-    let proposal_b = seed_proposal(&pool, tenant_b, product_b, "draft", "human", human).await;
-    submit_proposal(&pool, proposal_b).await;
-    let v_b = seed_version(&pool, tenant_b, product_b, 1, proposal_b, human)
+    // A5：跨 Product 版本成员拒绝（租户 B 版本行引用租户 A 的对象修订）。
+    // 租户 B 自备人类成员走完整审批/发布门（FIX-3）。
+    let human_b = seed_principal(&pool, "human").await;
+    add_team_member(&pool, tenant_b, team_b, human_b).await;
+    let proposal_b = seed_proposal(&pool, tenant_b, product_b, "draft", "human", human_b, 0).await;
+    submit_and_approve(&pool, proposal_b, human_b).await;
+    let v_b = seed_version(&pool, tenant_b, product_b, 1, proposal_b, human_b)
         .await
         .unwrap();
     let cross = add_version_object_member(&pool, tenant_b, product_b, v_b, obj1, rev1).await;
-    assert!(cross.is_err(), "cross-product version member must be rejected");
+    assert!(
+        cross.is_err(),
+        "cross-product version member must be rejected"
+    );
 
     // A5：错对象修订元组拒绝（member 声称 obj2 却带 obj3 的修订）
     let wrong_pin = sqlx::query(
@@ -815,20 +843,20 @@ async fn pcprod_version_closure_and_publication_gate(pool: PgPool) {
         "member must pin a revision of its own object (exact-tuple FK)"
     );
 
-    // §15.2：每提案至多一个成功版本（UNIQUE source_proposal_id）
+    // §15.2：每提案至多一个成功版本（UNIQUE source_proposal_id；发布门 CAS 与
+    // 该唯一键双重拒绝——expected=0 对当前 head=2 已属过期提案）
     let dup_version = seed_version(&pool, tenant, product, 3, proposal, human).await;
     assert!(
         dup_version.is_err(),
-        "uq_version_source_proposal must forbid a second version per proposal"
+        "a second version for the same proposal must be rejected (publish gate + uq_version_source_proposal)"
     );
 
     // A7：版本/成员/回执不可变
-    let touch_version = sqlx::query(
-        "UPDATE pcprod.cognition_version SET snapshot_hash = 'x' WHERE id = $1",
-    )
-    .bind(v1)
-    .execute(&pool)
-    .await;
+    let touch_version =
+        sqlx::query("UPDATE pcprod.cognition_version SET snapshot_hash = 'x' WHERE id = $1")
+            .bind(v1)
+            .execute(&pool)
+            .await;
     assert!(touch_version.is_err(), "published version is immutable");
     let del_version = sqlx::query("DELETE FROM pcprod.cognition_version WHERE id = $1")
         .bind(v1)
@@ -843,12 +871,10 @@ async fn pcprod_version_closure_and_publication_gate(pool: PgPool) {
     .execute(&pool)
     .await;
     assert!(touch_member.is_err(), "version members are immutable");
-    let del_member = sqlx::query(
-        "DELETE FROM pcprod.version_object_member WHERE version_id = $1",
-    )
-    .bind(v1)
-    .execute(&pool)
-    .await;
+    let del_member = sqlx::query("DELETE FROM pcprod.version_object_member WHERE version_id = $1")
+        .bind(v1)
+        .execute(&pool)
+        .await;
     assert!(del_member.is_err(), "version members cannot be deleted");
 
     // 发布回执：唯一性 + 不可变
@@ -894,7 +920,7 @@ async fn pcprod_version_closure_and_publication_gate(pool: PgPool) {
     assert!(touch_receipt.is_err(), "receipt is append-only");
 
     // A8：suspended / archived 拒绝新版本；既有历史仍可读
-    let proposal3 = seed_proposal(&pool, tenant, product, "draft", "human", human).await;
+    let proposal3 = seed_proposal(&pool, tenant, product, "draft", "human", human, 2).await;
     submit_proposal(&pool, proposal3).await;
     set_product_status(&pool, product, "suspended").await;
     let suspended = seed_version(&pool, tenant, product, 3, proposal3, human).await;
@@ -924,7 +950,10 @@ async fn pcprod_version_closure_and_publication_gate(pool: PgPool) {
         .bind(product)
         .execute(&pool)
         .await;
-    assert!(del_product.is_err(), "product delete must not cascade PC history");
+    assert!(
+        del_product.is_err(),
+        "product delete must not cascade PC history"
+    );
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -958,10 +987,30 @@ async fn pcprod_proposal_approval_guards(pool: PgPool) {
         "proposer_kind must match core.principal.kind (no caller-supplied flags)"
     );
 
-    // 成员锚定：draft 可写；submitted 后增/改/删全部冻结（A7）
-    let p1 = seed_proposal(&pool, tenant, product, "draft", "human", human).await;
+    // 成员锚定：draft 可增/改/删；submitted 后增/改/删全部冻结（A7/FIX-1）
+    let p1 = seed_proposal(&pool, tenant, product, "draft", "human", human, 0).await;
     let obj = seed_object(&pool, tenant, product, "feature", human).await;
     let rev = seed_revision(&pool, tenant, product, obj, "human", human).await;
+    sqlx::query(
+        "INSERT INTO pcprod.proposal_object_member \
+         (tenant_id, product_id, proposal_id, object_id, object_revision_id) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(p1)
+    .bind(obj)
+    .bind(rev)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // FIX-1 正例：draft 提案成员可删除（DELETE 以 OLD 为锚，不再被 NULL NEW 误拒）
+    sqlx::query("DELETE FROM pcprod.proposal_object_member WHERE proposal_id = $1")
+        .bind(p1)
+        .execute(&pool)
+        .await
+        .expect("draft proposal member delete must succeed (FIX-1)");
+    // 删除后仍处 draft，可重建成员
     sqlx::query(
         "INSERT INTO pcprod.proposal_object_member \
          (tenant_id, product_id, proposal_id, object_id, object_revision_id) \
@@ -989,50 +1038,45 @@ async fn pcprod_proposal_approval_guards(pool: PgPool) {
         frozen_add.is_err(),
         "submitted proposal member set is frozen (add)"
     );
-    let frozen_del = sqlx::query(
-        "DELETE FROM pcprod.proposal_object_member WHERE proposal_id = $1",
-    )
-    .bind(p1)
-    .execute(&pool)
-    .await;
+    let frozen_del =
+        sqlx::query("DELETE FROM pcprod.proposal_object_member WHERE proposal_id = $1")
+            .bind(p1)
+            .execute(&pool)
+            .await;
     assert!(
         frozen_del.is_err(),
         "submitted proposal member set is frozen (delete)"
     );
-    let frozen_content =
-        sqlx::query("UPDATE pcprod.proposal SET title = 'hijack' WHERE id = $1")
-            .bind(p1)
-            .execute(&pool)
-            .await;
+    let frozen_content = sqlx::query("UPDATE pcprod.proposal SET title = 'hijack' WHERE id = $1")
+        .bind(p1)
+        .execute(&pool)
+        .await;
     assert!(
         frozen_content.is_err(),
         "submitted proposal content anchors frozen"
     );
 
     // 状态机（0034 allowlist 同款）：非法迁移拒绝；终态冻结
-    let p2 = seed_proposal(&pool, tenant, product, "draft", "human", human).await;
+    let p2 = seed_proposal(&pool, tenant, product, "draft", "human", human, 0).await;
     let jump = sqlx::query("UPDATE pcprod.proposal SET status = 'applied' WHERE id = $1")
         .bind(p2)
         .execute(&pool)
         .await;
     assert!(jump.is_err(), "draft -> applied must be rejected");
-    sqlx::query(
-        "UPDATE pcprod.proposal SET status = 'withdrawn' WHERE id = $1",
-    )
-    .bind(p2)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let resurrect =
-        sqlx::query("UPDATE pcprod.proposal SET status = 'submitted' WHERE id = $1")
-            .bind(p2)
-            .execute(&pool)
-            .await;
+    sqlx::query("UPDATE pcprod.proposal SET status = 'withdrawn' WHERE id = $1")
+        .bind(p2)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let resurrect = sqlx::query("UPDATE pcprod.proposal SET status = 'submitted' WHERE id = $1")
+        .bind(p2)
+        .execute(&pool)
+        .await;
     assert!(resurrect.is_err(), "withdrawn is terminal");
 
     // 审批门：
     // 1) 草稿不可审批
-    let p3 = seed_proposal(&pool, tenant, product, "draft", "human", human).await;
+    let p3 = seed_proposal(&pool, tenant, product, "draft", "human", human, 0).await;
     let draft_approval = sqlx::query(
         "INSERT INTO pcprod.approval_decision \
          (tenant_id, product_id, proposal_id, proposal_content_hash, expected_version_no) \
@@ -1060,6 +1104,23 @@ async fn pcprod_proposal_approval_guards(pool: PgPool) {
     .execute(&pool)
     .await;
     assert!(bad_hash.is_err(), "approval must pin the submitted hash");
+
+    // 2b) expected-version 漂移不可审批（§15.2：审批钉定 hash + expected version）
+    let bad_expected = sqlx::query(
+        "INSERT INTO pcprod.approval_decision \
+         (tenant_id, product_id, proposal_id, proposal_content_hash, expected_version_no) \
+         VALUES ($1, $2, $3, \
+                 (SELECT proposal_content_hash FROM pcprod.proposal WHERE id = $3), 7)",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(p3)
+    .execute(&pool)
+    .await;
+    assert!(
+        bad_expected.is_err(),
+        "approval must pin the proposal expected_version_no"
+    );
 
     // 3) 非 pending 起建拒绝；每提案恰一行
     let wrong_state = sqlx::query(
@@ -1100,6 +1161,18 @@ async fn pcprod_proposal_approval_guards(pool: PgPool) {
     assert!(
         second_row.is_err(),
         "exactly one decision per proposal (§15.2)"
+    );
+
+    // 3b) FIX-2：pending 行不得在终态化前改写决策字段（保持 pending 的 UPDATE 拒绝）
+    let pending_drift = sqlx::query(
+        "UPDATE pcprod.approval_decision SET decision_reason = 'pre-drift' WHERE proposal_id = $1",
+    )
+    .bind(p3)
+    .execute(&pool)
+    .await;
+    assert!(
+        pending_drift.is_err(),
+        "pending approval must not mutate decision fields before terminalizing"
     );
 
     // 4) 机器身份冒充人类 → 拒；非 Team 成员人类 → 拒（权威表核验）
@@ -1146,12 +1219,86 @@ async fn pcprod_proposal_approval_guards(pool: PgPool) {
     .execute(&pool)
     .await;
     assert!(reanchor.is_err(), "approval anchors are immutable");
-    let del_decision = sqlx::query(
-        "DELETE FROM pcprod.approval_decision WHERE proposal_id = $1",
+
+    // 5b) FIX-2：approved 终态整行冻结——保持 status 不变改写决策字段同样拒绝
+    let hijack_decider =
+        sqlx::query("UPDATE pcprod.approval_decision SET decided_by = $2 WHERE proposal_id = $1")
+            .bind(p3)
+            .bind(human)
+            .execute(&pool)
+            .await;
+    assert!(
+        hijack_decider.is_err(),
+        "approved decision row is immutable (decided_by cannot be rewritten)"
+    );
+    let hijack_time = sqlx::query(
+        "UPDATE pcprod.approval_decision SET decided_at = now() WHERE proposal_id = $1",
     )
     .bind(p3)
     .execute(&pool)
     .await;
+    assert!(
+        hijack_time.is_err(),
+        "approved decision row is immutable (decided_at cannot be rewritten)"
+    );
+    let hijack_reason = sqlx::query(
+        "UPDATE pcprod.approval_decision SET decision_reason = 'rewritten' WHERE proposal_id = $1",
+    )
+    .bind(p3)
+    .execute(&pool)
+    .await;
+    assert!(
+        hijack_reason.is_err(),
+        "approved decision row is immutable (decision_reason cannot be rewritten)"
+    );
+
+    // 6) FIX-2：pending → rejected 合法；rejected 终态整行冻结、不可翻转为 approved
+    let p4 = seed_proposal(&pool, tenant, product, "draft", "human", human, 0).await;
+    submit_proposal(&pool, p4).await;
+    sqlx::query(
+        "INSERT INTO pcprod.approval_decision \
+         (tenant_id, product_id, proposal_id, proposal_content_hash, expected_version_no) \
+         SELECT tenant_id, product_id, id, proposal_content_hash, expected_version_no \
+         FROM pcprod.proposal WHERE id = $1",
+    )
+    .bind(p4)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE pcprod.approval_decision \
+          SET status = 'rejected', decided_by = $2, decided_at = now(), \
+              decision_reason = 'out of scope' WHERE proposal_id = $1",
+    )
+    .bind(p4)
+    .bind(member)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rewrite_rejected = sqlx::query(
+        "UPDATE pcprod.approval_decision SET decision_reason = 'rewritten' WHERE proposal_id = $1",
+    )
+    .bind(p4)
+    .execute(&pool)
+    .await;
+    assert!(
+        rewrite_rejected.is_err(),
+        "rejected terminal row is immutable (decision_reason)"
+    );
+    let flip_rejected = sqlx::query(
+        "UPDATE pcprod.approval_decision SET status = 'approved' WHERE proposal_id = $1",
+    )
+    .bind(p4)
+    .execute(&pool)
+    .await;
+    assert!(
+        flip_rejected.is_err(),
+        "rejected terminal row cannot flip to approved"
+    );
+    let del_decision = sqlx::query("DELETE FROM pcprod.approval_decision WHERE proposal_id = $1")
+        .bind(p3)
+        .execute(&pool)
+        .await;
     assert!(del_decision.is_err(), "approval decision is append-only");
 
     // 写账本状态机：pending→git_committed→completed；终态不可回退；幂等键唯一
@@ -1182,12 +1329,10 @@ async fn pcprod_proposal_approval_guards(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let rewound = sqlx::query(
-        "UPDATE pcprod.write_operation SET status = 'pending' WHERE id = $1",
-    )
-    .bind(op)
-    .execute(&pool)
-    .await;
+    let rewound = sqlx::query("UPDATE pcprod.write_operation SET status = 'pending' WHERE id = $1")
+        .bind(op)
+        .execute(&pool)
+        .await;
     assert!(rewound.is_err(), "completed write_operation is terminal");
 
     let dup_op = sqlx::query(
@@ -1201,5 +1346,287 @@ async fn pcprod_proposal_approval_guards(pool: PgPool) {
     .bind(human)
     .execute(&pool)
     .await;
-    assert!(dup_op.is_err(), "operation_id idempotency key must be unique");
+    assert!(
+        dup_op.is_err(),
+        "operation_id idempotency key must be unique"
+    );
+}
+
+// ────────────────────────────────────────────────────────────────────────
+// 用例 5：发布门完整化（FIX-3 / §3.4、§15.2、§6.1）——版本直插必须锚定
+// 已批准提案 + 匹配审批行 + 人类 publisher；回执 publisher 同门
+// ────────────────────────────────────────────────────────────────────────
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn pcprod_version_publication_gate_requirements(pool: PgPool) {
+    let tenant = seed_tenant(&pool, "pub").await;
+    let (team, product) = seed_product(&pool, tenant, "prod-pub", "normal").await;
+    let member = seed_principal(&pool, "human").await;
+    let human = seed_principal(&pool, "human").await; // 人类但非 owning Team 成员
+    let service = seed_principal(&pool, "service").await;
+    add_team_member(&pool, tenant, team, member).await;
+
+    // 合法提案基座：draft 内挂成员 → 提交 → 人类成员批准 → 提案 approved
+    let obj = seed_object(&pool, tenant, product, "feature", human).await;
+    let rev = seed_revision(&pool, tenant, product, obj, "human", human).await;
+    let approved = seed_proposal(&pool, tenant, product, "draft", "human", human, 0).await;
+    sqlx::query(
+        "INSERT INTO pcprod.proposal_object_member \
+         (tenant_id, product_id, proposal_id, object_id, object_revision_id) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(approved)
+    .bind(obj)
+    .bind(rev)
+    .execute(&pool)
+    .await
+    .unwrap();
+    submit_and_approve(&pool, approved, member).await;
+
+    // 1) 未审批 proposal（draft）创建 version：拒绝
+    let draft_p = seed_proposal(&pool, tenant, product, "draft", "human", human, 0).await;
+    let from_draft = seed_version(&pool, tenant, product, 1, draft_p, member).await;
+    assert!(
+        from_draft.is_err(),
+        "unapproved (draft) proposal must not publish"
+    );
+
+    // 2) submitted 但尚未 approved 创建 version：拒绝
+    let submitted_p = seed_proposal(&pool, tenant, product, "draft", "human", human, 0).await;
+    submit_proposal(&pool, submitted_p).await;
+    let from_submitted = seed_version(&pool, tenant, product, 1, submitted_p, member).await;
+    assert!(
+        from_submitted.is_err(),
+        "submitted-but-unapproved proposal must not publish"
+    );
+
+    // 2b) 审批行已 approved 但提案自身未推进（仍 submitted）：仍拒绝——
+    //     发布门核验提案自身状态，不止看审批行
+    let stalled_p = seed_proposal(&pool, tenant, product, "draft", "human", human, 0).await;
+    submit_proposal(&pool, stalled_p).await;
+    sqlx::query(
+        "INSERT INTO pcprod.approval_decision \
+         (tenant_id, product_id, proposal_id, proposal_content_hash, expected_version_no) \
+         SELECT tenant_id, product_id, id, proposal_content_hash, expected_version_no \
+         FROM pcprod.proposal WHERE id = $1",
+    )
+    .bind(stalled_p)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE pcprod.approval_decision \
+          SET status = 'approved', decided_by = $2, decided_at = now() WHERE proposal_id = $1",
+    )
+    .bind(stalled_p)
+    .bind(member)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let from_stalled = seed_version(&pool, tenant, product, 1, stalled_p, member).await;
+    assert!(
+        from_stalled.is_err(),
+        "proposal itself must be advanced to approved, not just its approval row"
+    );
+
+    // 3) approval hash 与 proposal 冻结 hash 不一致：拒绝。该状态无法经任何
+    //    授权写入路径构造（审批行创建时已核验一致且此后双向冻结），只能以
+    //    未授权直改模拟损坏态——发布门作为纵深防御仍必须拒绝。测试按最小
+    //    侵入构造：仅临时禁用提案内容锚触发器后直改，随即恢复。
+    let hash_p = seed_proposal(&pool, tenant, product, "draft", "human", human, 0).await;
+    submit_and_approve(&pool, hash_p, member).await;
+    sqlx::query("ALTER TABLE pcprod.proposal DISABLE TRIGGER trg_proposal_anchors")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE pcprod.proposal SET proposal_content_hash = 'corrupted' WHERE id = $1")
+        .bind(hash_p)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE pcprod.proposal ENABLE TRIGGER trg_proposal_anchors")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let hash_mismatch = seed_version(&pool, tenant, product, 1, hash_p, member).await;
+    assert!(
+        hash_mismatch.is_err(),
+        "approval/proposal hash mismatch must not publish"
+    );
+
+    // 4) 非 human / service publisher：拒绝（head CAS 此时可通过，确保拒绝
+    //    发生在 publisher 人类门）
+    let svc_pub = seed_version(&pool, tenant, product, 1, approved, service).await;
+    assert!(
+        svc_pub.is_err(),
+        "service principal must not be a publisher"
+    );
+
+    // 5) 不属于 owning Team 的人类：拒绝
+    let outsider_pub = seed_version(&pool, tenant, product, 1, approved, human).await;
+    assert!(
+        outsider_pub.is_err(),
+        "human outside the owning team must not publish"
+    );
+
+    // 6) owning Team active human member + 合法 approved proposal：成功
+    let v1 = seed_version(&pool, tenant, product, 1, approved, member)
+        .await
+        .unwrap();
+
+    // 7) expected version 与当前发布条件不匹配（过期提案）：拒绝——
+    //    v1 已发布（head=1），期望 head=0 的提案不得再发布（CAS，§6.1/§15.2）
+    let stale_p = seed_proposal(&pool, tenant, product, "draft", "human", human, 0).await;
+    submit_and_approve(&pool, stale_p, member).await;
+    let stale = seed_version(&pool, tenant, product, 2, stale_p, member).await;
+    assert!(
+        stale.is_err(),
+        "stale expected_version_no must not publish (CAS)"
+    );
+
+    // 8) 回执 publisher 人类门（FIX-3 第 7 条纵深防御）：service 拒、成员过
+    let bad_receipt = sqlx::query(
+        "INSERT INTO pcprod.publication_receipt \
+         (tenant_id, product_id, proposal_id, idempotency_key, proposal_content_hash, \
+          version_id, snapshot_hash, published_by) \
+         SELECT tenant_id, product_id, id, 'rcpt-svc', proposal_content_hash, \
+                $2, 'snap', $3 FROM pcprod.proposal WHERE id = $1",
+    )
+    .bind(approved)
+    .bind(v1)
+    .bind(service)
+    .execute(&pool)
+    .await;
+    assert!(
+        bad_receipt.is_err(),
+        "receipt publisher must be an active human team member"
+    );
+    sqlx::query(
+        "INSERT INTO pcprod.publication_receipt \
+         (tenant_id, product_id, proposal_id, idempotency_key, proposal_content_hash, \
+          version_id, snapshot_hash, published_by) \
+         SELECT p.tenant_id, p.product_id, p.id, 'rcpt-ok', p.proposal_content_hash, \
+                $2, v.snapshot_hash, $3 \
+         FROM pcprod.proposal p \
+         JOIN pcprod.cognition_version v \
+           ON v.tenant_id = p.tenant_id AND v.product_id = p.product_id \
+          AND v.source_proposal_id = p.id \
+         WHERE p.id = $1",
+    )
+    .bind(approved)
+    .bind(v1)
+    .bind(member)
+    .execute(&pool)
+    .await
+    .expect("active human team member may be the receipt publisher");
+}
+
+// ────────────────────────────────────────────────────────────────────────
+// 用例 6：写账本状态机全矩阵（FIX-4 / §15.7）
+// ────────────────────────────────────────────────────────────────────────
+
+async fn seed_write_op(pool: &PgPool, tenant: Uuid, product: Uuid, creator: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO pcprod.write_operation \
+         (tenant_id, product_id, operation_id, command, expected_content_hash, created_by) \
+         VALUES ($1, $2, $3, 'pcprod_commit_object_revision', 'h', $4) RETURNING id",
+    )
+    .bind(tenant)
+    .bind(product)
+    .bind(format!("op-{}", Uuid::new_v4().simple()))
+    .bind(creator)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn set_write_op_status(pool: &PgPool, op: Uuid, status: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE pcprod.write_operation SET status = $2 WHERE id = $1")
+        .bind(op)
+        .bind(status)
+        .execute(pool)
+        .await
+        .map(|_| ())
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn pcprod_write_operation_state_machine(pool: PgPool) {
+    let tenant = seed_tenant(&pool, "w").await;
+    let (_team, product) = seed_product(&pool, tenant, "prod-w", "normal").await;
+    let human = seed_principal(&pool, "human").await;
+
+    // 1) pending → git_committed 成功；2) git_committed → completed 成功
+    let op_ok = seed_write_op(&pool, tenant, product, human).await;
+    set_write_op_status(&pool, op_ok, "git_committed")
+        .await
+        .unwrap();
+    set_write_op_status(&pool, op_ok, "completed")
+        .await
+        .unwrap();
+    // 10) completed 终态整行冻结：同状态下改字段同样拒绝
+    let touch_completed =
+        sqlx::query("UPDATE pcprod.write_operation SET last_error = 'x' WHERE id = $1")
+            .bind(op_ok)
+            .execute(&pool)
+            .await;
+    assert!(
+        touch_completed.is_err(),
+        "completed write_operation row is immutable"
+    );
+
+    // 7) pending → completed 直达拒绝
+    let op_jump = seed_write_op(&pool, tenant, product, human).await;
+    let jump = set_write_op_status(&pool, op_jump, "completed").await;
+    assert!(jump.is_err(), "pending -> completed must be rejected");
+
+    // 8) git_committed → pending 回退拒绝；5) git_committed → failed 成功；
+    // 9) failed 终态整行冻结
+    let op_rewind = seed_write_op(&pool, tenant, product, human).await;
+    set_write_op_status(&pool, op_rewind, "git_committed")
+        .await
+        .unwrap();
+    let rewind = set_write_op_status(&pool, op_rewind, "pending").await;
+    assert!(rewind.is_err(), "git_committed -> pending must be rejected");
+    set_write_op_status(&pool, op_rewind, "failed")
+        .await
+        .unwrap();
+    let touch_failed =
+        sqlx::query("UPDATE pcprod.write_operation SET last_error = 'x' WHERE id = $1")
+            .bind(op_rewind)
+            .execute(&pool)
+            .await;
+    assert!(
+        touch_failed.is_err(),
+        "failed write_operation row is immutable"
+    );
+
+    // 3) pending → failed 成功
+    let op_fail = seed_write_op(&pool, tenant, product, human).await;
+    set_write_op_status(&pool, op_fail, "failed").await.unwrap();
+
+    // 4) pending → abandoned 成功；11) abandoned 终态整行冻结
+    let op_abandon = seed_write_op(&pool, tenant, product, human).await;
+    set_write_op_status(&pool, op_abandon, "abandoned")
+        .await
+        .unwrap();
+    let touch_abandoned =
+        sqlx::query("UPDATE pcprod.write_operation SET last_error = 'x' WHERE id = $1")
+            .bind(op_abandon)
+            .execute(&pool)
+            .await;
+    assert!(
+        touch_abandoned.is_err(),
+        "abandoned write_operation row is immutable"
+    );
+
+    // 6) git_committed → abandoned 成功
+    let op_give_up = seed_write_op(&pool, tenant, product, human).await;
+    set_write_op_status(&pool, op_give_up, "git_committed")
+        .await
+        .unwrap();
+    set_write_op_status(&pool, op_give_up, "abandoned")
+        .await
+        .unwrap();
 }

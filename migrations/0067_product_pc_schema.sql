@@ -6,6 +6,16 @@
 --   Owner 2026-12-16 授权 WP1-A~E，钉定基线 f040e94126f29132b48e8d1fde293a328c12ec42，
 --   迁移头 0066 → 本迁移取号 0067）。
 --
+-- WP1-A 复审定向修正（2026-12-16，PR #64 Owner 授权，四项）：
+--   FIX-1 成员锚定触发器 DELETE 分支以 OLD 为锚（原实现无条件用 NEW，DELETE 时
+--        NEW 为 NULL，连 draft 提案的成员删除也误拒）；
+--   FIX-2 approval_decision 进入 approved/rejected 终态后整行冻结（原实现同
+--        状态下仍可改 decided_by / decided_at / decision_reason）；
+--   FIX-3 cognition_version 发布门完整化（见裁决 7）：approved proposal +
+--        approved 审批行 + hash / expected version 一致 + publisher 为 owning
+--        Team active human member（publication_receipt.published_by 同门）；
+--   FIX-4 write_operation 完整状态机（见裁决 9）。
+--
 -- 边界（任务契约 Non-goals）：
 --   * 不改 legacy pc.* / projc.* / ai.cognition_item（A10）；本迁移只新建 pcprod
 --     schema 内对象，对既有 schema 零 ALTER。
@@ -38,23 +48,34 @@
 --      允许同事务内端点成员后置补齐）。
 --   6) 不可变历史（A7）：object/document/relationship revision、version、版本
 --      成员、approval_decision、publication_receipt 全部 append-only
---      （UPDATE/DELETE 拒绝）；提交后 proposal 内容锚 + 成员集冻结；
---      approval_decision 每提案恰一行（§15.2 全唯一）、pending→approved/rejected
---      单向、终态不可改。
---   7) 人类审批门（§3.4/§15.2 覆盖矩阵「不得以 caller 供给 flag 冒充人类」）：
+--      （UPDATE/DELETE 拒绝）；提交后 proposal 内容锚 + 成员集冻结（成员锚定
+--      按 TG_OP 取 OLD/NEW，FIX-1）；approval_decision 每提案恰一行（§15.2
+--      全唯一）、pending→approved/rejected 单向；进入终态后整行冻结，同状态
+--      下改 decided_by / decided_at / decision_reason 同样拒绝（FIX-2）。
+--   7) 人类审批/发布门（§3.4/§15.2 覆盖矩阵「不得以 caller 供给 flag 冒充人类」）：
 --      approval_decision 终态化时库层核验 decided_by 对应 core.principal.kind
 --      ='human' 且 is_active，且为该 Product owning Team 的有效 core.team_member
 --      ——一切以权威表事实为准，无调用方可写 kind 列。object_revision.creator_kind /
 --      proposal.proposer_kind 与 principal.kind 的一致性同样库层核验。
---      （AI/service 可起草提案，库层不拒；正式确认/发布人类门在审批行与
---      WP1-C 运行时面落地。）
+--      cognition_version 直插发布门完整化（FIX-3，§3.4/§15.2/§6.1）：source
+--      proposal 须处于 approved（状态机单向到达，蕴含提交冻结），恰有 approved
+--      审批行，且 proposal 冻结 hash / expected version 与审批行冻结值一致，
+--      expected_version_no 等于当前已发布 head（0 = 尚无已发布版本，CAS），
+--      publisher 为 owning Team active human member（共享实现
+--      assert_active_human_team_member；publication_receipt.published_by 同门）；
+--      core.product 行 FOR UPDATE = §15.1 每 Product 发布互斥锁，head CAS 在
+--      锁下求值。审批行创建即须钉定 proposal 的 hash 与 expected version。
+--      AI/service principal 不得成为有效审批人/publisher；AI/service 仍可起草
+--      提案（库层不拒起草，只拒确认与发布）。
 --   8) 提案状态机：0034 同款 allowlist（draft→{submitted,withdrawn}；
 --      submitted→{approved,rejected,withdrawn,expired}；approved→{applied,failed}；
 --      其余终态），与 §15.2 一致。
 --   9) write_operation：pending→git_committed→completed/failed/abandoned 账本
---      （§15.7；completed/abandoned 终态不可回退，0001:458 同款）；命令枚举按
---      0032 的「域前缀」惯例取 pcprod_*；request_fingerprint 列随 0032 惯例
---      （发布幂等键 = 服务端派生 pcprod-publish:{proposal_id}，§15.2——键值
+--      （§15.7；完整 allowlist 状态机，FIX-4：failed/completed/abandoned 三终态
+--      整行冻结；禁止 pending→completed 直达与 git_committed→pending 回退；
+--      非终态同状态回填 git_commit_sha / retry_count / last_error 放行）；命令
+--      枚举按 0032 的「域前缀」惯例取 pcprod_*；request_fingerprint 列随 0032
+--      惯例（发布幂等键 = 服务端派生 pcprod-publish:{proposal_id}，§15.2——键值
 --      生成属 WP1-C，本迁移只提供 UNIQUE (tenant_id,product_id,operation_id)）。
 --  10) 索引 = §15.6 查询-索引矩阵（B-tree 唯一键即完整性不变量；不引入
 --      GIN/trigram/vector —— WP-3 范围，A4）。
@@ -933,18 +954,27 @@ BEGIN
 END;
 $$;
 
--- ── 提案成员锚定：提案离开 draft 后成员集冻结（§15.2）──
+-- ── 提案成员锚定：提案离开 draft 后成员集冻结（§15.2）。
+--    锚行按 TG_OP 取列（FIX-1）：DELETE 时 NEW 为 NULL，必须用 OLD，
+--    否则 draft 提案的成员删除也会被误拒；draft 内增/改/删成员均合法。
 CREATE FUNCTION pcprod.enforce_proposal_member_anchored() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
-DECLARE p_status TEXT;
+DECLARE
+    p_status TEXT;
+    v_tenant UUID; v_product UUID; v_proposal UUID;
 BEGIN
+    IF TG_OP = 'DELETE' THEN
+        v_tenant := OLD.tenant_id; v_product := OLD.product_id; v_proposal := OLD.proposal_id;
+    ELSE
+        v_tenant := NEW.tenant_id; v_product := NEW.product_id; v_proposal := NEW.proposal_id;
+    END IF;
     SELECT status INTO p_status FROM pcprod.proposal
-     WHERE tenant_id = NEW.tenant_id AND product_id = NEW.product_id
-       AND id = NEW.proposal_id;
+     WHERE tenant_id = v_tenant AND product_id = v_product
+       AND id = v_proposal;
     IF p_status IS DISTINCT FROM 'draft' THEN
         RAISE EXCEPTION 'proposal % is %; members are anchored by proposal_content_hash',
-            NEW.proposal_id, p_status;
+            v_proposal, p_status;
     END IF;
     RETURN NULL;
 END;
@@ -1017,21 +1047,55 @@ BEGIN
 END;
 $$;
 
+-- ── 人类成员资格共享核验（§3.4 / FIX-3）：principal 必须是权威表事实上的
+--    active human（core.principal.kind='human' 且 is_active），且为该 Product
+--    owning Team 的有效 core.team_member。approval decider 与 version / receipt
+--    publisher 共用同一实现，杜绝各门口径漂移；无调用方可写 flag 参与判定。
+CREATE FUNCTION pcprod.assert_active_human_team_member(
+    p_tenant uuid, p_product uuid, p_principal uuid) RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    pr_kind TEXT; pr_active BOOLEAN; pr_member BOOLEAN;
+BEGIN
+    SELECT kind, is_active INTO pr_kind, pr_active
+    FROM core.principal WHERE id = p_principal;
+    IF pr_kind IS DISTINCT FROM 'human' OR pr_active IS NOT TRUE THEN
+        RAISE EXCEPTION 'principal % must be an active human (kind=%, active=%)',
+            p_principal, pr_kind, pr_active;
+    END IF;
+    SELECT EXISTS (
+        SELECT 1
+        FROM core.product p
+        JOIN core.team_member tm
+          ON tm.tenant_id = p.tenant_id AND tm.team_id = p.team_id
+        WHERE p.tenant_id = p_tenant
+          AND p.id = p_product
+          AND tm.principal_id = p_principal
+    ) INTO pr_member;
+    IF NOT pr_member THEN
+        RAISE EXCEPTION 'principal % is not an active member of the product owning team',
+            p_principal;
+    END IF;
+END;
+$$;
+
 -- ── 审批锚定 + 单向状态 + 人类门（§15.2；覆盖矩阵 Permissions/security）──
 CREATE FUNCTION pcprod.enforce_approval_decision() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 DECLARE
-    p_hash TEXT; p_proposal_status TEXT;
-    pr_kind TEXT; pr_active BOOLEAN; pr_team_ok BOOLEAN;
+    p_hash TEXT; p_proposal_status TEXT; p_expected BIGINT;
 BEGIN
     IF TG_OP = 'DELETE' THEN
         RAISE EXCEPTION 'pcprod.approval_decision % is append-only', OLD.id;
     END IF;
 
     IF TG_OP = 'INSERT' THEN
-        -- 审批必须锚定提交态提案的当前哈希（不得审批草稿/哈希漂移行）
-        SELECT proposal_content_hash, status INTO p_hash, p_proposal_status
+        -- 审批必须锚定提交态提案的当前哈希与预期版本
+        --（不得审批草稿/哈希漂移/expected-version 漂移行，§15.2）
+        SELECT proposal_content_hash, status, expected_version_no
+          INTO p_hash, p_proposal_status, p_expected
         FROM pcprod.proposal
         WHERE tenant_id = NEW.tenant_id AND product_id = NEW.product_id
           AND id = NEW.proposal_id;
@@ -1045,10 +1109,21 @@ BEGIN
         IF NEW.proposal_content_hash IS DISTINCT FROM p_hash THEN
             RAISE EXCEPTION 'approval hash does not match submitted proposal hash';
         END IF;
+        IF NEW.expected_version_no IS DISTINCT FROM p_expected THEN
+            RAISE EXCEPTION 'approval expected_version_no (%) does not match proposal expected_version_no (%)',
+                NEW.expected_version_no, p_expected;
+        END IF;
         IF NEW.status <> 'pending' THEN
             RAISE EXCEPTION 'approval_decision must be created pending';
         END IF;
         RETURN NEW;
+    END IF;
+
+    -- UPDATE：终态（approved/rejected）整行冻结——不得借「保持 status 不变」
+    -- 改写 decided_by / decided_at / decision_reason 等任何字段（FIX-2）。
+    IF OLD.status IN ('approved', 'rejected') THEN
+        RAISE EXCEPTION 'pcprod.approval_decision % is decided (%); the record is immutable',
+            OLD.id, OLD.status;
     END IF;
 
     -- UPDATE：锚列不可变（审批钉定精确提案哈希与预期版本）
@@ -1059,66 +1134,134 @@ BEGIN
         RAISE EXCEPTION 'pcprod.approval_decision % anchor columns are immutable', OLD.id;
     END IF;
 
-    -- UPDATE：pending → approved|rejected 单向；终态冻结
-    IF OLD.status = 'pending' THEN
-        IF NEW.status NOT IN ('approved', 'rejected') THEN
-            RAISE EXCEPTION 'pcprod.approval_decision % may only move from pending to a terminal status', OLD.id;
-        END IF;
-        IF NEW.decided_by IS NULL OR NEW.decided_at IS NULL THEN
-            RAISE EXCEPTION 'pcprod.approval_decision % terminal status requires decider and time', OLD.id;
-        END IF;
-        -- 人类门：以权威表事实核验（非调用方 flag）
-        SELECT kind, is_active INTO pr_kind, pr_active
-        FROM core.principal WHERE id = NEW.decided_by;
-        IF pr_kind IS DISTINCT FROM 'human' OR pr_active IS NOT TRUE THEN
-            RAISE EXCEPTION 'approval decider % must be an active human principal (kind=%, active=%)',
-                NEW.decided_by, pr_kind, pr_active;
-        END IF;
-        SELECT EXISTS (
-            SELECT 1
-            FROM core.product p
-            JOIN core.team_member tm
-              ON tm.tenant_id = p.tenant_id AND tm.team_id = p.team_id
-            WHERE p.tenant_id = NEW.tenant_id
-              AND p.id = NEW.product_id
-              AND tm.principal_id = NEW.decided_by
-        ) INTO pr_team_ok;
-        IF NOT pr_team_ok THEN
-            RAISE EXCEPTION 'approval decider % is not an active member of the product owning team',
-                NEW.decided_by;
-        END IF;
-    ELSIF NEW.status IS DISTINCT FROM OLD.status THEN
-        RAISE EXCEPTION 'pcprod.approval_decision % is already decided and cannot change status', OLD.id;
+    -- UPDATE：pending 行唯一合法去向是终态化（pending → approved|rejected，
+    -- §15.2 单向）；保持 pending 的字段改写（如预写 decided_by）同样拒绝。
+    IF NEW.status NOT IN ('approved', 'rejected') THEN
+        RAISE EXCEPTION 'pcprod.approval_decision % may only move from pending to a terminal status', OLD.id;
     END IF;
+    IF NEW.decided_by IS NULL OR NEW.decided_at IS NULL THEN
+        RAISE EXCEPTION 'pcprod.approval_decision % terminal status requires decider and time', OLD.id;
+    END IF;
+    -- 人类门：以权威表事实核验（非调用方 flag；与 publisher 门共享实现）
+    PERFORM pcprod.assert_active_human_team_member(
+        NEW.tenant_id, NEW.product_id, NEW.decided_by);
     RETURN NEW;
 END;
 $$;
 
--- ── 发布门（A8）：新版本入库要求 Product lifecycle = normal ──
+-- ── 发布门（A8 + FIX-3 完整化，§3.4/§15.2/§6.1）：cognition_version 直插必须
+--    满足——
+--    1) Product lifecycle = normal（§3.2/P1-06）；
+--    2) source proposal 处于 approved（提案状态机单向到达：蕴含已提交冻结与
+--       submitted_at 锚；draft/submitted/withdrawn/rejected/expired/failed 拒绝）；
+--    3) 该 proposal 恰有一条 approved approval decision（§15.2）；
+--    4) proposal 冻结 hash 与 approval 冻结 hash 一致（审批行创建时已核验一致，
+--       此处对未授权直改/损坏态做纵深防御）；
+--    5) expected-version CAS：当前已发布 head（无版本记 0）仍等于 proposal /
+--       approval 冻结的 expected_version_no（过期提案不得发布，§6.1 步骤 5）；
+--    6) publisher 为 owning Team 的 active human member（§15.1 步骤 7；
+--       AI/service principal 不得成为有效 publisher）。
+--    core.product 行 FOR UPDATE = §15.1 指定的每 Product 发布互斥锁：并发发布
+--    在 Product 行锁上串行化，head CAS 在锁下求值（事务锁序的完整编排属
+--    WP1-C 运行时；触发器不发明新锁序）。
 CREATE FUNCTION pcprod.enforce_version_product_normal() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
-DECLARE p_status TEXT;
+DECLARE
+    p_status TEXT;
+    pr_status TEXT; pr_hash TEXT; pr_expected BIGINT;
+    ap_status TEXT; ap_hash TEXT; ap_expected BIGINT;
+    head BIGINT;
 BEGIN
     SELECT status INTO p_status FROM core.product
-     WHERE tenant_id = NEW.tenant_id AND id = NEW.product_id;
+     WHERE tenant_id = NEW.tenant_id AND id = NEW.product_id
+     FOR UPDATE;
     IF p_status IS DISTINCT FROM 'normal' THEN
         RAISE EXCEPTION 'product % status is ''%''; publication requires ''normal''',
             NEW.product_id, p_status;
     END IF;
+
+    SELECT status, proposal_content_hash, expected_version_no
+      INTO pr_status, pr_hash, pr_expected
+    FROM pcprod.proposal
+     WHERE tenant_id = NEW.tenant_id AND product_id = NEW.product_id
+       AND id = NEW.source_proposal_id;
+    IF pr_status IS NULL THEN
+        RAISE EXCEPTION 'source proposal % not found', NEW.source_proposal_id;
+    END IF;
+    IF pr_status IS DISTINCT FROM 'approved' THEN
+        RAISE EXCEPTION 'proposal % is ''%''; publication requires an approved proposal',
+            NEW.source_proposal_id, pr_status;
+    END IF;
+
+    SELECT status, proposal_content_hash, expected_version_no
+      INTO ap_status, ap_hash, ap_expected
+    FROM pcprod.approval_decision
+     WHERE tenant_id = NEW.tenant_id AND product_id = NEW.product_id
+       AND proposal_id = NEW.source_proposal_id;
+    IF ap_status IS NULL THEN
+        RAISE EXCEPTION 'proposal % has no approval decision', NEW.source_proposal_id;
+    END IF;
+    IF ap_status IS DISTINCT FROM 'approved' THEN
+        RAISE EXCEPTION 'approval decision for proposal % is ''%''; publication requires an approved decision',
+            NEW.source_proposal_id, ap_status;
+    END IF;
+    IF ap_hash IS DISTINCT FROM pr_hash THEN
+        RAISE EXCEPTION 'approval hash does not match proposal hash for proposal %',
+            NEW.source_proposal_id;
+    END IF;
+
+    SELECT COALESCE(max(version_no), 0) INTO head
+    FROM pcprod.cognition_version
+     WHERE tenant_id = NEW.tenant_id AND product_id = NEW.product_id;
+    IF head IS DISTINCT FROM pr_expected THEN
+        RAISE EXCEPTION 'proposal % expects published head %, but current head is %; stale proposal',
+            NEW.source_proposal_id, pr_expected, head;
+    END IF;
+    IF ap_expected IS DISTINCT FROM pr_expected THEN
+        RAISE EXCEPTION 'approval expected_version_no (%) does not match proposal expected_version_no (%)',
+            ap_expected, pr_expected;
+    END IF;
+
+    PERFORM pcprod.assert_active_human_team_member(
+        NEW.tenant_id, NEW.product_id, NEW.published_by);
     RETURN NEW;
 END;
 $$;
 
--- ── 写账本状态机：completed/abandoned 终态不可回退（0001:458 同款）──
+-- ── 发布回执 publisher 人类门（FIX-3 第 7 条同款纵深防御）：回执是成功发布
+--    的权威凭证，published_by 不得为 AI/service principal。
+CREATE FUNCTION pcprod.enforce_receipt_publisher_human() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    PERFORM pcprod.assert_active_human_team_member(
+        NEW.tenant_id, NEW.product_id, NEW.published_by);
+    RETURN NEW;
+END;
+$$;
+
+-- ── 写账本状态机（§15.7 + FIX-4 完整化）：全路径 allowlist——
+--    正路径 pending→git_committed→completed；failed/abandoned 可自 pending 或
+--    git_committed 进入；failed/completed/abandoned 三终态整行冻结（含同状态
+--    下改字段）；禁止 pending→completed 直达与 git_committed→pending 回退。
+--    非终态同状态更新（回填 git_commit_sha / retry_count / last_error / 结果
+--    指针列）放行。
 CREATE FUNCTION pcprod.enforce_write_op_state() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
-    IF OLD.status IN ('completed','abandoned') AND NEW.status IS DISTINCT FROM OLD.status THEN
-        RAISE EXCEPTION 'pcprod.write_operation % is terminal (%)', OLD.id, OLD.status;
+    IF OLD.status IN ('completed', 'failed', 'abandoned') THEN
+        RAISE EXCEPTION 'pcprod.write_operation % is terminal (%); the record is immutable',
+            OLD.id, OLD.status;
     END IF;
-    RETURN NEW;
+    IF (OLD.status = 'pending' AND NEW.status IN ('git_committed', 'failed', 'abandoned'))
+       OR (OLD.status = 'git_committed' AND NEW.status IN ('completed', 'failed', 'abandoned'))
+       OR (NEW.status = OLD.status)
+    THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'illegal pcprod.write_operation status transition % -> %', OLD.status, NEW.status;
 END;
 $$;
 
@@ -1184,7 +1327,8 @@ CREATE CONSTRAINT TRIGGER trg_vrm_closure
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION pcprod.enforce_member_endpoint_closure();
 
--- 提案成员锚定：提案离开 draft 后增/改/删成员一律拒绝（IMMEDIATE）。
+-- 提案成员锚定（FIX-1）：draft 内成员可增/改/删；提案离开 draft 后一律冻结
+-- （IMMEDIATE；DELETE 锚行取 OLD）。
 CREATE CONSTRAINT TRIGGER trg_pom_anchored
     AFTER INSERT OR UPDATE OR DELETE ON pcprod.proposal_object_member
     DEFERRABLE INITIALLY IMMEDIATE
@@ -1220,6 +1364,11 @@ CREATE TRIGGER trg_approval_delete
 CREATE TRIGGER trg_version_product_normal
     BEFORE INSERT ON pcprod.cognition_version
     FOR EACH ROW EXECUTE FUNCTION pcprod.enforce_version_product_normal();
+
+-- 发布回执 publisher 人类门（FIX-3 第 7 条同款，见 enforce_receipt_publisher_human）。
+CREATE TRIGGER trg_receipt_publisher_human
+    BEFORE INSERT ON pcprod.publication_receipt
+    FOR EACH ROW EXECUTE FUNCTION pcprod.enforce_receipt_publisher_human();
 
 CREATE TRIGGER trg_write_op_state
     BEFORE UPDATE ON pcprod.write_operation
