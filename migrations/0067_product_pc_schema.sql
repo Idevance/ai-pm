@@ -16,6 +16,38 @@
 --        Team active human member（publication_receipt.published_by 同门）；
 --   FIX-4 write_operation 完整状态机（见裁决 9）。
 --
+-- WP1-A 全量缺陷修复与最终复验轮（2026-12-16，同分支原位修订，PR #64 Draft）：
+--   F-05 publication_receipt 关联真实性触发器（回执必须与所引 Version /
+--        Proposal 逐字段绑定：proposal_id = version.source_proposal_id、
+--        snapshot_hash / published_by 与 Version 一致、proposal_content_hash
+--        与 Proposal 冻结哈希一致；幂等键派生 CHECK
+--        pcprod-publish:{proposal_id}，§15.2「caller 不可自选」）；
+--   F-06 write_operation 身份锚不可变触发器（operation_id / command /
+--        expected_content_hash / request_fingerprint / created_by 与所有权锚
+--        (tenant_id, product_id, id) / created_at 任何状态不可改写；仅状态机
+--        进度/结果列可演进）；
+--   F-08 补全：审批行 INSERT 强制决策字段全 NULL（pending 与 decided_* 互斥）；
+--        终态化时复核提案仍处 submitted 且 hash / expected 锚未漂移（不得对
+--        withdrawn / expired 等非 submitted 提案作出决定）；
+--   F-07 DB 侧边界：发布门触发器内部锁序 core.product FOR UPDATE → proposal
+--        FOR SHARE → approval FOR SHARE（§15.1 全局锁序步骤 3→5→6 的子序，
+--        不发明新锁序）；成员锚定 / 审批锚定读提案加 FOR SHARE 钉定状态窗口
+--        （F-14）。Team / Team Member / Principal 的 FOR SHARE 屏障（§15.1
+--        步骤 1–2）与 write-operation / 幂等编排（步骤 4）及完整事务锁序仍属
+--        WP1-C 应用事务编排，本迁移不实现、不虚称完成；
+--   F-09 proposer_kind / creator_kind 与 principal.kind 的一致性核验从仅
+--        INSERT 扩展到 UPDATE（draft 阶段不得改写冒充人类提案人）；
+--   F-10 proposal created_by / created_at 任意状态不可变；submitted_at 一经
+--        写入即冻结（提交时点锚不可重排/抹除）；
+--   F-11 对象 / 关系禁止自我承接（superseded_by_id ≠ 自身 id）；
+--   F-12 document 稳定身份冻结（§15.5：doc_key / canonical_path / 所有权锚
+--        不可改写；被修订引用的行由复合 FK 阻止删除）；
+--   F-13 cognition_version 版本号连续性入库门（version_no = 当前 head + 1，
+--        与 expected-version CAS 互证，杜绝跳号/重排版本序列）；
+--   F-14 上述触发器内提案状态读取的并发窗口以 FOR SHARE 钉定：并发
+--        submit / withdraw / expire / terminalize 不再可能交错胜出（READ
+--        COMMITTED 下「读 draft / 并行提交 / 落成员」窗口关闭）。
+--
 -- 边界（任务契约 Non-goals）：
 --   * 不改 legacy pc.* / projc.* / ai.cognition_item（A10）；本迁移只新建 pcprod
 --     schema 内对象，对既有 schema 零 ALTER。
@@ -616,9 +648,16 @@ CREATE TABLE pcprod.publication_receipt (
     published_by uuid NOT NULL,
     published_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ck_receipt_idempotency_key CHECK (length(btrim(idempotency_key)) > 0),
-    CONSTRAINT ck_receipt_snapshot_hash CHECK (length(btrim(snapshot_hash)) > 0)
+    CONSTRAINT ck_receipt_snapshot_hash CHECK (length(btrim(snapshot_hash)) > 0),
+    -- 幂等键派生一致性（F-05/§15.2）：发布幂等键由服务端派生为
+    -- pcprod-publish:{proposal_id}，caller 不可自选——库层 CHECK 直接钉定
+    -- 派生关系，拼接其他提案的键或手工命名一律拒绝（键值生成仍属 WP1-C）。
+    CONSTRAINT ck_receipt_key_derived CHECK (
+        idempotency_key = 'pcprod-publish:'::text || proposal_id::text)
     -- 仅成功发布产生回执（§15.2）；失败终态记录在 proposal/write_operation。
-    -- 每提案一张回执 + 幂等键唯一（同键同指纹重放取原回执属 WP1-C 运行时语义）。
+    -- 每提案一张回执 + 幂等键唯一（同键同指纹重放取原回执属 WP1-C 运行时语义）；
+    -- 回执与 Version/Proposal 的逐字段关联真实性由 enforce_receipt_consistency
+    -- 触发器保证（F-05）。
 );
 
 ALTER TABLE pcprod.publication_receipt
@@ -856,6 +895,9 @@ BEGIN
     IF NEW.lifecycle_status = 'superseded' AND NEW.superseded_by_id IS NULL THEN
         RAISE EXCEPTION 'superseded object % must reference its successor', NEW.id;
     END IF;
+    IF NEW.lifecycle_status = 'superseded' AND NEW.superseded_by_id = OLD.id THEN
+        RAISE EXCEPTION 'object % cannot supersede itself', OLD.id;  -- F-11
+    END IF;
     RETURN NEW;
 END;
 $$;
@@ -877,6 +919,9 @@ BEGIN
     IF NEW.lifecycle_status = 'superseded' AND NEW.superseded_by_id IS NULL THEN
         RAISE EXCEPTION 'superseded relationship % must reference its successor', NEW.id;
     END IF;
+    IF NEW.lifecycle_status = 'superseded' AND NEW.superseded_by_id = OLD.id THEN
+        RAISE EXCEPTION 'relationship % cannot supersede itself', OLD.id;  -- F-11
+    END IF;
     RETURN NEW;
 END;
 $$;
@@ -890,6 +935,25 @@ BEGIN
         RAISE EXCEPTION 'pcprod.% % is not identity; deletion is forbidden', TG_TABLE_NAME, OLD.id;
     END IF;
     RETURN OLD;
+END;
+$$;
+
+-- ── 文档稳定身份冻结（F-12/§15.5）：document 是稳定文档身份，doc_key /
+--    canonical_path / 所有权锚 (tenant_id, product_id, id) 一经创建不可改写，
+--    修订引用的定位一致性由此保证。删除不在本触发器约束内：被 document_revision
+--    引用的行由复合 FK（NO ACTION）阻止删除，无修订的空身份行可清理。──
+CREATE FUNCTION pcprod.forbid_document_identity_mutation() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF (OLD.tenant_id IS DISTINCT FROM NEW.tenant_id)
+       OR (OLD.product_id IS DISTINCT FROM NEW.product_id)
+       OR (OLD.id IS DISTINCT FROM NEW.id)
+       OR (OLD.doc_key IS DISTINCT FROM NEW.doc_key)
+       OR (OLD.canonical_path IS DISTINCT FROM NEW.canonical_path) THEN
+        RAISE EXCEPTION 'pcprod.document % identity is immutable', OLD.id;
+    END IF;
+    RETURN NEW;
 END;
 $$;
 
@@ -971,7 +1035,9 @@ BEGIN
     END IF;
     SELECT status INTO p_status FROM pcprod.proposal
      WHERE tenant_id = v_tenant AND product_id = v_product
-       AND id = v_proposal;
+       AND id = v_proposal
+    FOR SHARE;  -- F-14：共享锁把读取到的提案状态钉定到本事务提交，关闭
+                -- 「读 draft / 并行提交 / 落成员」的提交时序竞态窗口
     IF p_status IS DISTINCT FROM 'draft' THEN
         RAISE EXCEPTION 'proposal % is %; members are anchored by proposal_content_hash',
             v_proposal, p_status;
@@ -980,11 +1046,21 @@ BEGIN
 END;
 $$;
 
--- ── 提案内容锚冻结：提交后内容锚列不可变（0001:519 同款 + proposer_kind）──
+-- ── 提案内容锚冻结：提交后内容锚列不可变（0001:519 同款 + proposer_kind）；
+--    创建事实锚（created_by / created_at，F-10）任意状态不可改写；
+--    submitted_at 一经写入即冻结（提交时点不可重排 / 抹除，F-10）──
 CREATE FUNCTION pcprod.forbid_proposal_content_mutation() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
+    IF (OLD.created_by IS DISTINCT FROM NEW.created_by)
+       OR (OLD.created_at IS DISTINCT FROM NEW.created_at) THEN
+        RAISE EXCEPTION 'pcprod.proposal % creation anchors are immutable', OLD.id;
+    END IF;
+    IF OLD.submitted_at IS NOT NULL
+       AND NEW.submitted_at IS DISTINCT FROM OLD.submitted_at THEN
+        RAISE EXCEPTION 'pcprod.proposal % submitted_at anchor is immutable', OLD.id;
+    END IF;
     IF OLD.status <> 'draft' THEN
         IF (OLD.title IS DISTINCT FROM NEW.title)
            OR (OLD.rationale IS DISTINCT FROM NEW.rationale)
@@ -993,8 +1069,7 @@ BEGIN
            OR (OLD.expected_version_no IS DISTINCT FROM NEW.expected_version_no)
            OR (OLD.proposal_content_hash IS DISTINCT FROM NEW.proposal_content_hash)
            OR (OLD.source_id IS DISTINCT FROM NEW.source_id)
-           OR (OLD.proposer_kind IS DISTINCT FROM NEW.proposer_kind)
-           OR (OLD.created_by IS DISTINCT FROM NEW.created_by) THEN
+           OR (OLD.proposer_kind IS DISTINCT FROM NEW.proposer_kind) THEN
             RAISE EXCEPTION 'pcprod.proposal % is %; content anchor columns are immutable',
                 OLD.id, OLD.status;
         END IF;
@@ -1098,7 +1173,8 @@ BEGIN
           INTO p_hash, p_proposal_status, p_expected
         FROM pcprod.proposal
         WHERE tenant_id = NEW.tenant_id AND product_id = NEW.product_id
-          AND id = NEW.proposal_id;
+          AND id = NEW.proposal_id
+        FOR SHARE;  -- F-14：共享锁钉定读取到的提案状态至本事务提交
         IF p_proposal_status IS NULL THEN
             RAISE EXCEPTION 'proposal % not found', NEW.proposal_id;
         END IF;
@@ -1115,6 +1191,14 @@ BEGIN
         END IF;
         IF NEW.status <> 'pending' THEN
             RAISE EXCEPTION 'approval_decision must be created pending';
+        END IF;
+        -- F-08：初始行必须完全未决策——pending 与任何决策字段互斥，
+        -- 不允许借 INSERT 预写 decided_by / decided_at / decision_reason。
+        IF NEW.decided_by IS NOT NULL
+           OR NEW.decided_at IS NOT NULL
+           OR NEW.decision_reason IS NOT NULL THEN
+            RAISE EXCEPTION 'approval_decision % must be created pending with no decision fields set',
+                NEW.id;
         END IF;
         RETURN NEW;
     END IF;
@@ -1142,6 +1226,28 @@ BEGIN
     IF NEW.decided_by IS NULL OR NEW.decided_at IS NULL THEN
         RAISE EXCEPTION 'pcprod.approval_decision % terminal status requires decider and time', OLD.id;
     END IF;
+    -- F-08：终态化时提案必须仍处于 submitted 且 hash / expected 锚未漂移
+    --（不得对 withdrawn / expired / rejected 等非 submitted 提案作出决定；
+    -- FOR SHARE 钉定读取状态，杜绝「读 submitted / 并行 withdraw /
+    -- 提交 approved 决定」的提交时序窗口）。规范顺序为：审批行在提案处于
+    -- submitted 时终态化，提案随后推进到 approved（发布门另核验提案自身状态）。
+    SELECT proposal_content_hash, status, expected_version_no
+      INTO p_hash, p_proposal_status, p_expected
+    FROM pcprod.proposal
+    WHERE tenant_id = NEW.tenant_id AND product_id = NEW.product_id
+      AND id = NEW.proposal_id
+    FOR SHARE;
+    IF p_proposal_status IS DISTINCT FROM 'submitted' THEN
+        RAISE EXCEPTION 'proposal % is %; a decision requires the proposal to still be submitted',
+            NEW.proposal_id, p_proposal_status;
+    END IF;
+    IF NEW.proposal_content_hash IS DISTINCT FROM p_hash THEN
+        RAISE EXCEPTION 'approval hash does not match submitted proposal hash';
+    END IF;
+    IF NEW.expected_version_no IS DISTINCT FROM p_expected THEN
+        RAISE EXCEPTION 'approval expected_version_no (%) does not match proposal expected_version_no (%)',
+            NEW.expected_version_no, p_expected;
+    END IF;
     -- 人类门：以权威表事实核验（非调用方 flag；与 publisher 门共享实现）
     PERFORM pcprod.assert_active_human_team_member(
         NEW.tenant_id, NEW.product_id, NEW.decided_by);
@@ -1160,10 +1266,18 @@ $$;
 --    5) expected-version CAS：当前已发布 head（无版本记 0）仍等于 proposal /
 --       approval 冻结的 expected_version_no（过期提案不得发布，§6.1 步骤 5）；
 --    6) publisher 为 owning Team 的 active human member（§15.1 步骤 7；
---       AI/service principal 不得成为有效 publisher）。
---    core.product 行 FOR UPDATE = §15.1 指定的每 Product 发布互斥锁：并发发布
---    在 Product 行锁上串行化，head CAS 在锁下求值（事务锁序的完整编排属
---    WP1-C 运行时；触发器不发明新锁序）。
+--       AI/service principal 不得成为有效 publisher）；
+--    7) 版本号连续性（F-13）：NEW.version_no 必须等于当前 head + 1，与 CAS
+--       互证，杜绝直插跳号/重排版本序列。
+--    触发器内部锁序（F-07/F-14，§15.1 全局锁序的 3→5→6 子序，不发明新锁序）：
+--    core.product FOR UPDATE（步骤 3，每 Product 发布互斥锁，head CAS 在锁下
+--    求值）→ proposal FOR SHARE（步骤 5 同行锁定，钉定提案状态至本事务提交，
+--    并发的提案改写 / withdraw 不可能交错胜出）→ approval FOR SHARE（步骤 6
+--    同行锁定，审批与版本创建串行化）。§15.1 步骤 1–2（Owning Team FOR
+--    SHARE、Team Member / Principal FOR SHARE）与步骤 4（write-operation /
+--    幂等行）属于 WP1-C 应用事务编排，本触发器不实现、不虚称完成——授权
+--    写路径之外的裸 SQL 发布在成员资格撤销 / Principal 停用的瞬时窗口上
+--    仍可能读到旧值，该剩余风险由 WP1-C 事务屏障关闭（中央设计 §6.2/§15.1）。
 CREATE FUNCTION pcprod.enforce_version_product_normal() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
@@ -1185,7 +1299,8 @@ BEGIN
       INTO pr_status, pr_hash, pr_expected
     FROM pcprod.proposal
      WHERE tenant_id = NEW.tenant_id AND product_id = NEW.product_id
-       AND id = NEW.source_proposal_id;
+       AND id = NEW.source_proposal_id
+    FOR SHARE;  -- F-07/F-14：§15.1 步骤 5 同行锁定（提案状态钉定至本事务提交）
     IF pr_status IS NULL THEN
         RAISE EXCEPTION 'source proposal % not found', NEW.source_proposal_id;
     END IF;
@@ -1198,7 +1313,8 @@ BEGIN
       INTO ap_status, ap_hash, ap_expected
     FROM pcprod.approval_decision
      WHERE tenant_id = NEW.tenant_id AND product_id = NEW.product_id
-       AND proposal_id = NEW.source_proposal_id;
+       AND proposal_id = NEW.source_proposal_id
+    FOR SHARE;  -- F-07/F-14：§15.1 步骤 6 同行锁定（审批与版本创建串行化）
     IF ap_status IS NULL THEN
         RAISE EXCEPTION 'proposal % has no approval decision', NEW.source_proposal_id;
     END IF;
@@ -1222,6 +1338,11 @@ BEGIN
         RAISE EXCEPTION 'approval expected_version_no (%) does not match proposal expected_version_no (%)',
             ap_expected, pr_expected;
     END IF;
+    -- F-13：版本号连续（head + 1），与 CAS 互证；首版必须为 1。
+    IF NEW.version_no IS DISTINCT FROM head + 1 THEN
+        RAISE EXCEPTION 'version_no % must be current published head % + 1 (gap-free sequence)',
+            NEW.version_no, head;
+    END IF;
 
     PERFORM pcprod.assert_active_human_team_member(
         NEW.tenant_id, NEW.product_id, NEW.published_by);
@@ -1237,6 +1358,86 @@ CREATE FUNCTION pcprod.enforce_receipt_publisher_human() RETURNS trigger
 BEGIN
     PERFORM pcprod.assert_active_human_team_member(
         NEW.tenant_id, NEW.product_id, NEW.published_by);
+    RETURN NEW;
+END;
+$$;
+
+-- ── 发布回执关联真实性（F-05/§15.2）：回执必须与它声称的 Version / Proposal
+--    逐字段一致，不允许组合不同记录伪造有效凭证——
+--    1) 所引 Version 必须存在，且 receipt.proposal_id =
+--       version.source_proposal_id（跨提案拼接拒绝）；
+--    2) receipt.snapshot_hash = version.snapshot_hash；
+--    3) receipt.published_by = version.published_by（发布者身份绑定，
+--       与上一触发器的人类门互补：即便同为有效人类成员，也必须与版本
+--       实际发布者一致）；
+--    4) receipt.proposal_content_hash = proposal 冻结内容哈希；
+--    5) 幂等键派生一致性由 ck_receipt_key_derived CHECK 保证。
+--    tenant / product 维度由复合 FK 与同行查找双重钉定，跨 Product / 跨租户
+--    拼接不可达。回执行本身 append-only（trg_receipt_immutable），关联真实
+--    性一经写入即不可改。──
+CREATE FUNCTION pcprod.enforce_receipt_consistency() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    v_version pcprod.cognition_version%ROWTYPE;
+    p_hash TEXT;
+BEGIN
+    SELECT * INTO v_version FROM pcprod.cognition_version
+     WHERE tenant_id = NEW.tenant_id AND product_id = NEW.product_id
+       AND id = NEW.version_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'publication_receipt % references missing version %',
+            NEW.id, NEW.version_id;
+    END IF;
+    IF NEW.proposal_id IS DISTINCT FROM v_version.source_proposal_id THEN
+        RAISE EXCEPTION 'publication_receipt proposal % does not match version % source proposal %',
+            NEW.proposal_id, NEW.version_id, v_version.source_proposal_id;
+    END IF;
+    IF NEW.snapshot_hash IS DISTINCT FROM v_version.snapshot_hash THEN
+        RAISE EXCEPTION 'publication_receipt snapshot_hash does not match version % snapshot_hash',
+            NEW.version_id;
+    END IF;
+    IF NEW.published_by IS DISTINCT FROM v_version.published_by THEN
+        RAISE EXCEPTION 'publication_receipt published_by does not match version % published_by',
+            NEW.version_id;
+    END IF;
+    SELECT proposal_content_hash INTO p_hash FROM pcprod.proposal
+     WHERE tenant_id = NEW.tenant_id AND product_id = NEW.product_id
+       AND id = NEW.proposal_id;
+    IF p_hash IS NULL THEN
+        RAISE EXCEPTION 'publication_receipt % references missing proposal %',
+            NEW.id, NEW.proposal_id;
+    END IF;
+    IF NEW.proposal_content_hash IS DISTINCT FROM p_hash THEN
+        RAISE EXCEPTION 'publication_receipt proposal_content_hash does not match proposal % frozen hash',
+            NEW.proposal_id;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+-- ── 写账本身份锚不可变（F-06/§15.2/§15.7）：operation_id / command /
+--    expected_content_hash / request_fingerprint / created_by 与所有权锚
+--    (tenant_id, product_id, id) / 时间锚 created_at 是操作身份、幂等性与
+--    请求真实性锚点，任何状态下不可改写（终态整行冻结另由
+--    enforce_write_op_state 保证）；仅状态机进度 / 结果列（status /
+--    git_commit_sha / retry_count / last_error / object_revision_id /
+--    relationship_revision_id / version_id / updated_at）可按状态机演进。
+CREATE FUNCTION pcprod.forbid_write_op_identity_mutation() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF (OLD.tenant_id IS DISTINCT FROM NEW.tenant_id)
+       OR (OLD.product_id IS DISTINCT FROM NEW.product_id)
+       OR (OLD.id IS DISTINCT FROM NEW.id)
+       OR (OLD.operation_id IS DISTINCT FROM NEW.operation_id)
+       OR (OLD.command IS DISTINCT FROM NEW.command)
+       OR (OLD.expected_content_hash IS DISTINCT FROM NEW.expected_content_hash)
+       OR (OLD.request_fingerprint IS DISTINCT FROM NEW.request_fingerprint)
+       OR (OLD.created_by IS DISTINCT FROM NEW.created_by)
+       OR (OLD.created_at IS DISTINCT FROM NEW.created_at) THEN
+        RAISE EXCEPTION 'pcprod.write_operation % identity anchors are immutable', OLD.id;
+    END IF;
     RETURN NEW;
 END;
 $$;
@@ -1304,6 +1505,10 @@ CREATE TRIGGER trg_receipt_immutable
     BEFORE DELETE OR UPDATE ON pcprod.publication_receipt
     FOR EACH ROW EXECUTE FUNCTION pcprod.forbid_row_update();
 
+CREATE TRIGGER trg_document_identity
+    BEFORE UPDATE ON pcprod.document
+    FOR EACH ROW EXECUTE FUNCTION pcprod.forbid_document_identity_mutation();
+
 CREATE TRIGGER trg_object_delete
     BEFORE DELETE ON pcprod.cognition_object
     FOR EACH ROW EXECUTE FUNCTION pcprod.forbid_identity_delete();
@@ -1344,8 +1549,11 @@ CREATE TRIGGER trg_proposal_anchors
 CREATE TRIGGER trg_proposal_transition
     BEFORE UPDATE ON pcprod.proposal
     FOR EACH ROW EXECUTE FUNCTION pcprod.guard_proposal_transition();
+-- 提案人 kind 一致性（F-09）：INSERT 与 UPDATE 双向核验——draft 阶段改写
+-- proposer_kind 冒充人类提案人同样拒绝（object_revision 为 append-only，
+-- 仅 INSERT 需覆盖）。
 CREATE TRIGGER trg_proposal_proposer_kind
-    BEFORE INSERT ON pcprod.proposal
+    BEFORE INSERT OR UPDATE ON pcprod.proposal
     FOR EACH ROW EXECUTE FUNCTION pcprod.enforce_creator_principal_kind();
 CREATE TRIGGER trg_object_revision_creator_kind
     BEFORE INSERT ON pcprod.object_revision
@@ -1369,6 +1577,16 @@ CREATE TRIGGER trg_version_product_normal
 CREATE TRIGGER trg_receipt_publisher_human
     BEFORE INSERT ON pcprod.publication_receipt
     FOR EACH ROW EXECUTE FUNCTION pcprod.enforce_receipt_publisher_human();
+
+-- 发布回执关联真实性（F-05，见 enforce_receipt_consistency；同名事件触发器
+-- 按名称序先于 publisher 人类门执行，逐字段绑定核验在前）。
+CREATE TRIGGER trg_receipt_consistency
+    BEFORE INSERT ON pcprod.publication_receipt
+    FOR EACH ROW EXECUTE FUNCTION pcprod.enforce_receipt_consistency();
+
+CREATE TRIGGER trg_write_op_anchors
+    BEFORE UPDATE ON pcprod.write_operation
+    FOR EACH ROW EXECUTE FUNCTION pcprod.forbid_write_op_identity_mutation();
 
 CREATE TRIGGER trg_write_op_state
     BEFORE UPDATE ON pcprod.write_operation
