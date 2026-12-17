@@ -9,7 +9,7 @@
 //!   但**生产链路从未接上**：唯一写路径是 `update_task` 的全量替换，而生产
 //!   代码不调用它 → 表恒空。本模块补上生产侧写入。
 //! - **ADR-06a 约束**：文档身份表与文档修订表是跨领域冻结的共享容器（守卫
-//!   `kb-pc-contracts/tests/guard_ai_container_users.rs`）——**本模块不直接
+//!   `pm-infrastructure/tests/ai_container_guard.rs`）——**本模块不直接
 //!   访问它们**：文档身份由调用方（既有白名单文件）解析后传入，章节正文取自
 //!   章节索引表（不在冻结集合内）。
 //! - 需求文档身份规则：`doc_key = "req-{requirement_id}"`（投影唯一绑定点
@@ -151,7 +151,7 @@ pub async fn resolve_sections(
 /// 绑定任务 → 文档的知识锚点（`is_required=true`，未钉版）。
 ///
 /// `document_id` 由调用方解析——文档身份表是 ADR-06a 冻结的共享容器，新代码
-/// 不得直接访问（守卫：`kb-pc-contracts/tests/guard_ai_container_users.rs`），
+/// 不得直接访问（守卫：`pm-infrastructure/tests/ai_container_guard.rs`），
 /// 因此文档身份解析留在既有白名单文件内。
 pub async fn bind_document_anchor(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,

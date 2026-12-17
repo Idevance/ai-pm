@@ -83,13 +83,13 @@ impl OutboxAppend for PgOutboxAppend {
 /// 「消费了但没人产生」。本目录把三处收敛到一处。
 ///
 /// V1.1 §13.3（KB-PC 服务化）起，跨服务事件的 wire 权威 =
-/// `kb-pc-contracts::events::CATALOG`（event_version / payload schema /
+/// 事件线协议（event_version / payload schema /
 /// producer 消费方契约）；本目录是**运行时登记面**（has_handler /
 /// enabled_by_default），`event_type` 字符串一律引用契约 crate 常量。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventSpec {
     pub event_type: &'static str,
-    /// 事件契约版本（ADR-11 additive-only；与 kb-pc-contracts 声明一致）。
+    /// 事件契约版本（ADR-11 additive-only）。
     pub event_version: u32,
     /// 是否存在真实消费 handler。`false` 的类型**禁止生产**——生产了也没人
     /// 消费，只会变成死信污染运维面板（§20.6「不假装消费」）。
