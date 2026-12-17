@@ -1,10 +1,12 @@
 -- ============================================================================
--- 0067: Product PC (PC = Product Cognition) 物理schema —— pcprod.* 19表
+-- 0068: Product PC (PC = Product Cognition) 物理schema —— pcprod.* 19表
 --（DEV-TASK-066 / WP1-A；中央设计权威 dev-ai-om
 --   docs/designs/PRODUCT-PC-PHYSICAL-SCHEMA-DESIGN-V1-2026-12-16.md
 --   §§3–8、12（P1-01~P1-10）、15.1–15.8；WP-1/WP-2 实施任务包 WP1-A；
 --   Owner 2026-12-16 授权 WP1-A~E，钉定基线 f040e94126f29132b48e8d1fde293a328c12ec42，
---   迁移头 0066 → 本迁移取号 0067）。
+--   授权时迁移头 0066 → 原取号 0067；2026-12-17 #65 先行合入占用 0067
+--   （0067_retire_kb_pc_projc.sql），本迁移随 PR #64 rebase 至 master
+--   24e1d6b0（#66 后）顺移取号 0068；DDL 业务逻辑不变）。
 --
 -- WP1-A 复审定向修正（2026-12-16，PR #64 Owner 授权，四项）：
 --   FIX-1 成员锚定触发器 DELETE 分支以 OLD 为锚（原实现无条件用 NEW，DELETE 时
