@@ -370,15 +370,8 @@ pub async fn confirm_repository_version(
     .bind(repository_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let (
-        project_id,
-        prev_branch,
-        prev_commit,
-        _observed_head,
-        _prev_by,
-        status,
-        ..
-    ) = existing.ok_or(RepositoryError::NotFound)?;
+    let (project_id, prev_branch, prev_commit, _observed_head, _prev_by, status, ..) =
+        existing.ok_or(RepositoryError::NotFound)?;
     if status == "archived" {
         return Err(RepositoryError::Archived);
     }

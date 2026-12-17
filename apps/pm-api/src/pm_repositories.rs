@@ -40,7 +40,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/v1/pm/repositories/{repository_id}/verify",
             post(verify_handler),
-)        // S01-03 §6.2（G-05）：人类确认更新采用基准——不自动更新，不触碰正式基线。
+        ) // S01-03 §6.2（G-05）：人类确认更新采用基准——不自动更新，不触碰正式基线。
         .route(
             "/v1/pm/repositories/{repository_id}/update-version",
             post(confirm_version_handler),

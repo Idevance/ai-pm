@@ -216,7 +216,6 @@ async fn correction_records_both_rows_without_side_writes(pool: sqlx::PgPool) {
     .await
     .unwrap();
     assert_eq!(proposals, 0);
-
 }
 
 /// 更正后的注入面：下一轮提示词（S6）必须已含新事实与 contradicted 行——
