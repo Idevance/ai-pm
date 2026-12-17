@@ -77,13 +77,7 @@ EXPOSE 8090
 ENTRYPOINT ["/app/pm-api"]
 
 FROM runtime-base AS runtime-pm-worker
-# checkpoint-1：KB 仓库快照分析本体在 worker 消费端 shell 出 `git`
-# （clone --bare / rev-parse / log / ls-tree / show）+ git-over-ssh 需 openssh-client。
-# 镜像缺 git 时全部仓库输入的 intake 分析失败（processing.failed）。
-RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends git openssh-client \
-    && rm -rf /var/lib/apt/lists/*
+# pm-worker 仅消费 AI-PM 自有 outbox 事件；不需要 Git/SSH 客户端。
 COPY --from=build /build/target/release/pm-worker /app/pm-worker
 ENTRYPOINT ["/app/pm-worker"]
 

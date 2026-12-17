@@ -1,7 +1,6 @@
 //! [`PlatformOpsRepo`] 的 Postgres 实现（任务书 B 收尾批：admin/docproc/
 //! 守卫杂项/平台审计 SQL 收口）。SQL 原样迁移，行为不变。
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use pm_application::actor::AuditActor;
@@ -65,39 +64,6 @@ impl PlatformOpsRepo for PgPlatformOpsRepo {
         Ok(result.rows_affected())
     }
 
-    async fn load_embedding_config(
-        &self,
-    ) -> Result<(String, String, bool, DateTime<Utc>), sqlx::Error> {
-        let row: (String, String, bool, DateTime<Utc>) = sqlx::query_as(
-            "SELECT endpoint, model, enabled, updated_at FROM platform.embedding_config WHERE id = 1",
-        )
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row)
-    }
-
-    async fn update_embedding_config(
-        &self,
-        endpoint: &str,
-        model: &str,
-        enabled: bool,
-        updated_by: Uuid,
-    ) -> Result<(String, String, bool, DateTime<Utc>), sqlx::Error> {
-        let row: (String, String, bool, DateTime<Utc>) = sqlx::query_as(
-            "UPDATE platform.embedding_config \
-                SET endpoint = $1, model = $2, enabled = $3, updated_by = $4, updated_at = now() \
-              WHERE id = 1 \
-              RETURNING endpoint, model, enabled, updated_at",
-        )
-        .bind(endpoint)
-        .bind(model)
-        .bind(enabled)
-        .bind(updated_by)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row)
-    }
-
     async fn document_id_of_version(
         &self,
         tenant_id: Uuid,
@@ -134,22 +100,6 @@ impl PlatformOpsRepo for PgPlatformOpsRepo {
         Ok(id)
     }
 
-    async fn intake_project_id(
-        &self,
-        tenant_id: Uuid,
-        intake_id: Uuid,
-    ) -> Result<Option<Uuid>, sqlx::Error> {
-        let id: Option<Uuid> = sqlx::query_scalar(
-            "SELECT project_id FROM integration.intake_record \
-              WHERE id = $1 AND tenant_id = $2",
-        )
-        .bind(intake_id)
-        .bind(tenant_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(id)
-    }
-
     async fn device_status(
         &self,
         device_id: Uuid,
@@ -179,35 +129,6 @@ impl PlatformOpsRepo for PgPlatformOpsRepo {
         .fetch_optional(&self.pool)
         .await?;
         Ok(active.is_some())
-    }
-
-    async fn audit_intake_retry(
-        &self,
-        intake_id: Uuid,
-        actor: &AuditActor,
-        task_id: Uuid,
-        after_data: serde_json::Value,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "INSERT INTO governance.audit_log \
-             (project_id, actor_id, actor_identity_id, actor_client, actor_auth_mode, claimed_device_id, \
-              action, target_type, target_id, after_data, source_kind, tenant_id) \
-             VALUES ((SELECT project_id FROM integration.intake_record WHERE id = $1), $2, $3, $4, $5, $6, \
-                     'intake_task_retry', 'intake_task', $7, $8, 'pm_api', \
-                     (SELECT tenant_id FROM core.project WHERE id = \
-                       (SELECT project_id FROM integration.intake_record WHERE id = $1)))",
-        )
-        .bind(intake_id)
-        .bind(actor.principal_id)
-        .bind(actor.identity_id)
-        .bind(&actor.client)
-        .bind(&actor.auth_mode)
-        .bind(actor.claimed_device_id)
-        .bind(task_id)
-        .bind(after_data)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
     }
 
     async fn audit_outbox_replay(

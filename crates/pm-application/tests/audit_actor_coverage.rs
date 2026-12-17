@@ -43,9 +43,11 @@ const PRODUCTION_SITES: &[(&str, usize)] = &[
     // 写入已归并到 pm_write::insert_tenant_audit 单点（批 A2，原四条清单项撤销；
     // 转发壳只带 target_type，不再含 INSERT 文本）。
     ("crates/pm-application/src/pm_write/support.rs", 1),
-    // KB-PC 服务化：intake_task 人工重试（REST 面，写全四身份列；批 B 收尾迁仓储）
-    // 与 outbox 死信重放（A12）、设备声明忽略（T-088）一并落 repo_platform_ops.rs
-    ("crates/pm-infrastructure/src/repo_platform_ops.rs", 3),
+    // KB-PC 服务化：outbox 死信重放（A12）与设备声明忽略（T-088）落
+    // repo_platform_ops.rs。原第三处 intake_task 人工重试审计（'intake_task_retry'）
+    // 已随旧 PC/KB/ProjC 域退役一并删除（pm-api intakes.rs 路由与处理端整体下线，
+    // PlatformOpsRepo::audit_intake_retry 同步移除），此处清单同步为 2。
+    ("crates/pm-infrastructure/src/repo_platform_ops.rs", 2),
     // P4-ORG Product 域（product.rs）：product / product_member 变更留痕
     // （governance.tenant_audit_log，发布者四列）
     ("crates/pm-application/src/product.rs", 1),
