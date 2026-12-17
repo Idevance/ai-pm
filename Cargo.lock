@@ -1877,7 +1877,6 @@ version = "1.0.0"
 dependencies = [
  "async-trait",
  "chrono",
- "kb-pc-contracts",
  "pm-application",
  "pm-domain",
  "pm-infrastructure",

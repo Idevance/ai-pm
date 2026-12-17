@@ -1,7 +1,7 @@
 //! 外部 Commit 分析的 LLM 实现（P0 采纳闭环；端口在
 //! `pm_application::external_commit::CommitAnalysisModel`）。
 //!
-//! 与 [`crate::snapshot_model::LlmSnapshotAnalysisModel`] 同款纪律：
+//! 与旧快照分析模型同款纪律（该模型已随 PC/KB 领域退役）：
 //! * **没有 Fake fixtures 回退**——分析产物直接驱动人类采纳决定，fixtures
 //!   内容与真实提交无关，属数据污染。降级只能是结构化派生
 //!   （`Ok(None)` → 上层 `derived_analysis`，analysis_mode='derived'）。

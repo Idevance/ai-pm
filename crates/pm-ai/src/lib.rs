@@ -13,17 +13,14 @@ pub mod discovery_context;
 pub mod discovery_orchestrator;
 pub mod discovery_writeback;
 pub mod fake_model;
-pub mod identity_synthesis;
 pub mod model;
 pub mod openai_adapter;
 pub mod orchestrator;
 pub mod plan_decomposition;
 pub mod project_records;
 pub mod repo_model;
-pub mod retrieval_planner;
 pub mod self_review;
 pub mod skill_router;
-pub mod snapshot_model;
 pub mod writeback_model;
 
 #[cfg(test)]
@@ -64,10 +61,6 @@ pub use repo_model::{
 };
 pub use self_review::{review_proposals, self_review_json, ProposalOutcome};
 pub use skill_router::{route, SkillId};
-pub use snapshot_model::{
-    LlmSnapshotAnalysisModel, SnapshotModelMode, SNAPSHOT_DIGEST_SYSTEM_PROMPT,
-    SNAPSHOT_OBJECTS_SYSTEM_PROMPT,
-};
 pub use writeback_model::{
     LlmWriteBackModel, DECOMPOSE_TASKS_SYSTEM_PROMPT, DRAFT_REQUIREMENT_SYSTEM_PROMPT,
 };
