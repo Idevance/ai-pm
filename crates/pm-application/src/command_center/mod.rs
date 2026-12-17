@@ -213,7 +213,6 @@ pub mod init_judgement {
         }
         init_status::WAITING_FOR_HUMAN
     }
-
 }
 
 /// 数据块状态位（契约 §2）。

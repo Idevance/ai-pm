@@ -523,8 +523,6 @@ const SQL_SESSION_KIND: &str = "SELECT s.kind FROM discovery.discovery_session s
 const SQL_PROJECT_PROFILE: &str = "SELECT p.name, COALESCE(p.description, '') FROM core.project p \
      WHERE p.tenant_id = $1 AND p.id = $2";
 
-
-
 const SQL_REQUIREMENTS: &str =
     "SELECT r.code, r.title, r.requirement_type, r.priority, cur.version, \
             cur.content->>'summary', cur.content->>'markdown' \
@@ -1007,7 +1005,12 @@ mod tests {
         SectionDraft::new(key, section_title(key).unwrap_or(key), body)
     }
 
-    fn all_drafts(project: &str, requirements: &str, tasks: &str, interview: &str) -> Vec<SectionDraft> {
+    fn all_drafts(
+        project: &str,
+        requirements: &str,
+        tasks: &str,
+        interview: &str,
+    ) -> Vec<SectionDraft> {
         vec![
             draft(KEY_ROLE, ROLE_BODY),
             draft(KEY_SECURITY, SECURITY_BODY),
@@ -1024,11 +1027,7 @@ mod tests {
     #[test]
     fn caps_sum_to_total_budget() {
         assert_eq!(
-            CAP_SCAFFOLD
-                + CAP_PROJECT_PROFILE
-                + CAP_REQUIREMENTS
-                + CAP_TASKS
-                + CAP_INTERVIEW_STATE,
+            CAP_SCAFFOLD + CAP_PROJECT_PROFILE + CAP_REQUIREMENTS + CAP_TASKS + CAP_INTERVIEW_STATE,
             TOTAL_BUDGET_CHARS,
             "§5.3 逐节上限之和必须等于总预算，否则整节裁剪与逐节截断会互相矛盾"
         );
@@ -1048,7 +1047,9 @@ mod tests {
     fn oversize_section_is_truncated_to_its_cap() {
         let long_requirements = "x".repeat(CAP_REQUIREMENTS + 500);
         let ctx = assemble(all_drafts("p", &long_requirements, "t", "i"));
-        let req = ctx.section(KEY_REQUIREMENTS).expect("requirements section kept");
+        let req = ctx
+            .section(KEY_REQUIREMENTS)
+            .expect("requirements section kept");
         assert_eq!(req.chars, CAP_REQUIREMENTS);
         assert!(req.truncated);
         assert!(ctx.chars_total <= TOTAL_BUDGET_CHARS);
@@ -1438,7 +1439,7 @@ mod tests {
         }
     }
 
-#[sqlx::test(migrations = "../../migrations")]
+    #[sqlx::test(migrations = "../../migrations")]
     async fn build_projects_all_sections_read_only(pool: sqlx::PgPool) {
         let seed = seed_project(&pool).await;
         seed_requirement(&pool, &seed, "REQ-001").await;

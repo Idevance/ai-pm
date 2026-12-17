@@ -35,7 +35,6 @@ pub struct TaskDependencyRow {
     pub depends_on_status: String,
 }
 
-
 #[async_trait]
 pub trait VizReadRepo: Send + Sync {
     /// 追踪边（需求 ← 设计 ← 任务），**单条 SQL**：`design.covers_requirement`
@@ -58,5 +57,4 @@ pub trait VizReadRepo: Send + Sync {
         project_id: Uuid,
         limit: i64,
     ) -> Result<Vec<TaskDependencyRow>, sqlx::Error>;
-
 }

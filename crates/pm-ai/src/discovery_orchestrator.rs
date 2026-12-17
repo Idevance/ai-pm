@@ -71,8 +71,7 @@ use crate::analysis_model::select_model_for_role;
 use crate::call_record::{self, elapsed_ms, PURPOSE_DISCOVERY_ORCHESTRATION};
 use crate::conversation_model::{self, ConversationTurn};
 use crate::discovery_context::{
-    InterviewContextBuilder, InterviewKind,
-    KEY_PROJECT_PROFILE, KEY_REQUIREMENTS, KEY_TASKS,
+    InterviewContextBuilder, InterviewKind, KEY_PROJECT_PROFILE, KEY_REQUIREMENTS, KEY_TASKS,
 };
 use crate::discovery_writeback::{DraftOutcomeKind, NoWriteBack, WriteBackHook};
 use crate::model::ModelError;
@@ -188,10 +187,7 @@ impl SectionId {
 /// 超预算时的整节裁剪顺序（§5.3 / D-DK-7：先砍低优先级的 S5，最后 S3）。
 /// 与 discovery_context::DROP_ORDER（字符串键版）语义必须一致
 /// ——由 discovery_drop_orders_are_semantically_aligned 测试锁定。
-pub const DROP_ORDER: [SectionId; 2] = [
-    SectionId::S5Tasks,
-    SectionId::S4Requirements,
-];
+pub const DROP_ORDER: [SectionId; 2] = [SectionId::S5Tasks, SectionId::S4Requirements];
 
 /// 一个注入小节。DK-C 通过 [`DiscoveryOrchestratorWorker::with_supplemental_sections`]
 /// 提供 S1~S5；本批只有 S6（设计 §10：S6-only 也能过 C1~C6 夹具）。

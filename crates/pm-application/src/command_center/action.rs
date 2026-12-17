@@ -150,7 +150,6 @@ pub(super) async fn load_human_action_summary(
         });
     }
 
-
     // 排序：kind 优先级 → 更新时间 → id（唯一 tiebreaker，保证稳定）。
     items.sort_by(|a, b| {
         action_kind_rank(&a.kind)

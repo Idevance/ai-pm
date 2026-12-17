@@ -151,4 +151,3 @@ fn action_backlog_is_human_waiting_not_progress() {
     assert_eq!(j::human_actions_status(0), st::COMPLETED);
     assert_eq!(j::human_actions_status(3), st::WAITING_FOR_HUMAN);
 }
-

@@ -13,8 +13,8 @@
 use uuid::Uuid;
 
 use pm_domain::visualization::{
-    Budget, Nature, RelationRegistry, SourceRef, VizEdge, VizMeta, VizNode, VizSpec,
-    VizView, SPEC_VERSION,
+    Budget, Nature, RelationRegistry, SourceRef, VizEdge, VizMeta, VizNode, VizSpec, VizView,
+    SPEC_VERSION,
 };
 
 use crate::repo::viz_read::{TaskDependencyRow, TraceEdgeRow};
@@ -253,7 +253,6 @@ fn truncate_label(content: &str) -> String {
     let cut: String = trimmed.chars().take(LABEL_MAX_CHARS).collect();
     format!("{cut}…")
 }
-
 
 #[cfg(test)]
 mod tests {

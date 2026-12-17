@@ -262,9 +262,6 @@ async fn live_graph_cross_project_edges_do_not_leak(pool: PgPool) {
     );
 }
 
-
-
-
 #[sqlx::test(migrations = "../../migrations")]
 async fn unknown_view_kind_is_404(pool: PgPool) {
     let (_tenant, project, _principal) = seed_scene(&pool, 9204).await;

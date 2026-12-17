@@ -9,9 +9,7 @@ use async_trait::async_trait;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use pm_application::repo::viz_read::{
-    TaskDependencyRow, TraceEdgeRow, VizReadRepo,
-};
+use pm_application::repo::viz_read::{TaskDependencyRow, TraceEdgeRow, VizReadRepo};
 
 /// PostgreSQL 实现。
 pub struct PgVizReadRepo {
@@ -89,5 +87,4 @@ impl VizReadRepo for PgVizReadRepo {
         .fetch_all(&self.pool)
         .await
     }
-
 }
