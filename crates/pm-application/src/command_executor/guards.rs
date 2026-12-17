@@ -3,7 +3,7 @@ use super::*;
 /// §20.7 L3：任务状态迁移的目标状态 → 需异步分发的 outbox 事件。只登记语义无
 /// 歧义的迁移边：进入 `ready` 即「任务满足执行条件」（TaskReady），进入
 /// `submitted` 即「交付已提交」（DeliverySubmitted）。`RunRequested` /
-/// `RunCompleted` / `ReviewCompleted` / `KnowledgeBaseWriteRequested` 的触发动作
+/// `RunCompleted` / `ReviewCompleted` 的触发动作
 /// 是创建 Run、评审结论落库与知识回写请求——这些业务动作目前没有落点，故不
 /// 由纯状态列变更产生（§20.6「不假装消费」）。
 pub(crate) fn outbox_event_for_task_target(to: &str) -> Option<&'static str> {

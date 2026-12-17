@@ -315,13 +315,13 @@ fn outbox() -> pm_application::outbox::PgOutboxAppend {
 /// 让 D5 的领域通知事件在测试里可见。
 ///
 /// T-061（P0-4）之后 `AI_PM_OUTBOX_EVENTS` **不能**突破事件目录的
-/// `has_handler` 限制——`ReviewCompleted` / `KnowledgeBaseWriteRequested`
-/// 没有消费 handler，因此**任何开关配置都无法让它们产生**（否则会产生
-/// 悬空事件并被 Worker 死信）。这两个事件的断言已相应改为「不产生」。
+/// `has_handler` 限制——`ReviewCompleted` 没有消费 handler，因此**任何开关
+/// 配置都无法让它产生**（否则会产生悬空事件并被 Worker 死信）。其断言
+/// 相应为「不产生」。
 fn enable_notification_events() {
     std::env::set_var(
         "AI_PM_OUTBOX_EVENTS",
-        "TaskReady,DeliverySubmitted,ReviewCompleted,KnowledgeBaseWriteRequested",
+        "TaskReady,DeliverySubmitted,ReviewCompleted",
     );
 }
 
@@ -487,10 +487,6 @@ async fn c100_delivered_auto_accept_completes_with_proposal_and_events(pool: PgP
     .unwrap();
     assert!(
         !events.iter().any(|e| e == "ReviewCompleted"),
-        "an event without a handler must not be produced: {events:?}"
-    );
-    assert!(
-        !events.iter().any(|e| e == "KnowledgeBaseWriteRequested"),
         "an event without a handler must not be produced: {events:?}"
     );
     assert_eq!(audit_count(&pool, "review.completed").await, 1);

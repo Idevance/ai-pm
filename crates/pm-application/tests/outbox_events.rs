@@ -188,10 +188,6 @@ async fn the_env_switch_cannot_enable_events_without_a_handler(_pool: PgPool) {
         "an event without a handler must stay disabled even when the switch lists it"
     );
     assert!(
-        !event_is_enabled("KnowledgeBaseWriteRequested"),
-        "an event without a handler must stay disabled"
-    );
-    assert!(
         !event_is_enabled("NeverRegisteredEvent"),
         "an unregistered event type must never be produced"
     );
