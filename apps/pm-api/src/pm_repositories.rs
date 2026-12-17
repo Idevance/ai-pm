@@ -90,7 +90,7 @@ fn repository_error(err: RepositoryError) -> Response {
             StatusCode::CONFLICT,
             "repository has history and cannot be deleted",
         ),
-        // 稳定 `error` 码供前端独立设置页本地化兜底（同 AnalyzeInProgress 约定）。
+        // 稳定 `error` 码供前端独立设置页本地化兜底。
         RepositoryError::KeyInUse => {
             return (
                 StatusCode::CONFLICT,
@@ -108,51 +108,6 @@ fn repository_error(err: RepositoryError) -> Response {
                     "message": "ssh key label already in use",
                     "error": "label_taken",
                 })),
-            )
-                .into_response();
-        }
-        // S1 手动增量分析：进行中 → 409（与 intake task retry 的 NotRetryable 同族）。
-        // 额外带稳定 `error` 码，供前端 S4 详情面板做本地化兜底；`message` 仍是
-        // 唯一被 @digua/http 透传的字段（`code` 才参与翻译，故不影响既有约定）。
-        RepositoryError::AnalyzeInProgress => {
-            return (
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "message": "repository analysis is already in progress",
-                    "error": "analysis_in_progress",
-                })),
-            )
-                .into_response();
-        }
-        // D-5 门：同仓库存在未关闭分析报告 → 409 + report_id 深链（前端跳
-        // /project/knowledge?report={id} 处置后重试）。
-        RepositoryError::ReportOpen { report_id } => {
-            return (
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "message": "repository has an open analysis report",
-                    "error": "report_open",
-                    "report_id": report_id.to_string(),
-                })),
-            )
-                .into_response();
-        }
-        // S1 手动增量分析：未核验 / 无分析锚点 → 422。
-        RepositoryError::AnalyzeNoAnchor => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({
-                    "message": "repository has no verified analysis anchor",
-                    "error": "analysis_no_anchor",
-                })),
-            )
-                .into_response();
-        }
-        // intake 受理校验拒绝（String 错误体，独立早退以避开 &'static str 生命周期）。
-        RepositoryError::AnalyzeIntake(detail) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({ "message": detail })),
             )
                 .into_response();
         }

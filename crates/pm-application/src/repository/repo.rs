@@ -377,9 +377,7 @@ pub async fn confirm_repository_version(
         _observed_head,
         _prev_by,
         status,
-        name,
-        url,
-        tenant_id,
+        ..
     ) = existing.ok_or(RepositoryError::NotFound)?;
     if status == "archived" {
         return Err(RepositoryError::Archived);
@@ -432,39 +430,6 @@ pub async fn confirm_repository_version(
     .await?;
     tx.commit().await?;
 
-    // A-1（裁决 2026-11-08）：确认新采用基准 → 认知分析联动。分析锚点已改为
-    // `selected_commit ?? Observed HEAD ?? 分支 tip`（见 kb_pc_analysis），
-    // 确认动作本身意味着「认知应锚到新版本」，故这里直接受理快照 intake。
-    // 幂等键与 verify 同族（repo_snapshot:{repo}:{commit}）：一 commit 一次
-    // 受理，确认已在 verify 链分析过的版本时自然重放零副作用。
-    let cmd = SnapshotIntakeCmd {
-        tenant_id,
-        project_id,
-        repository_id,
-        name: &name,
-        url: &url,
-        head_commit_sha: &commit,
-        key_prefix: "repo_confirm",
-        // 联动受理保持既有幂等键语义（无触发时刻段）。
-        trigger_token: None,
-        run_mode: "full",
-        since_commit: None,
-    };
-    match submit_repository_snapshot_intake(pool, cmd, actor).await {
-        Ok(receipt) => tracing::info!(
-            intake_id = %receipt.intake_id,
-            replayed = receipt.replayed,
-            repository_id = %repository_id,
-            commit,
-            "confirm: repository snapshot intake submitted"
-        ),
-        Err(err) => tracing::warn!(
-            repository_id = %repository_id,
-            commit,
-            error = %err,
-            "confirm: repository snapshot intake submit failed (confirm result kept)"
-        ),
-    }
     Ok(row)
 }
 
@@ -473,20 +438,11 @@ pub async fn confirm_repository_version(
 /// SSH 地址必须有 active 项目密钥；本地 `file://`（测试夹具）走匿名。
 /// 失败不返回 Err（除数据库错误），而是把仓库标记为 `unreachable` 并给出
 /// 稳定错误码，供前端展示原因。
-///
-/// Checkpoint-1 触发链：verify 成功且 Observed HEAD 前进（首次或变化）→
-/// 自动受理「仓库快照」intake（engineering_artifact/system），后续由
-/// KB 分析 → 信号路由 → PC 派生的 outbox 消费链推进。幂等键锚
-/// `{repository}:{head}`，重复 verify / 同 HEAD 零副作用；intake 受理
-/// 失败只 warn 不阻断 verify 本身（重跑 verify 即可重触发）。
-/// verify 初始行投影（触发链需要 tenant/name/旧 HEAD）。
+/// verify 初始行投影。
 type VerifyRepoRow = (
     Uuid,           // project_id
-    Uuid,           // tenant_id
-    String,         // name
     String,         // url
     Option<String>, // default_branch
-    Option<String>, // head_commit_sha（Observed，verify 前值）
     Option<Uuid>,   // ssh_key_id（仓库级绑定；None = 跟随项目默认）
 );
 
@@ -502,8 +458,7 @@ pub async fn verify_repository(
     .bind(repository_id)
     .fetch_optional(pool)
     .await?;
-    let (project_id, tenant_id, name, url, current_branch, previous_head, bound_key) =
-        row.ok_or(RepositoryError::NotFound)?;
+    let (project_id, url, current_branch, bound_key) = row.ok_or(RepositoryError::NotFound)?;
 
     // 迁移 0022：仓库绑定了 key 用绑定把（失效 → 按 missing 处理，不 500）；
     // 未绑定回退「项目默认 key → 最新 active」。
@@ -620,296 +575,5 @@ pub async fn verify_repository(
     .await?;
     tx.commit().await?;
 
-    // Checkpoint-1 触发链（见函数头注）：HEAD 前进 → 仓库快照 intake。
-    if outcome.status == "verified" {
-        if let Some(head) = outcome.head_commit_sha.as_deref() {
-            if previous_head.as_deref() != Some(head) {
-                let cmd = SnapshotIntakeCmd {
-                    tenant_id,
-                    project_id,
-                    repository_id,
-                    name: &name,
-                    url: &url,
-                    head_commit_sha: head,
-                    key_prefix: "repo_verify",
-                    // verify 联动保持既有幂等键语义（无触发时刻段）。
-                    trigger_token: None,
-                    run_mode: "full",
-                    since_commit: None,
-                };
-                match submit_repository_snapshot_intake(pool, cmd, actor).await {
-                    Ok(receipt) => tracing::info!(
-                        intake_id = %receipt.intake_id,
-                        replayed = receipt.replayed,
-                        repository_id = %repository_id,
-                        head,
-                        "verify: repository snapshot intake submitted"
-                    ),
-                    Err(err) => tracing::warn!(
-                        repository_id = %repository_id,
-                        head,
-                        error = %err,
-                        "verify: repository snapshot intake submit failed (verify result kept)"
-                    ),
-                }
-            }
-        }
-    }
-
     Ok(outcome)
 }
-
-/// 仓库快照 intake 受理入参（打包降参数；字段语义见 [`submit_repository_snapshot_intake`]）。
-struct SnapshotIntakeCmd<'a> {
-    tenant_id: Uuid,
-    project_id: Uuid,
-    repository_id: Uuid,
-    name: &'a str,
-    url: &'a str,
-    head_commit_sha: &'a str,
-    /// 幂等键族（`{prefix}:{repository}:{commit}`）：verify=repo_verify、
-    /// 确认联动=repo_confirm、手动分析=repo_analyze。族内同 commit 跨触发
-    /// 仍可能各一条——键锚 commit，KB/PC 内容寻址去重保证同 commit
-    /// 二次分析零新增修订。
-    key_prefix: &'a str,
-    /// 手动分析的「触发时刻」段（S1）：`Some` 时键追加该段，使 HEAD 未前进
-    /// 也能重触发；`None` 保持 verify / confirm 既有键格式与语义不变。
-    trigger_token: Option<&'a str>,
-    /// D-2 运行口径（仅手动分析链携带；verify/confirm 恒 full）：
-    /// incremental = 自 since_commit 起区间采集 + 既有认知 merge 重析。
-    run_mode: &'a str,
-    /// 增量起点（= 上一份关闭报告固化的 last_analyzed_commit_sha）。
-    since_commit: Option<&'a str>,
-}
-
-/// 仓库快照 intake 受理（checkpoint-1 触发链；intake.rs 管道由此接续：
-/// kb_analyze → 认知信号 → RT 路由 pc_analyze，全链经 outbox 消费端推进）。
-///
-/// 幂等键：`{prefix}:{repository}:{commit}`（联动），或手动分析的
-/// `{prefix}:{repository}:{commit}:{trigger_token}`。同键重复受理重放，
-/// 新键新 intake；`trigger_token = None` 时既有键语义完全不变。
-async fn submit_repository_snapshot_intake(
-    pool: &PgPool,
-    cmd: SnapshotIntakeCmd<'_>,
-    actor: &AuditActor,
-) -> Result<crate::intake::IntakeReceipt, crate::intake::IntakeError> {
-    let short: String = cmd.head_commit_sha.chars().take(8).collect();
-    let idempotency_key = match cmd.trigger_token {
-        Some(token) => format!(
-            "{}:{}:{}:{}",
-            cmd.key_prefix, cmd.repository_id, cmd.head_commit_sha, token
-        ),
-        None => format!(
-            "{}:{}:{}",
-            cmd.key_prefix, cmd.repository_id, cmd.head_commit_sha
-        ),
-    };
-    crate::intake::submit_intake(
-        pool,
-        crate::intake::SubmitIntake {
-            project_id: cmd.project_id,
-            tenant_id: cmd.tenant_id,
-            submitted_by: actor.principal_id,
-            intake_type: "engineering_artifact".to_string(),
-            channel: "system".to_string(),
-            source_ref: serde_json::json!({
-                "kind": "repository_snapshot",
-                "uri": cmd.url,
-                "repository_id": cmd.repository_id.to_string(),
-                "head_commit_sha": cmd.head_commit_sha,
-                "content_hash": cmd.head_commit_sha,
-                "run_mode": cmd.run_mode,
-                "since_commit": cmd.since_commit,
-            }),
-            // commit sha 本身即树内容哈希——直接作为 intake 对账锚。
-            content_hash: Some(cmd.head_commit_sha.to_string()),
-            title: Some(format!("仓库快照 {} @ {short}", cmd.name)),
-            idempotency_key: Some(idempotency_key),
-            tasks: None,
-        },
-    )
-    .await
-}
-
-/// S1（2026-11-13）：单仓库**手动增量分析** —— 人工触发仓库快照 intake。
-///
-/// 与 verify / confirm 联动的区别：
-/// - 幂等键族 `repo_analyze:{repo}:{commit}:{trigger}`（**不与** `repo_verify:`
-///   / `repo_confirm:` 共用），`trigger` 锚触发时刻，故 **HEAD 未前进也允许
-///   重触发**；调用方显式传 `idempotency_key` 时该键即 `trigger`，重复提交
-///   命中幂等重放（零副作用，防双击双发）。
-/// - 进行中/限流对齐 `intake::retry_task`：活跃任务
-///   （PENDING / DISPATCHED / PROCESSING）不可并发重触发 → 409；
-///   FAILED / NEEDS_HUMAN_REVIEW 等终态**释放名额**，允许重触发。
-///   检查时排除本次幂等键自身的 intake，保证重放不被自己的活跃任务挡住。
-/// - 锚点 = `selected_commit ?? head_commit_sha`（与 kb_pc_analysis 一致）；
-///   未核验或无锚点 → 422；已归档 → 409。
-pub async fn analyze_repository(
-    pool: &PgPool,
-    repository_id: Uuid,
-    actor: &AuditActor,
-    req: AnalyzeRepositoryRequest,
-) -> Result<AnalyzeRepositoryOutcome, RepositoryError> {
-    type AnalyzeRow = (
-        Uuid,           // project_id
-        Uuid,           // tenant_id
-        String,         // name
-        String,         // url
-        String,         // status
-        Option<String>, // selected_commit（Confirmed）
-        Option<String>, // head_commit_sha（Observed）
-        Option<String>, // last_analyzed_commit_sha（D-1 锚点）
-    );
-    let row: Option<AnalyzeRow> = sqlx::query_as(
-        "SELECT r.project_id, r.tenant_id, r.name, r.url, r.status, \
-                r.selected_commit, r.head_commit_sha, r.last_analyzed_commit_sha \
-         FROM integration.project_repository r WHERE r.id = $1",
-    )
-    .bind(repository_id)
-    .fetch_optional(pool)
-    .await?;
-    let (
-        project_id,
-        tenant_id,
-        name,
-        url,
-        status,
-        selected_commit,
-        head_commit_sha,
-        last_analyzed_commit_sha,
-    ) = row.ok_or(RepositoryError::NotFound)?;
-    if status == "archived" {
-        return Err(RepositoryError::Archived);
-    }
-    // D-2 运行口径：incremental（默认）/ full；请求 mode 非法 → 400。
-    let run_mode = match req.mode.as_deref() {
-        None | Some("incremental") => "incremental",
-        Some("full") => "full",
-        Some(_other) => {
-            return Err(RepositoryError::Validation(
-                "mode must be incremental or full",
-            ))
-        }
-    };
-    // 增量起点 = D-1 锚点（上一份关闭报告固化）；缺失（首次分析）自动退全量。
-    let since_commit = if run_mode == "incremental" {
-        last_analyzed_commit_sha.filter(|value| !value.trim().is_empty())
-    } else {
-        None
-    };
-    let run_mode = if since_commit.is_some() {
-        run_mode
-    } else {
-        "full"
-    };
-    // 未核验或没有可用锚点，一律 422（前端无 requirement count 端点，不臆测）。
-    let commit = selected_commit
-        .or(head_commit_sha)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or(RepositoryError::AnalyzeNoAnchor)?;
-    if status != "verified" {
-        return Err(RepositoryError::AnalyzeNoAnchor);
-    }
-
-    // D-5 门：同仓库存在未关闭报告（analyzing/analyzed）→ 409 报告门
-    // （报告关闭才放行；failed/cancelled/closed 不占门）。
-    let open_report: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM integration.repo_analysis_report \
-          WHERE repository_id = $1 AND status IN ('analyzing','analyzed') \
-          ORDER BY created_at DESC LIMIT 1",
-    )
-    .bind(repository_id)
-    .fetch_optional(pool)
-    .await?;
-    if let Some(report_id) = open_report {
-        return Err(RepositoryError::ReportOpen { report_id });
-    }
-
-    // 「触发时刻」：显式幂等键优先（可重放），否则由服务端生成且每次唯一。
-    let trigger_token: String = req
-        .idempotency_key
-        .filter(|key| !key.trim().is_empty())
-        .unwrap_or_else(|| format!("{}-{}", Utc::now().timestamp_millis(), Uuid::new_v4()));
-    let analysis_key = format!("repo_analyze:{repository_id}:{commit}:{trigger_token}");
-
-    // 活跃任务检查：排除本次幂等键自身，使重放直达 submit_intake 的 ON CONFLICT。
-    // 状态口径与 retry_task 的「非 FAILED / NEEDS_HUMAN_REVIEW 不可重试」同族：
-    // 只有活跃态占名额；终态（含失败 / 待人工复核 / 已完成）释放名额。
-    let active: Option<String> = sqlx::query_scalar(
-        "SELECT t.task_status \
-           FROM integration.intake_task t \
-           JOIN integration.intake_record r ON r.id = t.intake_id \
-          WHERE r.project_id = $1 \
-            AND r.idempotency_key LIKE 'repo_analyze:' || $2 || ':%' \
-            AND r.idempotency_key <> $3 \
-            AND t.task_status IN ('PENDING','DISPATCHED','PROCESSING') \
-          LIMIT 1",
-    )
-    .bind(project_id)
-    .bind(repository_id.to_string())
-    .bind(&analysis_key)
-    .fetch_optional(pool)
-    .await?;
-    if active.is_some() {
-        return Err(RepositoryError::AnalyzeInProgress);
-    }
-
-    // 人工动作留审计（与 verify / confirm 同口径；独立于 intake 受理事务）。
-    let mut audit_tx = pool.begin().await?;
-    append_audit(
-        &mut audit_tx,
-        project_id,
-        actor,
-        "repository.analysis_requested",
-        "project_repository",
-        Some(repository_id),
-    )
-    .await?;
-    audit_tx.commit().await?;
-
-    let cmd = SnapshotIntakeCmd {
-        tenant_id,
-        project_id,
-        repository_id,
-        name: &name,
-        url: &url,
-        head_commit_sha: &commit,
-        key_prefix: "repo_analyze",
-        trigger_token: Some(&trigger_token),
-        run_mode,
-        since_commit: since_commit.as_deref(),
-    };
-    let receipt = match submit_repository_snapshot_intake(pool, cmd, actor).await {
-        Ok(receipt) => receipt,
-        Err(crate::intake::IntakeError::Db(err)) => return Err(RepositoryError::Db(err)),
-        Err(other) => return Err(RepositoryError::AnalyzeIntake(other.to_string())),
-    };
-    // D-5：受理即建报告（analyzing）；幂等重放落到既有行。报告行缺失不阻塞
-    // 受理（存量/异常路径下钩子全为静默跳过）。
-    let report_id = match crate::analysis_report::ensure_for_intake(
-        pool,
-        tenant_id,
-        project_id,
-        repository_id,
-        &commit,
-        receipt.intake_id,
-        run_mode,
-        since_commit.as_deref(),
-    )
-    .await
-    {
-        Ok(id) => id,
-        Err(err) => return Err(RepositoryError::Db(err)),
-    };
-    Ok(AnalyzeRepositoryOutcome {
-        repository_id,
-        project_id,
-        commit,
-        intake_id: receipt.intake_id,
-        report_id,
-        status: receipt.status,
-        replayed: receipt.replayed,
-    })
-}
-
-// ------------------------------------------------------------------- internals

@@ -404,18 +404,6 @@ async fn bootstrap_inner(
         .await
         .map_err(BootstrapError::Db)?;
 
-    // PC Profile / Vision 单例骨架（KP-2，PC-D-06 初始化规则：identity 态、无修订、
-    // 无版本成员）；可重入，与项目同事务。
-    crate::pc::ensure_product_singletons_in(
-        &mut tx,
-        tenant_id,
-        project_id,
-        human_id,
-        &req.project_name,
-    )
-    .await
-    .map_err(BootstrapError::Db)?;
-
     tx.commit().await.map_err(BootstrapError::Db)?;
 
     Ok(BootstrapOutcome {

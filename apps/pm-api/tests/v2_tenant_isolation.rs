@@ -11,8 +11,6 @@
 //! 跨租户删除路径可测——结论与证据见 D04。
 
 use axum::http::StatusCode;
-use pm_application::actor::AuditActor;
-use pm_application::pc::{register_source, SourceInput};
 use serde_json::json;
 use sqlx::PgPool;
 use tower::ServiceExt;

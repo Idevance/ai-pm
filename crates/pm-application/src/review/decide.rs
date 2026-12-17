@@ -417,23 +417,6 @@ async fn complete_task(
         }),
     )
     .await?;
-    emit_event(
-        tx,
-        outbox,
-        project_id,
-        "KnowledgeBaseWriteRequested",
-        review_run_id,
-        format!("knowledge_writeback:{review_run_id}"),
-        serde_json::json!({
-            "review_run_id": review_run_id,
-            "task_id": task_id,
-            "proposal_id": proposal_id,
-            "doc_key": format!("task-{task_id}"),
-            "change_summary": change_summary,
-        }),
-    )
-    .await?;
-
     Ok(proposal_id)
 }
 
