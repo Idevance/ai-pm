@@ -112,5 +112,8 @@ async fn retired_outbox_events_are_absent_and_current_catalog_is_excluded(pool: 
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(remaining, 0, "retired legacy event rows must not survive 0067");
+    assert_eq!(
+        remaining, 0,
+        "retired legacy event rows must not survive 0067"
+    );
 }
