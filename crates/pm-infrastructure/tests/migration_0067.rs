@@ -1,0 +1,72 @@
+//! 0067_retire_kb_pc_projc 迁移验证：旧 PC/KB/ProjC 领域对象已物理删除，
+//! 近邻的 AI-PM 共享对象完整保留。真实数据库，不 Mock。
+
+use sqlx::PgPool;
+
+async fn schema_exists(pool: &PgPool, name: &str) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)",
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn table_exists(pool: &PgPool, qualified: &str) -> bool {
+    let (schema, table) = qualified.split_once('.').expect("schema.table");
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+            SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind = 'r')",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn retired_kb_pc_projc_objects_are_gone(pool: PgPool) {
+    for schema in ["kb", "pc", "projc", "platform"] {
+        assert!(
+            !schema_exists(&pool, schema).await,
+            "schema `{schema}` must be dropped by 0067"
+        );
+    }
+    for table in [
+        "integration.intake_task",
+        "integration.intake_record",
+        "integration.repo_analysis_report",
+        "ai.baseline_proposal",
+        "ai.baseline_item",
+        "ai.project_baseline",
+    ] {
+        assert!(
+            !table_exists(&pool, table).await,
+            "table `{table}` must be dropped by 0067"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn adjacent_aipm_objects_survive(pool: PgPool) {
+    for table in [
+        "ai.project_document",
+        "ai.document_revision",
+        "ai.project_knowledge",
+        "ai.cognition_run",
+        "ai.cognition_item",
+        "integration.inbound_event",
+        "integration.outbox_event",
+        "source.source_input",
+        "delivery.requirement_source_input",
+        "integration.project_repository",
+    ] {
+        assert!(
+            table_exists(&pool, table).await,
+            "table `{table}` is an AI-PM asset and must survive 0067"
+        );
+    }
+}
