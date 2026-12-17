@@ -77,11 +77,7 @@ EXPOSE 8090
 ENTRYPOINT ["/app/pm-api"]
 
 FROM runtime-base AS runtime-pm-worker
-# 当前 pm-worker 仅消费 AI-PM 自有 outbox 事件，不再执行旧 KB 仓库快照分析。
-RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends git openssh-client \
-    && rm -rf /var/lib/apt/lists/*
+# pm-worker 仅消费 AI-PM 自有 outbox 事件；不需要 Git/SSH 客户端。
 COPY --from=build /build/target/release/pm-worker /app/pm-worker
 ENTRYPOINT ["/app/pm-worker"]
 
