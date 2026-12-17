@@ -18,7 +18,7 @@ const TENANT_TABLES: &[(&str, &str)] = &[
     // A 根表（2）
     ("core", "customer"),
     ("core", "project"),
-    // B 直挂 project（41）
+    // B 直挂 project（39；intake_record/intake_task 已随旧 PC/KB 领域退役，migration 0067）
     ("core", "project_member"),
     ("devenv", "device"),
     ("devenv", "device_project_binding"),
@@ -43,8 +43,6 @@ const TENANT_TABLES: &[(&str, &str)] = &[
     ("integration", "inbound_event"),
     ("integration", "job"),
     ("integration", "notification"),
-    ("integration", "intake_record"),
-    ("integration", "intake_task"),
     ("integration", "project_ssh_key"),
     ("integration", "project_repository"),
     ("integration", "repo_import"),

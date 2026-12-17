@@ -1,3 +1,4 @@
+// WRITE-PROBE-20261217
 //! 访谈知识注入底座（DK-C；设计稿 §5 全节 + §13 D-DK-7 裁决）。
 //!
 //! 本模块是**接口定义方**：`InterviewContextBuilder` 由编排器（DK-B）实现/调用，
@@ -11,21 +12,22 @@
 //! ```text
 //! role_boundary, security_boundary,      ← 常量脚手架（不裁）
 //! project_profile      (S1),             ← core.project（名称/描述）
-//! product_cognition    (S2),             ← pc.cognition_object + pc.cognition_revision
-//! knowledge_digest     (S3),             ← kb.document + kb.document_revision
 //! requirements         (S4),             ← delivery.requirement(active) + approved revision
 //! tasks                (S5),             ← delivery.task 计数 + 最近 N 条
 //! interview_state      (S6),             ← 本 session findings + 已答问答 + deferred
 //! slot_state, turn_task, output_contract ← 常量脚手架（不裁）
+//!
+//! （旧 S2 product_cognition / S3 knowledge_digest 章节已随 PC/KB 领域退役——
+//! 它们读取 pc.* / kb.* 表；新认知上下文由独立 cognition 服务供给。）
 //! ```
 //!
-//! ## 预算（D-DK-7 = 36,000 字符六节定值）
+//! ## 预算（D-DK-7 = 16,000 字符四节定值）
 //!
-//! 逐节上限之和恰为总预算（2,000 脚手架 + 2,000 + 8,000 + 12,000 + 4,000 +
-//! 2,000 + 6,000 = 36,000）。裁剪分两步，**整节删除优先于逐节压缩**：
+//! 逐节上限之和恰为总预算（2,000 脚手架 + 2,000 + 4,000 +
+//! 2,000 + 6,000 = 16,000）。裁剪分两步，**整节删除优先于逐节压缩**：
 //!
-//! 1. **整节删除**：若原始装配量（未截断）超预算，按 `S5 → S4 → S2 → S3`
-//!    （`tasks` → `requirements` → `product_cognition` → `knowledge_digest`）
+//! 1. **整节删除**：若原始装配量（未截断）超预算，按 `S5 → S4`
+//!    （`tasks` → `requirements`）
 //!    整节删，每删一节重新判定；被删节在提示中替换为「本节因预算被省略」。
 //!    之所以先删后截：逐节压缩会把**所有**证据都削薄（每节都读不完），
 //!    而整节删除至少保留被留小节的事实完整度（设计稿 §5.3 的取舍）。
@@ -58,12 +60,10 @@ use uuid::Uuid;
 // ── 预算常量（§5.3 定值；DK-F 联调可调，调后须同步 tests 的和式断言）──────
 
 /// 注入总量硬预算（字符，非 token；中文近似 1 字符 ≈ 0.7~1 token）。
-pub const TOTAL_BUDGET_CHARS: usize = 36_000;
+pub const TOTAL_BUDGET_CHARS: usize = 16_000;
 /// 角色 + 安全边界 + 槽位 + 本轮任务 + 输出契约共用上限（§5.3 首行，不裁）。
 pub const CAP_SCAFFOLD: usize = 2_000;
 pub const CAP_PROJECT_PROFILE: usize = 2_000;
-pub const CAP_PRODUCT_COGNITION: usize = 8_000;
-pub const CAP_KNOWLEDGE_DIGEST: usize = 12_000;
 pub const CAP_REQUIREMENTS: usize = 4_000;
 pub const CAP_TASKS: usize = 2_000;
 pub const CAP_INTERVIEW_STATE: usize = 6_000;
@@ -73,8 +73,6 @@ pub const CAP_INTERVIEW_STATE: usize = 6_000;
 pub const KEY_ROLE: &str = "role_boundary";
 pub const KEY_SECURITY: &str = "security_boundary";
 pub const KEY_PROJECT_PROFILE: &str = "project_profile";
-pub const KEY_PRODUCT_COGNITION: &str = "product_cognition";
-pub const KEY_KNOWLEDGE_DIGEST: &str = "knowledge_digest";
 pub const KEY_REQUIREMENTS: &str = "requirements";
 pub const KEY_TASKS: &str = "tasks";
 pub const KEY_INTERVIEW_STATE: &str = "interview_state";
@@ -83,12 +81,10 @@ pub const KEY_TURN_TASK: &str = "turn_task";
 pub const KEY_OUTPUT_CONTRACT: &str = "output_contract";
 
 /// 固定分节顺序（§5.2，顺序不变）。
-pub const SECTION_ORDER: [&str; 11] = [
+pub const SECTION_ORDER: [&str; 9] = [
     KEY_ROLE,
     KEY_SECURITY,
     KEY_PROJECT_PROFILE,
-    KEY_PRODUCT_COGNITION,
-    KEY_KNOWLEDGE_DIGEST,
     KEY_REQUIREMENTS,
     KEY_TASKS,
     KEY_INTERVIEW_STATE,
@@ -106,13 +102,8 @@ const SCAFFOLD_KEYS: [&str; 5] = [
     KEY_OUTPUT_CONTRACT,
 ];
 
-/// 整节删除顺序（D-DK-7 裁决：S5 → S4 → S2 → S3）。
-pub const DROP_ORDER: [&str; 4] = [
-    KEY_TASKS,
-    KEY_REQUIREMENTS,
-    KEY_PRODUCT_COGNITION,
-    KEY_KNOWLEDGE_DIGEST,
-];
+/// 整节删除顺序（D-DK-7 裁决：S5 → S4；S2/S3 已随 PC/KB 领域退役）。
+pub const DROP_ORDER: [&str; 2] = [KEY_TASKS, KEY_REQUIREMENTS];
 
 /// 被删节的提示占位（§5.3 明文措辞，勿改）。
 pub const DROPPED_MARKER: &str = "（本节因预算被省略）";
@@ -266,8 +257,6 @@ fn section_title(key: &str) -> Option<&'static str> {
         KEY_ROLE => "角色与边界",
         KEY_SECURITY => "安全边界",
         KEY_PROJECT_PROFILE => "项目画像",
-        KEY_PRODUCT_COGNITION => "产品认知",
-        KEY_KNOWLEDGE_DIGEST => "知识摘要",
         KEY_REQUIREMENTS => "需求现状",
         KEY_TASKS => "任务现状",
         KEY_INTERVIEW_STATE => "本次访谈",
@@ -480,8 +469,6 @@ pub fn assemble_chat(drafts: Vec<SectionDraft>) -> crate::chat_context::ChatCont
 fn cap_for(key: &str) -> Option<usize> {
     Some(match key {
         KEY_PROJECT_PROFILE => CAP_PROJECT_PROFILE,
-        KEY_PRODUCT_COGNITION => CAP_PRODUCT_COGNITION,
-        KEY_KNOWLEDGE_DIGEST => CAP_KNOWLEDGE_DIGEST,
         KEY_REQUIREMENTS => CAP_REQUIREMENTS,
         KEY_TASKS => CAP_TASKS,
         KEY_INTERVIEW_STATE => CAP_INTERVIEW_STATE,
@@ -517,10 +504,6 @@ fn clip_chars(text: &str, max: usize) -> String {
 
 // ── 行数/窗口上限（只压在**源**上，不参与预算判定）────────────────────────
 
-const S2_OBJECT_LIMIT: usize = 40;
-/// 单对象 content 摘录上限（summary 缺失时使用；summary 存在则只用 summary）。
-const S2_CONTENT_EXCERPT: usize = 400;
-const S3_DOC_LIMIT: usize = 5;
 const S4_REQUIREMENT_LIMIT: usize = 30;
 /// approved revision 首段上限（`content->>'summary'` 优先）。
 const S4_FIRST_PARAGRAPH: usize = 240;
@@ -540,37 +523,7 @@ const SQL_SESSION_KIND: &str = "SELECT s.kind FROM discovery.discovery_session s
 const SQL_PROJECT_PROFILE: &str = "SELECT p.name, COALESCE(p.description, '') FROM core.project p \
      WHERE p.tenant_id = $1 AND p.id = $2";
 
-const SQL_KNOWLEDGE_DIGESTS: &str = "SELECT t.doc_key, t.source_commit_sha, t.content FROM ( \
-       SELECT DISTINCT ON (d.id) d.id AS document_id, d.doc_key, \
-              r.source_commit_sha, r.content, r.created_at \
-         FROM kb.document d JOIN kb.document_revision r ON r.document_id = d.id \
-        WHERE d.tenant_id = $1 AND d.project_id = $2 AND d.doc_key LIKE 'repo-%' \
-        ORDER BY d.id, r.revision_no DESC \
-     ) t ORDER BY t.created_at DESC LIMIT $3";
 
-/// S2 投影（对齐 KP-1 0064 正式模型；72cb7d5 时代的 `name`/`summary`/`content`
-/// 列已被 `display_name` / `change_summary` + `pc.document_revision.content` 取代）。
-///
-/// 取「最新修订」用 `revision_no DESC` 的 LATERAL，而不是对象表的
-/// `current_revision_id` 指针——后者在 0064 才回填，存量/链路外草稿可能为空，
-/// 而修订号单调是结构性事实。`object_key` 在 0064 起可空（identity 占位行），
-/// 兜底用对象 id，保证引用始终可寻址。
-const SQL_COGNITION_OBJECTS: &str = "SELECT o.object_type, \
-              COALESCE(o.object_key, o.id::text) AS object_key, \
-              o.display_name, rev.change_summary, dr.content \
-         FROM pc.cognition_object o \
-         LEFT JOIN LATERAL ( \
-              SELECT change_summary, document_revision_id FROM pc.cognition_revision cr \
-               WHERE cr.tenant_id = o.tenant_id AND cr.project_id = o.project_id \
-                 AND cr.object_id = o.id \
-               ORDER BY cr.revision_no DESC LIMIT 1 \
-         ) rev ON TRUE \
-         LEFT JOIN pc.document_revision dr \
-                ON dr.tenant_id = o.tenant_id AND dr.project_id = o.project_id \
-               AND dr.id = rev.document_revision_id \
-        WHERE o.tenant_id = $1 AND o.project_id = $2 \
-          AND o.lifecycle_status <> 'deprecated' \
-        ORDER BY o.created_at ASC, o.id";
 
 const SQL_REQUIREMENTS: &str =
     "SELECT r.code, r.title, r.requirement_type, r.priority, cur.version, \
@@ -605,8 +558,6 @@ const SQL_SESSION_QUESTIONS: &str = "SELECT q.question, q.why_blocking, q.status
       ORDER BY q.created_at DESC, q.id LIMIT $4";
 
 // 行投影类型（`sqlx::query_as` 的元组目标；别名仅为可读与 clippy 整齐）。
-type CognitionObjectRow = (String, String, String, Option<String>, Option<String>);
-type DigestRow = (String, Option<String>, String);
 type RequirementRow = (
     String,
     String,
@@ -676,80 +627,6 @@ impl PgInterviewContextBuilder {
         let mut body = format!("- 项目：`{name}`\n");
         if !description.trim().is_empty() {
             body.push_str(&format!("- 描述：{}\n", description.trim()));
-        }
-        Ok(body)
-    }
-
-    /// S2：PC 认知对象（4 类，优先级 tech_stack > module > repository > delivery_activity）。
-    async fn product_cognition(
-        &self,
-        tenant_id: Uuid,
-        project_id: Uuid,
-    ) -> Result<String, InterviewContextError> {
-        // 表实况以迁移为准：0053 只有 pc.cognition_object / pc.cognition_revision
-        // （KP-1 的正式模型尚未落地，此处不得引用未建表）。
-        let rows: Vec<CognitionObjectRow> = sqlx::query_as(SQL_COGNITION_OBJECTS)
-            .bind(tenant_id)
-            .bind(project_id)
-            .fetch_all(&self.pool)
-            .await?;
-
-        if rows.is_empty() {
-            return Ok("- 暂无认知对象（尚未完成仓库快照分析或人工确认）\n".to_string());
-        }
-        let mut ordered = rows;
-        ordered.sort_by_key(|(object_type, object_key, ..)| {
-            (object_type_priority(object_type), object_key.clone())
-        });
-
-        let mut body = String::new();
-        for (object_type, object_key, name, summary, content) in
-            ordered.into_iter().take(S2_OBJECT_LIMIT)
-        {
-            let gist = match summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                // summary 优先（设计稿 §5.3），content 只在缺 summary 时摘录。
-                Some(summary) => clip_chars(summary, S2_CONTENT_EXCERPT),
-                None => content
-                    .as_deref()
-                    .map(|c| clip_chars(c.trim(), S2_CONTENT_EXCERPT))
-                    .unwrap_or_default(),
-            };
-            body.push_str(&format!(
-                "- `{object_key}`（{object_type}／{name}）：{}\n",
-                gist.replace('\n', " ")
-            ));
-        }
-        Ok(body)
-    }
-
-    /// S3：KB digest（`doc_key='repo-{id}'`，取每篇最新修订，按创建时间倒序前 N 篇）。
-    async fn knowledge_digest(
-        &self,
-        tenant_id: Uuid,
-        project_id: Uuid,
-    ) -> Result<String, InterviewContextError> {
-        let rows: Vec<DigestRow> = sqlx::query_as(SQL_KNOWLEDGE_DIGESTS)
-            .bind(tenant_id)
-            .bind(project_id)
-            .bind(S3_DOC_LIMIT as i64)
-            .fetch_all(&self.pool)
-            .await?;
-        if rows.is_empty() {
-            return Ok("- 暂无仓库快照 digest\n".to_string());
-        }
-        let mut body = String::new();
-        for (doc_key, sha, content) in rows {
-            let anchor = sha
-                .as_deref()
-                .map(|sha| {
-                    let short: String = sha.chars().take(8).collect();
-                    format!("`{short}`")
-                })
-                .unwrap_or_else(|| "（无快照锚）".to_string());
-            body.push_str(&format!(
-                "## `{doc_key}`（锚 {anchor}）\n{}\n\n",
-                content.trim()
-            ));
         }
         Ok(body)
     }
@@ -982,16 +859,6 @@ impl InterviewContextBuilder for PgInterviewContextBuilder {
                 self.project_profile(tenant_id, project_id).await?,
             ),
             SectionDraft::new(
-                KEY_PRODUCT_COGNITION,
-                "产品认知",
-                self.product_cognition(tenant_id, project_id).await?,
-            ),
-            SectionDraft::new(
-                KEY_KNOWLEDGE_DIGEST,
-                "知识摘要",
-                self.knowledge_digest(tenant_id, project_id).await?,
-            ),
-            SectionDraft::new(
                 KEY_REQUIREMENTS,
                 "需求现状",
                 self.requirements(tenant_id, project_id).await?,
@@ -1140,20 +1007,11 @@ mod tests {
         SectionDraft::new(key, section_title(key).unwrap_or(key), body)
     }
 
-    fn all_drafts(
-        project: &str,
-        cognition: &str,
-        digest: &str,
-        requirements: &str,
-        tasks: &str,
-        interview: &str,
-    ) -> Vec<SectionDraft> {
+    fn all_drafts(project: &str, requirements: &str, tasks: &str, interview: &str) -> Vec<SectionDraft> {
         vec![
             draft(KEY_ROLE, ROLE_BODY),
             draft(KEY_SECURITY, SECURITY_BODY),
             draft(KEY_PROJECT_PROFILE, project),
-            draft(KEY_PRODUCT_COGNITION, cognition),
-            draft(KEY_KNOWLEDGE_DIGEST, digest),
             draft(KEY_REQUIREMENTS, requirements),
             draft(KEY_TASKS, tasks),
             draft(KEY_INTERVIEW_STATE, interview),
@@ -1168,8 +1026,6 @@ mod tests {
         assert_eq!(
             CAP_SCAFFOLD
                 + CAP_PROJECT_PROFILE
-                + CAP_PRODUCT_COGNITION
-                + CAP_KNOWLEDGE_DIGEST
                 + CAP_REQUIREMENTS
                 + CAP_TASKS
                 + CAP_INTERVIEW_STATE,
@@ -1180,7 +1036,7 @@ mod tests {
 
     #[test]
     fn section_order_is_fixed_regardless_of_input_order() {
-        let mut drafts = all_drafts("p", "c", "k", "r", "t", "i");
+        let mut drafts = all_drafts("p", "r", "t", "i");
         drafts.reverse();
         let ctx = assemble(drafts);
         let keys: Vec<&str> = ctx.sections.iter().map(|s| s.key.as_str()).collect();
@@ -1190,11 +1046,11 @@ mod tests {
 
     #[test]
     fn oversize_section_is_truncated_to_its_cap() {
-        let long_kb = "x".repeat(CAP_KNOWLEDGE_DIGEST + 500);
-        let ctx = assemble(all_drafts("p", "c", &long_kb, "r", "t", "i"));
-        let kb = ctx.section(KEY_KNOWLEDGE_DIGEST).expect("kb section kept");
-        assert_eq!(kb.chars, CAP_KNOWLEDGE_DIGEST);
-        assert!(kb.truncated);
+        let long_requirements = "x".repeat(CAP_REQUIREMENTS + 500);
+        let ctx = assemble(all_drafts("p", &long_requirements, "t", "i"));
+        let req = ctx.section(KEY_REQUIREMENTS).expect("requirements section kept");
+        assert_eq!(req.chars, CAP_REQUIREMENTS);
+        assert!(req.truncated);
         assert!(ctx.chars_total <= TOTAL_BUDGET_CHARS);
         // 单节超限不触发整节删除（只有总量超限才删）。
         assert!(ctx.sections_dropped.is_empty());
@@ -1204,15 +1060,14 @@ mod tests {
     fn over_budget_drops_whole_sections_in_ruling_order() {
         // 原始装配量超预算 → 整节删除优先于逐节压缩：先 S5 tasks，再 S4 requirements。
         let tasks = "t".repeat(CAP_TASKS);
-        let requirements = "r".repeat(CAP_REQUIREMENTS);
-        // 33k digest + 脚手架 ≈ 36.9k：删 tasks 后仍超，再删 requirements 才够，
-        // 且 S2 不该被牵连（删两节后 33.9k ≤ 36k）。
-        let digest = "k".repeat(33_000);
-        let ctx = assemble(all_drafts("p", "c", &digest, &requirements, &tasks, "i"));
+        // 10k requirements + 2k tasks + 脚手架/画像/访谈 ≈ 22k：删 tasks 后仍超，
+        // 再删 requirements 后回落到预算内。
+        let requirements = "r".repeat(20_000);
+        let ctx = assemble(all_drafts("p", &requirements, &tasks, "i"));
         assert_eq!(
             ctx.sections_dropped,
             vec![KEY_TASKS.to_string(), KEY_REQUIREMENTS.to_string()],
-            "必须按 S5 → S4 → S2 → S3 顺序整节删"
+            "必须按 S5 → S4 顺序整节删"
         );
         assert!(ctx.section(KEY_TASKS).is_none());
         assert!(ctx.section(KEY_REQUIREMENTS).is_none());
@@ -1226,27 +1081,18 @@ mod tests {
             prompt.contains("# 需求现状\n（本节因预算被省略）"),
             "{prompt}"
         );
-        // 保留的节按上限截断。
-        let kb = ctx.section(KEY_KNOWLEDGE_DIGEST).expect("kb kept");
-        assert_eq!(kb.chars, CAP_KNOWLEDGE_DIGEST);
         assert!(ctx.chars_total <= TOTAL_BUDGET_CHARS);
     }
 
     #[test]
-    fn over_budget_cascade_can_reach_all_four_droppable_sections() {
-        let digest = "k".repeat(80_000);
-        let ctx = assemble(all_drafts(
-            "p",
-            &"c".repeat(CAP_PRODUCT_COGNITION),
-            &digest,
-            &"r".repeat(CAP_REQUIREMENTS),
-            &"t".repeat(CAP_TASKS),
-            "i",
-        ));
+    fn over_budget_cascade_reaches_both_droppable_sections() {
+        let requirements = "r".repeat(60_000);
+        let tasks = "t".repeat(CAP_TASKS);
+        let ctx = assemble(all_drafts("p", &requirements, &tasks, "i"));
         assert_eq!(
             ctx.sections_dropped,
             DROP_ORDER.map(str::to_string).to_vec(),
-            "极端超长 KB 时四级全删，顺序不变"
+            "极端超长需求时两级全删，顺序不变"
         );
         // 不可删的节（脚手架 + S1 + S6）必须全部还在。
         for key in [
@@ -1264,8 +1110,8 @@ mod tests {
 
     #[test]
     fn metadata_records_included_dropped_and_chars() {
-        let digest = "k".repeat(80_000);
-        let ctx = assemble(all_drafts("p", "c", &digest, "r", "t", "i"));
+        let requirements = "r".repeat(60_000);
+        let ctx = assemble(all_drafts("p", &requirements, "t", "i"));
         let meta = ctx.metadata();
         assert_eq!(meta["chars_total"], ctx.chars_total);
         let dropped: Vec<String> =
@@ -1274,7 +1120,7 @@ mod tests {
         let included: Vec<String> =
             serde_json::from_value(meta["sections_included"].clone()).unwrap();
         assert!(included.contains(&KEY_ROLE.to_string()));
-        assert!(!included.contains(&KEY_KNOWLEDGE_DIGEST.to_string()));
+        assert!(!included.contains(&KEY_REQUIREMENTS.to_string()));
         // D2：记账三个键必须齐。
         assert!(meta.get("sections_included").is_some());
         assert!(meta.get("sections_dropped").is_some());
@@ -1285,7 +1131,7 @@ mod tests {
     fn scaffold_never_dropped_and_shared_cap_is_sequential() {
         // 脚手架共用 2000 上限：超长时按顺序吃掉额度，但整节不会被删。
         let long_role = "r".repeat(CAP_SCAFFOLD + 100);
-        let mut drafts = all_drafts("p", "c", "k", "r", "t", "i");
+        let mut drafts = all_drafts("p", "r", "t", "i");
         drafts[0] = draft(KEY_ROLE, &long_role);
         let ctx = assemble(drafts);
         assert!(ctx.sections_dropped.is_empty());
@@ -1302,17 +1148,12 @@ mod tests {
     fn fact_index_extracts_inline_code_and_filters_fabrications() {
         let ctx = assemble(all_drafts(
             "- 项目：`demo-project`",
-            "- `repo:1:tech_stack`（tech_stack／技术栈）：Rust\n",
-            "## `repo-42`（锚 `deadbeef`）\n摘要",
             "- `REQ-001` 登录（functional／normal／v1（approved））：支持登录",
             "- 任务总数：3",
             "- [observed]\n  - 早期事实（CONFIRMED）",
         ));
         let index = FactIndex::from_context(&ctx);
         assert!(index.contains("demo-project"));
-        assert!(index.contains("repo:1:tech_stack"));
-        assert!(index.contains("repo-42"));
-        assert!(index.contains("deadbeef"));
         assert!(index.contains("REQ-001"));
         // 脚手架小节自己的行内代码（`project_profile`、`answer_markdown` 等）
         // 也在索引里——它们是合法可引用值，不参与本断言的精确计数。
@@ -1321,14 +1162,13 @@ mod tests {
         let outcome = filter_evidence_refs_and_warn(
             &index,
             &[
-                "deadbeef".to_string(),
+                "REQ-001".to_string(),
                 "made-up-sha".to_string(),
-                "deadbeef".to_string(),
                 "REQ-001".to_string(),
                 "  ".to_string(),
             ],
         );
-        assert_eq!(outcome.accepted, vec!["deadbeef", "REQ-001"]);
+        assert_eq!(outcome.accepted, vec!["REQ-001"]);
         assert_eq!(outcome.rejected, vec!["made-up-sha"]);
         assert_eq!(outcome.overflowed, 0);
     }
@@ -1336,7 +1176,7 @@ mod tests {
     #[test]
     fn fact_index_caps_refs_and_reports_overflow() {
         let body: String = (0..12).map(|i| format!("`ref-{i}` ")).collect();
-        let ctx = assemble(all_drafts(&body, "c", "k", "r", "t", "i"));
+        let ctx = assemble(all_drafts(&body, "r", "t", "i"));
         let index = FactIndex::from_context(&ctx);
         let refs: Vec<String> = (0..12).map(|i| format!("ref-{i}")).collect();
         let outcome = filter_evidence_refs(&index, &refs);
@@ -1362,9 +1202,7 @@ mod tests {
         let sources = [
             SQL_SESSION_KIND,
             SQL_PROJECT_PROFILE,
-            SQL_KNOWLEDGE_DIGESTS,
             SQL_REQUIREMENTS,
-            SQL_COGNITION_OBJECTS,
             SQL_TASK_STATUS_COUNTS,
             SQL_RECENT_TASKS,
             SQL_SESSION_FINDINGS,
@@ -1395,9 +1233,7 @@ mod tests {
         let sources = [
             SQL_SESSION_KIND,
             SQL_PROJECT_PROFILE,
-            SQL_KNOWLEDGE_DIGESTS,
             SQL_REQUIREMENTS,
-            SQL_COGNITION_OBJECTS,
             SQL_TASK_STATUS_COUNTS,
             SQL_RECENT_TASKS,
             SQL_SESSION_FINDINGS,
@@ -1487,109 +1323,6 @@ mod tests {
             session_id,
             principal_id,
         }
-    }
-
-    /// 0064 正式模型下的最小 S2 夹具：对象 → 文档 → 文档修订 → 认知修订。
-    async fn seed_cognition(
-        pool: &sqlx::PgPool,
-        seed: &Seed,
-        object_type: &str,
-        key: &str,
-        summary: &str,
-        content: &str,
-    ) {
-        let object_id = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO pc.cognition_object \
-             (id, tenant_id, project_id, object_type, object_key, display_name, \
-              lifecycle_status, created_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, 'draft', $7)",
-        )
-        .bind(object_id)
-        .bind(seed.tenant_id)
-        .bind(seed.project_id)
-        .bind(object_type)
-        .bind(key)
-        .bind(format!("name-{key}"))
-        .bind(seed.principal_id)
-        .execute(pool)
-        .await
-        .unwrap();
-
-        // 0064：每对象一 document，每修订一 document_revision；正文移居后者。
-        let document_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO pc.document (tenant_id, project_id, doc_key, canonical_path) \
-             VALUES ($1, $2, $3, $4) RETURNING id",
-        )
-        .bind(seed.tenant_id)
-        .bind(seed.project_id)
-        .bind(format!("pc-object-{object_id}"))
-        .bind(format!("pc/{object_type}/{object_id}.md"))
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        let document_revision_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO pc.document_revision \
-             (tenant_id, project_id, document_id, revision_no, content_hash, content, created_by) \
-             VALUES ($1, $2, $3, 1, 'pchash-1', $4, $5) RETURNING id",
-        )
-        .bind(seed.tenant_id)
-        .bind(seed.project_id)
-        .bind(document_id)
-        .bind(content)
-        .bind(seed.principal_id)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        let revision_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO pc.cognition_revision \
-             (tenant_id, project_id, object_id, revision_no, change_summary, \
-              document_id, document_revision_id, content_hash, created_by) \
-             VALUES ($1, $2, $3, 1, $4, $5, $6, 'pchash-1', $7) RETURNING id",
-        )
-        .bind(seed.tenant_id)
-        .bind(seed.project_id)
-        .bind(object_id)
-        .bind(summary)
-        .bind(document_id)
-        .bind(document_revision_id)
-        .bind(seed.principal_id)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        sqlx::query("UPDATE pc.cognition_object SET current_revision_id = $1 WHERE id = $2")
-            .bind(revision_id)
-            .bind(object_id)
-            .execute(pool)
-            .await
-            .unwrap();
-    }
-
-    async fn seed_digest(pool: &sqlx::PgPool, seed: &Seed, doc_key: &str, body: &str) {
-        let document_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO kb.document (tenant_id, project_id, doc_key, doc_type, canonical_path) \
-             VALUES ($1, $2, $3, 'knowledge', $4) RETURNING id",
-        )
-        .bind(seed.tenant_id)
-        .bind(seed.project_id)
-        .bind(doc_key)
-        .bind(format!("repos/{doc_key}/repository-snapshot.md"))
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO kb.document_revision \
-             (tenant_id, document_id, revision_no, source_commit_sha, content_hash, status, content) \
-             VALUES ($1, $2, 1, $3, $4, 'draft', $5)",
-        )
-        .bind(seed.tenant_id)
-        .bind(document_id)
-        .bind("abcdef12deadbeef")
-        .bind("hash-1")
-        .bind(body)
-        .execute(pool)
-        .await
-        .unwrap();
     }
 
     async fn seed_requirement(pool: &sqlx::PgPool, seed: &Seed, code: &str) {
@@ -1705,34 +1438,9 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrations = "../../migrations")]
-    async fn build_projects_all_six_sections_read_only(pool: sqlx::PgPool) {
+#[sqlx::test(migrations = "../../migrations")]
+    async fn build_projects_all_sections_read_only(pool: sqlx::PgPool) {
         let seed = seed_project(&pool).await;
-        seed_cognition(
-            &pool,
-            &seed,
-            "tech_stack",
-            "repo:1:tech_stack",
-            "技术栈：Rust",
-            "rs",
-        )
-        .await;
-        seed_cognition(
-            &pool,
-            &seed,
-            "delivery_activity",
-            "repo:1:activity",
-            "近期交付",
-            "commit 流",
-        )
-        .await;
-        seed_digest(
-            &pool,
-            &seed,
-            "repo-1",
-            "# 仓库快照\n\nRust 服务，近期交付任务调度。",
-        )
-        .await;
         seed_requirement(&pool, &seed, "REQ-001").await;
         seed_task(&pool, &seed, "接通登录", "completed").await;
         seed_task(&pool, &seed, "补测试", "draft").await;
@@ -1758,7 +1466,7 @@ mod tests {
             .await
             .unwrap();
 
-        // 六节都有内容（无空节，无丢弃）。
+        // 各节都有内容（无空节，无丢弃；S2/S3 已随 PC/KB 领域退役）。
         assert!(ctx.sections_dropped.is_empty());
         assert_eq!(
             ctx.sections
@@ -1769,17 +1477,10 @@ mod tests {
         );
         let prompt = ctx.render_prompt();
         assert!(prompt.contains("Interview Project"));
-        assert!(prompt.contains("repo:1:tech_stack"));
-        assert!(prompt.contains("repo-1"));
-        assert!(prompt.contains("abcdef12"));
         assert!(prompt.contains("REQ-001"));
         assert!(prompt.contains("已确认的登录需求"));
         assert!(prompt.contains("任务总数：2"));
         assert!(prompt.contains("completed=1"));
-        // S2 优先级：tech_stack 必须排在 delivery_activity 前。
-        let tech = prompt.find("repo:1:tech_stack").unwrap();
-        let activity = prompt.find("repo:1:activity").unwrap();
-        assert!(tech < activity, "tech_stack must precede delivery_activity");
         // S6 三块齐备。
         assert!(prompt.contains("仓库使用 Rust"));
         assert!(prompt.contains("暂不支持"));
@@ -1799,8 +1500,6 @@ mod tests {
             .unwrap();
         assert_eq!(call_rows, 0, "DK-C must not record model calls");
     }
-
-    #[sqlx::test(migrations = "../../migrations")]
     async fn d1_injection_excludes_provider_credentials(pool: sqlx::PgPool) {
         let seed = seed_project(&pool).await;
         // 项目内挂一个 enabled provider，凭据值必须是注入面绝对不可见的。
@@ -1818,7 +1517,6 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        seed_digest(&pool, &seed, "repo-1", "# 快照\n\n仅技术事实。").await;
 
         let builder = PgInterviewContextBuilder::new(pool.clone());
         let ctx = builder
@@ -1853,24 +1551,17 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../../migrations")]
-    async fn d2_long_kb_drops_sections_and_records_metadata(pool: sqlx::PgPool) {
+    async fn d2_long_requirements_drops_sections_and_records_metadata(pool: sqlx::PgPool) {
         let seed = seed_project(&pool).await;
-        // 超长 KB：3 篇 × 20k = 60k 原始量 → 逼出整节裁剪。
-        for i in 0..3 {
-            seed_digest(&pool, &seed, &format!("repo-{i}"), &"k".repeat(20_000)).await;
-        }
-        seed_cognition(
-            &pool,
-            &seed,
-            "tech_stack",
-            "repo:1:tech_stack",
-            "技术栈：Rust",
-            "rs",
-        )
-        .await;
+        // 原始装配量超预算 → 逼出整节裁剪（S5 → S4）：S6 的 40 条 × 400 字符
+        // finding 使原始总量越过 16k；S6 不可删（裁剪后逐节截断兜底）。
         seed_requirement(&pool, &seed, "REQ-001").await;
         seed_task(&pool, &seed, "任务一", "draft").await;
-        seed_finding(&pool, &seed, "observed", "早期事实仍在").await;
+        seed_finding(&pool, &seed, "observed", "最早的事实会被窗口截断").await;
+        for _ in 0..40 {
+            seed_finding(&pool, &seed, "observed", &"x".repeat(400)).await;
+        }
+        seed_finding(&pool, &seed, "observed", "收尾新事实必须仍在窗口内").await;
 
         let builder = PgInterviewContextBuilder::new(pool.clone());
         let ctx = builder
@@ -1888,7 +1579,7 @@ mod tests {
             "chars_total {} must stay within budget",
             ctx.chars_total
         );
-        // S3 是最后被删的：60k 原始量会一路删到 S3。
+        // S4 是最后被删的：原始量超预算会按 DROP_ORDER 一路删到 S4。
         assert_eq!(
             ctx.sections_dropped,
             DROP_ORDER.map(str::to_string).to_vec()
@@ -1896,19 +1587,21 @@ mod tests {
         let meta = ctx.metadata();
         assert_eq!(meta["chars_total"], ctx.chars_total);
         let prompt = ctx.render_prompt();
-        for dropped in DROP_ORDER {
+        for _dropped in DROP_ORDER {
             assert!(
                 prompt.contains(DROPPED_MARKER),
                 "dropped sections must be annotated"
             );
+        }
+        for dropped in DROP_ORDER {
             assert!(!meta["sections_included"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|v| v.as_str() == Some(dropped)));
         }
-        // 未删的节保住内容（S6 早期 finding 不受影响）。
-        assert!(prompt.contains("早期事实仍在"));
+        // 未删的节保住内容（S6 按时间倒序截断，最新事实在窗口内）。
+        assert!(prompt.contains("收尾新事实必须仍在窗口内"));
     }
 
     #[sqlx::test(migrations = "../../migrations")]

@@ -78,8 +78,6 @@ fn slot_coverage_needs_kind_and_a_live_verdict() {
 fn long_sections() -> Vec<PromptSection> {
     [
         (SectionId::S1Project, "S1"),
-        (SectionId::S2Cognition, "S2"),
-        (SectionId::S3Digest, "S3"),
         (SectionId::S4Requirements, "S4"),
         (SectionId::S5Tasks, "S5"),
         (SectionId::S6Interview, "S6"),
@@ -95,15 +93,16 @@ fn long_sections() -> Vec<PromptSection> {
 #[test]
 fn budget_keeps_everything_when_under_the_cap() {
     let prompt = assemble_prompt(&long_sections(), Vec::new());
-    assert!(prompt.dropped.is_empty(), "caps sum to the budget");
-    assert_eq!(prompt.included.len(), 6);
-    assert!(prompt.chars_total <= TOTAL_PROMPT_CHARS + 2_000);
+    assert!(prompt.dropped.is_empty(), "caps + turns fit the budget");
+    assert_eq!(prompt.included.len(), 4);
+    assert!(prompt.chars_total <= TOTAL_PROMPT_CHARS);
     assert!(!prompt.system.contains("本节因预算被省略"));
 }
 
 #[test]
 fn budget_drops_sections_in_the_ruling_order_and_flags_them() {
-    let turns: Vec<ConversationTurn> = (0..RECENT_TURNS_K)
+    // 8 轮 × 2k = 16k：叠加满额小节后超 30k 预算 → 只需删到 S5 即回落。
+    let turns: Vec<ConversationTurn> = (0..8)
         .map(|index| {
             ConversationTurn::new("user", format!("{index:0>width$}", width = MAX_TURN_CHARS))
         })
@@ -111,12 +110,12 @@ fn budget_drops_sections_in_the_ruling_order_and_flags_them() {
     let prompt = assemble_prompt(&long_sections(), turns);
     assert_eq!(
         prompt.dropped,
-        vec!["S5_tasks", "S4_requirements", "S2_cognition"],
-        "drop order is S5 -> S4 -> S2 -> S3 (D-DK-7)"
+        vec!["S5_tasks"],
+        "drop order is S5 -> S4 (D-DK-7; S2/S3 retired with the PC/KB domains)"
     );
     assert_eq!(
         prompt.included,
-        vec!["S1_project", "S3_kb_digest", "S6_interview"]
+        vec!["S1_project", "S4_requirements", "S6_interview"]
     );
     assert!(prompt.chars_total <= TOTAL_PROMPT_CHARS);
     for key in &prompt.dropped {
@@ -140,14 +139,8 @@ fn absent_sections_are_not_reported_as_dropped() {
     assert_eq!(prompt.included, vec!["S6_interview"]);
     assert_eq!(
         prompt.absent,
-        vec![
-            "S1_project",
-            "S2_cognition",
-            "S3_kb_digest",
-            "S4_requirements",
-            "S5_tasks"
-        ],
-        "DK-C has not projected S1~S5 yet; they are absent, not budget-dropped"
+        vec!["S1_project", "S4_requirements", "S5_tasks"],
+        "DK-C has not projected S1/S4/S5 yet; they are absent, not budget-dropped"
     );
 }
 
@@ -1403,8 +1396,6 @@ fn discovery_drop_orders_are_semantically_aligned() {
     let pairs = [
         (SectionId::S5Tasks, KEY_TASKS),
         (SectionId::S4Requirements, KEY_REQUIREMENTS),
-        (SectionId::S2Cognition, KEY_PRODUCT_COGNITION),
-        (SectionId::S3Digest, KEY_KNOWLEDGE_DIGEST),
     ];
     assert_eq!(DROP_ORDER.len(), pairs.len());
     assert_eq!(crate::discovery_context::DROP_ORDER.len(), pairs.len());

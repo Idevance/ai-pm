@@ -445,7 +445,7 @@ pub async fn verify_repository(
     actor: &AuditActor,
 ) -> Result<VerifyOutcome, RepositoryError> {
     let row: Option<VerifyRepoRow> = sqlx::query_as(
-        "SELECT project_id, tenant_id, name, url, default_branch, head_commit_sha, ssh_key_id \
+        "SELECT project_id, url, default_branch, ssh_key_id \
          FROM integration.project_repository WHERE id = $1",
     )
     .bind(repository_id)

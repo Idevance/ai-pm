@@ -178,11 +178,11 @@ async fn chat_context_missing_project_is_empty(pool: PgPool) {
     );
 }
 
-/// A-8：chat 预算独立于访谈（16k vs 36k），且互不影响。
+/// A-8：chat 预算独立于访谈（两个独立常量，当前同为 16k），且互不影响。
 #[test]
 fn chat_budget_is_independent_from_interview_budget() {
     assert_eq!(CHAT_TOTAL_BUDGET_CHARS, 16_000);
-    assert_eq!(TOTAL_BUDGET_CHARS, 36_000);
+    assert_eq!(TOTAL_BUDGET_CHARS, 16_000);
 
     // 超预算时整节删除（仓库事实先删，其次记录节），记账 dropped。
     let long = "x".repeat(20_000);
