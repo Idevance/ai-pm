@@ -347,7 +347,6 @@ fn build_router(
         // P0 外部 Commit 采纳闭环（迁移 0054）。
         .merge(crate::pm_external_commits::router())
         // D-5 · 仓库分析报告：列表 / 详情 / 关闭（知识审阅报告页签 + review-center 卡片）。
-        .merge(crate::analysis_reports::router())
         // 冷启动导入：启动 / 轮询 / 取消 / apply（提案链）。
         .merge(crate::pm_imports::router())
         // 项目认知访谈（T-084）：DiscoverySession 读写 + 发现卡片确认（source=WEB）。
@@ -377,12 +376,6 @@ fn build_router(
         .merge(crate::ai_context_items::router())
         // Outbox 运维（T-061）：死信列表 / 死信重放 / 事件状态监控。
         .merge(crate::outbox_ops::router())
-        .merge(crate::intakes::router())
-        .merge(crate::knowledge_services::router())
-        // KP-3 KB 管理面（0065）：来源详情 / 记忆提案 / 记忆列表与详情（审核只走 K4）。
-        .merge(crate::kb_memory_api::router())
-        .merge(crate::retrieval::router())
-        .merge(crate::admin_config::router())
         // 执行端接入引导（T-080）：公开的 `/install`、`/install/{tool}`。
         .merge(crate::onboarding::router())
         // 技能包同源分发（T-089）：manifest + zip 下载（公开，`/install*` 已放行）。
@@ -391,10 +384,8 @@ fn build_router(
         .merge(crate::runner_package::router())
         // 开发环境目录（T-088）：设备登记 / 绑定 / 自检 / 撤销。
         .merge(crate::pm_devices::router())
-        // S01-04 认知（Run/Item/Knowledge）：人工启动 + 逐项确认。
+        // S01-04 认知（Run/Item/Knowledge）：人工启动 + 逐项确认（identity-synthesis 已随旧 PC 提案管线退役）。
         .merge(crate::pm_cognition::router())
-        // S01-05 项目基线：提案派生（知识+仓库快照）→ 逐项确认 → 版本不可变。
-        .merge(crate::pm_baseline::router())
         .merge(crate::pm_requirements::router())
         .merge(crate::pm_designs::router())
         .merge(crate::pm_plans::router())

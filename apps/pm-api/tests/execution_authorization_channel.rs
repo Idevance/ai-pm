@@ -445,97 +445,7 @@ async fn execution_authorization_cross_tenant_hidden(pool: PgPool) {
     assert_eq!(status, StatusCode::NOT_FOUND, "cross-tenant run hidden");
 }
 
-/// 矩阵③：系统 embedding 配置面（admin_config）。interactive 管理员读写
-/// 正常；同主体机器通道 GET/PUT 一律 403 且配置不变；普通成员 403。
-#[sqlx::test(migrations = "../../migrations")]
-async fn admin_config_channel_matrix(pool: PgPool) {
-    let app = authed_app(pool.clone());
-    let w = seed_team_world(&pool).await;
-    let _ = &w;
-    let put_body = serde_json::json!({
-        "endpoint": "http://127.0.0.1:11434",
-        "model": "bge-m3",
-        "enabled": false,
-    });
-
-    let status = status_of(
-        app.clone(),
-        call(
-            &interactive_token("usr-lead", 1),
-            "GET",
-            "/v1/admin/embedding-config",
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "interactive admin reads config");
-    let status = status_of(
-        app.clone(),
-        json_req(
-            &interactive_token("usr-lead", 1),
-            "PUT",
-            "/v1/admin/embedding-config",
-            put_body.clone(),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "interactive admin writes config");
-    let before = json_of(
-        app.clone()
-            .oneshot(call(
-                &interactive_token("usr-lead", 1),
-                "GET",
-                "/v1/admin/embedding-config",
-            ))
-            .await
-            .unwrap(),
-    )
-    .await;
-
-    for (channel, token) in machine_tokens("usr-lead", 1) {
-        let status = status_of(
-            app.clone(),
-            call(&token, "GET", "/v1/admin/embedding-config"),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{channel} read denied");
-        let status = status_of(
-            app.clone(),
-            json_req(
-                &token,
-                "PUT",
-                "/v1/admin/embedding-config",
-                put_body.clone(),
-            ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{channel} write denied");
-    }
-    let after = json_of(
-        app.clone()
-            .oneshot(call(
-                &interactive_token("usr-lead", 1),
-                "GET",
-                "/v1/admin/embedding-config",
-            ))
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(before, after, "machine denials leave config unchanged");
-
-    let status = status_of(
-        app,
-        call(
-            &interactive_token("usr-member", 1),
-            "GET",
-            "/v1/admin/embedding-config",
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "non-admin member denied");
-}
-
-/// 矩阵④：主体激活面（principals PATCH）。interactive 管理员正常；同主体
+/// 矩阵③：主体激活面（principals PATCH）。interactive 管理员正常；同主体
 /// 机器通道 403 且目标主体激活态不变。
 #[sqlx::test(migrations = "../../migrations")]
 async fn principals_patch_channel_matrix(pool: PgPool) {
@@ -588,7 +498,7 @@ async fn principals_patch_channel_matrix(pool: PgPool) {
     assert!(active, "machine denials must not flip activation");
 }
 
-/// 矩阵⑤：设备凭据/权限管理面（pm_devices ensure_credential_manager）。
+/// 矩阵④：设备凭据/权限管理面（pm_devices ensure_credential_manager）。
 /// 交互管理员可管理租户内设备；机器通道只能作用于**自己名下**设备（显式
 /// 资源授权），借管理员角色管理他人设备一律 404 不泄露存在性。
 #[sqlx::test(migrations = "../../migrations")]
@@ -652,7 +562,7 @@ async fn pm_devices_channel_matrix(pool: PgPool) {
     assert_eq!(status, StatusCode::CONFLICT, "human owner passes guard");
 }
 
-/// 矩阵⑥：Team LLM 模型目录/授权/策略面（team_llm_catalog require_admin）。
+/// 矩阵⑤：Team LLM 模型目录/授权/策略面（team_llm_catalog require_admin）。
 /// interactive Team Owner 正常读目录；同主体机器通道 403；普通成员 403。
 #[sqlx::test(migrations = "../../migrations")]
 async fn team_llm_catalog_channel_matrix(pool: PgPool) {

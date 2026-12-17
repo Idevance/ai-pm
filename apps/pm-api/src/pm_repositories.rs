@@ -21,11 +21,10 @@ use crate::routes::AppState;
 use crate::support::repos::guard_query_repo;
 use pm_application::repo::GuardQueryRepo;
 use pm_application::repository::{
-    analyze_repository, archive_repository, bind_repository_ssh_key, confirm_repository_version,
-    create_repository, delete_repository, ensure_ssh_key, import_ssh_key, list_repositories,
-    list_ssh_keys, rename_ssh_key, revoke_ssh_key, ssh_key_project_id, update_repository,
-    verify_repository, AnalyzeRepositoryRequest, ConfirmVersionRequest, CreateRepositoryRequest,
-    RepositoryError, UpdateRepositoryRequest,
+    archive_repository, bind_repository_ssh_key, confirm_repository_version, create_repository,
+    delete_repository, ensure_ssh_key, import_ssh_key, list_repositories, list_ssh_keys,
+    rename_ssh_key, revoke_ssh_key, ssh_key_project_id, update_repository, verify_repository,
+    ConfirmVersionRequest, CreateRepositoryRequest, RepositoryError, UpdateRepositoryRequest,
 };
 
 pub(crate) fn router() -> Router<AppState> {
@@ -41,14 +40,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/v1/pm/repositories/{repository_id}/verify",
             post(verify_handler),
-        )
-        // S1（2026-11-13）：单仓库手动增量分析 → 快照 intake（幂等键锚 commit
-        // + 触发时刻；HEAD 未前进也允许重触发，区别于 verify 联动）。
-        .route(
-            "/v1/pm/repositories/{repository_id}/analyze",
-            post(analyze_handler),
-        )
-        // S01-03 §6.2（G-05）：人类确认更新采用基准——不自动更新，不触碰正式基线。
+)        // S01-03 §6.2（G-05）：人类确认更新采用基准——不自动更新，不触碰正式基线。
         .route(
             "/v1/pm/repositories/{repository_id}/update-version",
             post(confirm_version_handler),
@@ -322,39 +314,6 @@ async fn verify_handler(
 /// S1（2026-11-13）：单仓库手动增量分析。
 ///
 /// 请求体可省略；`idempotency_key` 由调用方持有防双击（同键重放零副作用），
-/// 缺省时服务端按触发时刻生成新键 —— HEAD 未前进也允许重触发。
-/// 202 = 快照 intake 已受理；409 = 已有活跃分析；422 = 未核验 / 无分析锚点。
-#[derive(Debug, Default, Deserialize)]
-struct AnalyzeBody {
-    #[serde(default)]
-    idempotency_key: Option<String>,
-    #[serde(default)]
-    mode: Option<String>,
-}
-
-async fn analyze_handler(
-    State(state): State<AppState>,
-    Extension(principal): Extension<AuthedPrincipal>,
-    Path(repository_id): Path<Uuid>,
-    body: Option<Json<AnalyzeBody>>,
-) -> Response {
-    if let Err(resp) = repository_in_tenant(&state.pool, repository_id, principal.tenant_id).await {
-        return resp;
-    }
-    let actor = principal.audit_actor();
-    let parsed = body.map(|Json(body)| body);
-    let req = AnalyzeRepositoryRequest {
-        idempotency_key: parsed
-            .as_ref()
-            .and_then(|body| body.idempotency_key.clone()),
-        mode: parsed.as_ref().and_then(|body| body.mode.clone()),
-    };
-    match analyze_repository(&state.pool, repository_id, &actor, req).await {
-        Ok(outcome) => (StatusCode::ACCEPTED, Json(outcome)).into_response(),
-        Err(err) => repository_error(err),
-    }
-}
-
 async fn archive_handler(
     State(state): State<AppState>,
     Extension(principal): Extension<AuthedPrincipal>,

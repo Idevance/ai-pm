@@ -7,13 +7,11 @@
 // ≥128B，触发 result_large_err；装箱 Response 属反模式，整层显式豁免。
 #![allow(clippy::result_large_err)]
 
-pub mod admin_config;
 pub mod ai_context_items;
 pub mod ai_conversations;
 pub mod ai_roles;
 pub mod ai_team_monitor;
 pub mod ai_team_policies;
-pub mod analysis_reports;
 pub mod audit_stream;
 pub mod auth;
 pub mod command_center;
@@ -24,17 +22,13 @@ pub mod documents;
 pub mod feeds;
 pub mod files;
 pub mod human_consultations;
-pub mod intakes;
 pub mod issue_risk;
-pub mod kb_memory_api;
-pub mod knowledge_services;
 pub mod mcp_hosts;
 pub mod metrics;
 pub mod onboarding;
 pub mod outbox_ops;
 pub mod pm_acceptance;
 pub mod pm_artifacts;
-pub mod pm_baseline;
 pub mod pm_cognition;
 pub mod pm_delivery;
 pub mod pm_designs;
@@ -58,7 +52,6 @@ pub mod products;
 pub mod project_info;
 pub mod project_lifecycle;
 pub mod project_members;
-pub mod retrieval;
 pub mod routes;
 pub mod runner_package;
 pub mod setup;

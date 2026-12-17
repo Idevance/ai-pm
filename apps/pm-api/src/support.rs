@@ -21,7 +21,7 @@ pub enum ApiError {
     /// 动态文本错误（ACP-03 交互面）：InteractionError 携带运行时消息，
     /// 静态串变体装不下；状态码由映射方给出。
     Text(StatusCode, String),
-    /// 契约路由已挂接、业务未接线（KB/PC 服务化 V1 占位端口；501 ≠ 404 误导）。
+    /// 契约路由已挂接、业务未接线（501 ≠ 404 误导）。
     NotImplemented(&'static str),
     Internal(sqlx::Error),
 }
@@ -88,7 +88,7 @@ impl From<pm_application::interaction::InteractionError> for ApiError {
 /// 正式人工决策的**统一通道门**（DEV-TASK-038-SECURITY-04 / F-1，Default Deny）。
 ///
 /// 全部正式人工决策 REST 入口（需求确认/裁决、设计治理、计划取代、ACP-03 回复、
-/// PC/ProjC/KB 确认、验收裁决、审批裁决、监督否决/冻结、consultation 决策、
+/// 认知条目确认、验收裁决、审批裁决、监督否决/冻结、consultation 决策、
 /// external commit 采纳、REST 建任务、visualization 写面等）共用这一处判定，
 /// 不允许各 handler 自行实现不一致的通道判断。契约：
 ///
@@ -283,10 +283,6 @@ pub mod repos {
         pm_infrastructure::repo_lists::PgPmListRepo::new(pool.clone())
     }
 
-    pub fn baseline_repo(pool: &sqlx::PgPool) -> pm_infrastructure::repo_baseline::PgBaselineRepo {
-        pm_infrastructure::repo_baseline::PgBaselineRepo::new(pool.clone())
-    }
-
     pub fn cognition_repo(
         pool: &sqlx::PgPool,
     ) -> pm_infrastructure::repo_cognition::PgCognitionRepo {
@@ -337,11 +333,5 @@ pub mod repos {
         pool: &sqlx::PgPool,
     ) -> pm_infrastructure::repo_design_guard::PgDesignGuardRepo {
         pm_infrastructure::repo_design_guard::PgDesignGuardRepo::new(pool.clone())
-    }
-
-    pub fn kb_pc_query_repo(
-        pool: &sqlx::PgPool,
-    ) -> pm_infrastructure::repo_kb_pc_query::PgKbPcQueryRepo {
-        pm_infrastructure::repo_kb_pc_query::PgKbPcQueryRepo::new(pool.clone())
     }
 }
