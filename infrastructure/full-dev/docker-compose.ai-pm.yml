@@ -118,7 +118,7 @@ services:
     environment:
       DATABASE_URL: "${DATABASE_URL}"
       # DK-F：与分析完成→自动开访谈同一个开关（D-DK-9 / DK-E）。
-      # pm-worker 只消费 `kb.analysis.completed`（不跑编排循环），但两个
+      # pm-worker 只跑 outbox 消费（不跑编排循环），但两个
       # worker 必须同值——否则谁领到事件谁决定是否开访谈。
       AI_PM_DISCOVERY_ORCHESTRATOR: ${AI_PM_DISCOVERY_ORCHESTRATOR:-off}
       # deploy key 私钥解密主密钥（与 pm-api 同值）；KB 仓库快照分析在 worker 侧执行。

@@ -45,7 +45,6 @@
 | `figures/` | 44 | 跨主题共享图表和配图；场景专属图仍放在场景目录 |
 | `governance/` | 6 | 文档治理及平台治理、身份、授权和策略组合 |
 | `product/` | 17 | 产品定位、产品需求和 PRD |
-| `product-cognition-knowledge-base/` | 14 | 产品认知知识库及其详细需求材料 |
 | `project-ai-team-v2/` | 25 | 早期 Project AI Team V2 设计、实施和验收证据；与 PA-07 新基线冲突时以当前 PA-07 为准，历史材料不静默删除 |
 | `reference/` | 6 | 技术参考、盘点、迁移和开发协作资料 |
 | `runbooks/` | 4 | 开发、部署、登录链和运维操作手册 |
@@ -63,9 +62,7 @@
 
 - `architecture/smark-pm-architecture-decisions/`：当前 PA 决策文档集，是 Cognivance 业务与系统架构决策的首选入口。
 - `architecture/pa-07-implementation/`：PA-07 工程核对和实施映射产物。
-- `architecture/product-cognition/`：Product Cognition 领域模型与实施架构。
-- `architecture/knowledge-services/`：知识服务、Markdown 知识空间、索引和检索。
-- `architecture/four-domain/`：四域模型、权威边界、对象/关系注册及数据库映射。
+- `architecture/knowledge-services/`：Markdown 知识空间、索引与 Document Processing（TD-01..TD-04）；旧 PC/KB/ProjC 服务化与检索设计已随领域退役删除。
 - `architecture/phase4/`、`architecture/organization-accesss-v1/`：阶段性组织、权限和产品域设计资料；具体有效性以其决策状态为准。
 
 ### 3.2 Scenarios
