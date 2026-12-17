@@ -519,6 +519,13 @@ pub async fn propose_document(
     Ok(serde_json::to_value(outcome).unwrap_or_default())
 }
 
+// KB red-line confirm/veto 的分层门卫（PR #48 与 DEV-TASK-038-SECURITY-05 合并
+// 后的统一口径）：interactive-only 的身份门在 HTTP 层（pm-api `auth.rs`
+// `McpToolPermission::HumanInteractiveOnly`，仅放行 lmms interactive 人类 JWT）；
+// 工具层只保留 SEC-05 的 `ensure_human_decision_channel` 通道矩阵
+// （interactive | off-dev，机器凭据 Default Deny）。dev-off 仅存在于直连工具层
+// 的集成/开发路径，任何 HTTP 入口都不可达。
+
 /// 人类确认红线提案。
 pub async fn confirm_document_proposal(
     pool: &PgPool,

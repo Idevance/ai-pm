@@ -38,7 +38,7 @@ pub struct HumanActor {
     pub identity_id: Option<Uuid>,
     /// 执行端名（如 `codex` / `trae`），来自 key 的 `client_id` claim。
     pub client: Option<String>,
-    /// 认证形态：`api_key` / `interactive` / `unknown`。
+    /// 认证形态：`client_credential` / `api_key` / `interactive` / `off` / `unknown`。
     pub auth_mode: String,
 }
 

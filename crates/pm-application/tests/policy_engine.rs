@@ -24,6 +24,9 @@ escalate:                    # pre-execution human review; never evaluated for r
     - anomaly_baseline: true # M1: parses but never fires (no behavioral-baseline detector yet)
 
 red_lines:                   # pre-confirmation required, per role
+  # S02D-02 (DEF-02): confirmation commands are never auto-applied.
+  - command: approve_requirement_revision
+    required_role: project_owner
   - command: release_version
     required_role: release_manager
   - command: external_commitment
@@ -292,26 +295,31 @@ fn test_7_veto_window_defaults_and_per_command_override() {
     );
 }
 
-/// Brief 8) 未知命令 kind → AutoApply（黑名单模型默认放行）
+/// Brief 8) 未知命令 kind → AutoApply（黑名单模型默认放行）；正式确认命令必须红线。
 #[test]
-fn test_8_command_kind_unknown_to_policy_auto_applies() {
+fn test_8_unknown_command_auto_applies_but_requirement_confirmation_is_redline() {
     let engine = engine();
-    // rollback_command / approve_requirement_revision appear in no YAML section:
-    // the blacklist model lets them through.
+    // rollback_command is not listed in the policy and retains the documented
+    // blacklist default. Formal requirement confirmation is explicitly red-lined.
     assert_eq!(
         engine.evaluate(&rollback_command(), &ctx(Confidence::High, 0, false)),
         PolicyDecision::AutoApply
     );
+    let approval = ProjectCommand::ApproveRequirementRevision {
+        project_id: pm_domain::ProjectId::nil(),
+        requirement_id: pm_domain::RequirementId::nil(),
+        revision_id: pm_domain::RevisionId::nil(),
+    };
     assert_eq!(
-        engine.evaluate(
-            &ProjectCommand::ApproveRequirementRevision {
-                project_id: pm_domain::ProjectId::nil(),
-                requirement_id: pm_domain::RequirementId::nil(),
-                revision_id: pm_domain::RevisionId::nil(),
-            },
-            &ctx(Confidence::Medium, 1, false),
-        ),
-        PolicyDecision::AutoApply
+        engine.evaluate(&approval, &ctx(Confidence::Medium, 1, false)),
+        PolicyDecision::RequirePreConfirmation {
+            role: "project_owner".to_string()
+        }
+    );
+    assert!(engine.is_redline(&approval));
+    assert_eq!(
+        engine.required_role(&approval),
+        Some("project_owner".to_string())
     );
     assert!(!engine.is_redline(&rollback_command()));
     assert_eq!(engine.required_role(&rollback_command()), None);
