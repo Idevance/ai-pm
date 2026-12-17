@@ -12,7 +12,7 @@
 //! * 防重复发现：`UNIQUE(repository_id, commit_sha)` + 扫描锚点
 //!   `last_external_scan_commit_sha`，重复扫描 ON CONFLICT DO NOTHING。
 //!
-//! LLM 分层纪律与 [`crate::snapshot_analysis`] 同款：本层只依赖
+//! LLM 分层纪律（原快照分析层同款，该层已随 PC/KB 领域退役）：本层只依赖
 //! [`CommitAnalysisModel`] trait；实现放在 `pm-ai`（provider 路由 + 记账）。
 //! `Ok(None)` = 无可用 provider → 结构化派生（[`derived_analysis`]，
 //! analysis_mode='derived'）；`Err(_)` = 调用/解析失败 → 行入 `failed`

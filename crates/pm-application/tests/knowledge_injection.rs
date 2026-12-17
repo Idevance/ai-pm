@@ -10,11 +10,10 @@
 
 use pm_application::actor::AuditActor;
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
-use pm_application::discussion_memory::DiscussionMemoryInjectionMode;
 use pm_application::pm_write::{
     link_task_requirement, update_task, KnowledgeRefInput, UpdateTaskRequest,
 };
-use pm_application::run_context::get_run_context_with_injection;
+use pm_application::run_context::get_run_context_with;
 use pm_application::task_knowledge::{KnowledgeInjectionMode, MAX_SECTION_CHARS};
 use pm_domain::SYSTEM_TENANT;
 use sqlx::PgPool;
@@ -323,13 +322,12 @@ async fn sections_are_injected_when_enabled_and_absent_when_off(pool: PgPool) {
     .unwrap();
 
     // ① 开关 off → 契约不含 knowledge_sections。
-    let contract = get_run_context_with_injection(
+    let contract = get_run_context_with(
         &pool,
         fx.project_id,
         run_id,
         &token,
         1,
-        DiscussionMemoryInjectionMode::Off,
         KnowledgeInjectionMode::Off,
     )
     .await
@@ -342,13 +340,12 @@ async fn sections_are_injected_when_enabled_and_absent_when_off(pool: PgPool) {
     );
 
     // ② 开关 on → 章节正文注入，且取最新 published 修订。
-    let contract = get_run_context_with_injection(
+    let contract = get_run_context_with(
         &pool,
         fx.project_id,
         run_id,
         &token,
         1,
-        DiscussionMemoryInjectionMode::Off,
         KnowledgeInjectionMode::On,
     )
     .await
@@ -379,13 +376,12 @@ async fn sections_are_injected_when_enabled_and_absent_when_off(pool: PgPool) {
     )
     .await
     .unwrap();
-    let contract = get_run_context_with_injection(
+    let contract = get_run_context_with(
         &pool,
         fx.project_id,
         run_id,
         &token,
         1,
-        DiscussionMemoryInjectionMode::Off,
         KnowledgeInjectionMode::On,
     )
     .await

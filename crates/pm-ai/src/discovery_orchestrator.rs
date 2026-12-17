@@ -71,8 +71,7 @@ use crate::analysis_model::select_model_for_role;
 use crate::call_record::{self, elapsed_ms, PURPOSE_DISCOVERY_ORCHESTRATION};
 use crate::conversation_model::{self, ConversationTurn};
 use crate::discovery_context::{
-    InterviewContextBuilder, InterviewKind, KEY_KNOWLEDGE_DIGEST, KEY_PRODUCT_COGNITION,
-    KEY_PROJECT_PROFILE, KEY_REQUIREMENTS, KEY_TASKS,
+    InterviewContextBuilder, InterviewKind, KEY_PROJECT_PROFILE, KEY_REQUIREMENTS, KEY_TASKS,
 };
 use crate::discovery_writeback::{DraftOutcomeKind, NoWriteBack, WriteBackHook};
 use crate::model::ModelError;
@@ -94,7 +93,10 @@ pub const MAX_TURN_CHARS: usize = 2_000;
 /// 提示词总预算（字符；§5.3 六节 + 骨架的定值，D-DK-7）。
 /// 数值单一真源 = discovery_context::TOTAL_BUDGET_CHARS（批 D-2：
 /// 两处 36k 字面量收敛，调参只动 context 侧）。
-pub const TOTAL_PROMPT_CHARS: usize = crate::discovery_context::TOTAL_BUDGET_CHARS;
+/// 编排器提示总预算：与访谈注入预算（[`crate::discovery_context::
+/// TOTAL_BUDGET_CHARS`]）**解耦**——本预算还要容纳最近对话轮（12k）。
+/// 组成：全部小节上限之和 16,000 + 对话轮 6×2,000 + 骨架提示 ≈ 30,000。
+pub const TOTAL_PROMPT_CHARS: usize = 30_000;
 /// 同一槽位连续失败多少轮 → 升级为人工介入（§4.3）。
 pub const MAX_SLOT_STREAK: u8 = 3;
 /// 连续多少轮契约不合规 → 升级为人工介入（§4.5）。
@@ -144,8 +146,6 @@ pub enum SectionId {
     /// 角色 + 安全边界 + 本轮任务 + 输出契约（不裁）。
     Skeleton,
     S1Project,
-    S2Cognition,
-    S3Digest,
     S4Requirements,
     S5Tasks,
     S6Interview,
@@ -156,21 +156,17 @@ impl SectionId {
         match self {
             SectionId::Skeleton => "skeleton",
             SectionId::S1Project => "S1_project",
-            SectionId::S2Cognition => "S2_cognition",
-            SectionId::S3Digest => "S3_kb_digest",
             SectionId::S4Requirements => "S4_requirements",
             SectionId::S5Tasks => "S5_tasks",
             SectionId::S6Interview => "S6_interview",
         }
     }
 
-    /// 单节字符上限（§5.3 表；合计 36,000）。
+    /// 单节字符上限（§5.3 表；合计 16,000；S2/S3 已随 PC/KB 领域退役）。
     pub fn cap(self) -> usize {
         match self {
             SectionId::Skeleton => 2_000,
             SectionId::S1Project => 2_000,
-            SectionId::S2Cognition => 8_000,
-            SectionId::S3Digest => 12_000,
             SectionId::S4Requirements => 4_000,
             SectionId::S5Tasks => 2_000,
             SectionId::S6Interview => 6_000,
@@ -181,8 +177,6 @@ impl SectionId {
         match self {
             SectionId::Skeleton => "骨架",
             SectionId::S1Project => "S1 项目画像",
-            SectionId::S2Cognition => "S2 产品认知",
-            SectionId::S3Digest => "S3 知识摘要",
             SectionId::S4Requirements => "S4 需求现状",
             SectionId::S5Tasks => "S5 任务现状",
             SectionId::S6Interview => "S6 本次访谈",
@@ -193,12 +187,7 @@ impl SectionId {
 /// 超预算时的整节裁剪顺序（§5.3 / D-DK-7：先砍低优先级的 S5，最后 S3）。
 /// 与 discovery_context::DROP_ORDER（字符串键版）语义必须一致
 /// ——由 discovery_drop_orders_are_semantically_aligned 测试锁定。
-pub const DROP_ORDER: [SectionId; 4] = [
-    SectionId::S5Tasks,
-    SectionId::S4Requirements,
-    SectionId::S2Cognition,
-    SectionId::S3Digest,
-];
+pub const DROP_ORDER: [SectionId; 2] = [SectionId::S5Tasks, SectionId::S4Requirements];
 
 /// 一个注入小节。DK-C 通过 [`DiscoveryOrchestratorWorker::with_supplemental_sections`]
 /// 提供 S1~S5；本批只有 S6（设计 §10：S6-only 也能过 C1~C6 夹具）。
@@ -283,11 +272,9 @@ pub fn assemble_prompt(
     sections: &[PromptSection],
     turns: Vec<ConversationTurn>,
 ) -> AssembledPrompt {
-    // 1) 收集并逐节截断（小节按固定顺序渲染：S1,S2,S3,S4,S5,S6）。
+    // 1) 收集并逐节截断（小节按固定顺序渲染：S1,S4,S5,S6；S2/S3 已随 PC/KB 领域退役）。
     let canonical = [
         SectionId::S1Project,
-        SectionId::S2Cognition,
-        SectionId::S3Digest,
         SectionId::S4Requirements,
         SectionId::S5Tasks,
         SectionId::S6Interview,
@@ -1057,10 +1044,8 @@ impl DiscoveryOrchestratorWorker {
                         "interview context over budget (DK-C): sections dropped"
                     );
                 }
-                const S1_TO_S5: [(&str, SectionId); 5] = [
+                const S1_TO_S5: [(&str, SectionId); 3] = [
                     (KEY_PROJECT_PROFILE, SectionId::S1Project),
-                    (KEY_PRODUCT_COGNITION, SectionId::S2Cognition),
-                    (KEY_KNOWLEDGE_DIGEST, SectionId::S3Digest),
                     (KEY_REQUIREMENTS, SectionId::S4Requirements),
                     (KEY_TASKS, SectionId::S5Tasks),
                 ];

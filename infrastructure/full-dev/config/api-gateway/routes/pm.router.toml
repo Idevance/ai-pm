@@ -38,14 +38,6 @@ service    = "pm-api"
 public     = true
 timeout_ms = 300000
 
-# 5) D-4 业务身份综合：同步 LLM 长调用——路由级超时覆盖
-#    （ADR-003；全局 3000ms 不足以覆盖 DeepSeek 三草案生成）。
-[[route]]
-upstream   = "/v1/pm/projects/{rest}/cognition/identity-synthesis"
-downstream = "/v1/pm/projects/{rest}/cognition/identity-synthesis"
-service    = "pm-api"
-timeout_ms = 180000
-
 [[route]]
 upstream   = "/v1/pm/{rest}"
 downstream = "/v1/pm/{rest}"
@@ -56,40 +48,4 @@ upstream   = "/v1/pm"
 downstream = "/v1/pm"
 service    = "pm-api"
 
-# 3) /v1/admin/*：系统级配置管理面（apps/pm-api/src/admin_config.rs，
-#    /admin/settings 页后端）。此前缺路由，网关落 fallback 报 unknown service，
-#    管理页被误显示为「需要系统管理员」（2026-11-12 实测：pm-api 直连 200、
-#    经网关 404）。
-[[route]]
-upstream   = "/v1/admin/{rest}"
-downstream = "/v1/admin/{rest}"
-service    = "pm-api"
 
-# 4) /v1/kb/* 与 /v1/pc/*：KB-PC 服务化 API（apps/pm-api/src/knowledge_services.rs
-#    + kb_memory_api.rs，均 merge 进 pm-api 主路由）。此前缺路由，网关报
-#    unknown service，知识库页「影响分析」整块报「加载失败」（2026-11-13
-#    UI 冒烟实测：pm-api 直连 200、经网关 404）。
-[[route]]
-upstream   = "/v1/kb/{rest}"
-downstream = "/v1/kb/{rest}"
-service    = "pm-api"
-
-[[route]]
-upstream   = "/v1/pc/{rest}"
-downstream = "/v1/pc/{rest}"
-service    = "pm-api"
-
-# 5) /v1/projc/*：ProjC 认知对象浏览面（apps/pm-api/src/knowledge_services.rs
-#    /v1/projc/objects）。此前缺路由，知识库页「影响分析（跨域关系遍历）」
-#    报「加载失败」（2026-11-24 full-dev UI 冒烟实测：pm-api 直连 401、
-#    经网关 404）——与 11-13 /v1/kb、/v1/pc 缺路由同类复发，新命名空间
-#    落地时必须同步补本清单。
-[[route]]
-upstream   = "/v1/projc/{rest}"
-downstream = "/v1/projc/{rest}"
-service    = "pm-api"
-
-[[route]]
-upstream   = "/v1/projc"
-downstream = "/v1/projc"
-service    = "pm-api"

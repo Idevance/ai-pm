@@ -212,14 +212,6 @@ pub struct RunContract {
     pub acceptance_criteria: Vec<AcceptanceCriterionView>,
     pub repositories: Vec<RepositoryView>,
     pub knowledge_refs: Vec<KnowledgeRefView>,
-    /// KP-3 Discussion Memory 注入（用户裁决 B，2026-11-08；差异说明 D-KP3-7）：按 Task
-    /// 检索的 L1 记忆 CURRENT 版本摘要（task 本身 + 关联需求为主题，`kb.memory_ref`
-    /// subject ⋈ `kb.memory_revision` CURRENT）。开关 `AI_PM_DISCUSSION_MEMORY_INJECTION`
-    /// 默认 off；off 或无命中时**不序列化**——契约输出与 KP-3 前逐字节一致
-    /// （additive，`CONTRACT_VERSION` 不跳）。空集合只表示「当前浅层记忆中没有找到相关
-    /// 记录」，不代表过去从未讨论。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub discussion_memory: Vec<crate::discussion_memory::DiscussionMemoryView>,
     /// S05-02 知识注入（用户裁决 2026-11-10：显式锚点 + 人工确认）：任务**锚定**
     /// 的知识文档章节内容（`ai.document_section_index` 正文，非仅锚点）。
     /// 开关 `AI_PM_KNOWLEDGE_SECTION_INJECTION` 默认 off；off 或无锚点时**不
@@ -348,42 +340,20 @@ pub async fn get_run_context(
         run_id,
         lease_token,
         generation,
-        crate::discussion_memory::DiscussionMemoryInjectionMode::from_env(),
+        crate::task_knowledge::KnowledgeInjectionMode::from_env(),
     )
     .await
 }
 
 /// [`get_run_context`] 的显式注入开关形态（测试与需要固定口径的调用方使用，避免
-/// 依赖进程级环境变量）。
+/// 依赖进程级环境变量）。KP-3 Discussion Memory 注入已随旧 KB 领域退役，
+/// 仅保留 S05-02 知识章节注入开关。
 pub async fn get_run_context_with(
     pool: &PgPool,
     project_id: Uuid,
     run_id: Uuid,
     lease_token: &str,
     generation: i32,
-    injection: crate::discussion_memory::DiscussionMemoryInjectionMode,
-) -> Result<RunContract, LeaseError> {
-    get_run_context_with_injection(
-        pool,
-        project_id,
-        run_id,
-        lease_token,
-        generation,
-        injection,
-        crate::task_knowledge::KnowledgeInjectionMode::from_env(),
-    )
-    .await
-}
-
-/// [`get_run_context_with`] 的双开关形态：Discussion Memory 注入 + **S05-02
-/// 知识章节注入**。两个开关独立，互不影响（各自默认 off）。
-pub async fn get_run_context_with_injection(
-    pool: &PgPool,
-    project_id: Uuid,
-    run_id: Uuid,
-    lease_token: &str,
-    generation: i32,
-    injection: crate::discussion_memory::DiscussionMemoryInjectionMode,
     knowledge_injection: crate::task_knowledge::KnowledgeInjectionMode,
 ) -> Result<RunContract, LeaseError> {
     let lease = verify_lease(pool, project_id, run_id, lease_token, generation).await?;
@@ -578,14 +548,6 @@ pub async fn get_run_context_with_injection(
             content_hash: goal.content_hash,
         });
 
-    // KP-3：Discussion Memory 按 Task 检索注入（只取 CURRENT 版本；开关 off = 不查询）。
-    let discussion_memory = if injection.enabled() {
-        crate::discussion_memory::discussion_memory_for_task(pool, project_id, lease.task_id)
-            .await?
-    } else {
-        Vec::new()
-    };
-
     Ok(RunContract {
         contract_version: CONTRACT_VERSION,
         goal,
@@ -615,7 +577,6 @@ pub async fn get_run_context_with_injection(
         acceptance_criteria,
         repositories,
         knowledge_refs,
-        discussion_memory,
         knowledge_sections,
         policy,
     })

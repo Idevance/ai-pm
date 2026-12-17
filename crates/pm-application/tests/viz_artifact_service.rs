@@ -452,9 +452,6 @@ async fn accept_does_not_touch_business_tables(pool: PgPool) {
         "delivery.task",
         "design.design",
         "design.adr",
-        "kb.document",
-        "kb.memory",
-        "pc.cognition_object",
         "ai.cognition_item",
     ] {
         let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))

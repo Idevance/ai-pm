@@ -83,13 +83,13 @@ impl OutboxAppend for PgOutboxAppend {
 /// 「消费了但没人产生」。本目录把三处收敛到一处。
 ///
 /// V1.1 §13.3（KB-PC 服务化）起，跨服务事件的 wire 权威 =
-/// `kb-pc-contracts::events::CATALOG`（event_version / payload schema /
+/// 事件线协议（event_version / payload schema /
 /// producer 消费方契约）；本目录是**运行时登记面**（has_handler /
 /// enabled_by_default），`event_type` 字符串一律引用契约 crate 常量。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventSpec {
     pub event_type: &'static str,
-    /// 事件契约版本（ADR-11 additive-only；与 kb-pc-contracts 声明一致）。
+    /// 事件契约版本（ADR-11 additive-only）。
     pub event_version: u32,
     /// 是否存在真实消费 handler。`false` 的类型**禁止生产**——生产了也没人
     /// 消费，只会变成死信污染运维面板（§20.6「不假装消费」）。
@@ -121,13 +121,6 @@ pub const CATALOG: &[EventSpec] = &[
     },
     EventSpec {
         event_type: "ReviewCompleted",
-        event_version: 1,
-        has_handler: false,
-        enabled_by_default: false,
-        producer: "review/decide.rs",
-    },
-    EventSpec {
-        event_type: "KnowledgeBaseWriteRequested",
         event_version: 1,
         has_handler: false,
         enabled_by_default: false,
@@ -253,136 +246,6 @@ pub const CATALOG: &[EventSpec] = &[
         has_handler: false,
         enabled_by_default: false,
         producer: "design.rs（留位）",
-    },
-    // ── KB-PC 服务化 14 项跨服务事件（V1.1 §13.3；wire 权威=
-    // kb-pc-contracts::events::CATALOG，此处登记运行时面）。KP-1 起发布事务
-    // 真实生产 pc.cognition.version_published（pc/publish.rs ⑫b），Platform
-    // 消费面=状态感知留痕（kb_pc_handlers::PcVersionPublishedHandler）。
-    EventSpec {
-        event_type: kb_pc_contracts::events::INTAKE_RECEIVED,
-        event_version: 1,
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "intake.rs（intake 事务内）",
-    },
-    EventSpec {
-        event_type: kb_pc_contracts::events::KB_ANALYSIS_REQUESTED,
-        event_version: 1,
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "intake.rs（intake 路由）",
-    },
-    EventSpec {
-        event_type: kb_pc_contracts::events::KB_ANALYSIS_COMPLETED,
-        event_version: 1,
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "kb 桩（outbox_handlers.rs）",
-    },
-    EventSpec {
-        event_type: kb_pc_contracts::events::KB_COGNITION_SIGNAL_EMITTED,
-        event_version: 1,
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "kb 桩（outbox_handlers.rs）",
-    },
-    EventSpec {
-        event_type: kb_pc_contracts::events::KB_MEMORY_APPROVED,
-        event_version: 1,
-        // D-8：consumer 仅 platform（状态感知与待办）；不作为 PC 触发输入。
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "kb 记忆审核（Phase 4 留位）",
-    },
-    EventSpec {
-        event_type: kb_pc_contracts::events::PC_ANALYZE_REQUESTED,
-        event_version: 1,
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "intake.rs（RT 路由）",
-    },
-    EventSpec {
-        event_type: kb_pc_contracts::events::PC_DECISION_SUBMITTED,
-        event_version: 1,
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "intake.rs（product_decision 受理）",
-    },
-    EventSpec {
-        event_type: kb_pc_contracts::events::PC_ANALYSIS_COMPLETED,
-        event_version: 1,
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "pc 桩（outbox_handlers.rs）",
-    },
-    EventSpec {
-        event_type: kb_pc_contracts::events::PC_CHANGE_PROPOSED,
-        event_version: 1,
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "pc 桩（outbox_handlers.rs）",
-    },
-    EventSpec {
-        event_type: kb_pc_contracts::events::PC_CONFLICT_DETECTED,
-        event_version: 1,
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "pc 桩（outbox_handlers.rs）",
-    },
-    EventSpec {
-        event_type: kb_pc_contracts::events::PC_COGNITION_VERSION_PUBLISHED,
-        event_version: 1,
-        // KP-1：发布事务（pc/publish.rs ⑫b）生产 + Platform 留痕消费。
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "pc 发布事务（pc/publish.rs）",
-    },
-    EventSpec {
-        event_type: kb_pc_contracts::events::PC_EVIDENCE_REQUESTED,
-        event_version: 1,
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "pc 桩（outbox_handlers.rs）",
-    },
-    // ── P3-11 ProjC 独立域事件族（T-1/T-2/T-3 阶段一；wire 权威=
-    // kb-pc-contracts::events::CATALOG）。提案/发布链生产 + Platform 留痕消费
-    // （ProjChangeProposedHandler / ProjcVersionPublishedHandler）。
-    EventSpec {
-        event_type: kb_pc_contracts::events::PROJ_CHANGE_PROPOSED,
-        event_version: 1,
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "projc 分析起草（projc/proposal.rs）",
-    },
-    EventSpec {
-        event_type: kb_pc_contracts::events::PROJ_COGNITION_VERSION_PUBLISHED,
-        event_version: 1,
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "projc 发布事务（projc/publish.rs）",
-    },
-    EventSpec {
-        event_type: kb_pc_contracts::events::PROCESSING_FAILED,
-        event_version: 1,
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "任意服务失败上报",
-    },
-    EventSpec {
-        event_type: kb_pc_contracts::events::KB_DOCUMENT_REVISION_PUBLISHED,
-        event_version: 1,
-        // 消费方 = 检索索引管线（WP-3，尚未落地）→ 当前由**留痕型 handler**
-        // `KbDocumentRevisionPublishedHandler` 承接（把「修订已正式发布」记进平台
-        // 通知面，去重键 = revision_id）；WP-3 接手同一事件、同一 trait 形状，
-        // worker 装配不动。
-        //
-        // 生产侧为何现在就产：WP-0 事务性事件红线——确认与事件必须同事务提交，
-        // 不得先改库态再异步补事件。消费端缺席期不影响正确性：事件不丢
-        //（outbox 持久化 + 幂等键 `kb_document_revision_published:{revision_id}`），
-        // WP-3 上线时由 `rebuild_kb_index` 全量重建对齐存量索引。
-        has_handler: true,
-        enabled_by_default: true,
-        producer: "kb_service/document.rs（KB 修订确认，WP-0）",
     },
 ];
 

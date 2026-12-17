@@ -341,9 +341,9 @@ CASES: list[dict] = [
     {
         "id": "S6-public-api",
         "task_row": "修改公共 API → 执行契约测试",
-        "file": "crates/kb-pc-contracts/src/lib.rs",
+        "file": "crates/pm-domain/src/lib.rs",
         "expect": lambda r: r["tier"] == 2 and len(r["affected_crates"]) >= 6,
-        "expect_desc": "tier=2（kb-pc-contracts 闭包≥6：全部直接依赖方及其契约测试都在执行集内）",
+        "expect_desc": "tier=2（pm-domain 闭包≥6：全部直接依赖方及其测试都在执行集内）",
     },
     {
         "id": "S7-ci-workflow",

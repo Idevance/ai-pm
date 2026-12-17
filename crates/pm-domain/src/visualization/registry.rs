@@ -112,7 +112,7 @@ pub struct RelationDefinition {
     /// 是否为业务事实（合成关系为 false）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub business_fact: bool,
-    /// 跨 Registry 来源标识（如 `pc.relationship_type`）。
+    /// 跨 Registry 来源标识（如 `delivery.task_status`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub type_key_source: Option<String>,
     /// 证据角色过滤（如 `evidence`）。

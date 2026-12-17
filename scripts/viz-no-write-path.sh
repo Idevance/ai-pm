@@ -37,7 +37,7 @@ VIZ_DIRS=(
 
 # 业务写路径模块（禁止被 viz 模块 import）。
 # 命名来自仓内既有写路径模块；命中即视为可视化获得了业务写能力。
-FORBIDDEN_PATTERN='pm_write|command_executor|command_center|pc::(publish|proposal)|design::|requirement::|task_transition|approval_decide|interaction_decide'
+FORBIDDEN_PATTERN='pm_write|command_executor|command_center|design::|requirement::|task_transition|approval_decide|interaction_decide'
 
 VIOLATIONS=0
 
@@ -64,12 +64,12 @@ for dir in "${VIZ_DIRS[@]}"; do
 done
 
 # 附加检查：SQL 写语句只允许落在 viz.*（自身基础设施数据，ADR V1.0.1 §2.1），
-# 触及任何**业务 schema**（delivery/design/pc/kb/ai/plan/core/governance）即越界。
+# 触及任何**业务 schema**（delivery/design/ai/plan/core/governance）即越界（pc/kb 已随旧领域退役）。
 # 注意：仅禁"写"（INSERT/UPDATE/DELETE），SELECT 不受限——投影层天然只读业务表。
 for dir in "${VIZ_DIRS[@]}"; do
   [ -d "$dir" ] || continue
   while IFS= read -r file; do
-    hits=$(grep -nEi '\b(INSERT[[:space:]]+INTO[[:space:]]+(delivery|design|pc|kb|ai|plan|core|governance)\.|UPDATE[[:space:]]+(delivery|design|pc|kb|ai|plan|core|governance)\.|DELETE[[:space:]]+FROM[[:space:]]+(delivery|design|pc|kb|ai|plan|core|governance)\.)' "$file" 2>/dev/null || true)
+    hits=$(grep -nEi '\b(INSERT[[:space:]]+INTO[[:space:]]+(delivery|design|ai|plan|core|governance)\.|UPDATE[[:space:]]+(delivery|design|ai|plan|core|governance)\.|DELETE[[:space:]]+FROM[[:space:]]+(delivery|design|ai|plan|core|governance)\.)' "$file" 2>/dev/null || true)
     if [ -n "$hits" ]; then
       while IFS= read -r line; do
         [ -z "$line" ] && continue

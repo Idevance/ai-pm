@@ -11,13 +11,11 @@
 
 pub mod acceptance_read;
 pub mod ai_team_monitor;
-pub mod baseline;
 pub mod cognition;
 pub mod customer;
 pub mod design_guard;
 pub mod guard_query;
 pub mod identity;
-pub mod kb_pc_query;
 pub mod lists;
 pub mod platform_ops;
 pub mod runs;
@@ -27,13 +25,11 @@ pub mod viz_read;
 
 pub use acceptance_read::AcceptanceReadRepo;
 pub use ai_team_monitor::AiTeamMonitorRepo;
-pub use baseline::{BaselineRepo, BaselineRepoError};
 pub use cognition::{CognitionRepo, CognitionRepoError};
 pub use customer::CustomerRepo;
 pub use design_guard::DesignGuardRepo;
 pub use guard_query::GuardQueryRepo;
 pub use identity::{IdentityRepo, IdentityRepoError};
-pub use kb_pc_query::KbPcQueryRepo;
 pub use lists::{ListPage, PmListRepo};
 pub use platform_ops::PlatformOpsRepo;
 pub use runs::RunRepo;

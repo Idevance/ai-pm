@@ -405,8 +405,6 @@ pub struct ProjectSnapshot {
     pub cognition_items: Value,
     pub cognition_runs: Value,
     pub knowledge: Value,
-    pub baseline_proposals: Value,
-    pub baseline_items: Value,
     pub tasks: Value,
     pub approvals: Value,
     pub proposals: Value,
@@ -449,22 +447,6 @@ impl ProjectSnapshot {
                 pool,
                 "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.id), '[]'::jsonb) FROM ( \
                    SELECT id, status, revision FROM delivery.task WHERE project_id = $1) x",
-                project_id,
-            )
-            .await,
-            baseline_proposals: rows(
-                pool,
-                "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.id), '[]'::jsonb) FROM ( \
-                   SELECT id, version, status, confirmed_by FROM ai.baseline_proposal \
-                    WHERE project_id = $1) x",
-                project_id,
-            )
-            .await,
-            baseline_items: rows(
-                pool,
-                "SELECT COALESCE(jsonb_agg(to_jsonb(x) ORDER BY x.id), '[]'::jsonb) FROM ( \
-                   SELECT id, proposal_id, state, decided_by, decision_note, content \
-                     FROM ai.baseline_item WHERE project_id = $1) x",
                 project_id,
             )
             .await,

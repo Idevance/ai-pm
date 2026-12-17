@@ -1,7 +1,7 @@
 //! DK-A 意图分类 LLM 实现（端口 `pm_application::conversation_router::IntentClassifier`；
 //! 设计 `docs/product/ai-pm-dialog-orchestration-design-v1.md` §2.4 规则 4）。
 //!
-//! 照 `snapshot_model` / `conversation_reply` 先例：
+//! 照 `conversation_reply` 先例：
 //! * 逐调用三级 provider 解析（项目指定严格不回退 → 租户首个 enabled → 无），
 //!   无 provider / 解析失败 → `ClassifierError::NoProvider`，**不记账**（无
 //!   provider 行可挂），上层落 chat；

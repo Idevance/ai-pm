@@ -1,7 +1,11 @@
 # Runbook：数据库迁移执行窗口约束（DDL × close 分类事务）
 
 > 状态：**生效约束**（2026-11-19，GAP-32 验收关闭登记；契约源=《Q10-R1-FIX 实施与验证报告 V1.0》§五.3 + 审批附件补充 B.3 +《GAP-32 验收裁决 V1.0》条目 4）。
-> 对象：所有对 `pc.*` / `projc.*` / `kb.*` / `core.*` 等业务 schema 的迁移（ALTER/DROP/建索引 CONCURRENTLY 除外规则见下）。
+> 对象：所有对 `core.*` / `delivery.*` / `ai.*` 等业务 schema 的迁移（ALTER/DROP/建索引 CONCURRENTLY 除外规则见下）。
+>
+> 历史注记（2026-12-17）：本约束最初针对旧 PC/KB/ProjC 领域（`pc.*` / `projc.*` / `kb.*`）与
+> `close_report` 分类事务的锁冲突；该触发链已随旧领域退役（migration 0067），窗口纪律对
+> 其余业务 schema 仍作为通用守则保留。
 
 ---
 

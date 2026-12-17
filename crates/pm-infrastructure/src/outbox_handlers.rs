@@ -440,29 +440,17 @@ impl OutboxHandler for DocprocSettleHandler {
     }
 }
 
-pub fn register_all_handlers(
-    worker: OutboxWorker,
-    pool: &PgPool,
-    snapshot_model: Option<
-        std::sync::Arc<dyn pm_application::snapshot_analysis::SnapshotAnalysisModel>,
-    >,
-    discovery_orchestrator_enabled: bool,
-) -> OutboxWorker {
-    super::kb_pc_handlers::register_kb_pc_handlers(
-        worker
-            .with_handler("TaskReady", Arc::new(TaskReadyHandler::new(pool.clone())))
-            .with_handler(
-                "DeliverySubmitted",
-                Arc::new(DeliverySubmittedHandler::new(pool.clone())),
-            )
-            .with_handler(
-                "RunCompleted",
-                Arc::new(RunCompletedHandler::new(pool.clone())),
-            )
-            .with_handler("DocprocJobCompleted", Arc::new(DocprocSettleHandler))
-            .with_handler("DocprocJobFailed", Arc::new(DocprocSettleHandler)),
-        pool,
-        snapshot_model,
-        discovery_orchestrator_enabled,
-    )
+pub fn register_all_handlers(worker: OutboxWorker, pool: &PgPool) -> OutboxWorker {
+    worker
+        .with_handler("TaskReady", Arc::new(TaskReadyHandler::new(pool.clone())))
+        .with_handler(
+            "DeliverySubmitted",
+            Arc::new(DeliverySubmittedHandler::new(pool.clone())),
+        )
+        .with_handler(
+            "RunCompleted",
+            Arc::new(RunCompletedHandler::new(pool.clone())),
+        )
+        .with_handler("DocprocJobCompleted", Arc::new(DocprocSettleHandler))
+        .with_handler("DocprocJobFailed", Arc::new(DocprocSettleHandler))
 }

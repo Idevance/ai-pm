@@ -9,6 +9,5 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
-pm-ai = { path = "../../crates/pm-ai" }
 pm-application = { path = "../../crates/pm-application" }
 pm-infrastructure = { path = "../../crates/pm-infrastructure" }

@@ -1441,19 +1441,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kb-pc-contracts"
-version = "1.0.0"
-dependencies = [
- "async-trait",
- "chrono",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "uuid",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1877,7 +1864,6 @@ version = "1.0.0"
 dependencies = [
  "async-trait",
  "chrono",
- "kb-pc-contracts",
  "pm-application",
  "pm-domain",
  "pm-infrastructure",
@@ -1903,7 +1889,6 @@ dependencies = [
  "digua_common_consul",
  "digua_common_jwt",
  "digua_file_sdk",
- "kb-pc-contracts",
  "pm-ai",
  "pm-application",
  "pm-domain",
@@ -1933,7 +1918,6 @@ dependencies = [
  "chrono",
  "flate2",
  "getrandom 0.3.4",
- "kb-pc-contracts",
  "pm-ai",
  "pm-domain",
  "pm-infrastructure",
@@ -1976,7 +1960,6 @@ dependencies = [
  "idevance-artifact-client",
  "idevance-sem-protocol",
  "idevance-sem-sdk",
- "kb-pc-contracts",
  "pm-ai",
  "pm-application",
  "pm-domain",
@@ -2017,7 +2000,6 @@ dependencies = [
 name = "pm-worker"
 version = "1.0.0"
 dependencies = [
- "pm-ai",
  "pm-application",
  "pm-infrastructure",
  "sqlx",

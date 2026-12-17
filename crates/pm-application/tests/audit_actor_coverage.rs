@@ -43,32 +43,9 @@ const PRODUCTION_SITES: &[(&str, usize)] = &[
     // 写入已归并到 pm_write::insert_tenant_audit 单点（批 A2，原四条清单项撤销；
     // 转发壳只带 target_type，不再含 INSERT 文本）。
     ("crates/pm-application/src/pm_write/support.rs", 1),
-    // KB-PC 服务化（0048 Intake）：信号路由留痕（系统面 dispatch principal，四列显式 NULL；
-    // 批 C-3 拆目录后落点 intake/signal.rs）
-    ("crates/pm-application/src/intake/signal.rs", 1),
     // KB-PC 服务化：intake_task 人工重试（REST 面，写全四身份列；批 B 收尾迁仓储）
     // 与 outbox 死信重放（A12）、设备声明忽略（T-088）一并落 repo_platform_ops.rs
     ("crates/pm-infrastructure/src/repo_platform_ops.rs", 3),
-    // Checkpoint-1：KB 仓库快照分析 + PC 认知派生（worker 系统面 dispatch principal，四列显式 NULL）
-    ("crates/pm-infrastructure/src/kb_pc_analysis.rs", 2),
-    // KP-1 / PC-01B 发布事务（pc/publish.rs）：⑫ pc_version.publish（发布者四列）
-    // + CAS 失配补偿 pc_version.publish_failed（系统面 dispatch principal，四列显式 NULL）
-    ("crates/pm-application/src/pc/publish.rs", 2),
-    // Client Registry（0049，跨批补登记）：设备凭据 issue/revoke/permissions 审计
-    // （原在 device_credential.rs，批 A2 归并入 pm_write/support.rs 单点）
-    // KP-3 KB 三层最小面（0065）：来源登记/关联、记忆提案、K4 审核（批准/驳回/退回）共用本
-    // helper（REST 面真人或 Key 调用方，四身份列全写；source_kind='kb_service'）
-    ("crates/pm-application/src/kb_service/mod.rs", 1),
-    // KP-2 / PC-01C 确认闭环（pc/proposal.rs）：pc_proposal.create/submit/withdraw/approve/reject
-    // 共用本 helper（审批=真人四列；分析起草=系统面 dispatch principal，三身份列 NULL 显式写）
-    ("crates/pm-application/src/pc/proposal.rs", 1),
-    // P3-11 ProjC 发布事务（projc/publish.rs）：projc_version.publish（发布者四列）
-    // + CAS 失配补偿 projc_version.publish_failed（系统面 dispatch principal，四列显式 NULL）
-    // ——pc/publish.rs 同款镜像，T-1/T-2/T-3 阶段一
-    ("crates/pm-application/src/projc/publish.rs", 2),
-    // P3-11 ProjC 确认闭环（projc/proposal.rs）：projc_proposal.create/submit/withdraw/
-    // approve/reject 共用本 helper（pc/proposal.rs 同款镜像）
-    ("crates/pm-application/src/projc/proposal.rs", 1),
     // P4-ORG Product 域（product.rs）：product / product_member 变更留痕
     // （governance.tenant_audit_log，发布者四列）
     ("crates/pm-application/src/product.rs", 1),
