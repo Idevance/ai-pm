@@ -264,7 +264,11 @@ pub async fn run_evaluation(
     let all_required_passed = per_criterion
         .iter()
         .all(|(c, passed, _)| !c.required || *passed);
-    let result = if all_required_passed { "passed" } else { "failed" };
+    let result = if all_required_passed {
+        "passed"
+    } else {
+        "failed"
+    };
     let evidence_set_hash = evidence_set_hash(&per_criterion);
     let snapshot_hash = snapshot_hash(&manifest_hash, result, &evidence_set_hash, &per_criterion);
 
@@ -351,7 +355,11 @@ pub async fn run_evaluation(
     eprintln!("[wp-debug] eval insert rows: {:?}", evaluation_id);
     let evaluation_id = match evaluation_id {
         Some(v) => v,
-        None => return Err(PmWriteError::ValidationMsg(format!("eval insert matched 0 rows; manifest={manifest_hash}"))),
+        None => {
+            return Err(PmWriteError::ValidationMsg(format!(
+                "eval insert matched 0 rows; manifest={manifest_hash}"
+            )))
+        }
     };
 
     for (c, passed, evidence) in &per_criterion {
@@ -524,9 +532,17 @@ async fn preflight_manifest(
     .map_err(PmWriteError::Db)?;
     let rows = rows
         .into_iter()
-        .map(|(id, criterion_key, required, verification_kind, criterion_definition_hash)| {
-            CriterionRow { id, criterion_key, required, verification_kind, criterion_definition_hash }
-        })
+        .map(
+            |(id, criterion_key, required, verification_kind, criterion_definition_hash)| {
+                CriterionRow {
+                    id,
+                    criterion_key,
+                    required,
+                    verification_kind,
+                    criterion_definition_hash,
+                }
+            },
+        )
         .collect::<Vec<_>>();
     let required_count = rows.iter().filter(|c| c.required).count();
     let revision_id: Uuid = sqlx::query_scalar(
@@ -538,7 +554,11 @@ async fn preflight_manifest(
     .fetch_one(pool)
     .await
     .map_err(PmWriteError::Db)?;
-    Ok(Manifest { revision_id, rows, required_count })
+    Ok(Manifest {
+        revision_id,
+        rows,
+        required_count,
+    })
 }
 
 fn sha256_hex(input: &str) -> String {
@@ -567,7 +587,10 @@ fn manifest_hash(rows: &[CriterionRow]) -> String {
 fn evidence_set_hash(per_criterion: &[(CriterionRow, bool, Vec<Uuid>)]) -> String {
     let mut parts: Vec<String> = per_criterion
         .iter()
-        .flat_map(|(c, _, evs)| evs.iter().map(move |e| format!("{}|{}", c.criterion_key, e)))
+        .flat_map(|(c, _, evs)| {
+            evs.iter()
+                .map(move |e| format!("{}|{}", c.criterion_key, e))
+        })
         .collect();
     parts.sort();
     sha256_hex(&parts.join("\n"))
@@ -582,9 +605,11 @@ fn snapshot_hash(
     let mut parts: Vec<String> = std::iter::once(format!("manifest={manifest_hash}"))
         .chain(std::iter::once(format!("result={result}")))
         .chain(std::iter::once(format!("evidence={evidence_set_hash}")))
-        .chain(per_criterion.iter().map(|(c, passed, evs)| {
-            format!("{}|{}|{}", c.criterion_key, passed, evs.len())
-        }))
+        .chain(
+            per_criterion
+                .iter()
+                .map(|(c, passed, evs)| format!("{}|{}|{}", c.criterion_key, passed, evs.len())),
+        )
         .collect();
     parts.sort();
     sha256_hex(&parts.join("\n"))
@@ -616,15 +641,20 @@ async fn view_of_existing(
     work_package_id: Uuid,
     evaluation_id: Uuid,
 ) -> Result<EvaluationView, PmWriteError> {
-    let (evaluation_no, result, manifest, evidence, snapshot): (i32, String, String, String, String) =
-        sqlx::query_as(
-            "SELECT evaluation_no, result, criteria_manifest_hash, evidence_set_hash, snapshot_hash \
+    let (evaluation_no, result, manifest, evidence, snapshot): (
+        i32,
+        String,
+        String,
+        String,
+        String,
+    ) = sqlx::query_as(
+        "SELECT evaluation_no, result, criteria_manifest_hash, evidence_set_hash, snapshot_hash \
              FROM delivery.work_package_outcome_evaluation WHERE id = $1",
-        )
-        .bind(evaluation_id)
-        .fetch_one(pool)
-        .await
-        .map_err(PmWriteError::Db)?;
+    )
+    .bind(evaluation_id)
+    .fetch_one(pool)
+    .await
+    .map_err(PmWriteError::Db)?;
     let (status_after,): (String,) = sqlx::query_as(
         "SELECT status FROM delivery.work_package \
          WHERE tenant_id = $1 AND project_id = $2 AND id = $3",

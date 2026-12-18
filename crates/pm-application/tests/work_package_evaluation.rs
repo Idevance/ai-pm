@@ -67,7 +67,6 @@ fn one_required(code: &str) -> CreateWorkPackageRequest {
     .unwrap()
 }
 
-
 async fn current_revision(pool: &PgPool, work_package_id: Uuid) -> i64 {
     sqlx::query_scalar("SELECT revision FROM delivery.work_package WHERE id = $1")
         .bind(work_package_id)
@@ -105,21 +104,35 @@ fn evidence_req(work_package_id: Uuid, criterion_id: Uuid, src: &str) -> RecordE
 async fn all_required_evidenced_passes_and_achieves(pool: PgPool) {
     let fx = fixture(&pool, "EVP-PASS").await;
     let wp = work_package::create_work_package(
-        &pool, SYSTEM_TENANT, fx.project_id, one_required("EVP-A"), &fx.root, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        one_required("EVP-A"),
+        &fx.root,
+        fx.human_id,
     )
     .await
     .unwrap();
     let cid = criterion_id_of(&pool, wp.id).await;
 
     work_package_evaluation::record_evidence(
-        &pool, SYSTEM_TENANT, fx.project_id,
-        evidence_req(wp.id, cid, "ci-run-1"), fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        evidence_req(wp.id, cid, "ci-run-1"),
+        fx.human_id,
     )
     .await
     .unwrap();
 
     let view = work_package_evaluation::run_evaluation(
-        &pool, SYSTEM_TENANT, fx.project_id, wp.id, wp.revision, "ev-pass-1", fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp.id,
+        wp.revision,
+        "ev-pass-1",
+        fx.human_id,
     )
     .await
     .unwrap();
@@ -141,18 +154,32 @@ async fn all_required_evidenced_passes_and_achieves(pool: PgPool) {
 async fn missing_evidence_fails_without_status_change(pool: PgPool) {
     let fx = fixture(&pool, "EVP-FAIL").await;
     let wp = work_package::create_work_package(
-        &pool, SYSTEM_TENANT, fx.project_id, one_required("EVP-B"), &fx.root, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        one_required("EVP-B"),
+        &fx.root,
+        fx.human_id,
     )
     .await
     .unwrap();
 
     let view = work_package_evaluation::run_evaluation(
-        &pool, SYSTEM_TENANT, fx.project_id, wp.id, wp.revision, "ev-fail-1", fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp.id,
+        wp.revision,
+        "ev-fail-1",
+        fx.human_id,
     )
     .await
     .unwrap();
     assert_eq!(view.result, "failed");
-    assert_eq!(view.work_package_status_after, "draft", "failure must not flip status");
+    assert_eq!(
+        view.work_package_status_after, "draft",
+        "failure must not flip status"
+    );
 
     let (status, ptr): (String, Option<Uuid>) = sqlx::query_as(
         "SELECT status, current_outcome_evaluation_id FROM delivery.work_package WHERE id = $1",
@@ -169,20 +196,34 @@ async fn missing_evidence_fails_without_status_change(pool: PgPool) {
 async fn invalidation_affects_future_evaluations_only(pool: PgPool) {
     let fx = fixture(&pool, "EVP-INV").await;
     let wp = work_package::create_work_package(
-        &pool, SYSTEM_TENANT, fx.project_id, one_required("EVP-C"), &fx.root, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        one_required("EVP-C"),
+        &fx.root,
+        fx.human_id,
     )
     .await
     .unwrap();
     let cid = criterion_id_of(&pool, wp.id).await;
     let eid = work_package_evaluation::record_evidence(
-        &pool, SYSTEM_TENANT, fx.project_id,
-        evidence_req(wp.id, cid, "ci-run-1"), fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        evidence_req(wp.id, cid, "ci-run-1"),
+        fx.human_id,
     )
     .await
     .unwrap();
 
     let v1 = work_package_evaluation::run_evaluation(
-        &pool, SYSTEM_TENANT, fx.project_id, wp.id, wp.revision, "ev-inv-1", fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp.id,
+        wp.revision,
+        "ev-inv-1",
+        fx.human_id,
     )
     .await
     .unwrap();
@@ -190,51 +231,88 @@ async fn invalidation_affects_future_evaluations_only(pool: PgPool) {
 
     // 失效该证据 → 重跑 failed；已达成的 outcome 不自动回退（§3.2/§7）。
     work_package_evaluation::invalidate_evidence(
-        &pool, SYSTEM_TENANT, fx.project_id, eid, "human_invalidated", None, None,
-        "证据对应的构建被发现用了过期基线", None, "inv-1", fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        eid,
+        "human_invalidated",
+        None,
+        None,
+        "证据对应的构建被发现用了过期基线",
+        None,
+        "inv-1",
+        fx.human_id,
     )
     .await
     .unwrap();
     let v2 = work_package_evaluation::run_evaluation(
-        &pool, SYSTEM_TENANT, fx.project_id, wp.id, current_revision(&pool, wp.id).await,
-        "ev-inv-2", fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp.id,
+        current_revision(&pool, wp.id).await,
+        "ev-inv-2",
+        fx.human_id,
     )
     .await
     .unwrap();
     assert_eq!(v2.result, "failed");
-    let status: String = sqlx::query_scalar("SELECT status FROM delivery.work_package WHERE id = $1")
-        .bind(wp.id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(status, "outcome_achieved", "invalidation must not auto-revert");
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM delivery.work_package WHERE id = $1")
+            .bind(wp.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        status, "outcome_achieved",
+        "invalidation must not auto-revert"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn reopen_clears_pointer_and_keeps_history(pool: PgPool) {
     let fx = fixture(&pool, "EVP-REOPEN").await;
     let wp = work_package::create_work_package(
-        &pool, SYSTEM_TENANT, fx.project_id, one_required("EVP-D"), &fx.root, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        one_required("EVP-D"),
+        &fx.root,
+        fx.human_id,
     )
     .await
     .unwrap();
     let cid = criterion_id_of(&pool, wp.id).await;
     work_package_evaluation::record_evidence(
-        &pool, SYSTEM_TENANT, fx.project_id,
-        evidence_req(wp.id, cid, "ci-run-1"), fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        evidence_req(wp.id, cid, "ci-run-1"),
+        fx.human_id,
     )
     .await
     .unwrap();
     let v = work_package_evaluation::run_evaluation(
-        &pool, SYSTEM_TENANT, fx.project_id, wp.id, wp.revision, "ev-ro-1", fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp.id,
+        wp.revision,
+        "ev-ro-1",
+        fx.human_id,
     )
     .await
     .unwrap();
     assert_eq!(v.result, "passed");
 
     work_package_evaluation::reopen(
-        &pool, SYSTEM_TENANT, fx.project_id, wp.id, "证据失效需返工",
-        current_revision(&pool, wp.id).await, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp.id,
+        "证据失效需返工",
+        current_revision(&pool, wp.id).await,
+        fx.human_id,
     )
     .await
     .unwrap();
@@ -264,27 +342,50 @@ async fn reopen_clears_pointer_and_keeps_history(pool: PgPool) {
 async fn operation_id_replay_returns_original(pool: PgPool) {
     let fx = fixture(&pool, "EVP-REPLAY").await;
     let wp = work_package::create_work_package(
-        &pool, SYSTEM_TENANT, fx.project_id, one_required("EVP-E"), &fx.root, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        one_required("EVP-E"),
+        &fx.root,
+        fx.human_id,
     )
     .await
     .unwrap();
     let cid = criterion_id_of(&pool, wp.id).await;
     work_package_evaluation::record_evidence(
-        &pool, SYSTEM_TENANT, fx.project_id,
-        evidence_req(wp.id, cid, "ci-run-1"), fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        evidence_req(wp.id, cid, "ci-run-1"),
+        fx.human_id,
     )
     .await
     .unwrap();
     let v1 = work_package_evaluation::run_evaluation(
-        &pool, SYSTEM_TENANT, fx.project_id, wp.id, wp.revision, "ev-replay", fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp.id,
+        wp.revision,
+        "ev-replay",
+        fx.human_id,
     )
     .await
     .unwrap();
     let v2 = work_package_evaluation::run_evaluation(
-        &pool, SYSTEM_TENANT, fx.project_id, wp.id, wp.revision, "ev-replay", fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp.id,
+        wp.revision,
+        "ev-replay",
+        fx.human_id,
     )
     .await
     .unwrap();
-    assert_eq!(v1.evaluation_id, v2.evaluation_id, "replay returns the original evaluation");
+    assert_eq!(
+        v1.evaluation_id, v2.evaluation_id,
+        "replay returns the original evaluation"
+    );
     assert_eq!(v1.snapshot_hash, v2.snapshot_hash);
 }
