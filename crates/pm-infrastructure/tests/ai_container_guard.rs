@@ -39,6 +39,9 @@ const CODE_WHITELIST: &[&str] = &[
     "crates/pm-mcp/src/tools.rs",
     // Requirement Projection / Command Center / Run Context / pm_write（Platform）
     "crates/pm-application/src/requirement_projection.rs",
+    // WorkPackage 修订投影（DEV-TASK-075；DEV-决策-010 授权的一等使用方，
+    // doc_type = "work-package"，与 Requirement Projection 同类）
+    "crates/pm-application/src/work_package_projection.rs",
     // Command Center（批 C-2 拆为目录；两表引用仅落 project.rs）
     "crates/pm-application/src/command_center/project.rs",
     "crates/pm-application/src/run_context.rs",
@@ -49,10 +52,16 @@ const CODE_WHITELIST: &[&str] = &[
     "crates/pm-infrastructure/src/repo_guard_query.rs",
 ];
 
-/// 迁移面基线（2026-11-09 基线合并）：`ai.document*` 的唯一合法迁移落点 =
-/// 0001_baseline.sql（pg_dump 终态）；此后任何新迁移（0002+）命中两表名即
-/// 违规（容器冻结）。
-const BASELINE_MIGRATION: &str = "0001_baseline.sql";
+/// 迁移面基线（2026-11-09 基线合并）：`ai.document*` 的合法迁移落点 =
+/// 0001_baseline.sql（pg_dump 终态）+ 明确豁免的扩展迁移（每条须有决策链
+/// 出处并只做容器规则扩展，不得读写容器行数据）。当前豁免：
+/// - 0069_wp_doc_type.sql：doc_type CHECK 扩展 `work-package` 值
+///   （DEV-TASK-075；DEV-决策-010 授权的 WorkPackage 一等使用方）。
+/// 其余新迁移（0002+）命中两表名即违规（容器冻结）。
+const MIGRATION_WHITELIST: &[&str] = &[
+    "0001_baseline.sql",
+    "0069_wp_doc_type.sql", // doc_type CHECK 扩展 work-package（DEV-决策-010）
+];
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -146,13 +155,15 @@ fn ai_document_container_user_set_does_not_grow() {
 #[test]
 fn ai_document_container_migration_set_is_frozen() {
     let root = repo_root();
+    let whitelist: std::collections::BTreeSet<String> =
+        MIGRATION_WHITELIST.iter().map(|s| s.to_string()).collect();
     let extra: Vec<String> = scan_migration_hits(&root)
         .into_iter()
-        .filter(|name| name != BASELINE_MIGRATION)
+        .filter(|name| !whitelist.contains(name))
         .collect();
     assert!(
         extra.is_empty(),
-        "migration files referencing ai.document* changed:\n  唯一合法落点 = {BASELINE_MIGRATION}（2026-11-09 基线合并）；新迁移不得触碰 ai.project_document/ai.document_revision（frozen shared container）: {extra:?}"
+        "migration files referencing ai.document* changed:\n  合法落点 = {MIGRATION_WHITELIST:?}（基线 + 明确豁免的扩展迁移，每条须有决策链出处）；新迁移不得触碰 ai.project_document/ai.document_revision（frozen shared container）: {extra:?}"
     );
 }
 

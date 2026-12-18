@@ -387,6 +387,7 @@ fn build_router(
         // S01-04 认知（Run/Item/Knowledge）：人工启动 + 逐项确认（identity-synthesis 已随旧 PC 提案管线退役）。
         .merge(crate::pm_cognition::router())
         .merge(crate::pm_requirements::router())
+        .merge(crate::pm_work_packages::router())
         .merge(crate::pm_designs::router())
         .merge(crate::pm_plans::router())
         // 文件代理（2026-11-07）：file-service 收口 mesh-only 后的用户面
