@@ -22,7 +22,11 @@ fn post_json(uri: &str, body: serde_json::Value) -> Request<Body> {
 }
 
 fn get(uri: &str) -> Request<Body> {
-    Request::builder().method("GET").uri(uri).body(Body::empty()).unwrap()
+    Request::builder()
+        .method("GET")
+        .uri(uri)
+        .body(Body::empty())
+        .unwrap()
 }
 
 async fn body_json(response: axum::response::Response) -> (StatusCode, serde_json::Value) {
@@ -82,7 +86,11 @@ async fn rest_create_evidence_evaluate_achieves(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "body: {body}");
-    let wp_id: Uuid = body["work_package"]["id"].as_str().unwrap().parse().unwrap();
+    let wp_id: Uuid = body["work_package"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
 
     // ② 视图带判据投影。
     let (status, body) = send(&pool, get(&format!("/v1/pm/work-packages/{wp_id}"))).await;
@@ -125,11 +133,12 @@ async fn rest_create_evidence_evaluate_achieves(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "body: {body}");
 
     // ④ 确定性评估 → passed → outcome_achieved。
-    let expected: i64 = sqlx::query_scalar("SELECT revision FROM delivery.work_package WHERE id = $1")
-        .bind(wp_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let expected: i64 =
+        sqlx::query_scalar("SELECT revision FROM delivery.work_package WHERE id = $1")
+            .bind(wp_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let (status, body) = send(
         &pool,
         post_json(
@@ -143,14 +152,18 @@ async fn rest_create_evidence_evaluate_achieves(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["evaluation"]["result"], "passed");
-    assert_eq!(body["evaluation"]["work_package_status_after"], "outcome_achieved");
+    assert_eq!(
+        body["evaluation"]["work_package_status_after"],
+        "outcome_achieved"
+    );
 
     // ⑤ operation_id 重放 → 同一评估。
-    let expected = sqlx::query_scalar::<_, i64>("SELECT revision FROM delivery.work_package WHERE id = $1")
-        .bind(wp_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let expected =
+        sqlx::query_scalar::<_, i64>("SELECT revision FROM delivery.work_package WHERE id = $1")
+            .bind(wp_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let (status, body2) = send(
         &pool,
         post_json(
@@ -207,7 +220,11 @@ async fn cross_project_work_package_is_404(pool: PgPool) {
         ),
     )
     .await;
-    let wp_id: Uuid = body["work_package"]["id"].as_str().unwrap().parse().unwrap();
+    let wp_id: Uuid = body["work_package"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
 
     // 从另一个项目的可见性视角访问 → 404（不泄露存在性）。测试 send 不带
     // 项目过滤的调用方上下文——两个项目同属 fixture team，这里的 404 面
