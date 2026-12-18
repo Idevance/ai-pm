@@ -260,6 +260,20 @@ pub async fn update_task(
                 "status transition rejected by the state machine (use the command channel with guard evidence)",
             )
         })?;
+        // 076 TR3（072 候选稿 §5）：UI 直写进入 ready 与命令通道同检——
+        // ready 受控转换点不论路径（唯一状态直写入口 = 本函数）。
+        if new_status == TaskStatus::Ready {
+            if let Some(violations) =
+                crate::work_package_traceability::tr3_ready_gate(&mut *tx, task_id)
+                    .await
+                    .map_err(PmWriteError::Db)?
+            {
+                return Err(PmWriteError::ValidationMsg(format!(
+                    "TR3 task contract incomplete: {}",
+                    violations.join("; ")
+                )));
+            }
+        }
     }
 
     sqlx::query(

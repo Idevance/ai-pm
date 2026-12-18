@@ -1,5 +1,8 @@
-//! DEV-TASK-076 · 标准级追溯集成测试（增量 1）：
-//! 三种指向的 TR5 保存校验（拒绝/通过）、交付状态三态派生、TR1/TR2 报告。
+//! DEV-TASK-076 · 标准级追溯集成测试（增量 1/2）：
+//! 三种指向的 TR5 保存校验（拒绝/通过）、交付状态三态派生、TR1/TR2 报告、
+//! TR3 ready 门禁与支撑性标记、TR2 计划提交阻止面。
+
+use std::sync::Arc;
 
 use pm_application::actor::AuditActor;
 use pm_application::bootstrap::{BootstrapRequest, bootstrap_project};
@@ -7,6 +10,7 @@ use pm_application::knowledge::KnowledgeRoot;
 use pm_application::requirement::{self, ConfirmRevisionRequest};
 use pm_application::work_package::{self, CreateWorkPackageRequest};
 use pm_application::work_package_traceability;
+use pm_application::{PgCommandExecutor, PolicyEngine, pm_write};
 use pm_domain::SYSTEM_TENANT;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -445,4 +449,357 @@ async fn decomposition_ref_requires_live_edge(pool: PgPool) {
     )
     .await
     .unwrap();
+}
+
+/// 建一个带主 WorkPackage 归属与 n 条验收标准的 Task（TR3 测试夹具）。
+async fn task_with_criteria(
+    pool: &PgPool,
+    fx: &Fx,
+    wp_id: Uuid,
+    code: &str,
+    criteria: usize,
+) -> (Uuid, Vec<Uuid>) {
+    let task_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.task (id, project_id, title, status, tenant_id) \
+         SELECT $1, $2, $3, 'draft', tenant_id FROM core.project WHERE id = $2",
+    )
+    .bind(task_id)
+    .bind(fx.project_id)
+    .bind(format!("task {code}"))
+    .execute(pool)
+    .await
+    .unwrap();
+    work_package::assign_primary_task(
+        pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        task_id,
+        wp_id,
+        None,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let mut ids = Vec::new();
+    for ordinal in 1..=criteria {
+        let tc: Uuid = sqlx::query_scalar(
+            "INSERT INTO delivery.task_acceptance_criterion \
+             (project_id, task_id, ordinal, text, tenant_id) \
+             SELECT project_id, id, $3, $4, tenant_id FROM delivery.task WHERE id = $1 \
+             RETURNING id",
+        )
+        .bind(task_id)
+        .bind(fx.project_id)
+        .bind(ordinal as i32)
+        .bind(format!("TC-{ordinal}"))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        ids.push(tc);
+    }
+    (task_id, ids)
+}
+
+async fn outcome_criterion_of(pool: &PgPool, wp_id: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "SELECT c.id FROM delivery.work_package_outcome_criterion c \
+         JOIN delivery.work_package w ON w.id = c.work_package_id \
+         WHERE c.work_package_revision_id = w.current_revision_id AND w.id = $1",
+    )
+    .bind(wp_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn tr3_ready_gate_and_supportive_marking(pool: PgPool) {
+    let fx = fixture(&pool, "T3-A").await;
+    let wp = work_package::create_work_package(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp_create("T3-W1"),
+        &fx.root,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let cid = outcome_criterion_of(&pool, wp.id).await;
+    let (task_id, tcs) = task_with_criteria(&pool, &fx, wp.id, "T3", 2).await;
+    let executor = PgCommandExecutor::new(pool.clone(), Arc::new(PolicyEngine::for_tests()));
+
+    // ① 两条判据都无交付指向、无支撑性 → ready 阻止（命令通道入口）。
+    let err = pm_write::mark_task_batch_ready(
+        &pool,
+        &executor,
+        SYSTEM_TENANT,
+        fx.project_id,
+        &[task_id],
+        &fx.human,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("TR3 task contract incomplete"),
+        "{err:?}"
+    );
+
+    // ② 支撑性不带理由 → 拒绝标记。
+    let err = work_package_traceability::mark_criterion_supportive(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        tcs[1],
+        true,
+        None,
+        fx.human_id,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("require a non-empty supportive_reason"),
+        "{err:?}"
+    );
+
+    // ③ TC-2 标为支撑性并写明理由；仍无交付指向 → ready 继续阻止。
+    work_package_traceability::mark_criterion_supportive(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        tcs[1],
+        true,
+        Some("支撑性：仅辅助 TC-1 的验证准备"),
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let err = pm_write::mark_task_batch_ready(
+        &pool,
+        &executor,
+        SYSTEM_TENANT,
+        fx.project_id,
+        &[task_id],
+        &fx.human,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("TR3 task contract incomplete"),
+        "{err:?}"
+    );
+
+    // ④ TC-1 登记交付指向 → 契约完整，ready 通过（UI 直写路径同检，
+    //    此处经命令通道验证主入口）。
+    work_package_traceability::save_delivery_ref(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        tcs[0],
+        cid,
+        None,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    pm_write::mark_task_batch_ready(
+        &pool,
+        &executor,
+        SYSTEM_TENANT,
+        fx.project_id,
+        &[task_id],
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM delivery.task WHERE id = $1")
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "ready");
+
+    // ⑤ 无主 WorkPackage 的 Task 不在交付链上 → 不受 TR3 约束。
+    let bare = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.task (id, project_id, title, status, tenant_id) \
+         SELECT $1, $2, 'bare', 'draft', tenant_id FROM core.project WHERE id = $2",
+    )
+    .bind(bare)
+    .bind(fx.project_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let executor2 = PgCommandExecutor::new(pool.clone(), Arc::new(PolicyEngine::for_tests()));
+    pm_write::mark_task_batch_ready(
+        &pool,
+        &executor2,
+        SYSTEM_TENANT,
+        fx.project_id,
+        &[bare],
+        &fx.human,
+    )
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn tr2_blocks_plan_submit_and_tr1_audited(pool: PgPool) {
+    let fx = fixture(&pool, "T2-A").await;
+    let (req_id, rev_id, _key) = approved_requirement(&pool, &fx, "T2-1").await;
+    let wp = work_package::create_work_package(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp_create("T2-W1"),
+        &fx.root,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let cid = outcome_criterion_of(&pool, wp.id).await;
+    work_package::pin_realizes(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp.id,
+        &work_package::RealizesPin {
+            requirement_id: req_id,
+            requirement_revision_id: rev_id,
+        },
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+
+    // 建计划（含 1 条任务建议）→ 首次提交：尚无物化任务，TR1/TR2 均无对象，放行。
+    let plan = pm_application::task_plan::create_plan(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        serde_json::from_value(serde_json::json!({
+            "title": "计划 T2",
+            "tasks": [
+                {"key": "T1", "title": "任务 T1", "acceptance_criteria": ["c1"]}
+            ]
+        }))
+        .unwrap(),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let plan_id = plan.plan.id;
+    let rev1: Uuid =
+        sqlx::query_scalar("SELECT current_revision_id FROM plan.task_plan WHERE id = $1")
+            .bind(plan_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    pm_application::task_plan::submit_plan_revision(&pool, SYSTEM_TENANT, plan_id, rev1, &fx.human)
+        .await
+        .unwrap();
+
+    // SQL 钉批准（走既有审批链超测试范围；materialize 只看状态字段），
+    // 物化后把计划带回 draft 以便再次提交同一修订。
+    sqlx::query("UPDATE plan.task_plan SET status = 'approved' WHERE id = $1")
+        .bind(plan_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE plan.task_plan_revision SET state = 'approved' WHERE id = $1")
+        .bind(rev1)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let materialized = pm_application::task_plan::materialize_plan(
+        &pool,
+        SYSTEM_TENANT,
+        plan_id,
+        serde_json::from_value(serde_json::json!({})).unwrap(),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let task_id: Uuid = materialized["created"][0]["task_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    work_package::assign_primary_task(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        task_id,
+        wp.id,
+        None,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let tc: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task_acceptance_criterion \
+         (project_id, task_id, ordinal, text, tenant_id) \
+         SELECT project_id, id, 1, 'TC', tenant_id FROM delivery.task WHERE id = $1 \
+         RETURNING id",
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE plan.task_plan SET status = 'draft' WHERE id = $1")
+        .bind(plan_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE plan.task_plan_revision SET state = 'draft', submitted_at = NULL WHERE id = $1",
+    )
+    .bind(rev1)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 再次提交：OC-1 必需且无交付方 → TR2 阻止。
+    let err = pm_application::task_plan::submit_plan_revision(
+        &pool,
+        SYSTEM_TENANT,
+        plan_id,
+        rev1,
+        &fx.human,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("TR2: required outcome criteria without a deliverer"),
+        "{err:?}"
+    );
+
+    // 登记交付指向后 → 提交通过；TR1 报告（realizes 无下游指向）随提交审计呈现。
+    work_package_traceability::save_delivery_ref(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        tc,
+        cid,
+        None,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    pm_application::task_plan::submit_plan_revision(&pool, SYSTEM_TENANT, plan_id, rev1, &fx.human)
+        .await
+        .unwrap();
+    let after: serde_json::Value = sqlx::query_scalar(
+        "SELECT after_data FROM governance.audit_log \
+         WHERE action = 'task_plan.submitted' ORDER BY created_at DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let tr1 = after["tr1_report"].as_array().expect("tr1_report in audit");
+    assert!(
+        tr1.iter().any(|r| r["kind"] == "realizes_no_downstream"),
+        "{tr1:?}"
+    );
 }

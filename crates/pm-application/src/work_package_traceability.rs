@@ -10,7 +10,7 @@
 //! 条目的 `id`（071 §7.3：跨修订稳定、删除留痕）；`criterion_key` = WP 结果
 //! 标准（DEV-决策-010 OD-02，跨修订稳定）。
 
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::pm_write::{PmWriteError, append_audit};
@@ -464,4 +464,230 @@ pub async fn tr2_report(
     .fetch_all(pool)
     .await
     .map_err(PmWriteError::Db)
+}
+
+// ─────────────────────────────────────────────── 门禁挂载（§5，增量 2）
+
+/// TR2 计划路径阻止面（§5；OD-05）：提交 Task Plan revision 时，本计划
+/// 物化任务的主 WorkPackage 当前修订中必需且无交付方的结果标准。
+/// 返回 (work_package_code, criterion_key) 列表；非空 = 阻止提交。
+pub(crate) async fn tr2_block_for_plan(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    plan_id: Uuid,
+) -> Result<Vec<(String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT w.code, c.criterion_key \
+         FROM delivery.work_package_outcome_criterion c \
+         JOIN delivery.work_package w \
+           ON w.tenant_id = c.tenant_id AND w.project_id = c.project_id \
+          AND w.id = c.work_package_id \
+         WHERE c.tenant_id = $1 AND c.project_id = $2 \
+           AND c.work_package_revision_id = w.current_revision_id AND c.required \
+           AND w.id IN ( \
+             SELECT DISTINCT wpt.work_package_id \
+             FROM delivery.task t \
+             JOIN delivery.work_package_task wpt \
+               ON wpt.tenant_id = t.tenant_id AND wpt.project_id = t.project_id \
+              AND wpt.task_id = t.id \
+             WHERE t.tenant_id = $1 AND t.project_id = $2 \
+               AND t.plan_revision_id IN ( \
+                 SELECT id FROM plan.task_plan_revision WHERE plan_id = $3)) \
+           AND NOT EXISTS (SELECT 1 FROM delivery.task_criterion_delivery_ref d \
+                            WHERE d.tenant_id = c.tenant_id \
+                              AND d.outcome_criterion_id = c.id) \
+           AND NOT EXISTS (SELECT 1 FROM delivery.wp_criterion_decomposition_ref cd \
+                            WHERE cd.tenant_id = c.tenant_id \
+                              AND cd.parent_criterion_id = c.id) \
+         ORDER BY w.code, c.criterion_key",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(plan_id)
+    .fetch_all(conn)
+    .await
+}
+
+/// TR1 计划路径报告面（§5，只报告不阻止）：本计划物化任务的主 WP 所 realize
+/// 的需求修订中，未覆盖 AC 与无下游指向的 realizes 链接，随计划审批材料呈现。
+pub(crate) async fn tr1_report_for_plan(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    plan_id: Uuid,
+) -> Result<Vec<Tr1Row>, sqlx::Error> {
+    sqlx::query_as(
+        "WITH plan_wps AS ( \
+           SELECT DISTINCT wpt.work_package_id \
+           FROM delivery.task t \
+           JOIN delivery.work_package_task wpt \
+             ON wpt.tenant_id = t.tenant_id AND wpt.project_id = t.project_id \
+            AND wpt.task_id = t.id \
+           WHERE t.tenant_id = $1 AND t.project_id = $2 \
+             AND t.plan_revision_id IN ( \
+               SELECT id FROM plan.task_plan_revision WHERE plan_id = $3)), \
+         pinned AS ( \
+           SELECT DISTINCT wpr.requirement_id, wpr.requirement_revision_id \
+           FROM delivery.work_package_requirement wpr \
+           JOIN plan_wps pw ON pw.work_package_id = wpr.work_package_id \
+           WHERE wpr.tenant_id = $1 AND wpr.project_id = $2 AND wpr.valid_to IS NULL), \
+         acs AS ( \
+           SELECT p.requirement_id, p.requirement_revision_id, \
+                  item->>'id' AS ac_key \
+           FROM pinned p \
+           JOIN delivery.requirement_revision rr \
+             ON rr.id = p.requirement_revision_id, \
+                jsonb_array_elements(rr.content->'items') item \
+           WHERE item->>'kind' = 'acceptance_criterion' \
+             AND COALESCE(item->>'deleted', 'false') <> 'true') \
+         SELECT 'ac_uncovered' AS kind, \
+                'AC ' || a.ac_key || ' of requirement ' || a.requirement_id::text || \
+                ' revision ' || a.requirement_revision_id::text || \
+                ' has no upstream pointer' AS detail \
+         FROM acs a \
+         WHERE NOT EXISTS (SELECT 1 FROM delivery.wp_criterion_upstream_ref u \
+                            WHERE u.tenant_id = $1 \
+                              AND u.ac_item_key = a.ac_key \
+                              AND u.requirement_revision_id = a.requirement_revision_id) \
+         UNION ALL \
+         SELECT 'realizes_no_downstream' AS kind, \
+                'realizes link to requirement ' || p.requirement_id::text || \
+                ' revision ' || p.requirement_revision_id::text || \
+                ' has no upstream pointers' AS detail \
+         FROM pinned p \
+         WHERE NOT EXISTS (SELECT 1 FROM delivery.wp_criterion_upstream_ref u \
+                            WHERE u.tenant_id = $1 \
+                              AND u.requirement_revision_id = p.requirement_revision_id) \
+         ORDER BY kind, detail",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(plan_id)
+    .fetch_all(conn)
+    .await
+}
+
+/// TR3 Task 契约检查（§5，OD-05）：交付类 Task（= 有主 WorkPackage 归属；
+/// 无主 WP 的 Task 不在交付链上，与"交付对象需要才创建"的域现实一致，
+/// 交付指向对其结构上不可能）的每条验收标准要么带交付指向，要么标为
+/// "支撑性"并写明理由；且至少一条带交付指向。返回违规描述；空 = 通过。
+/// 在调用方事务内执行（ready 受控转换点的单点执法检查）。
+pub(crate) async fn tr3_task_contract_violations_conn(
+    conn: &mut PgConnection,
+    task_id: Uuid,
+) -> Result<Vec<String>, sqlx::Error> {
+    let tenant_project: Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT tenant_id, project_id FROM delivery.task WHERE id = $1")
+            .bind(task_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some((tenant_id, project_id)) = tenant_project else {
+        return Ok(vec![]);
+    };
+    // 主归属存在才属交付链。
+    let has_primary_wp: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM delivery.work_package_task \
+          WHERE tenant_id = $1 AND project_id = $2 AND task_id = $3)",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(task_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !has_primary_wp {
+        return Ok(vec![]);
+    }
+    let rows: Vec<(i32, String, bool, bool)> = sqlx::query_as(
+        "SELECT tc.ordinal, tc.text, \
+                EXISTS (SELECT 1 FROM delivery.task_criterion_delivery_ref d \
+                         WHERE d.tenant_id = tc.tenant_id \
+                           AND d.task_criterion_id = tc.id) AS has_delivery_ref, \
+                (tc.supportive \
+                 AND COALESCE(btrim(tc.supportive_reason, ''), '') <> '') AS supportive_ok \
+         FROM delivery.task_acceptance_criterion tc \
+         WHERE tc.tenant_id = $1 AND tc.project_id = $2 AND tc.task_id = $3 \
+         ORDER BY tc.ordinal",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(task_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut violations = Vec::new();
+    let mut delivered = 0usize;
+    for (ordinal, text, has_ref, supportive_ok) in rows {
+        if has_ref {
+            delivered += 1;
+        } else if !supportive_ok {
+            violations.push(format!(
+                "AC#{ordinal} {:?} has neither a delivery ref nor a supportive flag with reason",
+                text
+            ));
+        }
+    }
+    if delivered == 0 {
+        violations.push("task has no acceptance criterion with a delivery ref".to_string());
+    }
+    Ok(violations)
+}
+
+/// TR3 ready 单点执法闸（命令通道与 UI 直写两个 ready 入口共用）。
+/// 返回 Some(违规列表) = 阻止。
+pub(crate) async fn tr3_ready_gate(
+    conn: &mut PgConnection,
+    task_id: Uuid,
+) -> Result<Option<Vec<String>>, sqlx::Error> {
+    let violations = tr3_task_contract_violations_conn(conn, task_id).await?;
+    Ok((!violations.is_empty()).then_some(violations))
+}
+
+/// 支撑性标记（§5 TR3 的另一分支；OD-04）：零交付指向的验收标准标为
+/// "支撑性"必须写明理由；取消支撑性时清空理由。
+pub async fn mark_criterion_supportive(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    task_criterion_id: Uuid,
+    supportive: bool,
+    reason: Option<&str>,
+    actor_principal_id: Uuid,
+) -> Result<(), PmWriteError> {
+    let trimmed = reason.map(str::trim).filter(|r| !r.is_empty());
+    if supportive && trimmed.is_none() {
+        return Err(PmWriteError::ValidationMsg(
+            "supportive criteria require a non-empty supportive_reason".to_string(),
+        ));
+    }
+    let mut tx = pool.begin().await.map_err(PmWriteError::Db)?;
+    let updated = sqlx::query(
+        "UPDATE delivery.task_acceptance_criterion \
+         SET supportive = $4, \
+             supportive_reason = CASE WHEN $4 THEN $5 ELSE NULL END \
+         WHERE tenant_id = $1 AND project_id = $2 AND id = $3",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(task_criterion_id)
+    .bind(supportive)
+    .bind(trimmed)
+    .execute(&mut *tx)
+    .await
+    .map_err(PmWriteError::Db)?;
+    if updated.rows_affected() == 0 {
+        return Err(PmWriteError::ValidationMsg(
+            "task acceptance criterion not found".to_string(),
+        ));
+    }
+    append_audit(
+        &mut tx,
+        project_id,
+        &crate::actor::AuditActor::principal(actor_principal_id),
+        "work_package.criterion_supportive_marked",
+        "task_acceptance_criterion",
+        Some(task_criterion_id),
+    )
+    .await?;
+    tx.commit().await.map_err(PmWriteError::Db)?;
+    Ok(())
 }

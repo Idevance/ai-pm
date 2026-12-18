@@ -131,6 +131,23 @@ pub(crate) async fn apply_task_transition(
             ctx.actor_kind
         )));
     }
+    // 076 TR3（072 候选稿 §5，DEV-决策-010）：进入 ready 的受控转换点检查
+    // Task 契约——交付类 Task（有主 WorkPackage 归属）的每条验收标准要么带
+    // 交付指向，要么标为支撑性并写明理由，且至少一条带交付指向。单点执法：
+    // 命令通道（E5 整批确认）、调度解锁（D7/D8）、领取路径全部经本入口。
+    // 只报告违规并阻止该迁移，不改写任何指向。
+    if to == TaskStatus::Ready {
+        if let Some(violations) =
+            crate::work_package_traceability::tr3_ready_gate(&mut **tx, task_id)
+                .await
+                .map_err(db_err)?
+        {
+            return Err(CommandError::Validation(format!(
+                "TR3 task contract incomplete: {}",
+                violations.join("; ")
+            )));
+        }
+    }
     // PA07-IMP-005（PA-07 §13，审查89-90）：迁入 Completed 前检查 Product 级
     // 验收完整性——每个仍有效关联 Product 的最新验收必须是 approved；撤回
     // Product 不阻塞（历史保留）。这是单点执法：review complete_task / D2
