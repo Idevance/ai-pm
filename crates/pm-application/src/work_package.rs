@@ -459,7 +459,7 @@ async fn insert_criteria(
     Ok(())
 }
 
-async fn view_of(
+pub async fn view_of(
     pool: &PgPool,
     tenant_id: Uuid,
     project_id: Uuid,
