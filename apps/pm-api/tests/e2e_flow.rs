@@ -7,7 +7,7 @@
 //!  1. **双证据**：HTTP 状态码不作唯一证据——每个断言同时校验 DB 终态。
 //!  2. **私钥零泄露**：私钥明文只存在于进程内存与 `git_access::write_temp_key` 的临时目录，
 //!     响应体 / 日志 / 断言消息一律不得出现私钥内容。
-//!  3. **真实远端**：仓库 URL 用真实 SSH 地址（`git@192.168.2.16:tooling/ai-pm.git`、
+//!  3. **真实远端**：仓库 URL 用真实 SSH 地址（`git@gitlab.kudi.inter:tooling/ai-pm.git`、
 //!     `git@github.com:luqizheng/world-view-rs.git`），走平台自己的 `git_access` 通道。
 //!
 //! 运行前置（见 `test-case/evidence/e2e-flow/run-e2e-flow.sh`）：
@@ -32,7 +32,8 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 /// GitLab 侧真实仓库（内网 GitLab，`~/.ssh` 私钥已注册为部署密钥）。
-const DEFAULT_GITLAB_REPO: &str = "git@192.168.2.16:tooling/ai-pm.git";
+/// GitLab 2026-12-17 迁移后地址（原 `git@192.168.2.16:…` 已失效）。
+const DEFAULT_GITLAB_REPO: &str = "git@gitlab.kudi.inter:tooling/ai-pm.git";
 /// GitHub 侧真实仓库（公网 GitHub，走 `ssh.github.com:443`）。
 const DEFAULT_GITHUB_REPO: &str = "git@github.com:luqizheng/world-view-rs.git";
 
@@ -677,6 +678,29 @@ async fn flow_06_requirement_design_plan_task_flow(pool: PgPool) {
         .as_str()
         .unwrap_or_default()
         .to_string();
+
+    // 071 收敛门（DEV-TASK-074）：提交前补结构化条目（澄清循环的最小形式）。
+    let (status, patched) = body_json(
+        app.clone()
+            .oneshot(json_request(
+                "PATCH",
+                &format!("/v1/pm/requirements/{requirement_id}/revisions/{revision_id}"),
+                json!({
+                    "markdown": "# E2E 需求\n\n正文",
+                    "summary": "E2E 草案",
+                    "items": [
+                        {"id": "NG-1", "kind": "non_goal", "text": "不处理历史数据"},
+                        {"id": "R-1", "kind": "rule", "text": "E2E 规则", "source": "owner"},
+                        {"id": "EX-1", "kind": "example", "text": "E2E 例子", "origin": "owner", "refs": ["R-1"]},
+                        {"id": "AC-1", "kind": "acceptance_criterion", "text": "按 EX-1 验证", "refs": ["R-1"], "verification": "E2E 场景"}
+                    ]
+                }),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {patched}");
 
     let (status, submitted) = body_json(
         app.clone()

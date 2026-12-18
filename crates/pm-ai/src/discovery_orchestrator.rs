@@ -1103,7 +1103,9 @@ impl DiscoveryOrchestratorWorker {
                 .await
             {
                 Ok(outcome) => {
-                    if matches!(outcome.kind, DraftOutcomeKind::Submitted) {
+                    // 071 收敛门（DEV-TASK-074）：AI 起草止步于 draft，
+                    // 不再计入"已提交待确认"；drafted 计数见 report 字段语义。
+                    if matches!(outcome.kind, DraftOutcomeKind::Drafted) {
                         report.drafts_submitted += 1;
                     }
                 }
@@ -1187,7 +1189,9 @@ impl DiscoveryOrchestratorWorker {
             };
             match self.write_back.on_review_required(tenant_id, &view).await {
                 Ok(outcome) => {
-                    if matches!(outcome.kind, DraftOutcomeKind::Submitted) {
+                    // 071 收敛门（DEV-TASK-074）：AI 起草止步于 draft，
+                    // 不再计入"已提交待确认"；drafted 计数见 report 字段语义。
+                    if matches!(outcome.kind, DraftOutcomeKind::Drafted) {
                         report.drafts_submitted += 1;
                     }
                 }

@@ -219,7 +219,8 @@ async fn sweep_drafts_after_human_confirms_findings(pool: PgPool) {
     );
     assert_eq!(requirement_count(&pool, fx.project_id).await, 0);
 
-    // ③ 人工裁决（CONFIRMED）→ 扫描面起草（止步 pending_confirmation）。
+    // ③ 人工裁决（CONFIRMED）→ 扫描面起草（071 收敛门后止步 `draft`，
+    //    DEV-TASK-074；AI 提案不自动进入待确认队列）。
     sqlx::query(
         "UPDATE discovery.discovery_finding SET verification_status = 'CONFIRMED' \
          WHERE tenant_id = $1 AND session_id = $2",
@@ -238,7 +239,8 @@ async fn sweep_drafts_after_human_confirms_findings(pool: PgPool) {
     );
     assert_eq!(requirement_count(&pool, fx.project_id).await, 1);
 
-    // ④ AI 止步 pending_confirmation（approved 只能由真人产生）。
+    // ④ AI 止步 `draft`（pending_confirmation/approved 只能由人类在
+    //    澄清循环后经真人闸产生）。
     let state: String = sqlx::query_scalar(
         "SELECT state FROM delivery.requirement_revision \
          WHERE requirement_id = (SELECT id FROM delivery.requirement WHERE project_id = $1)",
@@ -247,7 +249,7 @@ async fn sweep_drafts_after_human_confirms_findings(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(state, "pending_confirmation");
+    assert_eq!(state, "draft");
 
     // ⑤ 幂等：再扫一次不产生第二条需求（写回侧的 AlreadyDrafted）。
     let mut worker = worker_with(&pool, &fx, drafts.clone());

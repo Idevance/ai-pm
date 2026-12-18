@@ -16,6 +16,17 @@ use pm_domain::SYSTEM_TENANT;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// 071 收敛门（DEV-TASK-074）：一份可通过 C1–C8 的最小条目集。
+fn clarity_items() -> Vec<pm_application::requirement_clarity::ClarityItem> {
+    serde_json::from_value(serde_json::json!([
+        {"id": "NG-1", "kind": "non_goal", "text": "示例非目标"},
+        {"id": "R-1", "kind": "rule", "text": "示例规则", "source": "owner"},
+        {"id": "EX-1", "kind": "example", "text": "示例例子", "origin": "owner", "refs": ["R-1"]},
+        {"id": "AC-1", "kind": "acceptance_criterion", "text": "示例验收", "refs": ["R-1"], "verification": "测试场景"}
+    ]))
+    .unwrap()
+}
+
 struct Fx {
     project_id: Uuid,
     human: AuditActor,
@@ -69,6 +80,7 @@ async fn seed_requirement(pool: &PgPool, fx: &Fx, code: &str, confirm: bool) -> 
             priority: Some("high".to_string()),
             markdown: Some(format!("# {code}\n")),
             basis_finding_ids: None,
+            items: Vec::new(),
         },
         &fx.human,
     )
@@ -81,6 +93,7 @@ async fn seed_requirement(pool: &PgPool, fx: &Fx, code: &str, confirm: bool) -> 
         DraftRevisionRequest {
             markdown: format!("# {code} 正文\n"),
             summary: None,
+            items: Some(clarity_items()),
             basis_finding_ids: None,
         },
         &fx.human,

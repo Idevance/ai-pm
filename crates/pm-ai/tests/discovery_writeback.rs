@@ -6,7 +6,8 @@
 //!
 //! 覆盖：
 //! - B1 AI 主体 confirm → Forbidden 且 `requirement_confirmation` 零新增；
-//! - B2 起草终止于 `pending_confirmation`，approved 只能由 Approver 真人产生；
+//! - B2（071 收敛门后）起草终止于 `draft`，`pending_confirmation`/`approved`
+//!   只能由人类在澄清循环后经真人闸产生；
 //! - B3 澄清（finding CONFIRMED）不产生需求、也不推导需求状态；
 //! - B4 AI 主体 link_finding / materialize_basis → Forbidden；
 //! - B5 未定稿需求下调 decompose → 拒绝且文案指向需求页；
@@ -267,19 +268,17 @@ async fn draft_stops_at_pending_then_decompose_pins_approved_revision(pool: PgPo
     session_review_required(&pool, &fx).await;
     let session = view_session(&pool, &fx).await;
 
-    // ① 起草：AI 主体经九命令链，止步 pending_confirmation（B2）。
+    // ① 起草：AI 主体经命令链，止步 `draft`（B2；071 收敛门后 AI 提案
+    //    不自动进入待确认队列——DEV-TASK-074，Owner 裁决"采用建议"）。
     let write_back = hook(&pool, &fx, draft_reply(), sample_batch());
     let draft = write_back
         .on_review_required(SYSTEM_TENANT, &session)
         .await
         .unwrap();
-    assert_eq!(draft.kind, DraftOutcomeKind::Submitted);
+    assert_eq!(draft.kind, DraftOutcomeKind::Drafted);
     let requirement_id = draft.requirement_id.unwrap();
     let revision_id = draft.revision_id.unwrap();
-    assert_eq!(
-        draft.revision_state.as_deref(),
-        Some("pending_confirmation")
-    );
+    assert_eq!(draft.revision_state.as_deref(), Some("draft"));
     assert_eq!(draft.basis_finding_ids, vec![confirmed]);
 
     // basis 落库 + 视图透出 + 修订正文来自模型（§3.3 提案级标记）。
@@ -291,7 +290,7 @@ async fn draft_stops_at_pending_then_decompose_pins_approved_revision(pool: PgPo
         .iter()
         .find(|r| r.id == revision_id)
         .expect("revision exists");
-    assert_eq!(revision.state, "pending_confirmation");
+    assert_eq!(revision.state, "draft");
     assert_eq!(
         revision.basis_finding_ids,
         Some(serde_json::json!([confirmed])),
@@ -345,8 +344,36 @@ async fn draft_stops_at_pending_then_decompose_pins_approved_revision(pool: PgPo
         "a rejected decomposition must not create tasks"
     );
 
+    // ④′ 人类澄清循环（071 收敛门）：为草稿补结构化条目并提交。
+    let human = pm_application::actor::AuditActor::principal(fx.human_id);
+    requirement::update_draft(
+        &pool,
+        SYSTEM_TENANT,
+        requirement_id,
+        revision_id,
+        requirement::DraftRevisionRequest {
+            markdown: revision.markdown.clone().unwrap_or_default(),
+            summary: None,
+            basis_finding_ids: None,
+            items: Some(clarity_items()),
+        },
+        &human,
+    )
+    .await
+    .unwrap();
+    let resub = requirement::submit_revision(
+        &pool,
+        SYSTEM_TENANT,
+        requirement_id,
+        revision_id,
+        &human,
+        &fx.root,
+    )
+    .await
+    .unwrap();
+
     // ⑤ 人类 Approver 确认（唯一可达 approved 的路径）。
-    let content_hash = revision.content_hash.clone();
+    let content_hash = resub.content_hash.clone();
     requirement::confirm_revision(
         &pool,
         SYSTEM_TENANT,
@@ -783,6 +810,28 @@ fn write_back_mode_parses_conservatively() {
 
 // ─────────────────────────────────────────────────────────────── 助手
 
+async fn draft_markdown(pool: &PgPool, revision_id: uuid::Uuid) -> String {
+    let (m,): (Option<String>,) = sqlx::query_as(
+        "SELECT content->>'markdown' FROM delivery.requirement_revision WHERE id = $1",
+    )
+    .bind(revision_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    m.unwrap_or_default()
+}
+
+/// 071 收敛门（DEV-TASK-074）：一份可通过 C1–C8 的最小条目集。
+fn clarity_items() -> Vec<pm_application::requirement_clarity::ClarityItem> {
+    serde_json::from_value(serde_json::json!([
+        {"id": "NG-1", "kind": "non_goal", "text": "示例非目标"},
+        {"id": "R-1", "kind": "rule", "text": "示例规则", "source": "owner"},
+        {"id": "EX-1", "kind": "example", "text": "示例例子", "origin": "owner", "refs": ["R-1"]},
+        {"id": "AC-1", "kind": "acceptance_criterion", "text": "示例验收", "refs": ["R-1"], "verification": "测试场景"}
+    ]))
+    .unwrap()
+}
+
 /// 起草 + 人类确认，返回需求条数（调用方用它做"确实建了一条"的断言）。
 async fn approve_draft(
     pool: &PgPool,
@@ -796,12 +845,34 @@ async fn approve_draft(
         .unwrap();
     let requirement_id = draft.requirement_id.expect("draft created");
     let revision_id = draft.revision_id.expect("revision created");
-    let hash: String =
-        sqlx::query_scalar("SELECT content_hash FROM delivery.requirement_revision WHERE id = $1")
-            .bind(revision_id)
-            .fetch_one(pool)
-            .await
-            .unwrap();
+    // 071 收敛门（DEV-TASK-074）：人类澄清循环——补结构化条目并提交（真人闸）。
+    let human = pm_application::actor::AuditActor::principal(fx.human_id);
+    requirement::update_draft(
+        pool,
+        SYSTEM_TENANT,
+        requirement_id,
+        revision_id,
+        requirement::DraftRevisionRequest {
+            markdown: draft_markdown(pool, revision_id).await,
+            summary: None,
+            basis_finding_ids: None,
+            items: Some(clarity_items()),
+        },
+        &human,
+    )
+    .await
+    .unwrap();
+    let submitted = requirement::submit_revision(
+        pool,
+        SYSTEM_TENANT,
+        requirement_id,
+        revision_id,
+        &human,
+        &fx.root,
+    )
+    .await
+    .unwrap();
+    let hash: String = submitted.content_hash;
     requirement::confirm_revision(
         pool,
         SYSTEM_TENANT,

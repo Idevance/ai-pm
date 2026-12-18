@@ -139,6 +139,10 @@ pub struct CreateRequirementRequest {
     /// 要么整条拒绝（不写带病提案）。
     #[serde(default)]
     pub basis_finding_ids: Option<Vec<Uuid>>,
+    /// 071 结构化条目（NG/R/EX/Q/A/D/AC）；缺省为空（收敛门将在提交时
+    /// 要求规则与验收标准，C5/C7）。DEV-TASK-074。
+    #[serde(default)]
+    pub items: Vec<crate::requirement_clarity::ClarityItem>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,6 +154,10 @@ pub struct DraftRevisionRequest {
     /// `None` = 不改（`update_draft` 保留原清单）；`Some([])` = 显式清空。
     #[serde(default)]
     pub basis_finding_ids: Option<Vec<Uuid>>,
+    /// 071 结构化条目。`None` = 不改（`update_draft` 保留原条目；
+    /// `create_draft` 取空集）；`Some` = 整体替换。DEV-TASK-074。
+    #[serde(default)]
+    pub items: Option<Vec<crate::requirement_clarity::ClarityItem>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -490,7 +498,11 @@ pub async fn create_requirement(
     if let Some(s) = &summary {
         content["summary"] = json!(s);
     }
+    content["items"] = json!(req.items);
     let content = with_basis(content, &basis);
+    // content_hash 保持 sha256(markdown)（S02D-16：DB/Git 单点收敛）；
+    // 条目完整性由「pending 起冻结 content」保证（071 §7.5 的分节哈希
+    // 属于将来类型化投影，不动本字段语义）。DEV-TASK-074。
     let content_hash = hex_sha256(markdown.as_bytes());
     sqlx::query(
         "INSERT INTO delivery.requirement_revision \
@@ -583,6 +595,7 @@ pub async fn create_draft(
     {
         content["summary"] = json!(s);
     }
+    content["items"] = json!(req.items.clone().unwrap_or_default());
     let basis = match &req.basis_finding_ids {
         Some(ids) => resolve_basis_findings(&mut tx, tenant_id, project_id, ids).await?,
         None => Vec::new(),
@@ -675,6 +688,24 @@ pub async fn update_draft(
         .and_then(|value| serde_json::from_value::<Vec<Uuid>>(value).ok())
         .unwrap_or_default(),
     };
+    // 071：items None = 保留原条目（content 全量重建，不显式保留就会丢）。
+    let items = match req.items {
+        Some(items) => items,
+        None => {
+            let existing: Option<serde_json::Value> = sqlx::query_scalar(
+                "SELECT content->'items' FROM delivery.requirement_revision WHERE id = $1",
+            )
+            .bind(revision_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(PmWriteError::Db)?;
+            serde_json::from_value::<Vec<crate::requirement_clarity::ClarityItem>>(
+                existing.unwrap_or(serde_json::Value::Null),
+            )
+            .unwrap_or_default()
+        }
+    };
+    content["items"] = json!(items);
     let content = with_basis(content, &basis);
     let content_hash = hex_sha256(markdown.as_bytes());
     sqlx::query(
@@ -729,16 +760,59 @@ pub async fn submit_revision(
     ensure_active(&lifecycle)?;
 
     let (_, state, _, _) = lock_revision(&mut tx, tenant_id, requirement_id, revision_id).await?;
-    let (markdown,): (Option<String>,) = sqlx::query_as(
-        "SELECT content->>'markdown' FROM delivery.requirement_revision WHERE id = $1",
-    )
-    .bind(revision_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let markdown = markdown.unwrap_or_default();
+    let (content,): (serde_json::Value,) =
+        sqlx::query_as("SELECT content FROM delivery.requirement_revision WHERE id = $1")
+            .bind(revision_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let markdown = content
+        .get("markdown")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
 
     match state.as_str() {
         "draft" => {
+            // 071 收敛门（DEV-TASK-074；设计 blob `759d817b` §6，DEV-决策-009 OD-02）：
+            // C1–C8 机械检查不满足即阻止 draft → pending_confirmation，返回结构化
+            // 违规清单；不满足的是"提交确认"，不是"继续编辑"。
+            let items = crate::requirement_clarity::parse_items(&content)
+                .map_err(PmWriteError::ValidationMsg)?;
+            crate::requirement_clarity::validate_item_set(&items)
+                .map_err(PmWriteError::ValidationMsg)?;
+            let mut violations = crate::requirement_clarity::run_convergence_checks(&items);
+            // 跨修订 ID 连续性（071 §7.3 规则 1/2）：对照当前已确认修订（含其留痕）。
+            let prev: Option<(serde_json::Value,)> = sqlx::query_as(
+                "SELECT content FROM delivery.requirement_revision \
+                 WHERE requirement_id = $1 AND project_id = $2 AND state = 'approved' \
+                 ORDER BY version DESC LIMIT 1",
+            )
+            .bind(requirement_id)
+            .bind(project_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some((prev_content,)) = prev.as_ref() {
+                let prev_items = crate::requirement_clarity::parse_items(prev_content)
+                    .map_err(PmWriteError::ValidationMsg)?;
+                if let Err(e) =
+                    crate::requirement_clarity::validate_id_continuity(&prev_items, &items)
+                {
+                    violations.push(crate::requirement_clarity::Violation {
+                        check: "C8",
+                        item: None,
+                        message: e,
+                    });
+                }
+            }
+            if !violations.is_empty() {
+                return Err(PmWriteError::ValidationMsg(
+                    serde_json::to_string(&serde_json::json!({
+                        "error": "clarity_convergence_failed",
+                        "violations": violations,
+                    }))
+                    .unwrap_or_else(|_| "clarity convergence check failed".into()),
+                ));
+            }
             sqlx::query(
                 "UPDATE delivery.requirement_revision \
                  SET state = 'pending_confirmation', submitted_at = now() \
@@ -801,6 +875,13 @@ pub async fn submit_revision(
     .map_err(PmWriteError::Db)
 }
 
+/// **AC 调和决定（071 §7.3 第 4 条；DEV-TASK-074 A3 记录）**：修订内容中的
+/// `AC` 条目是验收标准**定义**的权威载体；`delivery.requirement_acceptance_criterion`
+/// 仍是**裁定面**（人工判据 CRUD 与 verdict，§13.3）。确认时**不**自动把 AC 条目
+/// 同步进该表——`criteria_drift_since` 以 `updated_at > submitted_at` 判漂移（Q-12），
+/// 确认事务内的同步写入会把干净流程误标为漂移，且会在人工门控面上写入机器行
+/// （双权威）。定义面的 UX 收敛（item_key 桥接、0068 迁移）归需求验收 UX 重构增量。
+///
 /// 正式确认（ConfirmRequirementRevision，S02D-21/DEF-02 服务面）：
 /// 六要素 + CAS 双令牌 + 真人主体 + Confirmation 落账；旧 approved → superseded；
 /// current_revision_id 原子迁移；row_revision+1。

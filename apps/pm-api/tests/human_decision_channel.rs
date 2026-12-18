@@ -51,6 +51,17 @@ fn call(token: &str, method: &str, uri: &str) -> Request<Body> {
         .unwrap()
 }
 
+fn json_patch(token: &str, uri: &str, body: serde_json::Value) -> Request<Body> {
+    // 与 post_json 同族：PATCH + JSON 体的最小封装。
+    Request::builder()
+        .method("PATCH")
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
 fn post_json(token: &str, uri: &str, body: serde_json::Value) -> Request<Body> {
     Request::builder()
         .method("POST")
@@ -288,10 +299,29 @@ async fn submitted_revision(
         .await
         .unwrap();
     let detail = json_of(detail).await;
-    let hash = detail["revisions"][0]["content_hash"]
+    let markdown = detail["revisions"][0]["markdown"]
         .as_str()
-        .unwrap()
+        .unwrap_or_default()
         .to_string();
+    // 071 收敛门（DEV-TASK-074）：提交前补结构化条目（澄清循环的最小形式）。
+    let patched = app
+        .clone()
+        .oneshot(json_patch(
+            &browser,
+            &format!("/v1/pm/requirements/{requirement_id}/revisions/{revision_id}"),
+            serde_json::json!({
+                "markdown": markdown,
+                "items": [
+                    {"id": "NG-1", "kind": "non_goal", "text": "示例非目标"},
+                    {"id": "R-1", "kind": "rule", "text": "示例规则", "source": "owner"},
+                    {"id": "EX-1", "kind": "example", "text": "示例例子", "origin": "owner", "refs": ["R-1"]},
+                    {"id": "AC-1", "kind": "acceptance_criterion", "text": "示例验收", "refs": ["R-1"], "verification": "测试场景"}
+                ]
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(patched.status(), StatusCode::OK, "items patched");
     let submitted = app
         .clone()
         .oneshot(post_json(
@@ -302,6 +332,11 @@ async fn submitted_revision(
         .await
         .unwrap();
     assert_eq!(submitted.status(), StatusCode::OK, "revision submitted");
+    let submitted_body = json_of(submitted).await;
+    let hash = submitted_body["revision"]["content_hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
     (requirement_id, revision_id, hash)
 }
 

@@ -23,6 +23,17 @@ fn actor_of(principal_id: Uuid) -> pm_application::actor::AuditActor {
     }
 }
 
+/// 071 收敛门（DEV-TASK-074）：一份可通过 C1–C8 的最小条目集。
+fn clarity_items() -> Vec<pm_application::requirement_clarity::ClarityItem> {
+    serde_json::from_value(serde_json::json!([
+        {"id": "NG-1", "kind": "non_goal", "text": "示例非目标"},
+        {"id": "R-1", "kind": "rule", "text": "示例规则", "source": "owner"},
+        {"id": "EX-1", "kind": "example", "text": "示例例子", "origin": "owner", "refs": ["R-1"]},
+        {"id": "AC-1", "kind": "acceptance_criterion", "text": "示例验收", "refs": ["R-1"], "verification": "测试场景"}
+    ]))
+    .unwrap()
+}
+
 async fn seed(pool: &PgPool, code: &str) -> Uuid {
     let outcome = bootstrap_project(
         pool,
@@ -59,6 +70,7 @@ async fn submitted(
             requirement_type: None,
             priority: None,
             markdown: Some(markdown.to_string()),
+            items: Vec::new(),
             basis_finding_ids: None,
         },
         &actor,
@@ -72,6 +84,7 @@ async fn submitted(
         DraftRevisionRequest {
             markdown: markdown.to_string(),
             summary: Some("投影验证".to_string()),
+            items: Some(clarity_items()),
             basis_finding_ids: None,
         },
         &actor,
@@ -228,6 +241,7 @@ async fn bind_is_idempotent_and_unbound_confirm_is_refused(pool: PgPool) {
             requirement_type: None,
             priority: None,
             markdown: None,
+            items: Vec::new(),
             basis_finding_ids: None,
         },
         &actor,
@@ -241,6 +255,7 @@ async fn bind_is_idempotent_and_unbound_confirm_is_refused(pool: PgPool) {
         DraftRevisionRequest {
             markdown: "# raw".to_string(),
             summary: None,
+            items: Some(clarity_items()),
             basis_finding_ids: None,
         },
         &actor,
@@ -311,6 +326,7 @@ async fn bind_is_idempotent_and_unbound_confirm_is_refused(pool: PgPool) {
             requirement_type: None,
             priority: None,
             markdown: None,
+            items: Vec::new(),
             basis_finding_ids: None,
         },
         &actor,
@@ -324,6 +340,7 @@ async fn bind_is_idempotent_and_unbound_confirm_is_refused(pool: PgPool) {
         DraftRevisionRequest {
             markdown: "# reentry".to_string(),
             summary: None,
+            items: Some(clarity_items()),
             basis_finding_ids: None,
         },
         &actor,
