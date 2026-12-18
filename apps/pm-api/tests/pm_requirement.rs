@@ -108,11 +108,27 @@ async fn submitted_revision(pool: &PgPool, project_id: Uuid, code: &str) -> (Uui
         .parse()
         .unwrap();
     let (_, detail) = send(pool, get(&format!("/v1/pm/requirements/{requirement_id}"))).await;
-    let hash = detail["revisions"][0]["content_hash"]
+    let markdown = detail["revisions"][0]["markdown"]
         .as_str()
-        .unwrap()
+        .unwrap_or_default()
         .to_string();
+    // 071 收敛门（DEV-TASK-074）：提交前补结构化条目。
+    let items = serde_json::json!([
+        {"id": "NG-1", "kind": "non_goal", "text": "示例非目标"},
+        {"id": "R-1", "kind": "rule", "text": "示例规则", "source": "owner"},
+        {"id": "EX-1", "kind": "example", "text": "示例例子", "origin": "owner", "refs": ["R-1"]},
+        {"id": "AC-1", "kind": "acceptance_criterion", "text": "示例验收", "refs": ["R-1"], "verification": "测试场景"}
+    ]);
     let (status, _) = send(
+        pool,
+        patch_json(
+            &format!("/v1/pm/requirements/{requirement_id}/revisions/{revision_id}"),
+            serde_json::json!({ "markdown": markdown, "items": items }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = send(
         pool,
         post_json(
             &format!("/v1/pm/requirements/{requirement_id}/revisions/{revision_id}/submit"),
@@ -120,7 +136,11 @@ async fn submitted_revision(pool: &PgPool, project_id: Uuid, code: &str) -> (Uui
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let hash = body["revision"]["content_hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
     (requirement_id, revision_id, hash)
 }
 
@@ -162,7 +182,15 @@ async fn confirm_flow_supersedes_and_records_cas(pool: PgPool) {
         &pool,
         patch_json(
             &format!("/v1/pm/requirements/{requirement_id}/revisions/{revision_id}"),
-            serde_json::json!({ "markdown": "# updated body\n- login flow" }),
+            serde_json::json!({
+                "markdown": "# updated body\n- login flow",
+                "items": [
+                    {"id": "NG-1", "kind": "non_goal", "text": "示例非目标"},
+                    {"id": "R-1", "kind": "rule", "text": "示例规则", "source": "owner"},
+                    {"id": "EX-1", "kind": "example", "text": "示例例子", "origin": "owner", "refs": ["R-1"]},
+                    {"id": "AC-1", "kind": "acceptance_criterion", "text": "示例验收", "refs": ["R-1"], "verification": "测试场景"}
+                ]
+            }),
         ),
     )
     .await;
@@ -236,7 +264,15 @@ async fn confirm_flow_supersedes_and_records_cas(pool: PgPool) {
         &pool,
         post_json(
             &format!("/v1/pm/requirements/{requirement_id}/revisions"),
-            serde_json::json!({ "markdown": "# v2 body" }),
+            serde_json::json!({
+                "markdown": "# v2 body",
+                "items": [
+                    {"id": "NG-1", "kind": "non_goal", "text": "示例非目标"},
+                    {"id": "R-1", "kind": "rule", "text": "示例规则", "source": "owner"},
+                    {"id": "EX-1", "kind": "example", "text": "示例例子", "origin": "owner", "refs": ["R-1"]},
+                    {"id": "AC-1", "kind": "acceptance_criterion", "text": "示例验收", "refs": ["R-1"], "verification": "测试场景"}
+                ]
+            }),
         ),
     )
     .await;
@@ -373,7 +409,15 @@ async fn reject_is_terminal_and_reason_recorded(pool: PgPool) {
         &pool,
         post_json(
             &format!("/v1/pm/requirements/{requirement_id}/revisions"),
-            serde_json::json!({ "markdown": "# v2" }),
+            serde_json::json!({
+                "markdown": "# v2",
+                "items": [
+                    {"id": "NG-1", "kind": "non_goal", "text": "示例非目标"},
+                    {"id": "R-1", "kind": "rule", "text": "示例规则", "source": "owner"},
+                    {"id": "EX-1", "kind": "example", "text": "示例例子", "origin": "owner", "refs": ["R-1"]},
+                    {"id": "AC-1", "kind": "acceptance_criterion", "text": "示例验收", "refs": ["R-1"], "verification": "测试场景"}
+                ]
+            }),
         ),
     )
     .await;
