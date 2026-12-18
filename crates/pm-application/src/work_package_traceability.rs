@@ -691,3 +691,431 @@ pub async fn mark_criterion_supportive(
     tx.commit().await.map_err(PmWriteError::Db)?;
     Ok(())
 }
+
+// ─────────────────────────────────────────────── §6 按编号查影响（增量 3）
+
+/// 影响清单行（§6 第 3 步）。派生只读；`pending_decision`（待决定）恒空，
+/// 处置由规划会话在既有规划操作中选择并记录（DEV-决策-003 §32.3 第 5 条），
+/// 系统不在清单中填写。
+#[derive(Debug, serde::Serialize, sqlx::FromRow)]
+pub struct ImpactRow {
+    /// 需求 AC 条目键（本清单的驱动编号）
+    pub item_key: String,
+    /// `direct`（确定影响：条目内容变化）| `referenced`（待验证影响：引用变化条目）
+    pub impact_kind: String,
+    /// `content_changed` | `added` | `deleted` | `referenced`
+    pub change_kind: String,
+    pub work_package_id: Uuid,
+    pub work_package_code: String,
+    pub work_package_revision_id: Uuid,
+    pub criterion_id: Uuid,
+    pub criterion_key: String,
+    /// 经交付指向下行的交付 Task 及其状态（分解路径为空）
+    pub task_id: Option<Uuid>,
+    pub task_status: Option<String>,
+    /// 经分解指向下行的子包判据及其聚合（交付路径为空）
+    pub child_criterion_id: Option<Uuid>,
+    pub child_criterion_key: Option<String>,
+    pub child_work_package_id: Option<Uuid>,
+    pub child_work_package_code: Option<String>,
+    /// 该结果标准已登记的证据数
+    pub evidence_count: i64,
+    /// 最新一次确定性评估对该判据的判定
+    pub latest_verdict: Option<String>,
+    /// 受影响的 Milestone 验收记录引用（按证据身份元组匹配）
+    pub milestone_refs: Vec<String>,
+    pub pending_decision: Option<String>,
+}
+
+/// 两个需求修订的条目闭包（§6 第 1 步；071 §7.3 编号与删除留痕规则）。
+/// 返回 (ac_item_key, impact_kind, change_kind)。条目相等判定取条目
+/// JSONB 对象整体不等（PG jsonb 等值对键序不敏感）——保守口径：任何
+/// 字段变化都算内容变化；规范化方法按 072 §6 留待实现设计。引用闭包
+/// 只展开一层（新修订内 refs 指向变化条目的条目）；新增/删除按内容
+/// 变化计（拆分/合并按删除+新增处理，071 §7.3 第 5 条）。
+#[allow(clippy::type_complexity)]
+async fn requirement_item_closure(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    requirement_id: Uuid,
+    from_revision_id: Uuid,
+    to_revision_id: Uuid,
+) -> Result<Vec<(String, String, String)>, PmWriteError> {
+    #[derive(sqlx::FromRow)]
+    struct RevItems {
+        id: Uuid,
+        items: serde_json::Value,
+    }
+    let rows: Vec<RevItems> = sqlx::query_as(
+        "SELECT id, content->'items' AS items \
+         FROM delivery.requirement_revision \
+         WHERE tenant_id = $1 AND project_id = $2 AND requirement_id = $3 \
+           AND id IN ($4, $5)",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(requirement_id)
+    .bind(from_revision_id)
+    .bind(to_revision_id)
+    .fetch_all(pool)
+    .await
+    .map_err(PmWriteError::Db)?;
+    if rows.len() != 2 {
+        return Err(PmWriteError::ValidationMsg(
+            "both revisions must exist and belong to the requirement".to_string(),
+        ));
+    }
+    let items_by_id =
+        |items: &serde_json::Value| -> std::collections::HashMap<String, serde_json::Value> {
+            items
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|it| {
+                            it.get("id")
+                                .and_then(|v| v.as_str())
+                                .map(|k| (k.to_string(), it.clone()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+    // IN 不保证行序，按 id 匹配新旧修订。
+    let from_map = items_by_id(
+        &rows
+            .iter()
+            .find(|r| r.id == from_revision_id)
+            .ok_or_else(|| PmWriteError::ValidationMsg("from revision not found".to_string()))?
+            .items,
+    );
+    let to_map = items_by_id(
+        &rows
+            .iter()
+            .find(|r| r.id == to_revision_id)
+            .ok_or_else(|| PmWriteError::ValidationMsg("to revision not found".to_string()))?
+            .items,
+    );
+
+    let mut changed: std::collections::HashMap<String, String> = Default::default();
+    for (k, f) in &from_map {
+        match to_map.get(k) {
+            None => {
+                changed.insert(k.clone(), "deleted".to_string());
+            }
+            Some(t) if t != f => {
+                changed.insert(k.clone(), "content_changed".to_string());
+            }
+            Some(_) => {}
+        }
+    }
+    for k in to_map.keys() {
+        if !from_map.contains_key(k) {
+            changed.insert(k.clone(), "added".to_string());
+        }
+    }
+    let mut out: Vec<(String, String, String)> = changed
+        .iter()
+        .map(|(k, c)| (k.clone(), "direct".to_string(), c.clone()))
+        .collect();
+    // 待验证影响：新修订内 refs 指向变化条目、自身未变化的条目。
+    for (k, item) in &to_map {
+        if changed.contains_key(k) {
+            continue;
+        }
+        let refs = item
+            .get("refs")
+            .and_then(|r| r.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if refs.iter().any(|r| changed.contains_key(&**r)) {
+            out.push((
+                k.clone(),
+                "referenced".to_string(),
+                "referenced".to_string(),
+            ));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// §6 影响清单（需求修订对比输入）：闭包 → 沿指向下行（交付指向 →
+/// Task；分解指向 → 子包判据）→ 输出清单。只读派生，不改变任何 Task
+/// 的状态、授权或指向（§6 第 4 步；无处置记录的行由读模型另行标记）。
+#[allow(clippy::too_many_arguments)]
+pub async fn impact_of_requirement_revision_change(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    requirement_id: Uuid,
+    from_revision_id: Uuid,
+    to_revision_id: Uuid,
+) -> Result<Vec<ImpactRow>, PmWriteError> {
+    let closure = requirement_item_closure(
+        pool,
+        tenant_id,
+        project_id,
+        requirement_id,
+        from_revision_id,
+        to_revision_id,
+    )
+    .await?;
+    if closure.is_empty() {
+        return Ok(vec![]);
+    }
+    let keys: Vec<String> = closure.iter().map(|(k, _, _)| k.clone()).collect();
+    let kind_of = |k: &str| {
+        closure
+            .iter()
+            .find(|(key, _, _)| key == k)
+            .map(|(_, i, c)| (i.clone(), c.clone()))
+            .unwrap_or_else(|| ("direct".to_string(), "content_changed".to_string()))
+    };
+
+    // 受影响的上游指向 → 结果标准（钉在旧修订上的指向按 §13.2 不改写）。
+    let refs: Vec<(String, Uuid, String, Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT u.ac_item_key, c.id, c.criterion_key, c.work_package_revision_id, \
+                w.id, w.code \
+         FROM delivery.wp_criterion_upstream_ref u \
+         JOIN delivery.work_package_outcome_criterion c \
+           ON c.tenant_id = u.tenant_id AND c.project_id = u.project_id \
+          AND c.id = u.outcome_criterion_id \
+         JOIN delivery.work_package w \
+           ON w.tenant_id = u.tenant_id AND w.project_id = u.project_id \
+          AND w.id = u.work_package_id \
+         WHERE u.tenant_id = $1 AND u.project_id = $2 \
+           AND u.requirement_id = $3 AND u.requirement_revision_id = $4 \
+           AND u.ac_item_key = ANY($5) \
+         ORDER BY u.ac_item_key, w.code, c.criterion_key",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(requirement_id)
+    .bind(from_revision_id)
+    .bind(&keys)
+    .fetch_all(pool)
+    .await
+    .map_err(PmWriteError::Db)?;
+    if refs.is_empty() {
+        return Ok(vec![]);
+    }
+    let criterion_ids: Vec<Uuid> = refs.iter().map(|(_, c, _, _, _, _)| *c).collect();
+
+    // 批量下行（避免逐判据 N+1）：交付 Task、分解子判据、证据数、最新判定、
+    // Milestone 验收引用（按证据身份元组匹配）。
+    let tasks: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT d.outcome_criterion_id, t.id, t.status \
+         FROM delivery.task_criterion_delivery_ref d \
+         JOIN delivery.task t \
+           ON t.tenant_id = d.tenant_id AND t.project_id = d.project_id AND t.id = d.task_id \
+         WHERE d.tenant_id = $1 AND d.project_id = $2 \
+           AND d.outcome_criterion_id = ANY($3) \
+         ORDER BY d.outcome_criterion_id, t.created_at",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(&criterion_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(PmWriteError::Db)?;
+    let children: Vec<(Uuid, Uuid, String, Uuid, String)> = sqlx::query_as(
+        "SELECT cd.parent_criterion_id, cc.id, cc.criterion_key, cw.id, cw.code \
+         FROM delivery.wp_criterion_decomposition_ref cd \
+         JOIN delivery.work_package_outcome_criterion cc \
+           ON cc.tenant_id = cd.tenant_id AND cc.project_id = cd.project_id \
+          AND cc.id = cd.child_criterion_id \
+         JOIN delivery.work_package cw \
+           ON cw.tenant_id = cd.tenant_id AND cw.project_id = cd.project_id \
+          AND cw.id = cd.child_work_package_id \
+         WHERE cd.tenant_id = $1 AND cd.project_id = $2 \
+           AND cd.parent_criterion_id = ANY($3) \
+         ORDER BY cd.parent_criterion_id, cw.code",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(&criterion_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(PmWriteError::Db)?;
+    let evidence_counts: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT outcome_criterion_id, count(*) \
+         FROM delivery.work_package_evidence \
+         WHERE tenant_id = $1 AND project_id = $2 \
+           AND outcome_criterion_id = ANY($3) \
+         GROUP BY outcome_criterion_id",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(&criterion_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(PmWriteError::Db)?;
+    let verdicts: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT DISTINCT ON (ec.outcome_criterion_id) \
+                ec.outcome_criterion_id, ec.verdict \
+         FROM delivery.work_package_outcome_evaluation_criterion ec \
+         JOIN delivery.work_package_outcome_evaluation e \
+           ON e.tenant_id = ec.tenant_id AND e.project_id = ec.project_id \
+          AND e.id = ec.evaluation_id \
+         WHERE ec.tenant_id = $1 AND ec.project_id = $2 \
+           AND ec.outcome_criterion_id = ANY($3) \
+         ORDER BY ec.outcome_criterion_id, e.evaluation_no DESC",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(&criterion_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(PmWriteError::Db)?;
+    let milestone_refs: Vec<(Uuid, Vec<String>)> = sqlx::query_as(
+        "SELECT e.outcome_criterion_id, \
+                array_agg(DISTINCT 'milestone:' || mae.milestone_id::text || \
+                          ':acceptance:' || mae.milestone_acceptance_id::text) \
+         FROM delivery.milestone_acceptance_evidence mae \
+         JOIN delivery.work_package_evidence e \
+           ON e.tenant_id = mae.tenant_id AND e.project_id = mae.project_id \
+          AND e.evidence_domain = mae.evidence_domain \
+          AND e.evidence_type = mae.evidence_type \
+          AND e.evidence_id = mae.evidence_id \
+          AND COALESCE(e.evidence_revision_id, '') = COALESCE(mae.evidence_revision_id, '') \
+         WHERE e.tenant_id = $1 AND e.project_id = $2 \
+           AND e.outcome_criterion_id = ANY($3) \
+         GROUP BY e.outcome_criterion_id",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(&criterion_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(PmWriteError::Db)?;
+
+    let mut rows: Vec<ImpactRow> = Vec::new();
+    for (ac_key, criterion_id, crit_key, wp_rev, wp_id, wp_code) in refs {
+        let (impact_kind, change_kind) = kind_of(&ac_key);
+        let crit_tasks: Vec<(Uuid, String)> = tasks
+            .iter()
+            .filter(|(c, _, _)| c == &criterion_id)
+            .map(|(_, t, s)| (*t, s.clone()))
+            .collect();
+        let crit_children: Vec<(Uuid, String, Uuid, String)> = children
+            .iter()
+            .filter(|(p, _, _, _, _)| p == &criterion_id)
+            .map(|(_, cc, ck, cwid, ccode)| (*cc, ck.clone(), *cwid, ccode.clone()))
+            .collect();
+        let evidence_count = evidence_counts
+            .iter()
+            .find(|(c, _)| c == &criterion_id)
+            .map(|(_, n)| *n)
+            .unwrap_or(0);
+        let latest_verdict = verdicts
+            .iter()
+            .find(|(c, _)| c == &criterion_id)
+            .map(|(_, v)| v.clone());
+        let mrefs = milestone_refs
+            .iter()
+            .find(|(c, _)| c == &criterion_id)
+            .map(|(_, r)| r.clone())
+            .unwrap_or_default();
+
+        let mut push = |task: Option<(Uuid, String)>,
+                        child: Option<(Uuid, String, Uuid, String)>| {
+            rows.push(ImpactRow {
+                item_key: ac_key.clone(),
+                impact_kind: impact_kind.clone(),
+                change_kind: change_kind.clone(),
+                work_package_id: wp_id,
+                work_package_code: wp_code.clone(),
+                work_package_revision_id: wp_rev,
+                criterion_id,
+                criterion_key: crit_key.clone(),
+                task_id: task.as_ref().map(|t| t.0),
+                task_status: task.as_ref().map(|t| t.1.clone()),
+                child_criterion_id: child.as_ref().map(|c| c.0),
+                child_criterion_key: child.as_ref().map(|c| c.1.clone()),
+                child_work_package_id: child.as_ref().map(|c| c.2),
+                child_work_package_code: child.as_ref().map(|c| c.3.clone()),
+                evidence_count,
+                latest_verdict: latest_verdict.clone(),
+                milestone_refs: mrefs.clone(),
+                pending_decision: None,
+            });
+        };
+        if crit_tasks.is_empty() && crit_children.is_empty() {
+            push(None, None);
+            continue;
+        }
+        for t in &crit_tasks {
+            push(Some(t.clone()), None);
+        }
+        for c in &crit_children {
+            push(None, Some(c.clone()));
+        }
+    }
+    Ok(rows)
+}
+
+/// §6 报告输入的查表行：交付该 AC 的 Task、它的证据、当时钉住的上游修订
+/// （有了这些才能对照判断问题出在实现、任务书还是上游内容；判定方法不在
+/// 本稿范围）。一行 = 一条（上游指向 × 交付 Task）；无交付 Task 时 task
+/// 列为空但仍列出判据与证据。
+#[derive(Debug, serde::Serialize, sqlx::FromRow)]
+pub struct DeliveryLookupRow {
+    pub requirement_revision_id: Uuid,
+    pub ac_item_key: String,
+    pub work_package_id: Uuid,
+    pub work_package_code: String,
+    pub work_package_revision_id: Uuid,
+    pub criterion_id: Uuid,
+    pub criterion_key: String,
+    pub task_id: Option<Uuid>,
+    pub task_status: Option<String>,
+    /// 该结果标准的全部证据 id（含已失效——失效状态另行查失效表）
+    pub evidence_ids: Vec<Uuid>,
+}
+
+/// 按编号查交付（§6 末段）：输入一个 AC 条目键，给出交付链与证据。
+pub async fn lookup_deliverers_by_item_key(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    requirement_id: Uuid,
+    ac_item_key: &str,
+) -> Result<Vec<DeliveryLookupRow>, PmWriteError> {
+    sqlx::query_as(
+        "SELECT u.requirement_revision_id, u.ac_item_key, \
+                w.id AS work_package_id, w.code AS work_package_code, \
+                c.work_package_revision_id, c.id AS criterion_id, c.criterion_key, \
+                t.id AS task_id, t.status AS task_status, \
+                COALESCE((SELECT array_agg(e.id) FROM delivery.work_package_evidence e \
+                           WHERE e.tenant_id = u.tenant_id AND e.project_id = u.project_id \
+                             AND e.outcome_criterion_id = c.id), '{}'::uuid[]) \
+                AS evidence_ids \
+         FROM delivery.wp_criterion_upstream_ref u \
+         JOIN delivery.work_package_outcome_criterion c \
+           ON c.tenant_id = u.tenant_id AND c.project_id = u.project_id \
+          AND c.id = u.outcome_criterion_id \
+         JOIN delivery.work_package w \
+           ON w.tenant_id = u.tenant_id AND w.project_id = u.project_id \
+          AND w.id = u.work_package_id \
+         LEFT JOIN delivery.task_criterion_delivery_ref d \
+           ON d.tenant_id = u.tenant_id AND d.project_id = u.project_id \
+          AND d.outcome_criterion_id = c.id \
+         LEFT JOIN delivery.task t \
+           ON t.tenant_id = d.tenant_id AND t.project_id = d.project_id AND t.id = d.task_id \
+         WHERE u.tenant_id = $1 AND u.project_id = $2 \
+           AND u.requirement_id = $3 AND u.ac_item_key = $4 \
+         ORDER BY w.code, c.criterion_key",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(requirement_id)
+    .bind(ac_item_key)
+    .fetch_all(pool)
+    .await
+    .map_err(PmWriteError::Db)
+}

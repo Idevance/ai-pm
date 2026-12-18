@@ -34,15 +34,15 @@ use std::sync::Arc;
 
 use crate::support::{require_human_decision_context, require_project_visible};
 use axum::{
+    Json, Router,
     extract::{Extension, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
 };
 use pm_application::supervision::{
-    decide_approval, freeze, notifications_feed, unfreeze, veto, DecideRequest, DecisionOutcome,
-    SupervisionError, VetoOutcome, VetoRequest,
+    DecideRequest, DecisionOutcome, SupervisionError, VetoOutcome, VetoRequest, decide_approval,
+    freeze, notifications_feed, unfreeze, veto,
 };
 use pm_application::{CommandError, PgCommandExecutor, PolicyEngine};
 use serde::Deserialize;
@@ -388,6 +388,7 @@ fn build_router(
         .merge(crate::pm_cognition::router())
         .merge(crate::pm_requirements::router())
         .merge(crate::pm_work_packages::router())
+        .merge(crate::pm_traceability::router())
         .merge(crate::pm_designs::router())
         .merge(crate::pm_plans::router())
         // 文件代理（2026-11-07）：file-service 收口 mesh-only 后的用户面
@@ -656,7 +657,7 @@ async fn require_legacy_project_access(
 
 // ---------------------------------------------------------------- ingestion
 
-use pm_application::ingestion::{submit_event, IngestionError, SubmitEventRequest, SubmitOutcome};
+use pm_application::ingestion::{IngestionError, SubmitEventRequest, SubmitOutcome, submit_event};
 
 /// `GET /health`：就绪探针（公开路径，见 `auth::is_public_path`）。
 ///
@@ -815,7 +816,7 @@ async fn decide_handler(
                 StatusCode::NOT_FOUND,
                 Json(json!({ "error": "approval_not_found" })),
             )
-                .into_response()
+                .into_response();
         }
         Err(err) => {
             tracing::error!(error = %err, "approval lookup failed");

@@ -803,3 +803,190 @@ async fn tr2_blocks_plan_submit_and_tr1_audited(pool: PgPool) {
         "{tr1:?}"
     );
 }
+
+/// 经 071 门创建一条已确认修订（指定条目集），返回修订 id。
+async fn new_approved_revision(
+    pool: &PgPool,
+    fx: &Fx,
+    req_id: Uuid,
+    items: serde_json::Value,
+) -> Uuid {
+    let view = requirement::create_draft(
+        pool,
+        SYSTEM_TENANT,
+        req_id,
+        serde_json::from_value(serde_json::json!({ "markdown": "# 需求\n", "items": items }))
+            .unwrap(),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    requirement::submit_revision(pool, SYSTEM_TENANT, req_id, view.id, &fx.human, &fx.root)
+        .await
+        .unwrap();
+    let (hash,): (String,) =
+        sqlx::query_as("SELECT content_hash FROM delivery.requirement_revision WHERE id = $1")
+            .bind(view.id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    requirement::confirm_revision(
+        pool,
+        SYSTEM_TENANT,
+        req_id,
+        view.id,
+        ConfirmRevisionRequest {
+            expected_content_hash: hash,
+            expected_current_revision_id: None,
+            expected_row_revision: None,
+        },
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    view.id
+}
+
+fn base_items() -> serde_json::Value {
+    serde_json::json!([
+        {"id": "NG-1", "kind": "non_goal", "text": "无"},
+        {"id": "R-1", "kind": "rule", "text": "规则", "source": "owner"},
+        {"id": "EX-1", "kind": "example", "text": "例子", "origin": "owner", "refs": ["R-1"]},
+        {"id": "AC-1", "kind": "acceptance_criterion", "text": "验收", "refs": ["R-1"],
+         "verification": "测试"}
+    ])
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn impact_list_and_lookup(pool: PgPool) {
+    let fx = fixture(&pool, "IM-A").await;
+    let (req_id, rev1, _key) = approved_requirement(&pool, &fx, "IM-1").await;
+    let wp = work_package::create_work_package(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp_create("IM-W1"),
+        &fx.root,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let cid = outcome_criterion_of(&pool, wp.id).await;
+    work_package::pin_realizes(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp.id,
+        &work_package::RealizesPin {
+            requirement_id: req_id,
+            requirement_revision_id: rev1,
+        },
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    work_package_traceability::save_upstream_ref(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        cid,
+        req_id,
+        rev1,
+        "AC-1",
+        None,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let (task_id, tcs) = task_with_criteria(&pool, &fx, wp.id, "IM", 1).await;
+    work_package_traceability::save_delivery_ref(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        tcs[0],
+        cid,
+        None,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+
+    // rev2：只改 R-1 文本。AC-1（引用 R-1、自身未变）→ 待验证影响（referenced）；
+    // EX-1 同为 referenced 但无上游指向 → 不出现在清单。
+    let mut items_r1 = base_items();
+    items_r1[1]["text"] = serde_json::json!("规则（已澄清边界）");
+    let rev2 = new_approved_revision(&pool, &fx, req_id, items_r1).await;
+    let rows = work_package_traceability::impact_of_requirement_revision_change(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        req_id,
+        rev1,
+        rev2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].item_key, "AC-1");
+    assert_eq!(rows[0].impact_kind, "referenced");
+    assert_eq!(rows[0].change_kind, "referenced");
+    assert_eq!(rows[0].work_package_code, "IM-W1");
+    assert_eq!(rows[0].criterion_key, "OC-1");
+    assert_eq!(rows[0].task_id, Some(task_id));
+    assert_eq!(rows[0].task_status.as_deref(), Some("draft"));
+    assert_eq!(rows[0].evidence_count, 0);
+    assert_eq!(rows[0].latest_verdict, None);
+    assert!(rows[0].milestone_refs.is_empty());
+    assert_eq!(rows[0].pending_decision, None);
+
+    // rev3：AC-1 文本也改 → 确定影响（direct / content_changed）。
+    let mut items_ac = base_items();
+    items_ac[1]["text"] = serde_json::json!("规则（已澄清边界）");
+    items_ac[3]["text"] = serde_json::json!("验收（含边界用例）");
+    let rev3 = new_approved_revision(&pool, &fx, req_id, items_ac.clone()).await;
+    let rows3 = work_package_traceability::impact_of_requirement_revision_change(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        req_id,
+        rev1,
+        rev3,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows3.len(), 1, "{rows3:?}");
+    assert_eq!(rows3[0].impact_kind, "direct");
+    assert_eq!(rows3[0].change_kind, "content_changed");
+
+    // rev4 与 rev3 条目全同 → 闭包为空 → 空清单。
+    let items_same = items_ac.clone();
+    let rev4 = new_approved_revision(&pool, &fx, req_id, items_same).await;
+    let rows4 = work_package_traceability::impact_of_requirement_revision_change(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        req_id,
+        rev3,
+        rev4,
+    )
+    .await
+    .unwrap();
+    assert!(rows4.is_empty(), "{rows4:?}");
+
+    // 按编号查交付：给出钉住修订、交付 Task 与证据集合。
+    let lk = work_package_traceability::lookup_deliverers_by_item_key(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        req_id,
+        "AC-1",
+    )
+    .await
+    .unwrap();
+    assert_eq!(lk.len(), 1, "{lk:?}");
+    assert_eq!(lk[0].requirement_revision_id, rev1);
+    assert_eq!(lk[0].work_package_code, "IM-W1");
+    assert_eq!(lk[0].task_id, Some(task_id));
+    assert!(lk[0].evidence_ids.is_empty());
+    assert_eq!(lk[0].criterion_key, "OC-1");
+}
