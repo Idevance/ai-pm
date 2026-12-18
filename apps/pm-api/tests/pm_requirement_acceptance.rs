@@ -274,6 +274,7 @@ async fn non_member_governance_and_ai_gates(pool: PgPool) {
             requirement_type: None,
             priority: None,
             markdown: None,
+            items: Vec::new(),
             basis_finding_ids: None,
         },
         &actor,
@@ -378,7 +379,8 @@ async fn confirm_reports_criteria_drift(pool: PgPool) {
     let requirement_id = create_requirement(&pool, project_id, "REQ-1").await;
     let base = format!("/v1/pm/requirements/{requirement_id}/acceptance-criteria");
 
-    // 先立验收项，再走 创建→提交。
+    // 先立验收项，再走 创建→（071 澄清循环：补结构化条目）→提交。
+
     let (status, _) = send(
         &pool,
         post_json(&base, serde_json::json!({ "statement": "P95 ≤ 300ms" })),
@@ -396,6 +398,28 @@ async fn confirm_reports_criteria_drift(pool: PgPool) {
         .as_str()
         .unwrap()
         .to_string();
+    let markdown = body["revisions"][0]["markdown"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    // 071 收敛门（DEV-TASK-074）：提交前结构化条目必须就位。
+    let (status, body) = send(
+        &pool,
+        patch_json(
+            &format!("/v1/pm/requirements/{requirement_id}/revisions/{revision_id}"),
+            serde_json::json!({
+                "markdown": markdown,
+                "items": [
+                    {"id": "NG-1", "kind": "non_goal", "text": "不处理历史数据"},
+                    {"id": "R-1", "kind": "rule", "text": "P95 不超 300ms", "source": "owner"},
+                    {"id": "EX-1", "kind": "example", "text": "压测场景", "origin": "owner", "refs": ["R-1"]},
+                    {"id": "AC-1", "kind": "acceptance_criterion", "text": "按 EX-1 验证", "refs": ["R-1"], "verification": "自动化测试"}
+                ]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
     let (status, _) = send(
         &pool,
         post_json(
@@ -423,7 +447,16 @@ async fn confirm_reports_criteria_drift(pool: PgPool) {
         &pool,
         post_json(
             &format!("/v1/pm/requirements/{requirement_id}/revisions"),
-            serde_json::json!({ "markdown": "# updated\n- v2 body", "summary": "v2" }),
+            serde_json::json!({
+                "markdown": "# updated\n- v2 body",
+                "summary": "v2",
+                "items": [
+                    {"id": "NG-1", "kind": "non_goal", "text": "不处理历史数据"},
+                    {"id": "R-1", "kind": "rule", "text": "P95 不超 300ms", "source": "owner"},
+                    {"id": "EX-1", "kind": "example", "text": "压测场景", "origin": "owner", "refs": ["R-1"]},
+                    {"id": "AC-1", "kind": "acceptance_criterion", "text": "按 EX-1 验证", "refs": ["R-1"], "verification": "自动化测试"}
+                ]
+            }),
         ),
     )
     .await;

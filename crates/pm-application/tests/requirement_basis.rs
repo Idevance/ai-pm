@@ -25,6 +25,18 @@ struct Fx {
     other_session_id: Uuid,
 }
 
+
+/// 071 收敛门（DEV-TASK-074）：一份可通过 C1–C8 的最小条目集。
+fn clarity_items() -> Vec<pm_application::requirement_clarity::ClarityItem> {
+    serde_json::from_value(serde_json::json!([
+        {"id": "NG-1", "kind": "non_goal", "text": "示例非目标"},
+        {"id": "R-1", "kind": "rule", "text": "示例规则", "source": "owner"},
+        {"id": "EX-1", "kind": "example", "text": "示例例子", "origin": "owner", "refs": ["R-1"]},
+        {"id": "AC-1", "kind": "acceptance_criterion", "text": "示例验收", "refs": ["R-1"], "verification": "测试场景"}
+    ]))
+    .unwrap()
+}
+
 async fn fixture(pool: &PgPool, code: &str) -> Fx {
     let boot = bootstrap_project(
         pool,
@@ -95,6 +107,7 @@ fn create_request(basis: Option<Vec<Uuid>>) -> CreateRequirementRequest {
         requirement_type: None,
         priority: None,
         markdown: Some("# 手机号登录\n\n用户可用手机号登录。\n".to_string()),
+            items: Vec::new(),
         basis_finding_ids: basis,
     }
 }
@@ -165,6 +178,7 @@ async fn basis_rides_inside_content_and_is_exposed(pool: PgPool) {
         DraftRevisionRequest {
             markdown: "# 手机号登录 v2\n".to_string(),
             summary: None,
+            items: Some(clarity_items()),
             basis_finding_ids: Some(vec![first]),
         },
         &AuditActor::principal(fx.human_id),
@@ -247,6 +261,7 @@ async fn update_draft_preserves_basis_unless_explicitly_cleared(pool: PgPool) {
         DraftRevisionRequest {
             markdown: "# 改过的正文\n".to_string(),
             summary: None,
+            items: Some(clarity_items()),
             basis_finding_ids: None,
         },
         &actor,
@@ -265,6 +280,7 @@ async fn update_draft_preserves_basis_unless_explicitly_cleared(pool: PgPool) {
             markdown: "# 再改\n".to_string(),
             summary: None,
             basis_finding_ids: Some(vec![]),
+            items: Some(Vec::new()),
         },
         &actor,
     )

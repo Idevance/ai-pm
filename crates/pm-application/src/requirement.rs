@@ -139,6 +139,10 @@ pub struct CreateRequirementRequest {
     /// 要么整条拒绝（不写带病提案）。
     #[serde(default)]
     pub basis_finding_ids: Option<Vec<Uuid>>,
+    /// 071 结构化条目（NG/R/EX/Q/A/D/AC）；缺省为空（收敛门将在提交时
+    /// 要求规则与验收标准，C5/C7）。DEV-TASK-074。
+    #[serde(default)]
+    pub items: Vec<crate::requirement_clarity::ClarityItem>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,6 +154,10 @@ pub struct DraftRevisionRequest {
     /// `None` = 不改（`update_draft` 保留原清单）；`Some([])` = 显式清空。
     #[serde(default)]
     pub basis_finding_ids: Option<Vec<Uuid>>,
+    /// 071 结构化条目。`None` = 不改（`update_draft` 保留原条目；
+    /// `create_draft` 取空集）；`Some` = 整体替换。DEV-TASK-074。
+    #[serde(default)]
+    pub items: Option<Vec<crate::requirement_clarity::ClarityItem>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -490,7 +498,11 @@ pub async fn create_requirement(
     if let Some(s) = &summary {
         content["summary"] = json!(s);
     }
+    content["items"] = json!(req.items);
     let content = with_basis(content, &basis);
+    // content_hash 保持 sha256(markdown)（S02D-16：DB/Git 单点收敛）；
+    // 条目完整性由「pending 起冻结 content」保证（071 §7.5 的分节哈希
+    // 属于将来类型化投影，不动本字段语义）。DEV-TASK-074。
     let content_hash = hex_sha256(markdown.as_bytes());
     sqlx::query(
         "INSERT INTO delivery.requirement_revision \
@@ -583,6 +595,7 @@ pub async fn create_draft(
     {
         content["summary"] = json!(s);
     }
+    content["items"] = json!(req.items.clone().unwrap_or_default());
     let basis = match &req.basis_finding_ids {
         Some(ids) => resolve_basis_findings(&mut tx, tenant_id, project_id, ids).await?,
         None => Vec::new(),
@@ -675,6 +688,24 @@ pub async fn update_draft(
         .and_then(|value| serde_json::from_value::<Vec<Uuid>>(value).ok())
         .unwrap_or_default(),
     };
+    // 071：items None = 保留原条目（content 全量重建，不显式保留就会丢）。
+    let items = match req.items {
+        Some(items) => items,
+        None => {
+            let existing: Option<serde_json::Value> = sqlx::query_scalar(
+                "SELECT content->'items' FROM delivery.requirement_revision WHERE id = $1",
+            )
+            .bind(revision_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(PmWriteError::Db)?;
+            serde_json::from_value::<Vec<crate::requirement_clarity::ClarityItem>>(
+                existing.unwrap_or(serde_json::Value::Null),
+            )
+            .unwrap_or_default()
+        }
+    };
+    content["items"] = json!(items);
     let content = with_basis(content, &basis);
     let content_hash = hex_sha256(markdown.as_bytes());
     sqlx::query(

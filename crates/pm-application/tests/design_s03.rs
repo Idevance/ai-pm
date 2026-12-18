@@ -33,6 +33,18 @@ struct Fx {
     ai_id: Uuid,
 }
 
+
+/// 071 收敛门（DEV-TASK-074）：一份可通过 C1–C8 的最小条目集。
+fn clarity_items() -> Vec<pm_application::requirement_clarity::ClarityItem> {
+    serde_json::from_value(serde_json::json!([
+        {"id": "NG-1", "kind": "non_goal", "text": "示例非目标"},
+        {"id": "R-1", "kind": "rule", "text": "示例规则", "source": "owner"},
+        {"id": "EX-1", "kind": "example", "text": "示例例子", "origin": "owner", "refs": ["R-1"]},
+        {"id": "AC-1", "kind": "acceptance_criterion", "text": "示例验收", "refs": ["R-1"], "verification": "测试场景"}
+    ]))
+    .unwrap()
+}
+
 async fn fixture(pool: &PgPool, code: &str) -> Fx {
     let boot = bootstrap_project(
         pool,
@@ -162,6 +174,7 @@ async fn approved_requirement(
             priority: None,
             markdown: Some(format!("# {code}\n")),
             basis_finding_ids: None,
+            items: Vec::new(),
         },
         &fx.human,
     )
@@ -174,7 +187,8 @@ async fn approved_requirement(
         DraftRevisionRequest {
             markdown: format!("# {code} 修订正文\n"),
             summary: None,
-            basis_finding_ids: None,
+                        items: Some(clarity_items()),
+basis_finding_ids: None,
         },
         &fx.human,
     )
@@ -389,7 +403,8 @@ async fn sc03_one_design_links_three_requirements_revision_bound(pool: PgPool) {
         DraftRevisionRequest {
             markdown: "# REQ-A 第二版\n".to_string(),
             summary: None,
-            basis_finding_ids: None,
+                        items: Some(clarity_items()),
+basis_finding_ids: None,
         },
         &fx.human,
     )
@@ -474,6 +489,7 @@ async fn sc03_one_design_links_three_requirements_revision_bound(pool: PgPool) {
         DraftRevisionRequest {
             markdown: "# REQ-B 草稿\n".to_string(),
             summary: None,
+            items: Some(clarity_items()),
             basis_finding_ids: None,
         },
         &fx.human,
@@ -1344,7 +1360,8 @@ async fn s03_read_surfaces_serve_workspace_pages(pool: PgPool) {
         DraftRevisionRequest {
             markdown: "# REQ-R 修订二\n".to_string(),
             summary: None,
-            basis_finding_ids: None,
+                        items: Some(clarity_items()),
+basis_finding_ids: None,
         },
         &fx.human,
     )

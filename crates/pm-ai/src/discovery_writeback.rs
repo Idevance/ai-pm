@@ -102,12 +102,16 @@ impl WriteBackMode {
 
 // ─────────────────────────────────────────────────────────────── 结果
 
-/// 需求起草 hook 的三种归宿（§8.1 前半：AI 到此止步于 `pending_confirmation`）。
+/// 需求起草 hook 的三种归宿（071 收敛门后：AI 到此止步于 `draft`，见
+/// [`DraftOutcomeKind::Drafted`]；DEV-TASK-074，Owner 裁决"采用建议"）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DraftOutcomeKind {
-    /// 起草完成：`create_requirement → update_draft → submit_revision`，停在
-    /// `pending_confirmation`（**不是** `approved`）。
-    Submitted,
+    /// 起草完成：`create_requirement → update_draft`，停在 `draft`。
+    /// 071 收敛门（C1–C8）使 AI 提案无法也不应自动进入待确认队列——
+    /// 例子须经用户确认（C4）、规则与验收标准须在澄清循环中成形（C7）；
+    /// 人类完成澄清后经 `submit_revision` 提交（服务层真人闸不变）。
+    /// （原 `Submitted`：draft → `pending_confirmation`，已按上移除。）
+    Drafted,
     /// 该 session 已经起草过需求（幂等重跑 / 人类已确认或正在复核）。
     AlreadyDrafted,
     /// 前置不满足（开关 off / 会话状态不对 / 无 CONFIRMED finding）——不写任何行。
@@ -1077,6 +1081,9 @@ impl WriteBackHook for DiscoveryWriteBack {
                 priority: None,
                 markdown: Some(markdown.clone()),
                 basis_finding_ids: Some(basis_ids.clone()),
+                // 071（DEV-TASK-074）：AI 提案不带结构化条目——停在 draft，
+                // 例子/规则在人类澄清循环中成形（C4/C7）。
+                items: Vec::new(),
             },
             &actor,
         )
@@ -1097,37 +1104,39 @@ impl WriteBackHook for DiscoveryWriteBack {
                 markdown,
                 summary,
                 basis_finding_ids: Some(basis_ids.clone()),
+                items: None,
             },
             &actor,
         )
         .await?;
 
-        // ③ submit_revision：draft → pending_confirmation（等价"提交待确认项"）。
-        //    AI 到此为止：confirm/reject/lifecycle 均不在白名单，且服务层真人闸兜底。
-        let view = pm_application::requirement::submit_revision(
-            &self.pool,
-            tenant_id,
-            entry.id,
-            revision_id,
-            &actor,
-            &self.knowledge,
+        // ③（071 收敛门，DEV-TASK-074）：不再 submit——AI 提案停在 `draft`，
+        //    由人类在澄清循环后经 `submit_revision`（C1–C8 门 + 真人闸）进入
+        //    待确认队列。AI 到此为止：confirm/reject/lifecycle 均不在白名单。
+        let (state,): (String,) = sqlx::query_as(
+            "SELECT state FROM delivery.requirement_revision \
+             WHERE requirement_id = $1 AND id = $2",
         )
-        .await?;
+        .bind(entry.id)
+        .bind(revision_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| WriteBackError::Discovery(format!("read back draft state: {e}")))?;
 
         tracing::info!(
             project_id = %session.project_id,
             session_id = %session.id,
             requirement_id = %entry.id,
-            revision_id = %view.id,
+            revision_id = %revision_id,
             basis = basis_ids.len(),
-            "discovery write-back: requirement draft submitted for human confirmation"
+            "discovery write-back: requirement draft left in `draft` for the clarity loop (071)"
         );
 
         Ok(DraftOutcome {
-            kind: DraftOutcomeKind::Submitted,
+            kind: DraftOutcomeKind::Drafted,
             requirement_id: Some(entry.id),
-            revision_id: Some(view.id),
-            revision_state: Some(view.state),
+            revision_id: Some(revision_id),
+            revision_state: Some(state),
             basis_finding_ids: basis_ids,
             reason: None,
         })
