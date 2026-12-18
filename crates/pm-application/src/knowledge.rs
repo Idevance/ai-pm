@@ -15,7 +15,13 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 /// Valid `doc_type` values (mirrors the CHECK constraint in migration 0006).
-pub const DOC_TYPES: [&str; 4] = ["requirement", "decision", "architecture", "knowledge"];
+pub const DOC_TYPES: [&str; 5] = [
+    "requirement",
+    "decision",
+    "architecture",
+    "knowledge",
+    "work-package", // DEV-TASK-075：WorkPackage 修订的 Markdown+Git 权威
+];
 
 const REQUIREMENT_TEMPLATE: &str = "# 需求标题
 

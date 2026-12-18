@@ -126,6 +126,8 @@ pub enum WriteCommand {
     VetoRevision,
     /// S02-I2：需求修订 submit 时的投影绑定（bind_projection）。
     BindRequirementProjection,
+    /// DEV-TASK-075：WorkPackage 修订的 Git 钉（work_package_projection）。
+    BindWorkPackageProjection,
 }
 
 impl WriteCommand {
@@ -136,6 +138,7 @@ impl WriteCommand {
             WriteCommand::ConfirmRedline => "confirm_redline",
             WriteCommand::VetoRevision => "veto_revision",
             WriteCommand::BindRequirementProjection => "bind_requirement_projection",
+            WriteCommand::BindWorkPackageProjection => "bind_work_package_projection",
         }
     }
 }
