@@ -188,7 +188,7 @@ async fn approved_requirement(
             markdown: format!("# {code} 修订正文\n"),
             summary: None,
             items: Some(clarity_items()),
-            basis_finding_ids: None,finding_ids: None,
+            basis_finding_ids: None,
         },
         &fx.human,
     )
@@ -1360,8 +1360,8 @@ async fn s03_read_surfaces_serve_workspace_pages(pool: PgPool) {
         DraftRevisionRequest {
             markdown: "# REQ-R 修订二\n".to_string(),
             summary: None,
-                        items: Some(clarity_items()),
-basis_finding_ids: None,
+            items: Some(clarity_items()),
+            basis_finding_ids: None,
         },
         &fx.human,
     )
