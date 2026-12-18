@@ -64,6 +64,7 @@ pub mod repo_facts;
 pub mod repository;
 pub mod requirement;
 pub mod requirement_acceptance;
+pub mod requirement_clarity;
 pub mod requirement_projection;
 pub mod requirement_read;
 pub mod requirement_traceability;

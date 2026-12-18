@@ -729,16 +729,59 @@ pub async fn submit_revision(
     ensure_active(&lifecycle)?;
 
     let (_, state, _, _) = lock_revision(&mut tx, tenant_id, requirement_id, revision_id).await?;
-    let (markdown,): (Option<String>,) = sqlx::query_as(
-        "SELECT content->>'markdown' FROM delivery.requirement_revision WHERE id = $1",
+    let (content,): (serde_json::Value,) = sqlx::query_as(
+        "SELECT content FROM delivery.requirement_revision WHERE id = $1",
     )
     .bind(revision_id)
     .fetch_one(&mut *tx)
     .await?;
-    let markdown = markdown.unwrap_or_default();
+    let markdown = content
+        .get("markdown")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
 
     match state.as_str() {
         "draft" => {
+            // 071 收敛门（DEV-TASK-074；设计 blob `759d817b` §6，DEV-决策-009 OD-02）：
+            // C1–C8 机械检查不满足即阻止 draft → pending_confirmation，返回结构化
+            // 违规清单；不满足的是"提交确认"，不是"继续编辑"。
+            let items = crate::requirement_clarity::parse_items(&content)
+                .map_err(PmWriteError::ValidationMsg)?;
+            crate::requirement_clarity::validate_item_set(&items)
+                .map_err(PmWriteError::ValidationMsg)?;
+            let mut violations = crate::requirement_clarity::run_convergence_checks(&items);
+            // 跨修订 ID 连续性（071 §7.3 规则 1/2）：对照当前已确认修订（含其留痕）。
+            let prev: Option<(serde_json::Value,)> = sqlx::query_as(
+                "SELECT content FROM delivery.requirement_revision \
+                 WHERE requirement_id = $1 AND project_id = $2 AND state = 'approved' \
+                 ORDER BY version DESC LIMIT 1",
+            )
+            .bind(requirement_id)
+            .bind(project_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some((prev_content,)) = prev.as_ref() {
+                let prev_items = crate::requirement_clarity::parse_items(prev_content)
+                    .map_err(PmWriteError::ValidationMsg)?;
+                if let Err(e) = crate::requirement_clarity::validate_id_continuity(&prev_items, &items)
+                {
+                    violations.push(crate::requirement_clarity::Violation {
+                        check: "C8",
+                        item: None,
+                        message: e,
+                    });
+                }
+            }
+            if !violations.is_empty() {
+                return Err(PmWriteError::ValidationMsg(
+                    serde_json::to_string(&serde_json::json!({
+                        "error": "clarity_convergence_failed",
+                        "violations": violations,
+                    }))
+                    .unwrap_or_else(|_| "clarity convergence check failed".into()),
+                ));
+            }
             sqlx::query(
                 "UPDATE delivery.requirement_revision \
                  SET state = 'pending_confirmation', submitted_at = now() \
