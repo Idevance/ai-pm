@@ -5,6 +5,10 @@
 
 -- 聚合指针目标键：修订表按 (tenant, project, milestone, id) 复合定位
 
+-- 0071 关系的三列复合目标键（milestone 仅有两列唯一键）
+ALTER TABLE delivery.milestone
+    ADD CONSTRAINT uq_milestone_tenant_project_id UNIQUE (tenant_id, project_id, id);
+
 CREATE TABLE delivery.milestone_acceptance_revision (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     tenant_id uuid NOT NULL,
