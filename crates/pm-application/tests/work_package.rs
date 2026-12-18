@@ -140,7 +140,10 @@ async fn create_creates_aggregate_revision_and_criteria(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(view.status, "draft");
-    assert_eq!(view.revision, 2, "aggregate optimistic revision bumped by the cursor update");
+    assert_eq!(
+        view.revision, 2,
+        "aggregate optimistic revision bumped by the cursor update"
+    );
     assert_eq!(view.current_revision_no, Some(1));
 
     let n: (i64,) = sqlx::query_as(
@@ -177,7 +180,12 @@ async fn zero_required_criteria_rejected(pool: PgPool) {
     }))
     .unwrap();
     let err = work_package::create_work_package(
-        &pool, SYSTEM_TENANT, fx.project_id, req, &fx.root, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        req,
+        &fx.root,
+        fx.human_id,
     )
     .await
     .unwrap_err();
@@ -191,7 +199,12 @@ async fn zero_required_criteria_rejected(pool: PgPool) {
 async fn criterion_keys_must_carry_forward(pool: PgPool) {
     let fx = fixture(&pool, "WP-CONT").await;
     let view = work_package::create_work_package(
-        &pool, SYSTEM_TENANT, fx.project_id, req_create("WP-B"), &fx.root, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        req_create("WP-B"),
+        &fx.root,
+        fx.human_id,
     )
     .await
     .unwrap();
@@ -202,28 +215,46 @@ async fn criterion_keys_must_carry_forward(pool: PgPool) {
     ]))
     .unwrap();
     let err = work_package::create_revision(
-        &pool, SYSTEM_TENANT, fx.project_id, view.id,
-        "# WP-B r2", Some("丢键"), &dropped, view.revision, &fx.root, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        view.id,
+        "# WP-B r2",
+        Some("丢键"),
+        &dropped,
+        view.revision,
+        &fx.root,
+        fx.human_id,
     )
     .await
     .unwrap_err();
-    assert!(format!("{err:?}").contains("must be carried forward"), "{err:?}");
+    assert!(
+        format!("{err:?}").contains("must be carried forward"),
+        "{err:?}"
+    );
 
     // 全键携带 → 通过，修订号 2。
     let (rev2_id, no2) = work_package::create_revision(
-        &pool, SYSTEM_TENANT, fx.project_id, view.id,
-        "# WP-B r2", Some("全键"), &criteria(), view.revision, &fx.root, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        view.id,
+        "# WP-B r2",
+        Some("全键"),
+        &criteria(),
+        view.revision,
+        &fx.root,
+        fx.human_id,
     )
     .await
     .unwrap();
     assert_eq!(no2, 2);
-    let cur: (Option<Uuid>,) = sqlx::query_as(
-        "SELECT current_revision_id FROM delivery.work_package WHERE id = $1",
-    )
-    .bind(view.id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let cur: (Option<Uuid>,) =
+        sqlx::query_as("SELECT current_revision_id FROM delivery.work_package WHERE id = $1")
+            .bind(view.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(cur.0, Some(rev2_id));
 }
 
@@ -231,15 +262,26 @@ async fn criterion_keys_must_carry_forward(pool: PgPool) {
 async fn realizes_pin_repin_and_reject_unapproved(pool: PgPool) {
     let fx = fixture(&pool, "WP-RZ").await;
     let view = work_package::create_work_package(
-        &pool, SYSTEM_TENANT, fx.project_id, req_create("WP-C"), &fx.root, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        req_create("WP-C"),
+        &fx.root,
+        fx.human_id,
     )
     .await
     .unwrap();
     let (req_id, rev1) = approved_requirement(&pool, &fx, "RZ-1").await;
 
     work_package::pin_realizes(
-        &pool, SYSTEM_TENANT, fx.project_id, view.id,
-        &RealizesPin { requirement_id: req_id, requirement_revision_id: rev1 },
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        view.id,
+        &RealizesPin {
+            requirement_id: req_id,
+            requirement_revision_id: rev1,
+        },
         fx.human_id,
     )
     .await
@@ -247,8 +289,14 @@ async fn realizes_pin_repin_and_reject_unapproved(pool: PgPool) {
 
     // 重钉（同需求再次显式重钉，钉同一修订 → 幂等开新行关旧行）。
     work_package::pin_realizes(
-        &pool, SYSTEM_TENANT, fx.project_id, view.id,
-        &RealizesPin { requirement_id: req_id, requirement_revision_id: rev1 },
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        view.id,
+        &RealizesPin {
+            requirement_id: req_id,
+            requirement_revision_id: rev1,
+        },
         fx.human_id,
     )
     .await
@@ -279,25 +327,44 @@ async fn realizes_pin_repin_and_reject_unapproved(pool: PgPool) {
     .await
     .unwrap();
     let err = work_package::pin_realizes(
-        &pool, SYSTEM_TENANT, fx.project_id, view.id,
-        &RealizesPin { requirement_id: req_id, requirement_revision_id: draft_rev },
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        view.id,
+        &RealizesPin {
+            requirement_id: req_id,
+            requirement_revision_id: draft_rev,
+        },
         fx.human_id,
     )
     .await
     .unwrap_err();
-    assert!(format!("{err:?}").contains("approved requirement revision"), "{err:?}");
+    assert!(
+        format!("{err:?}").contains("approved requirement revision"),
+        "{err:?}"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn primary_task_unique_conflict_and_idempotent(pool: PgPool) {
     let fx = fixture(&pool, "WP-TASK").await;
     let w1 = work_package::create_work_package(
-        &pool, SYSTEM_TENANT, fx.project_id, req_create("WP-T1"), &fx.root, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        req_create("WP-T1"),
+        &fx.root,
+        fx.human_id,
     )
     .await
     .unwrap();
     let w2 = work_package::create_work_package(
-        &pool, SYSTEM_TENANT, fx.project_id, req_create("WP-T2"), &fx.root, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        req_create("WP-T2"),
+        &fx.root,
+        fx.human_id,
     )
     .await
     .unwrap();
@@ -314,21 +381,42 @@ async fn primary_task_unique_conflict_and_idempotent(pool: PgPool) {
     .unwrap();
 
     work_package::assign_primary_task(
-        &pool, SYSTEM_TENANT, fx.project_id, task_id, w1.id, None, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        task_id,
+        w1.id,
+        None,
+        fx.human_id,
     )
     .await
     .unwrap();
     // 同包幂等。
     work_package::assign_primary_task(
-        &pool, SYSTEM_TENANT, fx.project_id, task_id, w1.id, None, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        task_id,
+        w1.id,
+        None,
+        fx.human_id,
     )
     .await
     .unwrap();
     // 换包冲突。
     let err = work_package::assign_primary_task(
-        &pool, SYSTEM_TENANT, fx.project_id, task_id, w2.id, None, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        task_id,
+        w2.id,
+        None,
+        fx.human_id,
     )
     .await
     .unwrap_err();
-    assert!(format!("{err:?}").contains("different primary work package"), "{err:?}");
+    assert!(
+        format!("{err:?}").contains("different primary work package"),
+        "{err:?}"
+    );
 }

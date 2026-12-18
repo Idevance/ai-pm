@@ -11,13 +11,11 @@
 //! `bind_work_package_projection`。文档身份表（ai.project_document）是
 //! ADR-06a 冻结的共享容器——新增使用方必须落在本文件内。
 
+use crate::knowledge::{self, KnowledgeError, KnowledgeRoot};
+use crate::knowledge_write_coordinator::{self, WriteCommand, DEFAULT_WRITE_LOCK_TIMEOUT_MS};
+use crate::pm_write::PmWriteError;
 use sqlx::PgPool;
 use uuid::Uuid;
-use crate::knowledge::{self, KnowledgeError, KnowledgeRoot};
-use crate::knowledge_write_coordinator::{
-    self, WriteCommand, DEFAULT_WRITE_LOCK_TIMEOUT_MS,
-};
-use crate::pm_write::PmWriteError;
 
 pub const DOC_TYPE: &str = "work-package";
 
@@ -127,7 +125,9 @@ async fn create_revision_git_pinned_inner(
 
     let path = match &existing {
         Some((_, path, _)) => path.clone(),
-        None => knowledge::canonical_path(&project_code, DOC_TYPE, doc_key).map_err(knowledge_err)?,
+        None => {
+            knowledge::canonical_path(&project_code, DOC_TYPE, doc_key).map_err(knowledge_err)?
+        }
     };
     let next_no = existing
         .as_ref()
@@ -245,6 +245,10 @@ async fn create_revision_git_pinned_inner(
     Ok((
         revision_id,
         next_no as i32,
-        WpRevisionPinned { sha, hash, document_path: path },
+        WpRevisionPinned {
+            sha,
+            hash,
+            document_path: path,
+        },
     ))
 }

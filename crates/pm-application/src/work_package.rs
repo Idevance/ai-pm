@@ -88,7 +88,9 @@ pub async fn create_work_package(
         return Err(PmWriteError::Validation("work package code is required"));
     }
     if req.markdown.trim().is_empty() {
-        return Err(PmWriteError::Validation("work package markdown is required"));
+        return Err(PmWriteError::Validation(
+            "work package markdown is required",
+        ));
     }
     // §30（DEV-决策-003）：修订零必需判据无效；空集不视为满足。
     ensure_required_criteria_present(&req.criteria)?;
@@ -134,10 +136,25 @@ pub async fn create_work_package(
     .await?;
 
     // 判据投影行（挂首版修订）。
-    insert_criteria(pool, project_id, work_package_id, revision_id, &req.criteria).await?;
+    insert_criteria(
+        pool,
+        project_id,
+        work_package_id,
+        revision_id,
+        &req.criteria,
+    )
+    .await?;
 
     if let Some(pin) = &req.realizes {
-        pin_realizes(pool, tenant_id, project_id, work_package_id, pin, actor_principal_id).await?;
+        pin_realizes(
+            pool,
+            tenant_id,
+            project_id,
+            work_package_id,
+            pin,
+            actor_principal_id,
+        )
+        .await?;
     }
 
     let mut atx = pool.begin().await.map_err(PmWriteError::Db)?;
@@ -170,7 +187,9 @@ pub async fn create_revision(
     actor_principal_id: Uuid,
 ) -> Result<(Uuid, i32), PmWriteError> {
     if markdown.trim().is_empty() {
-        return Err(PmWriteError::Validation("work package markdown is required"));
+        return Err(PmWriteError::Validation(
+            "work package markdown is required",
+        ));
     }
     ensure_required_criteria_present(criteria)?;
     ensure_criterion_key_continuity(pool, project_id, work_package_id, criteria).await?;
@@ -339,7 +358,9 @@ pub async fn assign_primary_task(
 
 // ─────────────────────────────────────────────── 内部
 
-fn ensure_required_criteria_present(criteria: &[OutcomeCriterionInput]) -> Result<(), PmWriteError> {
+fn ensure_required_criteria_present(
+    criteria: &[OutcomeCriterionInput],
+) -> Result<(), PmWriteError> {
     let mut keys = std::collections::BTreeSet::new();
     let mut required = 0usize;
     for c in criteria {

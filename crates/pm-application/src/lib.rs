@@ -66,6 +66,7 @@ pub mod requirement;
 pub mod requirement_acceptance;
 pub mod requirement_clarity;
 pub mod work_package;
+pub mod work_package_evaluation;
 pub mod work_package_projection;
 pub mod requirement_projection;
 pub mod requirement_read;
