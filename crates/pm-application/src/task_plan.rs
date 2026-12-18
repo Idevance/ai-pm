@@ -19,15 +19,15 @@
 use chrono::{DateTime, Utc};
 use pm_domain::plan::{TaskPlanRevisionState, TaskPlanStatus};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::actor::AuditActor;
 use crate::design::{ApprovalView, DECIDE_APPROVAL_ACTIONS};
 use crate::pm_write::{
-    PmWriteError, append_audit, append_audit_with_after, content_hash_of, is_unique_violation,
-    lock_head_row, lock_revision_row, next_code, transition_or_conflict,
+    append_audit, append_audit_with_after, content_hash_of, is_unique_violation, lock_head_row,
+    lock_revision_row, next_code, transition_or_conflict, PmWriteError,
 };
 use crate::requirement::require_human_conn;
 
