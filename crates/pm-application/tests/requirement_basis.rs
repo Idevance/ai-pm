@@ -25,7 +25,6 @@ struct Fx {
     other_session_id: Uuid,
 }
 
-
 /// 071 收敛门（DEV-TASK-074）：一份可通过 C1–C8 的最小条目集。
 fn clarity_items() -> Vec<pm_application::requirement_clarity::ClarityItem> {
     serde_json::from_value(serde_json::json!([
@@ -107,7 +106,7 @@ fn create_request(basis: Option<Vec<Uuid>>) -> CreateRequirementRequest {
         requirement_type: None,
         priority: None,
         markdown: Some("# 手机号登录\n\n用户可用手机号登录。\n".to_string()),
-            items: Vec::new(),
+        items: Vec::new(),
         basis_finding_ids: basis,
     }
 }

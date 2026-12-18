@@ -166,13 +166,29 @@ pub fn run_convergence_checks(items: &[ClarityItem]) -> Vec<Violation> {
             Some("answered") if i.answer.as_deref().is_some_and(|s| !s.trim().is_empty()) => {}
             Some("deferred") => {
                 if i.answer.as_deref().is_none_or(|s| s.trim().is_empty()) {
-                    v.push(Violation { check: "C1", item: Some(i.id.clone()), message: "deferred question needs a reason".into() });
+                    v.push(Violation {
+                        check: "C1",
+                        item: Some(i.id.clone()),
+                        message: "deferred question needs a reason".into(),
+                    });
                 }
-                if !i.basis.iter().any(|b| has_ref(items, b, &[ItemKind::NonGoal, ItemKind::DecisionRef])) {
-                    v.push(Violation { check: "C1", item: Some(i.id.clone()), message: "deferred question must cite an existing NG or D basis".into() });
+                if !i
+                    .basis
+                    .iter()
+                    .any(|b| has_ref(items, b, &[ItemKind::NonGoal, ItemKind::DecisionRef]))
+                {
+                    v.push(Violation {
+                        check: "C1",
+                        item: Some(i.id.clone()),
+                        message: "deferred question must cite an existing NG or D basis".into(),
+                    });
                 }
             }
-            _ => v.push(Violation { check: "C1", item: Some(i.id.clone()), message: "open question is unresolved (answer or defer with basis)".into() }),
+            _ => v.push(Violation {
+                check: "C1",
+                item: Some(i.id.clone()),
+                message: "open question is unresolved (answer or defer with basis)".into(),
+            }),
         }
     }
 
@@ -183,65 +199,130 @@ pub fn run_convergence_checks(items: &[ClarityItem]) -> Vec<Violation> {
             Some("superseded") => {
                 let target = i.superseded_by.as_deref().unwrap_or_default();
                 if !has_ref(items, target, &[ItemKind::Assumption]) {
-                    v.push(Violation { check: "C2", item: Some(i.id.clone()), message: format!("superseded_by {target:?} does not point to a live assumption") });
+                    v.push(Violation {
+                        check: "C2",
+                        item: Some(i.id.clone()),
+                        message: format!(
+                            "superseded_by {target:?} does not point to a live assumption"
+                        ),
+                    });
                 }
             }
-            _ => v.push(Violation { check: "C2", item: Some(i.id.clone()), message: "assumption is undecided".into() }),
+            _ => v.push(Violation {
+                check: "C2",
+                item: Some(i.id.clone()),
+                message: "assumption is undecided".into(),
+            }),
         }
     }
 
     // C3：每条规则被至少一个例子覆盖，或有"无例子"标注（理由+依据 NG/Q/D）。
     for r in live(items).filter(|i| i.kind == ItemKind::Rule) {
-        let covered = live(items).any(|e| {
-            e.kind == ItemKind::Example && e.refs.iter().any(|x| x == &r.id)
-        });
+        let covered =
+            live(items).any(|e| e.kind == ItemKind::Example && e.refs.iter().any(|x| x == &r.id));
         if covered {
             continue;
         }
         match &r.no_example {
             Some(mark) => {
                 if mark.reason.trim().is_empty() {
-                    v.push(Violation { check: "C3", item: Some(r.id.clone()), message: "no-example mark needs a reason".into() });
+                    v.push(Violation {
+                        check: "C3",
+                        item: Some(r.id.clone()),
+                        message: "no-example mark needs a reason".into(),
+                    });
                 }
-                if !mark.based_on.iter().any(|b| has_ref(items, b, &[ItemKind::NonGoal, ItemKind::OpenQuestion, ItemKind::DecisionRef])) {
-                    v.push(Violation { check: "C3", item: Some(r.id.clone()), message: "no-example mark must cite an existing NG, Q or D".into() });
+                if !mark.based_on.iter().any(|b| {
+                    has_ref(
+                        items,
+                        b,
+                        &[
+                            ItemKind::NonGoal,
+                            ItemKind::OpenQuestion,
+                            ItemKind::DecisionRef,
+                        ],
+                    )
+                }) {
+                    v.push(Violation {
+                        check: "C3",
+                        item: Some(r.id.clone()),
+                        message: "no-example mark must cite an existing NG, Q or D".into(),
+                    });
                 }
             }
-            None => v.push(Violation { check: "C3", item: Some(r.id.clone()), message: "rule has no covering example and no no-example mark".into() }),
+            None => v.push(Violation {
+                check: "C3",
+                item: Some(r.id.clone()),
+                message: "rule has no covering example and no no-example mark".into(),
+            }),
         }
     }
 
     // C4：每个例子用户提供，或 AI 提出且经用户确认。
     for e in live(items).filter(|i| i.kind == ItemKind::Example) {
         if !matches!(e.origin.as_deref(), Some("owner") | Some("ai_confirmed")) {
-            v.push(Violation { check: "C4", item: Some(e.id.clone()), message: "example origin must be `owner` or `ai_confirmed`".into() });
+            v.push(Violation {
+                check: "C4",
+                item: Some(e.id.clone()),
+                message: "example origin must be `owner` or `ai_confirmed`".into(),
+            });
         }
     }
 
     // C5：至少一条非目标；确无时写明"无"。
     let n_goal = live(items).filter(|i| i.kind == ItemKind::NonGoal).count();
     if n_goal == 0 {
-        v.push(Violation { check: "C5", item: None, message: "no non-goal item; add one or a NonGoal with text `无`".into() });
+        v.push(Violation {
+            check: "C5",
+            item: None,
+            message: "no non-goal item; add one or a NonGoal with text `无`".into(),
+        });
     }
 
     // C6：每条验收标准指向至少一条规则/例子，并写明验证方式。
     for a in live(items).filter(|i| i.kind == ItemKind::AcceptanceCriterion) {
-        if !a.refs.iter().any(|r| has_ref(items, r, &[ItemKind::Rule, ItemKind::Example])) {
-            v.push(Violation { check: "C6", item: Some(a.id.clone()), message: "acceptance criterion must point to at least one live rule or example".into() });
+        if !a
+            .refs
+            .iter()
+            .any(|r| has_ref(items, r, &[ItemKind::Rule, ItemKind::Example]))
+        {
+            v.push(Violation {
+                check: "C6",
+                item: Some(a.id.clone()),
+                message: "acceptance criterion must point to at least one live rule or example"
+                    .into(),
+            });
         }
-        if a.verification.as_deref().is_none_or(|s| s.trim().is_empty()) {
-            v.push(Violation { check: "C6", item: Some(a.id.clone()), message: "acceptance criterion needs a verification method".into() });
+        if a.verification
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            v.push(Violation {
+                check: "C6",
+                item: Some(a.id.clone()),
+                message: "acceptance criterion needs a verification method".into(),
+            });
         }
     }
 
     // C7：至少一条规则且至少一条验收标准；空集合不视为满足。
     let rules = live(items).filter(|i| i.kind == ItemKind::Rule).count();
-    let acs = live(items).filter(|i| i.kind == ItemKind::AcceptanceCriterion).count();
+    let acs = live(items)
+        .filter(|i| i.kind == ItemKind::AcceptanceCriterion)
+        .count();
     if rules == 0 {
-        v.push(Violation { check: "C7", item: None, message: "no rule items".into() });
+        v.push(Violation {
+            check: "C7",
+            item: None,
+            message: "no rule items".into(),
+        });
     }
     if acs == 0 {
-        v.push(Violation { check: "C7", item: None, message: "no acceptance-criterion items".into() });
+        v.push(Violation {
+            check: "C7",
+            item: None,
+            message: "no acceptance-criterion items".into(),
+        });
     }
 
     // C8：引用完整——被引用者存在且未删除。
@@ -256,7 +337,11 @@ pub fn run_convergence_checks(items: &[ClarityItem]) -> Vec<Violation> {
         }
         for r in refs {
             if !live(items).any(|x| x.id == r) {
-                v.push(Violation { check: "C8", item: Some(i.id.clone()), message: format!("reference {r:?} does not exist or is deleted") });
+                v.push(Violation {
+                    check: "C8",
+                    item: Some(i.id.clone()),
+                    message: format!("reference {r:?} does not exist or is deleted"),
+                });
             }
         }
     }
@@ -278,10 +363,7 @@ pub fn validate_item_set(items: &[ClarityItem]) -> Result<(), String> {
 
 /// 跨修订 ID 连续性（071 §7.3 规则 1/2）：上一已确认修订的每个标识
 /// （含删除留痕）必须在下一修订中出现；不允许复活为其他种类。
-pub fn validate_id_continuity(
-    prev: &[ClarityItem],
-    next: &[ClarityItem],
-) -> Result<(), String> {
+pub fn validate_id_continuity(prev: &[ClarityItem], next: &[ClarityItem]) -> Result<(), String> {
     let next_ids: BTreeSet<&str> = next.iter().map(|i| i.id.as_str()).collect();
     for p in prev {
         if !next_ids.contains(p.id.as_str()) {
@@ -365,7 +447,9 @@ mod tests {
         q.basis = vec!["NG-9".into()]; // 不存在
         items.push(q);
         let v = run_convergence_checks(&items);
-        assert!(v.iter().any(|x| x.check == "C1" && x.item.as_deref() == Some("Q-1")));
+        assert!(v
+            .iter()
+            .any(|x| x.check == "C1" && x.item.as_deref() == Some("Q-1")));
     }
 
     #[test]
@@ -374,12 +458,16 @@ mod tests {
         let mut a = item("A-1", ItemKind::Assumption);
         a.status = Some("pending".into());
         items.push(a.clone());
-        assert!(run_convergence_checks(&items).iter().any(|x| x.check == "C2"));
+        assert!(run_convergence_checks(&items)
+            .iter()
+            .any(|x| x.check == "C2"));
         a.status = Some("superseded".into());
         a.superseded_by = Some("A-9".into());
         items.pop();
         items.push(a);
-        assert!(run_convergence_checks(&items).iter().any(|x| x.check == "C2"));
+        assert!(run_convergence_checks(&items)
+            .iter()
+            .any(|x| x.check == "C2"));
     }
 
     #[test]
@@ -387,16 +475,28 @@ mod tests {
         let mut items = sample_passing();
         items.push(item("R-2", ItemKind::Rule));
         let v = run_convergence_checks(&items);
-        assert!(v.iter().any(|x| x.check == "C3" && x.item.as_deref() == Some("R-2")));
+        assert!(v
+            .iter()
+            .any(|x| x.check == "C3" && x.item.as_deref() == Some("R-2")));
         // 补"无例子"标注后通过；依据缺失仍失败。
         let mut r2 = items.pop().unwrap();
-        r2.no_example = Some(NoExampleMark { reason: "纯内部约束".into(), based_on: vec!["NG-9".into()] });
+        r2.no_example = Some(NoExampleMark {
+            reason: "纯内部约束".into(),
+            based_on: vec!["NG-9".into()],
+        });
         items.push(r2);
-        assert!(run_convergence_checks(&items).iter().any(|x| x.check == "C3"));
+        assert!(run_convergence_checks(&items)
+            .iter()
+            .any(|x| x.check == "C3"));
         r2 = items.pop().unwrap();
-        r2.no_example = Some(NoExampleMark { reason: "纯内部约束".into(), based_on: vec!["NG-1".into()] });
+        r2.no_example = Some(NoExampleMark {
+            reason: "纯内部约束".into(),
+            based_on: vec!["NG-1".into()],
+        });
         items.push(r2);
-        assert!(!run_convergence_checks(&items).iter().any(|x| x.check == "C3"));
+        assert!(!run_convergence_checks(&items)
+            .iter()
+            .any(|x| x.check == "C3"));
     }
 
     #[test]
@@ -406,7 +506,9 @@ mod tests {
         ex2.origin = Some("ai_proposed".into());
         ex2.refs = vec!["R-1".into()];
         items.push(ex2);
-        assert!(run_convergence_checks(&items).iter().any(|x| x.check == "C4"));
+        assert!(run_convergence_checks(&items)
+            .iter()
+            .any(|x| x.check == "C4"));
     }
 
     #[test]
@@ -422,11 +524,15 @@ mod tests {
         let mut ac2 = item("AC-2", ItemKind::AcceptanceCriterion);
         ac2.verification = Some("api 场景".into());
         items.push(ac2.clone());
-        assert!(run_convergence_checks(&items).iter().any(|x| x.check == "C6" && x.item.as_deref() == Some("AC-2")));
+        assert!(run_convergence_checks(&items)
+            .iter()
+            .any(|x| x.check == "C6" && x.item.as_deref() == Some("AC-2")));
         ac2.refs = vec!["R-1".into()];
         items.pop();
         items.push(ac2);
-        assert!(!run_convergence_checks(&items).iter().any(|x| x.item.as_deref() == Some("AC-2")));
+        assert!(!run_convergence_checks(&items)
+            .iter()
+            .any(|x| x.item.as_deref() == Some("AC-2")));
     }
 
     #[test]
@@ -437,10 +543,15 @@ mod tests {
         ng2.deletion_reason = Some("范围移出".into());
         items.push(ng2.clone());
         let mut r2 = item("R-2", ItemKind::Rule);
-        r2.no_example = Some(NoExampleMark { reason: "r".into(), based_on: vec!["NG-2".into()] });
+        r2.no_example = Some(NoExampleMark {
+            reason: "r".into(),
+            based_on: vec!["NG-2".into()],
+        });
         items.push(r2);
         let v = run_convergence_checks(&items);
-        assert!(v.iter().any(|x| x.check == "C8" && x.item.as_deref() == Some("R-2")));
+        assert!(v
+            .iter()
+            .any(|x| x.check == "C8" && x.item.as_deref() == Some("R-2")));
         // ng2 自身引用无关；删除条目不参与覆盖计算（EX-1 不覆盖 R-2）。
         assert!(!v.iter().any(|x| x.item.as_deref() == Some("NG-2")));
     }

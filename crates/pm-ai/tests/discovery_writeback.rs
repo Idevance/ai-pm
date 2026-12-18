@@ -811,15 +811,15 @@ fn write_back_mode_parses_conservatively() {
 // ─────────────────────────────────────────────────────────────── 助手
 
 async fn draft_markdown(pool: &PgPool, revision_id: uuid::Uuid) -> String {
-    let (m,): (Option<String>,) =
-        sqlx::query_as("SELECT content->>'markdown' FROM delivery.requirement_revision WHERE id = $1")
-            .bind(revision_id)
-            .fetch_one(pool)
-            .await
-            .unwrap();
+    let (m,): (Option<String>,) = sqlx::query_as(
+        "SELECT content->>'markdown' FROM delivery.requirement_revision WHERE id = $1",
+    )
+    .bind(revision_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     m.unwrap_or_default()
 }
-
 
 /// 071 收敛门（DEV-TASK-074）：一份可通过 C1–C8 的最小条目集。
 fn clarity_items() -> Vec<pm_application::requirement_clarity::ClarityItem> {

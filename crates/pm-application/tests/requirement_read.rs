@@ -16,7 +16,6 @@ use pm_domain::SYSTEM_TENANT;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-
 /// 071 收敛门（DEV-TASK-074）：一份可通过 C1–C8 的最小条目集。
 fn clarity_items() -> Vec<pm_application::requirement_clarity::ClarityItem> {
     serde_json::from_value(serde_json::json!([
@@ -94,8 +93,8 @@ async fn seed_requirement(pool: &PgPool, fx: &Fx, code: &str, confirm: bool) -> 
         DraftRevisionRequest {
             markdown: format!("# {code} 正文\n"),
             summary: None,
-                        items: Some(clarity_items()),
-basis_finding_ids: None,
+            items: Some(clarity_items()),
+            basis_finding_ids: None,
         },
         &fx.human,
     )

@@ -33,7 +33,6 @@ struct Fx {
     ai_id: Uuid,
 }
 
-
 /// 071 收敛门（DEV-TASK-074）：一份可通过 C1–C8 的最小条目集。
 fn clarity_items() -> Vec<pm_application::requirement_clarity::ClarityItem> {
     serde_json::from_value(serde_json::json!([

@@ -27,7 +27,6 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-
 /// 071 收敛门（DEV-TASK-074）：一份可通过 C1–C8 的最小条目集。
 fn clarity_items() -> Vec<pm_application::requirement_clarity::ClarityItem> {
     serde_json::from_value(serde_json::json!([
@@ -140,8 +139,8 @@ async fn frozen_baseline(pool: &PgPool, fx: &Fx, code: &str, root: &KnowledgeRoo
         DraftRevisionRequest {
             markdown: format!("# REQ-{code} 正文\n"),
             summary: None,
-                        items: Some(clarity_items()),
-basis_finding_ids: None,
+            items: Some(clarity_items()),
+            basis_finding_ids: None,
         },
         &fx.human,
     )

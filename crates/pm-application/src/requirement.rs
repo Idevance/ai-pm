@@ -760,12 +760,11 @@ pub async fn submit_revision(
     ensure_active(&lifecycle)?;
 
     let (_, state, _, _) = lock_revision(&mut tx, tenant_id, requirement_id, revision_id).await?;
-    let (content,): (serde_json::Value,) = sqlx::query_as(
-        "SELECT content FROM delivery.requirement_revision WHERE id = $1",
-    )
-    .bind(revision_id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let (content,): (serde_json::Value,) =
+        sqlx::query_as("SELECT content FROM delivery.requirement_revision WHERE id = $1")
+            .bind(revision_id)
+            .fetch_one(&mut *tx)
+            .await?;
     let markdown = content
         .get("markdown")
         .and_then(|v| v.as_str())
@@ -795,7 +794,8 @@ pub async fn submit_revision(
             if let Some((prev_content,)) = prev.as_ref() {
                 let prev_items = crate::requirement_clarity::parse_items(prev_content)
                     .map_err(PmWriteError::ValidationMsg)?;
-                if let Err(e) = crate::requirement_clarity::validate_id_continuity(&prev_items, &items)
+                if let Err(e) =
+                    crate::requirement_clarity::validate_id_continuity(&prev_items, &items)
                 {
                     violations.push(crate::requirement_clarity::Violation {
                         check: "C8",
