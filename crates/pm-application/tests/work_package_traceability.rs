@@ -5,12 +5,12 @@
 use std::sync::Arc;
 
 use pm_application::actor::AuditActor;
-use pm_application::bootstrap::{BootstrapRequest, bootstrap_project};
+use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::knowledge::KnowledgeRoot;
 use pm_application::requirement::{self, ConfirmRevisionRequest};
 use pm_application::work_package::{self, CreateWorkPackageRequest};
 use pm_application::work_package_traceability;
-use pm_application::{PgCommandExecutor, PolicyEngine, pm_write};
+use pm_application::{pm_write, PgCommandExecutor, PolicyEngine};
 use pm_domain::SYSTEM_TENANT;
 use sqlx::PgPool;
 use uuid::Uuid;

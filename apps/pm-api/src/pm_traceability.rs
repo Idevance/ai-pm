@@ -5,8 +5,8 @@
 //! （OD-05：报告面呈现、阻止面在既有动作上）。
 
 use axum::{
-    Extension, Json,
     extract::{Path, Query, State},
+    Extension, Json,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
-use crate::support::{ApiError, ApiResult, require_project_visible};
+use crate::support::{require_project_visible, ApiError, ApiResult};
 use pm_application::work_package_traceability;
 
 async fn visible_project(

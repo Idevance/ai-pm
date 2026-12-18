@@ -34,15 +34,15 @@ use std::sync::Arc;
 
 use crate::support::{require_human_decision_context, require_project_visible};
 use axum::{
-    Json, Router,
     extract::{Extension, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
+    Json, Router,
 };
 use pm_application::supervision::{
-    DecideRequest, DecisionOutcome, SupervisionError, VetoOutcome, VetoRequest, decide_approval,
-    freeze, notifications_feed, unfreeze, veto,
+    decide_approval, freeze, notifications_feed, unfreeze, veto, DecideRequest, DecisionOutcome,
+    SupervisionError, VetoOutcome, VetoRequest,
 };
 use pm_application::{CommandError, PgCommandExecutor, PolicyEngine};
 use serde::Deserialize;
@@ -657,7 +657,7 @@ async fn require_legacy_project_access(
 
 // ---------------------------------------------------------------- ingestion
 
-use pm_application::ingestion::{IngestionError, SubmitEventRequest, SubmitOutcome, submit_event};
+use pm_application::ingestion::{submit_event, IngestionError, SubmitEventRequest, SubmitOutcome};
 
 /// `GET /health`：就绪探针（公开路径，见 `auth::is_public_path`）。
 ///
