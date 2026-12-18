@@ -875,6 +875,13 @@ pub async fn submit_revision(
     .map_err(PmWriteError::Db)
 }
 
+/// **AC 调和决定（071 §7.3 第 4 条；DEV-TASK-074 A3 记录）**：修订内容中的
+/// `AC` 条目是验收标准**定义**的权威载体；`delivery.requirement_acceptance_criterion`
+/// 仍是**裁定面**（人工判据 CRUD 与 verdict，§13.3）。确认时**不**自动把 AC 条目
+/// 同步进该表——`criteria_drift_since` 以 `updated_at > submitted_at` 判漂移（Q-12），
+/// 确认事务内的同步写入会把干净流程误标为漂移，且会在人工门控面上写入机器行
+/// （双权威）。定义面的 UX 收敛（item_key 桥接、0068 迁移）归需求验收 UX 重构增量。
+///
 /// 正式确认（ConfirmRequirementRevision，S02D-21/DEF-02 服务面）：
 /// 六要素 + CAS 双令牌 + 真人主体 + Confirmation 落账；旧 approved → superseded；
 /// current_revision_id 原子迁移；row_revision+1。
