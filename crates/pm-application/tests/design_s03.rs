@@ -403,8 +403,8 @@ async fn sc03_one_design_links_three_requirements_revision_bound(pool: PgPool) {
         DraftRevisionRequest {
             markdown: "# REQ-A 第二版\n".to_string(),
             summary: None,
-                        items: Some(clarity_items()),
-basis_finding_ids: None,
+            items: Some(clarity_items()),
+            basis_finding_ids: None,
         },
         &fx.human,
     )
