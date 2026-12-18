@@ -187,8 +187,8 @@ async fn approved_requirement(
         DraftRevisionRequest {
             markdown: format!("# {code} 修订正文\n"),
             summary: None,
-                        items: Some(clarity_items()),
-basis_finding_ids: None,
+            items: Some(clarity_items()),
+            basis_finding_ids: None,finding_ids: None,
         },
         &fx.human,
     )
