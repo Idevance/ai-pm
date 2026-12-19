@@ -266,9 +266,9 @@ pub async fn require_bearer(
                                 tenant_id: resolved.tenant_id,
                                 team_role,
                                 is_admin: team_role.is_owner(),
-                                auth_mode: pm_application::device_credential::
-                                    CLIENT_CREDENTIAL_AUTH_MODE
-                                    .to_string(),
+                                auth_mode:
+                                    pm_application::device_credential::CLIENT_CREDENTIAL_AUTH_MODE
+                                        .to_string(),
                                 provider: "client-registry".to_string(),
                                 claims_tenant_key: "-".to_string(),
                                 subject: resolved.device_id.to_string(),
@@ -283,9 +283,7 @@ pub async fn require_bearer(
                         // `AuthedPrincipal`——团队凭据请求全程不存在人类形态
                         // 主体，任何提取 AuthedPrincipal 的 REST 处理器即使
                         // 路径检查被绕过也拿不到主体（C-6/C-7 结构性保证）。
-                        pm_application::device_credential::CredentialOwner::Team {
-                            team_id,
-                        } => {
+                        pm_application::device_credential::CredentialOwner::Team { team_id } => {
                             request.extensions_mut().insert(
                                 pm_application::caller::TeamCredentialActor {
                                     tenant_id: resolved.tenant_id,

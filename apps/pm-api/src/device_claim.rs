@@ -105,7 +105,8 @@ pub(crate) async fn attach_device_claim(
                             Some(DeviceClaimIgnoredReason::TeamOwned)
                         }
                         Some((tenant_id, owner, _))
-                            if tenant_id != caller.tenant_id || owner != Some(caller.principal_id) =>
+                            if tenant_id != caller.tenant_id
+                                || owner != Some(caller.principal_id) =>
                         {
                             Some(DeviceClaimIgnoredReason::NotOwner)
                         }

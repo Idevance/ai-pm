@@ -70,12 +70,11 @@ async fn s1_personal_ownership_rows_keep_working(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let kind: String =
-        sqlx::query_scalar("SELECT owner_kind FROM devenv.device WHERE id = $1")
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let kind: String = sqlx::query_scalar("SELECT owner_kind FROM devenv.device WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(kind, "principal", "column default lands personal ownership");
 
     // 显式 'principal' + owner_team_id NULL。
@@ -159,7 +158,9 @@ async fn s1_exclusive_ownership_check_rejects_both_and_neither(pool: PgPool) {
     .await;
     assert!(err.is_err(), "both-null ownership must be rejected");
     assert!(
-        err.unwrap_err().to_string().contains("device_owner_exclusive"),
+        err.unwrap_err()
+            .to_string()
+            .contains("device_owner_exclusive"),
         "must name the exclusive CHECK"
     );
 
@@ -177,7 +178,9 @@ async fn s1_exclusive_ownership_check_rejects_both_and_neither(pool: PgPool) {
     .await;
     assert!(err.is_err(), "both-set ownership must be rejected");
     assert!(
-        err.unwrap_err().to_string().contains("device_owner_exclusive"),
+        err.unwrap_err()
+            .to_string()
+            .contains("device_owner_exclusive"),
         "must name the exclusive CHECK"
     );
 
@@ -253,4 +256,3 @@ async fn s1_team_with_devices_cannot_be_deleted(pool: PgPool) {
         "deletion must be blocked by the device FK"
     );
 }
-

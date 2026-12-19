@@ -21,7 +21,9 @@ use pm_application::authz::{
     require_project_member, require_project_member_for_team, resolve_project_executor, AuthzError,
     CallerScope, ExecutorKind,
 };
-use pm_application::caller::{CallerContext, CallerSubject, ClientChannel, DeviceClaim, HumanActor};
+use pm_application::caller::{
+    CallerContext, CallerSubject, ClientChannel, DeviceClaim, HumanActor,
+};
 use pm_application::device_credential::{CLIENT_CREDENTIAL_AUTH_MODE, TEAM_CREDENTIAL_AUTH_MODE};
 use rmcp::service::RequestContext;
 use rmcp::RoleServer;
@@ -56,7 +58,9 @@ pub fn caller_from_ctx(ctx: &RequestContext<RoleServer>) -> Result<CallerContext
 
     // DEV-TASK-084：团队凭据通道——标记即调用人事实（租户 + 团队 + 设备，
     // 无任何个人主体）。
-    if let Some(team_actor) = parts.extensions.get::<pm_application::caller::TeamCredentialActor>()
+    if let Some(team_actor) = parts
+        .extensions
+        .get::<pm_application::caller::TeamCredentialActor>()
     {
         let ctx = CallerContext::team_credential(*team_actor, device);
         return Ok(match client_channel {
@@ -192,7 +196,11 @@ pub async fn authorize(
             human.client.clone(),
             Some(human.auth_mode.clone()),
         ),
-        CallerSubject::TeamCredential(_) => (None, Some(CLIENT_CREDENTIAL_AUTH_MODE.to_string()), Some(TEAM_CREDENTIAL_AUTH_MODE.to_string())),
+        CallerSubject::TeamCredential(_) => (
+            None,
+            Some(CLIENT_CREDENTIAL_AUTH_MODE.to_string()),
+            Some(TEAM_CREDENTIAL_AUTH_MODE.to_string()),
+        ),
     };
     Ok(AuditActor {
         principal_id: executor,

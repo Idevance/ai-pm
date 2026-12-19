@@ -733,13 +733,12 @@ pub(crate) async fn device_owner(
     pool: &PgPool,
     device_id: Uuid,
 ) -> Result<Option<(Uuid, Option<Uuid>)>, DeviceError> {
-    let row: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
-        "SELECT tenant_id, owner_principal_id FROM devenv.device WHERE id = $1",
-    )
-    .bind(device_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| DeviceError::Db(e.to_string()))?;
+    let row: Option<(Uuid, Option<Uuid>)> =
+        sqlx::query_as("SELECT tenant_id, owner_principal_id FROM devenv.device WHERE id = $1")
+            .bind(device_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| DeviceError::Db(e.to_string()))?;
     Ok(row)
 }
 

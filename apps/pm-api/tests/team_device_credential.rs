@@ -103,7 +103,10 @@ fn mcp_initialize(token: &str) -> Request<Body> {
 }
 
 fn mcp_tools_list(token: &str) -> Request<Body> {
-    mcp_post(token, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+    mcp_post(
+        token,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+    )
 }
 
 fn mcp_tool_call(token: &str, tool: &str, arguments: Value) -> Request<Body> {
@@ -119,7 +122,10 @@ fn mcp_tool_call(token: &str, tool: &str, arguments: Value) -> Request<Body> {
 async fn body_json(response: axum::response::Response) -> (StatusCode, Value) {
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 // ───────────────────────────────────────────── 夹具（租户 = JWT tid "1" 镜像）
@@ -254,7 +260,10 @@ async fn seed_team_credential(
     assert_eq!(status, StatusCode::CREATED, "team device register: {v}");
     assert_eq!(v["owner_kind"], json!("team"));
     assert_eq!(v["owner_team_id"], json!(team_id));
-    assert!(v["owner_principal_id"].is_null(), "team device has no personal owner");
+    assert!(
+        v["owner_principal_id"].is_null(),
+        "team device has no personal owner"
+    );
     let device_id: Uuid = v["id"].as_str().unwrap().parse().unwrap();
 
     let (status, v) = body_json(
@@ -358,7 +367,11 @@ async fn c3_2_credential_lists_tools_and_reads_own_team_project(pool: PgPool) {
     let token = interactive_token("owner-a");
     let (_, plaintext) = seed_team_credential(&app, &pool, &token, team, "harness-2").await;
 
-    let response = app.clone().oneshot(mcp_initialize(&plaintext)).await.unwrap();
+    let response = app
+        .clone()
+        .oneshot(mcp_initialize(&plaintext))
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 
     let response = app
@@ -463,11 +476,7 @@ async fn c3_4_rotation_two_step(pool: PgPool) {
     assert_ne!(new, old);
 
     // 新凭据可用、旧凭据 401。
-    let response = app
-        .clone()
-        .oneshot(mcp_initialize(&new))
-        .await
-        .unwrap();
+    let response = app.clone().oneshot(mcp_initialize(&new)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let response = app.oneshot(mcp_initialize(&old)).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
@@ -628,7 +637,11 @@ async fn c4_3_personal_cpk_owner_deactivation_still_revokes(pool: PgPool) {
         .await
         .unwrap();
     let response = app.oneshot(mcp_initialize(&plaintext)).await.unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "owner inactive");
+    assert_eq!(
+        response.status(),
+        StatusCode::UNAUTHORIZED,
+        "owner inactive"
+    );
 }
 
 /// C4-4：删除仍有团队设备的团队——被外键拒绝（复合外键无级联）。
@@ -808,7 +821,10 @@ async fn c5_5_cross_team_write_paths_are_not_found(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let (is_error, text) = tool_result_text(response).await;
     assert!(is_error);
-    assert!(text.contains("not found"), "claim must read as not found: {text}");
+    assert!(
+        text.contains("not found"),
+        "claim must read as not found: {text}"
+    );
 
     let response = app
         .oneshot(mcp_tool_call(
@@ -829,7 +845,10 @@ async fn c5_5_cross_team_write_paths_are_not_found(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let (is_error, text) = tool_result_text(response).await;
     assert!(is_error);
-    assert!(text.contains("not found"), "submit must read as not found: {text}");
+    assert!(
+        text.contains("not found"),
+        "submit must read as not found: {text}"
+    );
 
     // 无写入：Run 仍是种子行（无新领取、无 lease 绑定）。
     let (run_count, leased): (i64, i64) = sqlx::query_as(
@@ -856,7 +875,8 @@ async fn c6_1_document_write_cannot_confirm(pool: PgPool) {
     let project = seed_project(&pool, tenant, team, "C6-1").await;
     let app = app(pool.clone());
     let token = interactive_token("owner-a");
-    let (device_id, plaintext) = seed_team_credential(&app, &pool, &token, team, "harness-14").await;
+    let (device_id, plaintext) =
+        seed_team_credential(&app, &pool, &token, team, "harness-14").await;
 
     // 追加 PM_MCP_DOCUMENT_WRITE（默认已含）+ COMMAND 以证明拒绝来自通道门
     // 而非权限门。
@@ -876,11 +896,10 @@ async fn c6_1_document_write_cannot_confirm(pool: PgPool) {
     .await
     .unwrap();
 
-    let audit_before: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM governance.audit_log")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let audit_before: i64 = sqlx::query_scalar("SELECT count(*) FROM governance.audit_log")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
 
     let response = app
         .oneshot(mcp_tool_call(
@@ -895,7 +914,11 @@ async fn c6_1_document_write_cannot_confirm(pool: PgPool) {
         ))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK, "gate lives in the tool layer");
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "gate lives in the tool layer"
+    );
     let (is_error, text) = tool_result_text(response).await;
     assert!(is_error);
     assert!(
@@ -903,11 +926,10 @@ async fn c6_1_document_write_cannot_confirm(pool: PgPool) {
         "must be the human-decision channel gate: {text}"
     );
 
-    let audit_after: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM governance.audit_log")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let audit_after: i64 = sqlx::query_scalar("SELECT count(*) FROM governance.audit_log")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(audit_before, audit_after, "no confirmation audit row");
 }
 
@@ -952,7 +974,8 @@ async fn c6_3_without_document_write_is_403_at_http_gate(pool: PgPool) {
     let project = seed_project(&pool, tenant, team, "C6-3").await;
     let app = app(pool.clone());
     let token = interactive_token("owner-a");
-    let (device_id, plaintext) = seed_team_credential(&app, &pool, &token, team, "harness-16").await;
+    let (device_id, plaintext) =
+        seed_team_credential(&app, &pool, &token, team, "harness-16").await;
 
     // 收紧为仅 READ（不含 DOCUMENT_WRITE）。
     let actor = pm_application::actor::AuditActor::principal(owner);
@@ -1014,7 +1037,8 @@ async fn c7_2_rest_management_routes_are_rejected(pool: PgPool) {
     let project = seed_project(&pool, tenant, team, "C7-2").await;
     let app = app(pool.clone());
     let token = interactive_token("owner-a");
-    let (device_id, plaintext) = seed_team_credential(&app, &pool, &token, team, "harness-18").await;
+    let (device_id, plaintext) =
+        seed_team_credential(&app, &pool, &token, team, "harness-18").await;
 
     for uri in [
         "/v1/pm/teams".to_string(),
@@ -1042,7 +1066,8 @@ async fn c7_3_cannot_self_issue_via_rest(pool: PgPool) {
     let team = seed_team(&pool, tenant, "team-a", owner).await;
     let app = app(pool.clone());
     let token = interactive_token("owner-a");
-    let (device_id, plaintext) = seed_team_credential(&app, &pool, &token, team, "harness-19").await;
+    let (device_id, plaintext) =
+        seed_team_credential(&app, &pool, &token, team, "harness-19").await;
 
     let audit_before: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM governance.tenant_audit_log \
@@ -1113,7 +1138,10 @@ async fn c7_4_no_identity_rows_left_behind(pool: PgPool) {
     }
 
     let after = identity_row_counts(&pool).await;
-    assert_eq!(before, after, "team credential requests must not touch identity tables");
+    assert_eq!(
+        before, after,
+        "team credential requests must not touch identity tables"
+    );
 }
 
 /// C7-4 的身份表行数快照（租户 / 主体 / 身份 / 租户成员）。
@@ -1154,7 +1182,10 @@ async fn c7_5_x_header_claim_on_team_device_is_ignored_as_team_owned(pool: PgPoo
     let request = Request::builder()
         .method("POST")
         .uri("/mcp")
-        .header("authorization", format!("Bearer {}", interactive_token("owner-a")))
+        .header(
+            "authorization",
+            format!("Bearer {}", interactive_token("owner-a")),
+        )
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream")
         .header("host", "127.0.0.1:8090")
@@ -1261,7 +1292,8 @@ async fn c3_6_revoked_credential_closes_in_flight_lease(pool: PgPool) {
 
     let app = app(pool.clone());
     let token = interactive_token("owner-a");
-    let (device_id, plaintext) = seed_team_credential(&app, &pool, &token, team, "harness-22").await;
+    let (device_id, plaintext) =
+        seed_team_credential(&app, &pool, &token, team, "harness-22").await;
 
     // 撤销前：凭据通道领取成功（在途租约）。
     let response = app
@@ -1294,7 +1326,11 @@ async fn c3_6_revoked_credential_closes_in_flight_lease(pool: PgPool) {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(lease_client, Some(device_id), "lease bound to the team device");
+    assert_eq!(
+        lease_client,
+        Some(device_id),
+        "lease bound to the team device"
+    );
     assert!(
         lease_exp.is_some_and(|exp| exp > chrono::Utc::now()),
         "in-flight lease with future expiry"
@@ -1360,5 +1396,9 @@ async fn c3_7_team_device_rejects_is_runner_true(pool: PgPool) {
         .unwrap(),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "is_runner=true must be rejected: {v}");
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "is_runner=true must be rejected: {v}"
+    );
 }
