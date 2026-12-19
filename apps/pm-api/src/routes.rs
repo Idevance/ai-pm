@@ -390,6 +390,7 @@ fn build_router(
         .merge(crate::pm_work_packages::router())
         .merge(crate::pm_traceability::router())
         .merge(crate::pm_defect_triage::router())
+        .merge(crate::pm_milestone_acceptance::router())
         .merge(crate::pm_designs::router())
         .merge(crate::pm_plans::router())
         // 文件代理（2026-11-07）：file-service 收口 mesh-only 后的用户面

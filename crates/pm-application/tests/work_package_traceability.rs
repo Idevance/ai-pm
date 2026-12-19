@@ -1356,3 +1356,170 @@ async fn tr2_first_submission_blocking_via_plan_pointers(pool: PgPool) {
     .unwrap_err();
     assert_err_contains(&format!("{err:?}"), "criterion index");
 }
+
+/// 081 增量 1：验收基线提议/批准（DEV-计划-005 §6.4 一次人类确认；0071 指针同事务）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn milestone_acceptance_baseline_propose_and_approve(pool: PgPool) {
+    use pm_application::work_package_milestone_acceptance as ma;
+
+    let fx = fixture(&pool, "MA-A").await;
+    let milestone_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.milestone (id, project_id, name, tenant_id) \
+         SELECT $1, $2, 'M-1', tenant_id FROM core.project WHERE id = $2",
+    )
+    .bind(milestone_id)
+    .bind(fx.project_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let req1 = serde_json::from_value::<ma::ProposeAcceptanceBaselineRequest>(serde_json::json!({
+        "criteria": [
+            {"criterion_key": "MAC-1", "ordinal": 1, "required": true,
+             "criterion_ref": "AC-1"},
+            {"criterion_key": "MAC-2", "ordinal": 2, "required": true}
+        ],
+        "change_reason": "首版验收基线"
+    }))
+    .unwrap();
+    // ① 提议 → draft，修订号 1，判据随修订冻结。
+    let rev1 = ma::propose_acceptance_baseline(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        milestone_id,
+        &req1,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let (revs, crits) =
+        ma::list_acceptance_baselines(&pool, SYSTEM_TENANT, fx.project_id, milestone_id)
+            .await
+            .unwrap();
+    assert_eq!(revs.len(), 1);
+    assert_eq!(revs[0].acceptance_revision_no, 1);
+    assert_eq!(revs[0].baseline_status, "draft");
+    assert_eq!(crits.len(), 2);
+
+    // ② 哈希不符 → Conflict（不得以错误内容批准）。
+    let err = ma::approve_acceptance_baseline(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        milestone_id,
+        rev1,
+        "wrong-hash",
+        fx.human_id,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("content hash mismatch"),
+        "{err:?}"
+    );
+
+    // ③ 正确哈希 → approved + 指针切换（同事务）。
+    let hash: String = sqlx::query_scalar(
+        "SELECT content_hash FROM delivery.milestone_acceptance_revision WHERE id = $1",
+    )
+    .bind(rev1)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    ma::approve_acceptance_baseline(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        milestone_id,
+        rev1,
+        &hash,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let pointer: Option<Uuid> = sqlx::query_scalar(
+        "SELECT current_acceptance_revision_id FROM delivery.milestone WHERE id = $1",
+    )
+    .bind(milestone_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(pointer, Some(rev1));
+
+    // ④ 重复批准同基线（哈希相符）→ 幂等成功；修订号 2 提议并批准 → 指针迁移。
+    ma::approve_acceptance_baseline(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        milestone_id,
+        rev1,
+        &hash,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let rev2 = ma::propose_acceptance_baseline(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        milestone_id,
+        &serde_json::from_value(serde_json::json!({
+            "criteria": [{"criterion_key": "MAC-1", "ordinal": 1, "required": true}],
+            "change_reason": "收紧基线"
+        }))
+        .unwrap(),
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let (revs, _) =
+        ma::list_acceptance_baselines(&pool, SYSTEM_TENANT, fx.project_id, milestone_id)
+            .await
+            .unwrap();
+    assert_eq!(revs.len(), 2);
+    assert_eq!(revs[1].acceptance_revision_no, 2);
+    let hash2: String = sqlx::query_scalar(
+        "SELECT content_hash FROM delivery.milestone_acceptance_revision WHERE id = $1",
+    )
+    .bind(rev2)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    ma::approve_acceptance_baseline(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        milestone_id,
+        rev2,
+        &hash2,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let pointer: Option<Uuid> = sqlx::query_scalar(
+        "SELECT current_acceptance_revision_id FROM delivery.milestone WHERE id = $1",
+    )
+    .bind(milestone_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(pointer, Some(rev2));
+
+    // ⑤ 空判据集 → 拒绝。
+    let err = ma::propose_acceptance_baseline(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        milestone_id,
+        &serde_json::from_value(serde_json::json!({"criteria": []})).unwrap(),
+        fx.human_id,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("at least one criterion"),
+        "{err:?}"
+    );
+}
