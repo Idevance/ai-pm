@@ -1,0 +1,61 @@
+# 草案 —— 待提交进 ai-pm 仓库；未经评审；不得直接用于部署
+#
+# 本文件正文与 ai-pm master ccd0fba8 的
+#   infrastructure/full-dev/config/api-gateway/routes/pm.router.toml（全文 51 行）逐行一致，
+# 仅在顶部增加本声明。拟落入 ai-pm 仓库的路径：
+#   infrastructure/alpha-single-node/gateway/pm.router.toml
+#
+# 用途：ai-pm 自有的网关路由，装配进 api-gateway 的路由目录（与 infra 的路由文件并列）。
+#       pm-api 的 egress_map 条目见同目录 egress_map.pm-api.toml。
+
+# pm-api 用户面路由（2026-11-10 恢复）。
+#
+# 1) /v1/pm/*：pm 与 iam 一致挂网关对外（vite /api → :3000，prod nginx /api → :3000）。
+#    pm-api 内部路径同为 /v1/pm/*，无下游前缀改写（identity 映射）。
+# 2) /v1/file/*：文件动作走 pm-api 的文件代理，**不直连 file-service**——
+#    file-service 已收口为纯内部服务（只认 service-jwt，aud=file-service），
+#    网关无法铸造该类 token；pm-api 的代理按请求租户铸 service-jwt，是唯一
+#    合法的用户面入口（apps/pm-api/src/files.rs）。该命名空间归
+#    file.router.toml，本文件只管 pm 业务面。
+# 非 public：网关边缘先验 JWT（GW_JWKS_URL / GW_ISSUER），pm-api 自身 jwks fail-closed 二次验证。
+[[route]]
+upstream   = "/v1/pm/health"
+downstream = "/health"
+service    = "pm-api"
+public     = true
+
+# 1b) /install 与 /install/*：执行端接入引导、技能包与预编译 ai-pm-runner 下载
+#     （免鉴权公开路径——AI Agent 在拿到凭据之前必须先读取引导并下载二进制）。
+[[route]]
+upstream   = "/install"
+downstream = "/install"
+service    = "pm-api"
+public     = true
+
+[[route]]
+upstream   = "/install/{rest}"
+downstream = "/install/{rest}"
+service    = "pm-api"
+public     = true
+timeout_ms = 120000
+
+# 1c) /mcp：Streamable HTTP MCP 入口（同时接受 LMMS JWT 与非 JWT 的 cpk_ 设备凭据，
+#     因此网关不作边缘 JWT 校验，交由 pm-api 完整执行 Bearer/cpk_ 鉴权与权限门）。
+[[route]]
+upstream   = "/mcp"
+downstream = "/mcp"
+service    = "pm-api"
+public     = true
+timeout_ms = 300000
+
+[[route]]
+upstream   = "/v1/pm/{rest}"
+downstream = "/v1/pm/{rest}"
+service    = "pm-api"
+
+[[route]]
+upstream   = "/v1/pm"
+downstream = "/v1/pm"
+service    = "pm-api"
+
+

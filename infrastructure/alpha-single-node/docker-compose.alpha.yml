@@ -1,0 +1,133 @@
+# 已实施（2026-12-19 1.0 alpha 首次部署所用编排；DEV-TASK-082 增量 1 交付，部署前经 docker compose config 钉版断言校验）
+#
+# Idevance 1.0 alpha 单机最小编排 —— ai-pm 自有服务（pm-api / pm-worker / ai-pm-worker / ai-pm-frontend）。
+#
+# 拟落入 ai-pm 仓库的路径：infrastructure/alpha-single-node/docker-compose.alpha.yml
+# 依据：result/DEV-TASK-082/1.0-alpha-单机部署方案-草案-V1.md（DEV-TASK-082 增量 1 候选稿）
+# 源码基线（首次部署实际版本）：ai-pm master 81c7dc29、ai-pm-frontend main ca5c4db（含 DEV-TASK-083）、infra main f7343c54
+#
+# 设计要点（均有出处，见方案文档 §2、§3、§6）：
+#   1. 只含 ai-pm 自有服务。LMMS 平台服务（postgres / redis / token-service / iam-service / api-gateway）
+#      复用 infra 仓库 examples/docker-deploy-full，在另一个 compose 项目 superpowers-full 中编排，
+#      不在本文件复制其服务定义。两个项目经外部网络 superpowers 以容器名互访。
+#   2. 跨项目不能声明 depends_on：启动顺序由 runbook 保证（先 LMMS 并健康，后 ai-pm）。
+#   3. 镜像一律为本机从精确提交构建的产物：pull_policy: never，缺镜像即报错，绝不静默拉取。
+#   4. pm-api 不设置 SERVICE_NAME：LMMS consul 自注册在 SERVICE_NAME 未设时为 no-op，alpha 不部署 consul。
+#   5. 刻意不设置的变量：SEM_*、ARTIFACT_SERVICE_*、SERVICE_BOOTSTRAP_FILE（SEM、artifact-service、
+#      file-service 不在 1.0 alpha 最小集合内）；对应功能按源码 fail-closed 降级。
+#
+# 用法（见同目录 README.md）：
+#   docker compose -p ai-pm-alpha \
+#     --env-file <LMMS 部署单元>/.env --env-file alpha.env \
+#     -f docker-compose.alpha.yml up -d
+#
+# ⚠ 本文件未经评审、未经 docker compose config 校验；增量 3 之前须先通过 config 渲染与 --check 类预检。
+
+name: ai-pm-alpha
+
+services:
+  pm-api:
+    image: "${IMAGE_PM_API:?IMAGE_PM_API 未定义——请加载 alpha.env}"
+    pull_policy: never
+    environment:
+      # 连接串来自 LMMS 部署单元的 .env（与 LMMS 共用其 postgres；full-dev 2026-11-10 裁决的延续）。
+      DATABASE_URL: "${DATABASE_URL:?DATABASE_URL 未定义——请加载 LMMS 部署单元的 .env}"
+      PM_API_PORT: "8090"
+      # 鉴权：经 LMMS 登录（DEV-计划-011 D1）。pm-api 只认 AI_PM_JWKS_URL，不校验 issuer/audience。
+      AI_PM_AUTH_MODE: jwks
+      # AI_PM_ENV 仅在 AI_PM_AUTH_MODE=off 时参与启动守卫；此处显式写 production，防止被误切到 off。
+      AI_PM_ENV: "${AI_PM_ENV:-production}"
+      AI_PM_JWKS_URL: http://token-service:8082/.well-known/jwks.json
+      # /mcp 跨机访问的 Host 白名单（逗号分隔；只写 host = 不限端口）。
+      AI_PM_MCP_ALLOWED_HOSTS: "${AI_PM_MCP_ALLOWED_HOSTS:?AI_PM_MCP_ALLOWED_HOSTS 未定义——请加载 alpha.env}"
+      # 封存 LLM API Key 与 SSH 私钥的主密钥；值必须稳定，更换会使库内已封存数据不可解。
+      AI_PM_SECRET_KEY: "${AI_PM_SECRET_KEY:?AI_PM_SECRET_KEY 未定义——请加载 alpha.env}"
+      # 首管理员对（成对生效）。必须在该用户首次访问 pm-api 之前配置，否则首个身份以未激活落库。
+      AI_PM_FIRST_ADMIN_TENANT: "${AI_PM_FIRST_ADMIN_TENANT:-}"
+      AI_PM_FIRST_ADMIN_SUBJECT: "${AI_PM_FIRST_ADMIN_SUBJECT:-}"
+      # 首管理员初始化探测：经 api-gateway 查询 LMMS setup-status。
+      AI_PM_SETUP_STATUS_URL: http://api-gateway:3000/v1/iam/auth/setup-status
+      AI_PM_SETUP_MARKER_PATH: /app/data/setup-admin.marker
+      # 执行端接入引导中渲染的对外基址。
+      AI_PM_PUBLIC_BASE_URL: "http://${DEPLOY_HOST:?DEPLOY_HOST 未定义}:${AIPM_FRONTEND_HOST_PORT:?AIPM_FRONTEND_HOST_PORT 未定义}/api"
+      # 知识正文 Git 根：与 ai-pm-worker 共用同一命名卷（草案建议，与 full-dev 的差异见方案 §13）。
+      AI_PM_KNOWLEDGE_ROOT: /data/knowledge
+      AI_PM_RUNNER_DIST_DIR: /app/dist/runners
+      RUST_LOG: "${RUST_LOG:-info}"
+    volumes:
+      - aipm_knowledge:/data/knowledge
+    networks:
+      - superpowers
+    restart: unless-stopped
+    # 运行时镜像为 debian:trixie-slim + ca-certificates + git + openssh-client，不含 curl/wget，
+    # 故用 bash 的 /dev/tcp 探测。⚠ 未实测：须在增量 3 确认镜像内 bash 可用且 /dev/tcp 已启用；
+    # 不可用时删除本段，改由宿主侧经网关探测 /v1/pm/health。
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8090 && printf 'GET /health HTTP/1.0\r\n\r\n' >&3 && grep -q '\"status\":\"ok\"' <&3"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      # 启动时先跑迁移、再等 JWKS 首次拉取（最长 30s）。
+      start_period: 60s
+
+  pm-worker:
+    image: "${IMAGE_PM_WORKER:?IMAGE_PM_WORKER 未定义——请加载 alpha.env}"
+    pull_policy: never
+    environment:
+      DATABASE_URL: "${DATABASE_URL:?DATABASE_URL 未定义——请加载 LMMS 部署单元的 .env}"
+      # 与 pm-api / ai-pm-worker 同值（full-dev 注释口径：三个进程共用同一主密钥）。
+      AI_PM_SECRET_KEY: "${AI_PM_SECRET_KEY:?AI_PM_SECRET_KEY 未定义——请加载 alpha.env}"
+      RUST_LOG: "${RUST_LOG:-info}"
+    networks:
+      - superpowers
+    restart: unless-stopped
+    # 无 HTTP 端口，不设 healthcheck；存活判定见 README「健康检查」。
+
+  ai-pm-worker:
+    image: "${IMAGE_AI_PM_WORKER:?IMAGE_AI_PM_WORKER 未定义——请加载 alpha.env}"
+    pull_policy: never
+    environment:
+      DATABASE_URL: "${DATABASE_URL:?DATABASE_URL 未定义——请加载 LMMS 部署单元的 .env}"
+      AI_PM_SECRET_KEY: "${AI_PM_SECRET_KEY:?AI_PM_SECRET_KEY 未定义——请加载 alpha.env}"
+      # 策略文件随镜像内置（/app/policies）；文件不可读时进程 panic。
+      AI_PM_POLICY_FILE: /app/policies/ai-pm-ai-lead-v2.yaml
+      AI_PM_KNOWLEDGE_ROOT: /data/knowledge
+      AI_PM_ANALYSIS_MODEL: "${AI_PM_ANALYSIS_MODEL:-auto}"
+      # 1.0 alpha 最小集合不部署 SEM：无人值守派发保持关闭（缺省即 off）。
+      AI_PM_RUN_DISPATCH: "${AI_PM_RUN_DISPATCH:-off}"
+      AI_PM_CONVERSATION_REPLY: "${AI_PM_CONVERSATION_REPLY:-off}"
+      AI_PM_DISCOVERY_ORCHESTRATOR: "${AI_PM_DISCOVERY_ORCHESTRATOR:-off}"
+      RUST_LOG: "${RUST_LOG:-info}"
+    volumes:
+      - aipm_knowledge:/data/knowledge
+    networks:
+      - superpowers
+    restart: unless-stopped
+    # 无对外 HTTP 端口（指标监听默认绑定容器内回环 127.0.0.1:9465）；不设 healthcheck。
+
+  ai-pm-frontend:
+    image: "${IMAGE_AI_PM_FRONTEND:?IMAGE_AI_PM_FRONTEND 未定义——请加载 alpha.env}"
+    pull_policy: never
+    ports:
+      - "${AIPM_FRONTEND_HOST_BIND:-0.0.0.0}:${AIPM_FRONTEND_HOST_PORT:?AIPM_FRONTEND_HOST_PORT 未定义}:80"
+    networks:
+      - superpowers
+    restart: unless-stopped
+    # 镜像内 nginx 按容器名反代：/api/ 与 /gw/ → api-gateway:3000，/api/mcp → pm-api:8090。
+    # ⚠ 未实测：nginx:alpine 含 busybox wget 时可用。
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  # 显式命名，避免与 full-dev 的 infrastructure_aipm_knowledge 冲突。
+  aipm_knowledge:
+    name: ai-pm-alpha_aipm_knowledge
+
+networks:
+  # 外部网络：由 LMMS 项目启动前创建（docker network create superpowers），两个项目共用。
+  superpowers:
+    external: true

@@ -1,0 +1,59 @@
+# 已实施（2026-12-19 1.0 alpha 首次部署所用差异片；启动时 up 带 --pull never，禁止 registry 解析）
+#
+# LMMS 侧最小差异片 —— 叠加在 infra 仓库 examples/docker-deploy-full 的 compose 文件之后，
+# 与 infra 的文件同属一个 compose 项目（superpowers-full）。本文件只写与 1.0 alpha
+# 单机最小部署有关的差异，不复制、不改写 LMMS 的服务定义；LMMS 的服务定义以 infra 提交为准。
+#
+# 拟落入 ai-pm 仓库的路径：infrastructure/alpha-single-node/lmms-overlay.yml
+# 依据：result/DEV-TASK-082/1.0-alpha-单机部署方案-草案-V1.md §3、§8
+# infra 基线：main f7343c54（examples/docker-deploy-full 与 59d90d52 之间无差异）
+# ⚠ compose v2 up 默认会对全部服务做 registry manifest 解析：中间件镜像（postgres/redis/rabbitmq）必须先在本地就位，
+#   启动命令须带 --pull never（见 README §6），否则远端 manifest 缺 linux/amd64 会报错。
+#
+# 用法（在 LMMS 部署单元目录下执行；文件链的顺序不能变）：
+#   docker compose -p superpowers-full \
+#     --env-file .env --env-file .image.env --env-file <ai-pm 目录>/alpha.env \
+#     -f docker-compose-infra.yml \
+#     -f docker-compose-services.yml \
+#     -f docker-compose-services.prod.yml \
+#     -f <ai-pm 目录>/lmms-overlay.yml \
+#     up -d --no-build <服务…>
+#
+# !override 标签要求 Docker Compose v2.20 及以上（infra 的 prod 差异片已使用同一标签）。
+# ⚠ 本文件未经评审、未经 docker compose config 校验。
+
+services:
+  api-gateway:
+    # 宿主端口改为可配置，避开主机已占用端口（已知的 18080 等）。
+    ports: !override
+      - "${LMMS_GATEWAY_HOST_BIND:-0.0.0.0}:${LMMS_GATEWAY_HOST_PORT:?LMMS_GATEWAY_HOST_PORT 未定义——请加载 alpha.env}:3000"
+    # 镜像必须已在本地：本机从 infra 精确提交构建，或由开发机 docker load 传入。
+    pull_policy: never
+    environment:
+      # 置空 SERVICE_NAME：consul 自注册随即为 no-op（alpha 最小集合不部署 consul）。
+      # 若改用「含 consul 的保守变体」，删除本文件全部 SERVICE_NAME 置空项。
+      SERVICE_NAME: ""
+    volumes:
+      # 以 ai-pm 侧装配的网关配置替换 infra 部署单元中的两处同名挂载（按容器路径合并）：
+      #   routes 目录 = infra 的全部路由文件 + ai-pm 的 pm.router.toml；
+      #   api-gateway.toml = infra 的配置 + [egress_map] 中的 pm-api 一行。
+      # 装配步骤见 README.md「网关配置装配」。两个变量必须是绝对路径。
+      - "${AIPM_GATEWAY_ROUTES_DIR:?AIPM_GATEWAY_ROUTES_DIR 未定义——请加载 alpha.env}:/app/config/api-gateway/routes:ro"
+      - "${AIPM_GATEWAY_CONFIG:?AIPM_GATEWAY_CONFIG 未定义——请加载 alpha.env}:/app/config/api-gateway.toml:ro"
+
+  token-service:
+    pull_policy: never
+    environment:
+      SERVICE_NAME: ""
+
+  iam-service:
+    pull_policy: never
+    environment:
+      SERVICE_NAME: ""
+    # 清空仅仓内开发用的 bind mount（../../services/iam-service/config）：
+    # 部署单元被拷出 infra 仓库后该路径不存在。清空后 iam-service 首次启动自行落内置默认配置。
+    volumes: !override []
+
+  # 仅在改用「含 consul 的保守变体」时才会启动 consul；此处只保证它不占宿主端口。
+  consul:
+    ports: !override []

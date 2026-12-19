@@ -1,0 +1,9 @@
+# 草案 —— 待提交进 ai-pm 仓库；未经评审；不得直接用于部署
+#
+# pm-api 在 api-gateway egress_map 中的条目。拟落入 ai-pm 仓库的路径：
+#   infrastructure/alpha-single-node/gateway/egress_map.pm-api.toml
+#
+# 用途：装配网关主配置时追加到 infra 部署单元 config/api-gateway/api-gateway.toml 的末尾
+#       （该文件末尾即 [egress_map] 表，追加后仍在其内）。装配命令见同目录 README.md。
+# 依据：ai-pm master ccd0fba8 的 infrastructure/full-dev/config/api-gateway/api-gateway.toml:23-24。
+"pm-api" = { host = "pm-api", port = 8090 }
