@@ -35,7 +35,9 @@ impl From<WorkDomainError> for ApiError {
         match e {
             WorkDomainError::NotFound => ApiError::NotFound("not_found"),
             WorkDomainError::Validation(m) => ApiError::BadRequest(m),
-            WorkDomainError::ValidationMsg(m) => ApiError::Text(axum::http::StatusCode::BAD_REQUEST, m),
+            WorkDomainError::ValidationMsg(m) => {
+                ApiError::Text(axum::http::StatusCode::BAD_REQUEST, m)
+            }
             WorkDomainError::Forbidden(m) => ApiError::Forbidden(m),
             WorkDomainError::Db(err) => ApiError::Internal(err),
         }
