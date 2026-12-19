@@ -142,6 +142,31 @@ async fn seed_world(pool: &sqlx::PgPool) -> Seed {
     .await
     .unwrap();
     sqlx::query(
+        "INSERT INTO delivery.milestone_acceptance_revision \
+         (id, tenant_id, project_id, milestone_id, acceptance_revision_no, baseline_status, \
+          content_hash, created_by) \
+         VALUES ('44444444-4444-4444-8444-444444444444', \
+                 (SELECT tenant_id FROM core.project WHERE id = $1), $1, $2, 1, 'approved', \
+                 'seeded-baseline', \
+                 (SELECT id FROM core.principal WHERE kind = 'human' LIMIT 1))",
+    )
+    .bind(project_id())
+    .bind(milestone_id())
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE delivery.milestone SET current_acceptance_revision_id = \
+         '44444444-4444-4444-8444-444444444444' \
+          WHERE project_id = $1 AND id = $2",
+    )
+    .bind(project_id())
+    .bind(milestone_id())
+    .execute(pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
         "INSERT INTO delivery.task \
          (id, project_id, milestone_id, title, status, revision, tenant_id) \
          VALUES ($1, $2, $3, 'TASK-102 implement cache layer', 'running', 7, \

@@ -101,7 +101,7 @@ fn sign_acceptance() -> ProjectCommand {
         project_id: pm_domain::ProjectId::nil(),
         milestone_id: pm_domain::MilestoneId::nil(),
         expected_revision: 1,
-        acceptance_revision_id: None,
+        acceptance_revision_id: uuid::Uuid::nil(),
         evidence: Vec::new(),
         decision_reason: None,
     }

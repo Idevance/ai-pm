@@ -467,7 +467,7 @@ async fn test_redline_rejected_for_ai_actor(pool: PgPool) {
                 project_id: f.project_id,
                 milestone_id,
                 expected_revision: 1,
-                acceptance_revision_id: None,
+                acceptance_revision_id: uuid::Uuid::nil(),
                 evidence: Vec::new(),
                 decision_reason: None,
             },
@@ -487,14 +487,55 @@ async fn test_redline_rejected_for_ai_actor(pool: PgPool) {
     );
 
     let approval_id = Uuid::new_v4();
+    // 087 退役存量路径：正式验收必须绑定 approved 基线 + 证据。
+    use pm_application::work_package_milestone_acceptance as ma;
+    let baseline = ma::propose_acceptance_baseline(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        f.project_id,
+        milestone_id,
+        &serde_json::from_value(serde_json::json!({
+            "criteria": [{"criterion_key": "MAC-1", "ordinal": 1, "required": true}]
+        }))
+        .unwrap(),
+        f.human_id,
+    )
+    .await
+    .unwrap();
+    let baseline_hash: String = sqlx::query_scalar(
+        "SELECT content_hash FROM delivery.milestone_acceptance_revision WHERE id = $1",
+    )
+    .bind(baseline)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    ma::approve_acceptance_baseline(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        f.project_id,
+        milestone_id,
+        baseline,
+        &baseline_hash,
+        f.human_id,
+    )
+    .await
+    .unwrap();
     let receipt = ex
         .execute(
             ProjectCommand::SignAcceptance {
                 project_id: f.project_id,
                 milestone_id,
                 expected_revision: 1,
-                acceptance_revision_id: None,
-                evidence: Vec::new(),
+                acceptance_revision_id: baseline,
+                evidence: vec![pm_domain::AcceptanceEvidenceInput {
+                    criterion_key: "MAC-1".to_string(),
+                    evidence_domain: "repository".to_string(),
+                    evidence_type: "commit".to_string(),
+                    evidence_id: "abc".to_string(),
+                    evidence_revision_id: None,
+                    evidence_uri: None,
+                    content_hash: "h".to_string(),
+                }],
                 decision_reason: None,
             },
             ctx(
@@ -901,12 +942,55 @@ async fn test_every_auto_command_declares_compensation(pool: PgPool) {
                 // Sanctioned exception: red line + Irreversible by design. The
                 // invariant constrains only non-red-line commands; here we
                 // assert the audit row carries NO compensation command.
+                // 087 退役存量路径：正式验收必须绑定 approved 基线 + 证据。
+                use pm_application::work_package_milestone_acceptance as ma;
+                let baseline = ma::propose_acceptance_baseline(
+                    &pool,
+                    pm_domain::SYSTEM_TENANT,
+                    f.project_id,
+                    sign_milestone_id,
+                    &serde_json::from_value(serde_json::json!({
+                        "criteria": [
+                            {"criterion_key": "MAC-1", "ordinal": 1, "required": true}
+                        ]
+                    }))
+                    .unwrap(),
+                    f.human_id,
+                )
+                .await
+                .unwrap();
+                let hash: String = sqlx::query_scalar(
+                    "SELECT content_hash FROM delivery.milestone_acceptance_revision                      WHERE id = $1",
+                )
+                .bind(baseline)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                ma::approve_acceptance_baseline(
+                    &pool,
+                    pm_domain::SYSTEM_TENANT,
+                    f.project_id,
+                    sign_milestone_id,
+                    baseline,
+                    &hash,
+                    f.human_id,
+                )
+                .await
+                .unwrap();
                 let cmd = ProjectCommand::SignAcceptance {
                     project_id: f.project_id,
                     milestone_id: sign_milestone_id,
                     expected_revision: 1,
-                    acceptance_revision_id: None,
-                    evidence: Vec::new(),
+                    acceptance_revision_id: baseline,
+                    evidence: vec![pm_domain::AcceptanceEvidenceInput {
+                        criterion_key: "MAC-1".to_string(),
+                        evidence_domain: "repository".to_string(),
+                        evidence_type: "commit".to_string(),
+                        evidence_id: "abc".to_string(),
+                        evidence_revision_id: None,
+                        evidence_uri: None,
+                        content_hash: "h".to_string(),
+                    }],
                     decision_reason: None,
                 };
                 assert!(

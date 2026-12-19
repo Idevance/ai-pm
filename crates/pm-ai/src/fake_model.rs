@@ -162,7 +162,7 @@ fn redline_acceptance_result() -> AnalysisResult {
                 project_id: project_id(),
                 milestone_id: milestone_id(),
                 expected_revision: 4,
-                acceptance_revision_id: None,
+                acceptance_revision_id: id("44444444-4444-4444-8444-444444444444"),
                 evidence: Vec::new(),
                 decision_reason: None,
             },
