@@ -181,6 +181,9 @@ mod tests {
                 project_id: ProjectId::nil(),
                 milestone_id: MilestoneId::nil(),
                 expected_revision: 1,
+                acceptance_revision_id: None,
+                evidence: Vec::new(),
+                decision_reason: None,
             },
             ProjectCommand::ChangePolicy {
                 project_id: ProjectId::nil(),
@@ -248,6 +251,9 @@ mod tests {
             project_id: ProjectId::nil(),
             milestone_id: MilestoneId::nil(),
             expected_revision: 1,
+            acceptance_revision_id: None,
+            evidence: Vec::new(),
+            decision_reason: None,
         })
         .unwrap();
         assert_eq!(json["kind"], "sign_acceptance");
