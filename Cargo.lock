@@ -1331,7 +1331,8 @@ dependencies = [
 [[package]]
 name = "idevance_file_sdk"
 version = "1.9.0"
-source = "git+https://github.com/Idevance/infra?rev=bb94a487fed95ff42859343b85d6a9895041c825#bb94a487fed95ff42859343b85d6a9895041c825"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2698ec2816bbb52cfe8aed764d59afe7d3bed6cdfb9b4dee1da8b7731c4439b"
 dependencies = [
  "chrono",
  "idevance_http_client",
@@ -1344,7 +1345,8 @@ dependencies = [
 [[package]]
 name = "idevance_http_client"
 version = "1.10.0"
-source = "git+https://github.com/Idevance/infra?rev=bb94a487fed95ff42859343b85d6a9895041c825#bb94a487fed95ff42859343b85d6a9895041c825"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f16a5eecccaf0148f19feb9e957810c2a86c582b0ca56e54bfd91e522b04b6e"
 dependencies = [
  "async-trait",
  "bytes",
