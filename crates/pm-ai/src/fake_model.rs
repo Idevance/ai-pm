@@ -162,6 +162,9 @@ fn redline_acceptance_result() -> AnalysisResult {
                 project_id: project_id(),
                 milestone_id: milestone_id(),
                 expected_revision: 4,
+                acceptance_revision_id: None,
+                evidence: Vec::new(),
+                decision_reason: None,
             },
             rationale: "验收条件全部达成，按流程建议签署验收；签署不可逆，须经人工确认。"
                 .to_string(),
