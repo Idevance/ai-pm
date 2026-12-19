@@ -102,6 +102,52 @@ async fn list_baselines(
     ))
 }
 
+#[derive(Deserialize)]
+struct ReopenBody {
+    reason: String,
+    expected_revision: i64,
+}
+
+async fn reopen_milestone(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(milestone_id): Path<Uuid>,
+    Json(body): Json<ReopenBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let project_id = milestone_project_id(&state, milestone_id, &caller).await?;
+    let resulting_revision = work_package_milestone_acceptance::reopen_milestone(
+        &state.pool,
+        caller.tenant_id,
+        project_id,
+        milestone_id,
+        &body.reason,
+        body.expected_revision,
+        caller.principal_id,
+    )
+    .await?;
+    Ok(Json(
+        serde_json::json!({ "resulting_revision": resulting_revision }),
+    ))
+}
+
+async fn list_acceptances(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(milestone_id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let project_id = milestone_project_id(&state, milestone_id, &caller).await?;
+    let (records, evidence) = work_package_milestone_acceptance::list_acceptances(
+        &state.pool,
+        caller.tenant_id,
+        project_id,
+        milestone_id,
+    )
+    .await?;
+    Ok(Json(
+        serde_json::json!({ "acceptances": records, "evidence": evidence }),
+    ))
+}
+
 pub(crate) fn router() -> axum::Router<AppState> {
     use axum::routing::{get, post};
     axum::Router::new()
@@ -112,5 +158,13 @@ pub(crate) fn router() -> axum::Router<AppState> {
         .route(
             "/v1/pm/milestones/{milestone_id}/acceptance-revisions/{acceptance_revision_id}/approve",
             post(approve_baseline),
+        )
+        .route(
+            "/v1/pm/milestones/{milestone_id}/reopen",
+            post(reopen_milestone),
+        )
+        .route(
+            "/v1/pm/milestones/{milestone_id}/acceptances",
+            get(list_acceptances),
         )
 }
