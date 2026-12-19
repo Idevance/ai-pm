@@ -727,12 +727,19 @@ pub struct ImpactRow {
     pub pending_decision: Option<String>,
 }
 
-/// 两个需求修订的条目闭包（§6 第 1 步；071 §7.3 编号与删除留痕规则）。
-/// 返回 (ac_item_key, impact_kind, change_kind)。条目相等判定取条目
-/// JSONB 对象整体不等（PG jsonb 等值对键序不敏感）——保守口径：任何
-/// 字段变化都算内容变化；规范化方法按 072 §6 留待实现设计。引用闭包
-/// 只展开一层（新修订内 refs 指向变化条目的条目）；新增/删除按内容
-/// 变化计（拆分/合并按删除+新增处理，071 §7.3 第 5 条）。
+/// 两个需求修订的条目闭包（072 §6 第 1 步；071 §7.3 编号与删除留痕规则；
+/// DEV-决策-012 U-1d）。返回 (item_key, impact_kind, change_kind)。
+///
+/// 确定影响（`direct`）：内容变化的条目——新增（`added`）、删除或留痕
+/// （`deleted`）、其余不等（`content_changed`）。条目相等按解析后的条目
+/// 结构比较，缺省字段与显式写出的缺省值视为相等（072 §6 留给实现设计的
+/// 规范化方法）；条目级拆分或合并按删除加新增处理（071 §7.3 第 5 条）。
+///
+/// 待验证影响（`referenced`）：新修订内引用了闭包中条目的条目，沿引用
+/// **传递**到不动点。只走一跳不够：071 §9 的形态是 `AC`→`EX`→`R`，规则
+/// 变更要经例子才到达验收标准，而下游的上游指向以验收标准为键。引用边表
+/// 与 071 C8 相同（`ClarityItem::outgoing_references`）；已删除留痕的条目
+/// 不作为引用方参与。
 #[allow(clippy::type_complexity)]
 async fn requirement_item_closure(
     pool: &PgPool,
@@ -743,12 +750,12 @@ async fn requirement_item_closure(
     to_revision_id: Uuid,
 ) -> Result<Vec<(String, String, String)>, PmWriteError> {
     #[derive(sqlx::FromRow)]
-    struct RevItems {
+    struct RevContent {
         id: Uuid,
-        items: serde_json::Value,
+        content: serde_json::Value,
     }
-    let rows: Vec<RevItems> = sqlx::query_as(
-        "SELECT id, content->'items' AS items \
+    let rows: Vec<RevContent> = sqlx::query_as(
+        "SELECT id, content \
          FROM delivery.requirement_revision \
          WHERE tenant_id = $1 AND project_id = $2 AND requirement_id = $3 \
            AND id IN ($4, $5)",
@@ -766,82 +773,63 @@ async fn requirement_item_closure(
             "both revisions must exist and belong to the requirement".to_string(),
         ));
     }
-    let items_by_id =
-        |items: &serde_json::Value| -> std::collections::HashMap<String, serde_json::Value> {
-            items
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|it| {
-                            it.get("id")
-                                .and_then(|v| v.as_str())
-                                .map(|k| (k.to_string(), it.clone()))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-    // IN 不保证行序，按 id 匹配新旧修订。
-    let from_map = items_by_id(
-        &rows
-            .iter()
-            .find(|r| r.id == from_revision_id)
-            .ok_or_else(|| PmWriteError::ValidationMsg("from revision not found".to_string()))?
-            .items,
-    );
-    let to_map = items_by_id(
-        &rows
-            .iter()
-            .find(|r| r.id == to_revision_id)
-            .ok_or_else(|| PmWriteError::ValidationMsg("to revision not found".to_string()))?
-            .items,
-    );
+    // IN 不保证行序，按 id 取新旧修订。
+    let content_of = |rev: Uuid| -> Result<serde_json::Value, PmWriteError> {
+        rows.iter()
+            .find(|r| r.id == rev)
+            .map(|r| r.content.clone())
+            .ok_or_else(|| PmWriteError::ValidationMsg("revision not found".to_string()))
+    };
+    let from_items = crate::requirement_clarity::parse_items(&content_of(from_revision_id)?)
+        .map_err(PmWriteError::ValidationMsg)?;
+    let to_items = crate::requirement_clarity::parse_items(&content_of(to_revision_id)?)
+        .map_err(PmWriteError::ValidationMsg)?;
+    let from_map: std::collections::HashMap<&str, &crate::requirement_clarity::ClarityItem> =
+        from_items.iter().map(|i| (i.id.as_str(), i)).collect();
+    let to_map: std::collections::HashMap<&str, &crate::requirement_clarity::ClarityItem> =
+        to_items.iter().map(|i| (i.id.as_str(), i)).collect();
 
-    let mut changed: std::collections::HashMap<String, String> = Default::default();
+    let mut closure: std::collections::BTreeMap<String, (String, String)> = Default::default();
+    // 确定影响。
     for (k, f) in &from_map {
         match to_map.get(k) {
             None => {
-                changed.insert(k.clone(), "deleted".to_string());
+                closure.insert((*k).to_string(), ("direct".into(), "deleted".into()));
             }
-            Some(t) if t != f => {
-                changed.insert(k.clone(), "content_changed".to_string());
+            Some(t) if t.deleted => {
+                closure.insert((*k).to_string(), ("direct".into(), "deleted".into()));
+            }
+            Some(t) if **t != **f => {
+                closure.insert((*k).to_string(), ("direct".into(), "content_changed".into()));
             }
             Some(_) => {}
         }
     }
     for k in to_map.keys() {
         if !from_map.contains_key(k) {
-            changed.insert(k.clone(), "added".to_string());
+            closure.insert((*k).to_string(), ("direct".into(), "added".into()));
         }
     }
-    let mut out: Vec<(String, String, String)> = changed
-        .iter()
-        .map(|(k, c)| (k.clone(), "direct".to_string(), c.clone()))
-        .collect();
-    // 待验证影响：新修订内 refs 指向变化条目、自身未变化的条目。
-    for (k, item) in &to_map {
-        if changed.contains_key(k) {
-            continue;
+    // 待验证影响：沿引用传递到不动点。
+    loop {
+        let mut grew = false;
+        for (k, t) in &to_map {
+            if t.deleted || closure.contains_key(*k) {
+                continue;
+            }
+            if t.outgoing_references().any(|r| closure.contains_key(r)) {
+                closure.insert((*k).to_string(), ("referenced".into(), "referenced".into()));
+                grew = true;
+            }
         }
-        let refs = item
-            .get("refs")
-            .and_then(|r| r.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().to_owned())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        if refs.iter().any(|r| changed.contains_key(&**r)) {
-            out.push((
-                k.clone(),
-                "referenced".to_string(),
-                "referenced".to_string(),
-            ));
+        if !grew {
+            break;
         }
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
+    Ok(closure
+        .into_iter()
+        .map(|(k, (impact_kind, change_kind))| (k, impact_kind, change_kind))
+        .collect())
 }
 
 /// §6 影响清单（需求修订对比输入）：闭包 → 沿指向下行（交付指向 →
