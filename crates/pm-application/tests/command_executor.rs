@@ -467,6 +467,9 @@ async fn test_redline_rejected_for_ai_actor(pool: PgPool) {
                 project_id: f.project_id,
                 milestone_id,
                 expected_revision: 1,
+                acceptance_revision_id: None,
+                evidence: Vec::new(),
+                decision_reason: None,
             },
             ctx(&f, ActorKind::AiPm, CommandSource::Bootstrap),
         )
@@ -490,6 +493,9 @@ async fn test_redline_rejected_for_ai_actor(pool: PgPool) {
                 project_id: f.project_id,
                 milestone_id,
                 expected_revision: 1,
+                acceptance_revision_id: None,
+                evidence: Vec::new(),
+                decision_reason: None,
             },
             ctx(
                 &f,
@@ -899,6 +905,9 @@ async fn test_every_auto_command_declares_compensation(pool: PgPool) {
                     project_id: f.project_id,
                     milestone_id: sign_milestone_id,
                     expected_revision: 1,
+                    acceptance_revision_id: None,
+                    evidence: Vec::new(),
+                    decision_reason: None,
                 };
                 assert!(
                     policy.is_redline(&cmd),

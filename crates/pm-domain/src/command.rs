@@ -1,10 +1,28 @@
 //! Commands a principal (usually the AI lead) proposes against a project.
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::ids::{AuditId, MilestoneId, PrincipalId, ProjectId, RequirementId, RevisionId, TaskId};
 use crate::import::{DocumentDraft, MilestoneDraft, RequirementDraft, TaskDraft};
 use crate::task::TaskStatus;
+
+/// 验收证据输入（DEV-计划-006 §8 类型化信封）：可引用已通过的 WorkPackage
+/// 结果评估（evidence_domain="wp_outcome_evaluation"，evidence_id=评估 ID，
+/// content_hash=评估快照哈希）、仓库提交、制品版本或其它受支持来源域引用。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AcceptanceEvidenceInput {
+    /// 该证据支撑的验收判据键（判据-证据映射）。
+    pub criterion_key: String,
+    pub evidence_domain: String,
+    pub evidence_type: String,
+    pub evidence_id: String,
+    #[serde(default)]
+    pub evidence_revision_id: Option<String>,
+    #[serde(default)]
+    pub evidence_uri: Option<String>,
+    pub content_hash: String,
+}
 
 /// A single state-changing operation against a project.
 ///
@@ -35,10 +53,23 @@ pub enum ProjectCommand {
         expected_revision: i64,
     },
     /// Red line: never executed without pre-confirmation.
+    ///
+    /// 081 增量 2（DEV-计划-005 v0.5 §6.3/§6.4；DEV-计划-006 §8）：给出
+    /// `acceptance_revision_id` 时走完整验收流程——基线必须为当前 approved
+    /// 指针，必需判据证据全覆盖，验收记录 + 证据 + 状态翻转 + 审计同一
+    /// 事务，按 (milestone, acceptance_revision) 幂等（载荷哈希绑定，§6.3
+    /// 第 2/5 条）。`None` 为存量路径（仅状态翻转，事务边界不变），待既有
+    /// 流程接入基线后退役。
     SignAcceptance {
         project_id: ProjectId,
         milestone_id: MilestoneId,
         expected_revision: i64,
+        #[serde(default)]
+        acceptance_revision_id: Option<Uuid>,
+        #[serde(default)]
+        evidence: Vec<AcceptanceEvidenceInput>,
+        #[serde(default)]
+        decision_reason: Option<String>,
     },
     /// Red line; M1 has no handler.
     ChangePolicy {
@@ -150,6 +181,9 @@ mod tests {
                 project_id: ProjectId::nil(),
                 milestone_id: MilestoneId::nil(),
                 expected_revision: 1,
+                acceptance_revision_id: None,
+                evidence: Vec::new(),
+                decision_reason: None,
             },
             ProjectCommand::ChangePolicy {
                 project_id: ProjectId::nil(),
@@ -217,6 +251,9 @@ mod tests {
             project_id: ProjectId::nil(),
             milestone_id: MilestoneId::nil(),
             expected_revision: 1,
+            acceptance_revision_id: None,
+            evidence: Vec::new(),
+            decision_reason: None,
         })
         .unwrap();
         assert_eq!(json["kind"], "sign_acceptance");

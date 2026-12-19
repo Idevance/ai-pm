@@ -100,9 +100,20 @@ impl PgCommandExecutor {
                 project_id,
                 milestone_id,
                 expected_revision,
+                acceptance_revision_id,
+                evidence,
+                decision_reason,
             } => {
-                self.sign_acceptance(project_id, milestone_id, expected_revision, &ctx)
-                    .await
+                self.sign_acceptance(
+                    project_id,
+                    milestone_id,
+                    expected_revision,
+                    acceptance_revision_id,
+                    &evidence,
+                    decision_reason.as_deref(),
+                    &ctx,
+                )
+                .await
             }
             ProjectCommand::CreateMilestones { milestones } => {
                 self.create_milestones(milestones, &ctx).await
@@ -299,11 +310,25 @@ impl PgCommandExecutor {
     /// guard → `status = 'accepted'` with `revision + 1` → audit row. The red
     /// line is irreversible ([`ProjectCommand::reversibility()`]), so the audit
     /// row carries no compensation command.
+    ///
+    /// 081 增量 2（DEV-计划-005 v0.5 §6.3/§6.4；DEV-计划-006 §8）：给出
+    /// `acceptance_revision_id` 时走完整验收流程，全部写入同一事务——不可变
+    /// `milestone_acceptance` 记录（含命令载荷哈希，§6.3 第 2 条幂等绑定）、
+    /// 类型化信封证据（判据-证据映射随验收冻结）、milestone 状态翻转、审计。
+    /// 幂等语义（§6.3 第 2/5 条）：已完成验收按 (milestone, acceptance_revision)
+    /// 先查——载荷一致直接返回原结果（expected revision 过期不影响重放），
+    /// 载荷不同拒绝；全新操作才做 revision 冲突检查。验收前置：基线为当前
+    /// approved 指针；必需判据证据全覆盖。`acceptance_revision_id` 为 `None`
+    /// 是存量路径（仅状态翻转，事务边界不变），待既有流程接入基线后退役。
+    #[allow(clippy::too_many_arguments)]
     async fn sign_acceptance(
         &self,
         project_id: ProjectId,
         milestone_id: MilestoneId,
         expected_revision: i64,
+        acceptance_revision_id: Option<Uuid>,
+        evidence: &[AcceptanceEvidenceInput],
+        decision_reason: Option<&str>,
         ctx: &ExecutionContext,
     ) -> Result<ExecutionReceipt, CommandError> {
         if project_id != ctx.project_id {
@@ -333,11 +358,204 @@ impl PgCommandExecutor {
                 )))
             }
         };
+        let Some(acceptance_revision_id) = acceptance_revision_id else {
+            // 存量路径（无基线）：仅状态翻转。事务边界与红线门不变。
+            if revision != expected_revision {
+                return Err(CommandError::RevisionConflict {
+                    expected: expected_revision,
+                    actual: revision,
+                });
+            }
+            sqlx::query("UPDATE delivery.milestone SET status = 'accepted', revision = revision + 1 WHERE id = $1")
+                .bind(milestone_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            let resulting_revision = revision + 1;
+            let before = json!({ "status": status_before, "revision": revision });
+            let after = json!({
+                "status": "accepted",
+                "revision": resulting_revision,
+                "legacy": true,
+                "decision_reason": decision_reason,
+            });
+            let audit_id = insert_audit(
+                &mut tx,
+                ctx,
+                "sign_acceptance",
+                "milestone",
+                Some(milestone_id),
+                &before,
+                &after,
+                None,
+                audit_source(ctx),
+            )
+            .await?;
+            tx.commit().await.map_err(db_err)?;
+            return Ok(ExecutionReceipt {
+                audit_id,
+                command_kind: "sign_acceptance",
+                target_id: milestone_id,
+                resulting_revision,
+            });
+        };
+        let payload_hash = crate::pm_write::content_hash_of(&json!({
+            "milestone_id": milestone_id,
+            "expected_revision": expected_revision,
+            "acceptance_revision_id": acceptance_revision_id,
+            "evidence": evidence,
+            "decision_reason": decision_reason,
+        }));
+
+        // §6.3 第 2 条：已完成结果查找先于 expected revision 校验。
+        let existing: Option<(Uuid, Option<String>)> = sqlx::query_as(
+            "SELECT id, command_payload_hash FROM delivery.milestone_acceptance \
+              WHERE milestone_id = $1 AND acceptance_revision_id = $2 FOR UPDATE",
+        )
+        .bind(milestone_id)
+        .bind(acceptance_revision_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if let Some((acceptance_id, stored_hash)) = existing {
+            if stored_hash.as_deref() != Some(payload_hash.as_str()) {
+                return Err(CommandError::Validation(
+                    "acceptance already recorded for this baseline with a different command payload"
+                        .to_string(),
+                ));
+            }
+            // 幂等重放：返回原结果，不改写任何状态。原审计行经验收记录的
+            // after_data 绑定回查（§6.3 第 2 条：重复投递返回原结果）。
+            let replay_audit_id: Uuid = sqlx::query_scalar(
+                "SELECT id FROM governance.audit_log \
+                  WHERE action = 'sign_acceptance' AND target_id = $1 \
+                    AND after_data->>'acceptance_id' = $2 \
+                  ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(milestone_id)
+            .bind(acceptance_id.to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            return Ok(ExecutionReceipt {
+                audit_id: replay_audit_id,
+                command_kind: "sign_acceptance",
+                target_id: acceptance_id,
+                resulting_revision: revision,
+            });
+        }
+
         if revision != expected_revision {
             return Err(CommandError::RevisionConflict {
                 expected: expected_revision,
                 actual: revision,
             });
+        }
+        // 验收前置：基线必须存在、approved、且为当前指针（§6.4 正式验收定义）。
+        let baseline: Option<(String, String)> = sqlx::query_as(
+            "SELECT baseline_status, content_hash \
+             FROM delivery.milestone_acceptance_revision \
+             WHERE id = $1 AND milestone_id = $2 AND project_id = $3 FOR UPDATE",
+        )
+        .bind(acceptance_revision_id)
+        .bind(milestone_id)
+        .bind(ctx.project_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let Some((baseline_status, _baseline_hash)) = baseline else {
+            return Err(CommandError::Validation(format!(
+                "acceptance revision {acceptance_revision_id} not found for milestone {milestone_id}"
+            )));
+        };
+        if baseline_status != "approved" {
+            return Err(CommandError::Validation(
+                "acceptance baseline must be approved before signing".to_string(),
+            ));
+        }
+        let current_pointer: Option<Uuid> = sqlx::query_scalar(
+            "SELECT current_acceptance_revision_id FROM delivery.milestone \
+              WHERE id = $1 AND project_id = $2",
+        )
+        .bind(milestone_id)
+        .bind(ctx.project_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if current_pointer != Some(acceptance_revision_id) {
+            return Err(CommandError::Validation(
+                "acceptance baseline is not the milestone's current approved baseline".to_string(),
+            ));
+        }
+        // 证据完整性（§8 判据-证据映射）：每条必需判据至少一条证据。
+        let required_keys: Vec<String> = sqlx::query_scalar(
+            "SELECT criterion_key FROM delivery.milestone_acceptance_criterion \
+              WHERE acceptance_revision_id = $1 AND required ORDER BY ordinal",
+        )
+        .bind(acceptance_revision_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let covered: std::collections::BTreeSet<&str> =
+            evidence.iter().map(|e| e.criterion_key.as_str()).collect();
+        let uncovered: Vec<&String> = required_keys
+            .iter()
+            .filter(|k| !covered.contains(k.as_str()))
+            .collect();
+        if !uncovered.is_empty() {
+            return Err(CommandError::Validation(format!(
+                "required criteria without evidence: {}",
+                uncovered
+                    .iter()
+                    .map(|k| k.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        let acceptance_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO delivery.milestone_acceptance \
+             (tenant_id, project_id, milestone_id, acceptance_revision_id, accepted_by, \
+              expected_milestone_revision, decision_reason, command_payload_hash) \
+             SELECT tenant_id, project_id, id, $4, $5, $6, $7, $8 \
+               FROM delivery.milestone WHERE id = $1 AND project_id = $2 \
+             RETURNING id",
+        )
+        .bind(milestone_id)
+        .bind(ctx.project_id)
+        .bind(milestone_id)
+        .bind(acceptance_revision_id)
+        .bind(ctx.actor.principal_id)
+        .bind(revision)
+        .bind(decision_reason)
+        .bind(&payload_hash)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        for e in evidence {
+            sqlx::query(
+                "INSERT INTO delivery.milestone_acceptance_evidence \
+                 (tenant_id, project_id, milestone_acceptance_id, milestone_id, \
+                  acceptance_revision_id, criterion_key, evidence_domain, evidence_type, \
+                  evidence_id, evidence_revision_id, evidence_uri, content_hash, recorded_by) \
+                 SELECT tenant_id, project_id, $4, id, $5, $6, $7, $8, $9, $10, $11, $12, $13 \
+                   FROM delivery.milestone WHERE id = $1 AND project_id = $2",
+            )
+            .bind(milestone_id)
+            .bind(ctx.project_id)
+            .bind(milestone_id)
+            .bind(acceptance_id)
+            .bind(acceptance_revision_id)
+            .bind(&e.criterion_key)
+            .bind(&e.evidence_domain)
+            .bind(&e.evidence_type)
+            .bind(&e.evidence_id)
+            .bind(e.evidence_revision_id.as_deref())
+            .bind(e.evidence_uri.as_deref())
+            .bind(&e.content_hash)
+            .bind(ctx.actor.principal_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
         }
         sqlx::query("UPDATE delivery.milestone SET status = 'accepted', revision = revision + 1 WHERE id = $1")
             .bind(milestone_id)
@@ -346,7 +564,13 @@ impl PgCommandExecutor {
             .map_err(db_err)?;
         let resulting_revision = revision + 1;
         let before = json!({ "status": status_before, "revision": revision });
-        let after = json!({ "status": "accepted", "revision": resulting_revision });
+        let after = json!({
+            "status": "accepted",
+            "revision": resulting_revision,
+            "acceptance_id": acceptance_id,
+            "acceptance_revision_id": acceptance_revision_id,
+            "evidence_count": evidence.len(),
+        });
         let audit_id = insert_audit(
             &mut tx,
             ctx,

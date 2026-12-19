@@ -1,0 +1,309 @@
+//! 里程碑验收：基线提议与批准（DEV-TASK-081 增量 1）。
+//!
+//! 设计契约：DEV-计划-005 v0.5 §6.4（Owner 确认规则，DEV-决策-003 §27——任一
+//! 活跃人类项目成员一次确认足够，无特殊角色）、DEV-计划-006 §8（验收证据
+//! 类型化信封，可引用已通过 WP 评估）、DEV-计划-002 §4.10 / 0071 表族。
+//! 基线修订不可变：提议后判据不得改写，重提走新修订号；批准（draft→approved）
+//! 以预期 content_hash 做乐观核验，与 `current_acceptance_revision_id` 指针
+//! 更新同一事务（0071：指针更新与 Milestone 乐观 CAS 同事务，应用服务承载）。
+//! 正式验收（SignAcceptance 单事务扩展）在增量 2。
+
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::actor::AuditActor;
+use crate::pm_write::{append_audit, content_hash_of, PmWriteError};
+
+/// 基线提议：判据集（不可变，随修订冻结）。
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub struct ProposeAcceptanceBaselineRequest {
+    pub criteria: Vec<AcceptanceBaselineCriterion>,
+    #[serde(default)]
+    pub change_reason: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub struct AcceptanceBaselineCriterion {
+    pub criterion_key: String,
+    pub ordinal: i32,
+    #[serde(default)]
+    pub required: bool,
+    /// 上游条目编号锚点（072 U-2 预留，本任务只存不解析）。
+    #[serde(default)]
+    pub criterion_ref: Option<String>,
+}
+
+/// 提议验收基线（人类门）：新修订号 = 当前最大 + 1，draft；判据随修订冻结。
+#[allow(clippy::too_many_arguments)]
+pub async fn propose_acceptance_baseline(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    milestone_id: Uuid,
+    req: &ProposeAcceptanceBaselineRequest,
+    actor_principal_id: Uuid,
+) -> Result<Uuid, PmWriteError> {
+    if req.criteria.is_empty() {
+        return Err(PmWriteError::ValidationMsg(
+            "acceptance baseline needs at least one criterion".to_string(),
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for c in &req.criteria {
+        if c.criterion_key.trim().is_empty() {
+            return Err(PmWriteError::ValidationMsg(
+                "criterion_key must be non-empty".to_string(),
+            ));
+        }
+        if c.ordinal < 1 {
+            return Err(PmWriteError::ValidationMsg(
+                "criterion ordinal must be >= 1".to_string(),
+            ));
+        }
+        if !seen.insert(c.criterion_key.clone()) {
+            return Err(PmWriteError::ValidationMsg(format!(
+                "duplicate criterion_key {:?} in baseline",
+                c.criterion_key
+            )));
+        }
+    }
+    let content_hash = content_hash_of(&serde_json::json!({
+        "criteria": req.criteria,
+        "change_reason": req.change_reason,
+    }));
+
+    let mut tx = pool.begin().await.map_err(PmWriteError::Db)?;
+    // 里程碑存在（行锁：修订号分配与指针更新互斥）。
+    let locked: Option<(Uuid, i64)> = sqlx::query_as(
+        "SELECT tenant_id, revision FROM delivery.milestone \
+          WHERE tenant_id = $1 AND project_id = $2 AND id = $3 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(milestone_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(PmWriteError::Db)?;
+    let Some((_row_tenant, _milestone_revision)) = locked else {
+        return Err(PmWriteError::ValidationMsg(
+            "milestone not found".to_string(),
+        ));
+    };
+    let no: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(acceptance_revision_no), 0) + 1 \
+         FROM delivery.milestone_acceptance_revision \
+         WHERE tenant_id = $1 AND project_id = $2 AND milestone_id = $3",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(milestone_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(PmWriteError::Db)?;
+    let revision_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.milestone_acceptance_revision \
+         (tenant_id, project_id, milestone_id, acceptance_revision_no, baseline_status, \
+          content_hash, change_reason, created_by) \
+         VALUES ($1, $2, $3, $4, 'draft', $5, $6, $7) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(milestone_id)
+    .bind(no)
+    .bind(&content_hash)
+    .bind(req.change_reason.as_deref())
+    .bind(actor_principal_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(PmWriteError::Db)?;
+    for c in &req.criteria {
+        sqlx::query(
+            "INSERT INTO delivery.milestone_acceptance_criterion \
+             (tenant_id, project_id, milestone_id, acceptance_revision_id, \
+              criterion_key, ordinal, required, criterion_ref) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(tenant_id)
+        .bind(project_id)
+        .bind(milestone_id)
+        .bind(revision_id)
+        .bind(c.criterion_key.trim())
+        .bind(c.ordinal)
+        .bind(c.required)
+        .bind(c.criterion_ref.as_deref())
+        .execute(&mut *tx)
+        .await
+        .map_err(PmWriteError::Db)?;
+    }
+    append_audit(
+        &mut tx,
+        project_id,
+        &AuditActor::principal(actor_principal_id),
+        "milestone.acceptance_baseline_proposed",
+        "milestone",
+        Some(milestone_id),
+    )
+    .await?;
+    tx.commit().await.map_err(PmWriteError::Db)?;
+    Ok(revision_id)
+}
+
+/// 批准验收基线（人类红线门）：draft→approved，预期 content_hash 乐观核验，
+/// `current_acceptance_revision_id` 指针同事务切换（同一事务内重复批准幂等
+/// 返回，指针已指向时不再改写）。
+#[allow(clippy::too_many_arguments)]
+pub async fn approve_acceptance_baseline(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    milestone_id: Uuid,
+    acceptance_revision_id: Uuid,
+    expected_content_hash: &str,
+    actor_principal_id: Uuid,
+) -> Result<(), PmWriteError> {
+    let mut tx = pool.begin().await.map_err(PmWriteError::Db)?;
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT baseline_status, content_hash \
+         FROM delivery.milestone_acceptance_revision \
+         WHERE tenant_id = $1 AND project_id = $2 AND milestone_id = $3 AND id = $4 \
+         FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(milestone_id)
+    .bind(acceptance_revision_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(PmWriteError::Db)?;
+    let Some((status, content_hash)) = row else {
+        return Err(PmWriteError::ValidationMsg(
+            "acceptance revision not found".to_string(),
+        ));
+    };
+    if status == "approved" {
+        // 幂等重放：同一基线重复批准返回成功，但哈希不符仍是冲突。
+        if content_hash != expected_content_hash {
+            return Err(PmWriteError::Conflict("baseline content hash mismatch"));
+        }
+        tx.commit().await.map_err(PmWriteError::Db)?;
+        return Ok(());
+    }
+    if status != "draft" {
+        return Err(PmWriteError::Conflict(
+            "only draft acceptance baselines can be approved",
+        ));
+    }
+    if content_hash != expected_content_hash {
+        return Err(PmWriteError::Conflict("baseline content hash mismatch"));
+    }
+    // 里程碑行锁：指针切换与聚合状态互斥（0071 指针注释）。
+    let milestone_locked: Option<i64> = sqlx::query_scalar(
+        "SELECT revision FROM delivery.milestone \
+          WHERE tenant_id = $1 AND project_id = $2 AND id = $3 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(milestone_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(PmWriteError::Db)?;
+    if milestone_locked.is_none() {
+        return Err(PmWriteError::ValidationMsg(
+            "milestone not found".to_string(),
+        ));
+    }
+    sqlx::query(
+        "UPDATE delivery.milestone_acceptance_revision \
+         SET baseline_status = 'approved' \
+         WHERE tenant_id = $1 AND project_id = $2 AND milestone_id = $3 AND id = $4",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(milestone_id)
+    .bind(acceptance_revision_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(PmWriteError::Db)?;
+    sqlx::query(
+        "UPDATE delivery.milestone \
+         SET current_acceptance_revision_id = $4 \
+         WHERE tenant_id = $1 AND project_id = $2 AND id = $3",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(milestone_id)
+    .bind(acceptance_revision_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(PmWriteError::Db)?;
+    append_audit(
+        &mut tx,
+        project_id,
+        &AuditActor::principal(actor_principal_id),
+        "milestone.acceptance_baseline_approved",
+        "milestone",
+        Some(milestone_id),
+    )
+    .await?;
+    tx.commit().await.map_err(PmWriteError::Db)?;
+    Ok(())
+}
+
+/// 基线修订视图（含判据）。
+#[derive(Debug, serde::Serialize, sqlx::FromRow)]
+pub struct AcceptanceBaselineView {
+    pub id: Uuid,
+    pub acceptance_revision_no: i32,
+    pub baseline_status: String,
+    pub content_hash: String,
+    pub change_reason: Option<String>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, serde::Serialize, sqlx::FromRow)]
+pub struct AcceptanceBaselineCriterionView {
+    pub criterion_key: String,
+    pub ordinal: i32,
+    pub required: bool,
+    pub criterion_ref: Option<String>,
+}
+
+pub async fn list_acceptance_baselines(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    milestone_id: Uuid,
+) -> Result<
+    (
+        Vec<AcceptanceBaselineView>,
+        Vec<AcceptanceBaselineCriterionView>,
+    ),
+    PmWriteError,
+> {
+    let revisions: Vec<AcceptanceBaselineView> = sqlx::query_as(
+        "SELECT id, acceptance_revision_no, baseline_status, content_hash, change_reason, \
+                created_at \
+         FROM delivery.milestone_acceptance_revision \
+         WHERE tenant_id = $1 AND project_id = $2 AND milestone_id = $3 \
+         ORDER BY acceptance_revision_no",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(milestone_id)
+    .fetch_all(pool)
+    .await
+    .map_err(PmWriteError::Db)?;
+    let criteria: Vec<AcceptanceBaselineCriterionView> = sqlx::query_as(
+        "SELECT criterion_key, ordinal, required, criterion_ref \
+         FROM delivery.milestone_acceptance_criterion \
+         WHERE tenant_id = $1 AND project_id = $2 AND milestone_id = $3 \
+         ORDER BY acceptance_revision_id, ordinal",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(milestone_id)
+    .fetch_all(pool)
+    .await
+    .map_err(PmWriteError::Db)?;
+    Ok((revisions, criteria))
+}

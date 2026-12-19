@@ -20,7 +20,7 @@ pub mod visualization;
 pub mod waiting;
 
 pub use ai_role::{AiRoleCategory, AI_ROLE_TEMPLATE_SEED_KEYS, AI_ROLE_UNDISABLEABLE_KEYS};
-pub use command::{ProjectCommand, Reversibility};
+pub use command::{AcceptanceEvidenceInput, ProjectCommand, Reversibility};
 pub use error::CommandError;
 pub use ids::*;
 pub use policy::PolicyDecision;

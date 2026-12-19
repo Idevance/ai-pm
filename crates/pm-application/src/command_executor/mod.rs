@@ -27,8 +27,8 @@ pub(crate) use std::sync::Arc;
 
 pub(crate) use pm_domain::import::{DocumentDraft, MilestoneDraft, RequirementDraft, TaskDraft};
 pub(crate) use pm_domain::{
-    validate_transition, AuditId, CommandError, MilestoneId, PrincipalId, ProjectCommand,
-    ProjectId, RequirementId, RevisionId, TaskId, TaskStatus, TransitionInput,
+    validate_transition, AcceptanceEvidenceInput, AuditId, CommandError, MilestoneId, PrincipalId,
+    ProjectCommand, ProjectId, RequirementId, RevisionId, TaskId, TaskStatus, TransitionInput,
 };
 pub(crate) use serde::{Deserialize, Serialize};
 pub(crate) use serde_json::{json, Value};
