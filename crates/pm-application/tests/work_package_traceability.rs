@@ -1570,7 +1570,9 @@ async fn plan_level_tr3_and_supportive_materialization(pool: PgPool) {
     .await
     .unwrap();
 
-    let mk_plan = |code: &str, criteria: usize, deliveries: serde_json::Value,
+    let mk_plan = |code: &str,
+                   criteria: usize,
+                   deliveries: serde_json::Value,
                    supportive: serde_json::Value| {
         let mut criteria_json = Vec::new();
         for i in 0..criteria {
@@ -1665,7 +1667,10 @@ async fn plan_level_tr3_and_supportive_materialization(pool: PgPool) {
     .await
     .unwrap();
     let err = submit(&pool, &fx.human, plan_c.plan.id).await.unwrap_err();
-    assert!(format!("{err:?}").contains("supportive mark needs a reason"), "{err:?}");
+    assert!(
+        format!("{err:?}").contains("supportive mark needs a reason"),
+        "{err:?}"
+    );
 
     // ④ 越界下标 → 拒绝。
     let plan_d = pm_application::task_plan::create_plan(
@@ -1744,5 +1749,9 @@ async fn plan_level_tr3_and_supportive_materialization(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!((supportive_count, with_reason), (1, 1), "c2 支撑性随物化落库");
+    assert_eq!(
+        (supportive_count, with_reason),
+        (1, 1),
+        "c2 支撑性随物化落库"
+    );
 }

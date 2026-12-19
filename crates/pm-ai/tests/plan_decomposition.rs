@@ -273,7 +273,7 @@ fn plan_tasks() -> Vec<task_plan::PlanTaskDraft> {
             priority: None,
             change: None,
             deliveries: Vec::new(),
-                supportive_criteria: Vec::new(),
+            supportive_criteria: Vec::new(),
         },
         task_plan::PlanTaskDraft {
             key: "T002".to_string(),
@@ -285,7 +285,7 @@ fn plan_tasks() -> Vec<task_plan::PlanTaskDraft> {
             priority: Some("high".to_string()),
             change: None,
             deliveries: Vec::new(),
-                supportive_criteria: Vec::new(),
+            supportive_criteria: Vec::new(),
         },
         task_plan::PlanTaskDraft {
             key: "T003".to_string(),
@@ -297,7 +297,7 @@ fn plan_tasks() -> Vec<task_plan::PlanTaskDraft> {
             priority: None,
             change: None,
             deliveries: Vec::new(),
-                supportive_criteria: Vec::new(),
+            supportive_criteria: Vec::new(),
         },
     ]
 }
@@ -621,7 +621,7 @@ async fn plan_draft_validation_rejects_bad_batches(pool: PgPool) {
                     priority: None,
                     change: None,
                     deliveries: Vec::new(),
-                supportive_criteria: Vec::new(),
+                    supportive_criteria: Vec::new(),
                 },
                 task_plan::PlanTaskDraft {
                     key: "A".to_string(),
@@ -633,7 +633,7 @@ async fn plan_draft_validation_rejects_bad_batches(pool: PgPool) {
                     priority: None,
                     change: None,
                     deliveries: Vec::new(),
-                supportive_criteria: Vec::new(),
+                    supportive_criteria: Vec::new(),
                 },
             ],
             "dup key",
@@ -665,7 +665,7 @@ async fn plan_draft_validation_rejects_bad_batches(pool: PgPool) {
                     priority: None,
                     change: None,
                     deliveries: Vec::new(),
-                supportive_criteria: Vec::new(),
+                    supportive_criteria: Vec::new(),
                 },
                 task_plan::PlanTaskDraft {
                     key: "B".to_string(),
@@ -677,7 +677,7 @@ async fn plan_draft_validation_rejects_bad_batches(pool: PgPool) {
                     priority: None,
                     change: None,
                     deliveries: Vec::new(),
-                supportive_criteria: Vec::new(),
+                    supportive_criteria: Vec::new(),
                 },
             ],
             "backward dep ok but first has forward dep",
