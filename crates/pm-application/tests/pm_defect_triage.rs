@@ -425,30 +425,31 @@ async fn triage_verdict_and_close_backfill(pool: PgPool) {
     .await
     .unwrap();
 
-    // 关闭回填走调用方事务（模拟 transition_issue 的挂载点）。
-    let mut tx = pool.begin().await.unwrap();
-    let err = defect_triage::close_backfill_conn(
-        &mut tx,
+    // OD-05 挂载在真实 transition_issue 路径：无证据 → 拒绝；带证据 →
+    // 关闭并回填（同事务原子）。
+    let err = issue_risk::transition_issue(
+        &pool,
         SYSTEM_TENANT,
-        fx.project_id,
         issue_id,
+        "resolved",
         None,
-        fx.human_id,
+        None,
+        &fx.human,
     )
     .await
     .unwrap_err();
     assert!(format!("{err:?}").contains("OD-05"), "{err:?}");
-    defect_triage::close_backfill_conn(
-        &mut tx,
+    issue_risk::transition_issue(
+        &pool,
         SYSTEM_TENANT,
-        fx.project_id,
         issue_id,
+        "resolved",
+        None,
         Some("返工交付：重验证据 + 对照 AC-1 通过"),
-        fx.human_id,
+        &fx.human,
     )
     .await
     .unwrap();
-    tx.commit().await.unwrap();
     let tri = defect_triage::list_triage_records(&pool, SYSTEM_TENANT, fx.project_id, issue_id)
         .await
         .unwrap();
@@ -460,6 +461,18 @@ async fn triage_verdict_and_close_backfill(pool: PgPool) {
         .as_deref()
         .unwrap()
         .contains("对照 AC-1"));
+    // 状态已 resolved；再迁移拒绝（终态）。
+    assert!(issue_risk::transition_issue(
+        &pool,
+        SYSTEM_TENANT,
+        issue_id,
+        "cancelled",
+        Some("late"),
+        None,
+        &fx.human,
+    )
+    .await
+    .is_err());
 
     // ④ 无引用缺陷：显式标 unreferenced（走 Phase F/规划路径）→ 通过；
     //    unref=non_defect 必须配 verdict=non_defect → 否则拒绝。
@@ -514,7 +527,220 @@ async fn issue_close_without_triage_unchanged(pool: PgPool) {
     .await
     .unwrap();
     // 无判定记录的 Issue 关闭行为不变（既有流程，无需证据）。
-    issue_risk::transition_issue(&pool, SYSTEM_TENANT, issue_id, "resolved", None, &fx.human)
+    issue_risk::transition_issue(
+        &pool,
+        SYSTEM_TENANT,
+        issue_id,
+        "resolved",
+        None,
+        None,
+        &fx.human,
+    )
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn triage_materials_three_way(pool: PgPool) {
+    use pm_application::work_package;
+    use pm_application::work_package_traceability;
+
+    let fx = fixture(&pool, "DR-E").await;
+    let (req_id, rev_id) = approved_requirement(&pool, &fx, "DR-3").await;
+
+    // WP + 上游指向（AC-1）+ Task 交付指向 + 任务书判据。
+    let wp = work_package::create_work_package(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        serde_json::from_value(serde_json::json!({
+            "code": "DR-W2", "markdown": "# WP\n",
+            "criteria": [
+                {"criterion_key": "OC-1", "ordinal": 1, "required": true,
+                 "verification_kind": "automated_test", "criterion_definition_hash": "h1"}
+            ]
+        }))
+        .unwrap(),
+        &KnowledgeRoot::new(std::env::temp_dir().join(format!("dt077e-{}", Uuid::new_v4()))),
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let wp_rev: Uuid =
+        sqlx::query_scalar("SELECT current_revision_id FROM delivery.work_package WHERE id = $1")
+            .bind(wp.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let cid: Uuid = sqlx::query_scalar(
+        "SELECT c.id FROM delivery.work_package_outcome_criterion c \
+         WHERE c.work_package_revision_id = $1 AND c.criterion_key = 'OC-1'",
+    )
+    .bind(wp_rev)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    work_package::pin_realizes(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp.id,
+        &work_package::RealizesPin {
+            requirement_id: req_id,
+            requirement_revision_id: rev_id,
+        },
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    work_package_traceability::save_upstream_ref(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        cid,
+        req_id,
+        rev_id,
+        "AC-1",
+        None,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let task_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.task (id, project_id, title, status, tenant_id) \
+         SELECT $1, $2, 't', 'draft', tenant_id FROM core.project WHERE id = $2",
+    )
+    .bind(task_id)
+    .bind(fx.project_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    work_package::assign_primary_task(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        task_id,
+        wp.id,
+        None,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let tc_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task_acceptance_criterion \
+         (project_id, task_id, ordinal, text, tenant_id) \
+         SELECT project_id, id, 1, 'TC', tenant_id FROM delivery.task WHERE id = $1 \
+         RETURNING id",
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    work_package_traceability::save_delivery_ref(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        tc_id,
+        cid,
+        None,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+
+    // ① AC 引用材料：C1 = 交付 Task 的任务书原文（非空）；C2 = 上游条目原文。
+    let issue_id = issue_risk::create_issue(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        "缺陷 E",
+        None,
+        None,
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let ac_ref_id = defect_triage::register_defect_ref(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        issue_id,
+        &item_ref("ac", req_id, rev_id, "AC-1").await,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let m = defect_triage::triage_materials_for_ref(&pool, SYSTEM_TENANT, fx.project_id, ac_ref_id)
         .await
         .unwrap();
+    assert_eq!(m.c1_task_criteria.len(), 1, "{m:?}");
+    assert_eq!(m.c1_task_criteria[0].task_id, task_id);
+    assert!(m.c1_task_criteria[0].text.contains("TC"));
+    let c2 = m.c2_upstream.as_ref().unwrap();
+    assert_eq!(c2.text, "验收");
+    assert_eq!(c2.refs, vec!["R-1".to_string()]);
+    assert!(c2.source.contains(&rev_id.to_string()));
+
+    // ② 规则引用材料：C1 经引用链取指向 R-1 的 AC 的交付方（同一 Task）。
+    let rule_ref_id = defect_triage::register_defect_ref(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        issue_id,
+        &item_ref("rule", req_id, rev_id, "R-1").await,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let m2 =
+        defect_triage::triage_materials_for_ref(&pool, SYSTEM_TENANT, fx.project_id, rule_ref_id)
+            .await
+            .unwrap();
+    assert_eq!(m2.c1_task_criteria.len(), 1, "{m2:?}");
+    assert_eq!(m2.c2_upstream.as_ref().unwrap().text, "规则");
+
+    // ③ outcome_criterion 引用材料：C1 = 交付指向下的任务书判据原文。
+    let oc_ref_id = defect_triage::register_defect_ref(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        issue_id,
+        &serde_json::from_value(serde_json::json!({
+            "ref_kind": "outcome_criterion", "item_key": "OC-1",
+            "work_package_id": wp.id, "work_package_revision_id": wp_rev
+        }))
+        .unwrap(),
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let m3 =
+        defect_triage::triage_materials_for_ref(&pool, SYSTEM_TENANT, fx.project_id, oc_ref_id)
+            .await
+            .unwrap();
+    assert_eq!(m3.c1_task_criteria.len(), 1, "{m3:?}");
+    assert!(m3.c2_upstream.as_ref().unwrap().source.contains("OC-1"));
+
+    // ④ task_criterion 引用材料：C1 = 该判据原文；C2 = 其交付指向的上游标准。
+    let tc_ref_id = defect_triage::register_defect_ref(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        issue_id,
+        &serde_json::from_value(serde_json::json!({
+            "ref_kind": "task_criterion", "item_key": tc_id.to_string(),
+            "task_id": task_id, "task_criterion_id": tc_id
+        }))
+        .unwrap(),
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let m4 =
+        defect_triage::triage_materials_for_ref(&pool, SYSTEM_TENANT, fx.project_id, tc_ref_id)
+            .await
+            .unwrap();
+    assert_eq!(m4.c1_task_criteria[0].text, "TC");
+    assert!(m4.c2_upstream.as_ref().unwrap().source.contains("OC-1"));
 }

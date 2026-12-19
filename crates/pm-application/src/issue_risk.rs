@@ -28,6 +28,9 @@ use crate::work_item::{
 pub enum WorkDomainError {
     #[error("not found")]
     NotFound,
+    /// 动态文本（077 OD-05：关闭依据缺失等运行时校验消息）。
+    #[error("{0}")]
+    ValidationMsg(String),
     #[error("{0}")]
     Validation(&'static str),
     /// 调用者非人类 principal（PA06-IMP-001 A2，2026-11-21）：REST 人类面
@@ -138,6 +141,7 @@ pub async fn transition_issue(
     issue_id: Uuid,
     to: &str,
     reason: Option<&str>,
+    closure_evidence: Option<&str>,
     actor: &AuditActor,
 ) -> Result<(), WorkDomainError> {
     require_human(pool, actor).await?;
@@ -178,6 +182,28 @@ pub async fn transition_issue(
         query = query.bind(reason);
     }
     query.execute(&mut *tx).await?;
+    // 077 OD-05（073 §5.3）：带分流判定记录的 Issue resolved 关闭必须在
+    // 路由目的地工作交付并有对照证据后回填关闭依据；判定作出即关闭不被
+    // 允许。无判定记录的 Issue 关闭行为不变。同事务（回填与状态转换原子）。
+    if to == "resolved" {
+        crate::defect_triage::close_backfill_conn(
+            &mut tx,
+            tenant_id,
+            project_id,
+            issue_id,
+            closure_evidence,
+            actor.principal_id,
+        )
+        .await
+        .map_err(|e| match e {
+            crate::pm_write::PmWriteError::ValidationMsg(m) => WorkDomainError::ValidationMsg(m),
+            crate::pm_write::PmWriteError::Validation(m) => WorkDomainError::Validation(m),
+            crate::pm_write::PmWriteError::Conflict(m) => WorkDomainError::Validation(m),
+            crate::pm_write::PmWriteError::Forbidden(m) => WorkDomainError::Forbidden(m),
+            crate::pm_write::PmWriteError::NotFound(_) => WorkDomainError::NotFound,
+            crate::pm_write::PmWriteError::Db(db) => WorkDomainError::Db(db),
+        })?;
+    }
     semantic_transition(
         &mut tx,
         tenant_id,

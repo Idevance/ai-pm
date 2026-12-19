@@ -121,12 +121,12 @@ async fn issue_lifecycle_registers_and_transitions(pool: PgPool) {
         Err(WorkDomainError::Validation(_))
     ));
     assert!(matches!(
-        transition_issue(&pool, tenant_id, issue_id, "cancelled", None, &actor).await,
+        transition_issue(&pool, tenant_id, issue_id, "cancelled", None, None, &actor).await,
         Err(WorkDomainError::Validation(_))
     ));
 
     // resolve → done 语义同步 + status_changed 活动。
-    transition_issue(&pool, tenant_id, issue_id, "resolved", None, &actor)
+    transition_issue(&pool, tenant_id, issue_id, "resolved", None, None, &actor)
         .await
         .expect("resolve");
     assert_eq!(
@@ -142,6 +142,7 @@ async fn issue_lifecycle_registers_and_transitions(pool: PgPool) {
             issue_id,
             "cancelled",
             Some("late"),
+            None,
             &actor
         )
         .await,
@@ -166,6 +167,7 @@ async fn issue_lifecycle_registers_and_transitions(pool: PgPool) {
         issue2,
         "cancelled",
         Some("duplicate"),
+        None,
         &actor,
     )
     .await
@@ -376,7 +378,16 @@ async fn agent_principal_is_rejected_on_human_rest_face(pool: PgPool) {
     .await
     .unwrap();
     assert!(matches!(
-        transition_issue(&pool, tenant_id, issue_id, "resolved", Some("done"), &agent).await,
+        transition_issue(
+            &pool,
+            tenant_id,
+            issue_id,
+            "resolved",
+            Some("done"),
+            None,
+            &agent
+        )
+        .await,
         Err(WorkDomainError::Forbidden(_))
     ));
 }

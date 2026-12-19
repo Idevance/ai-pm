@@ -14,6 +14,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::pm_write::{append_audit, PmWriteError};
+use crate::work_package_traceability::lookup_deliverers_by_item_key;
 
 /// 类型化缺陷引用登记（073 §4.2）。保存时校验编号在钉住修订中存在且未删除
 /// （TR5 同型：拒绝即不入库）。
@@ -469,4 +470,339 @@ pub async fn close_backfill_conn(
     )
     .await?;
     Ok(())
+}
+
+// ───────────────────────── 三次对照材料组装（073 §5.1；增量 2）
+
+/// C1 材料：任务书验收标准原文（任务书钉住的版本）。
+#[derive(Debug, serde::Serialize, sqlx::FromRow)]
+pub struct TaskCriterionMaterial {
+    pub task_id: Uuid,
+    pub task_status: Option<String>,
+    pub text: String,
+}
+
+/// C2 材料：上游条目原文（钉住修订）。
+#[derive(Debug, serde::Serialize)]
+pub struct UpstreamMaterial {
+    /// 出处串（编号@修订 或 WP@修订@criterion_key）
+    pub source: String,
+    pub text: String,
+    /// 条目内 refs（引用链材料）
+    pub refs: Vec<String>,
+}
+
+/// 三次对照材料（OD-02：机械组装，判定由规划会话作出；OD-04：C3 意图
+/// 对照由 Owner 或其授权的规划会话确认，本材料只给出对照原文与出处，
+/// 不含也不推断意图）。
+#[derive(Debug, serde::Serialize)]
+pub struct TriageMaterials {
+    pub ref_id: Uuid,
+    pub ref_kind: String,
+    pub item_key: String,
+    /// C1：任务书验收标准原文（空 = 任务书没要求该行为——规格缺口/缺陷的
+    /// C1 特征；实现偏离的 C1 特征是原文存在且与观察行为不符）
+    pub c1_task_criteria: Vec<TaskCriterionMaterial>,
+    /// C2：上游条目原文（None = 上游没有该情形的对照对象——规格缺口的
+    /// C2 特征）
+    pub c2_upstream: Option<UpstreamMaterial>,
+    /// C3 材料 = c2_upstream 原文 + 本说明（意图确认由人作出）
+    pub c3_note: &'static str,
+}
+
+/// 按缺陷引用组装三次对照材料（073 §5.1；072 §6 查表的判据级投影）。
+pub async fn triage_materials_for_ref(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    defect_ref_id: Uuid,
+) -> Result<TriageMaterials, PmWriteError> {
+    type RefRow = (
+        String,
+        String,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<Uuid>,
+        Option<Uuid>,
+    );
+    let r: Option<RefRow> = sqlx::query_as(
+        "SELECT ref_kind, item_key, requirement_id, requirement_revision_id, \
+                work_package_id, work_package_revision_id, task_criterion_id \
+         FROM delivery.defect_ref \
+         WHERE tenant_id = $1 AND project_id = $2 AND id = $3",
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(defect_ref_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(PmWriteError::Db)?;
+    let Some((ref_kind, item_key, req_id, rev_id, wp_id, wp_rev, tc_id)) = r else {
+        return Err(PmWriteError::ValidationMsg(
+            "defect ref not found".to_string(),
+        ));
+    };
+
+    let c1_task_criteria: Vec<TaskCriterionMaterial> = match ref_kind.as_str() {
+        // 判据编号引用：经由上游指向链找交付方 Task（072 §6 查表）；
+        // 规则/例子引用再取指向它们的 AC 的交付方（引用链一层）。
+        "ac" | "rule" | "example" => {
+            let Some(req) = req_id else {
+                return Err(PmWriteError::ValidationMsg(
+                    "item ref lost its requirement".to_string(),
+                ));
+            };
+            let Some(rev) = rev_id else {
+                return Err(PmWriteError::ValidationMsg(
+                    "item ref lost its pinned revision".to_string(),
+                ));
+            };
+            let keys: Vec<String> = if ref_kind == "ac" {
+                vec![item_key.clone()]
+            } else {
+                sqlx::query_scalar(
+                    "SELECT item->>'id' \
+                     FROM delivery.requirement_revision rr, \
+                          jsonb_array_elements(rr.content->'items') item \
+                     WHERE rr.id = $1 \
+                       AND item->>'kind' = 'acceptance_criterion' \
+                       AND COALESCE(item->>'deleted', 'false') <> 'true' \
+                       AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(item->'refs') ref \
+                                    WHERE ref = $2)",
+                )
+                .bind(rev)
+                .bind(&item_key)
+                .fetch_all(pool)
+                .await
+                .map_err(PmWriteError::Db)?
+            };
+            let mut rows: Vec<TaskCriterionMaterial> = Vec::new();
+            for key in keys {
+                for d in
+                    lookup_deliverers_by_item_key(pool, tenant_id, project_id, req, &key).await?
+                {
+                    let Some(task_id) = d.task_id else {
+                        continue;
+                    };
+                    let crits: Vec<(i32, String)> = sqlx::query_as(
+                        "SELECT tc.ordinal, tc.text \
+                         FROM delivery.task_acceptance_criterion tc \
+                         WHERE tc.tenant_id = $1 AND tc.project_id = $2 \
+                           AND tc.task_id = $3 ORDER BY tc.ordinal",
+                    )
+                    .bind(tenant_id)
+                    .bind(project_id)
+                    .bind(task_id)
+                    .fetch_all(pool)
+                    .await
+                    .map_err(PmWriteError::Db)?;
+                    for (ordinal, text) in crits {
+                        rows.push(TaskCriterionMaterial {
+                            task_id,
+                            task_status: d.task_status.clone(),
+                            text: format!("AC#{ordinal} {text}"),
+                        });
+                    }
+                }
+            }
+            rows
+        }
+        // 结果标准引用：交付指向下的 Task 验收标准原文。
+        "outcome_criterion" => {
+            let Some(wp) = wp_id else {
+                return Err(PmWriteError::ValidationMsg(
+                    "outcome_criterion ref lost its work package".to_string(),
+                ));
+            };
+            let Some(rev) = wp_rev else {
+                return Err(PmWriteError::ValidationMsg(
+                    "outcome_criterion ref lost its pinned revision".to_string(),
+                ));
+            };
+            let criterion: Option<(Uuid,)> = sqlx::query_as(
+                "SELECT oc.id FROM delivery.work_package_outcome_criterion oc \
+                 WHERE oc.tenant_id = $1 AND oc.project_id = $2 \
+                   AND oc.work_package_id = $3 AND oc.work_package_revision_id = $4 \
+                   AND oc.criterion_key = $5",
+            )
+            .bind(tenant_id)
+            .bind(project_id)
+            .bind(wp)
+            .bind(rev)
+            .bind(&item_key)
+            .fetch_optional(pool)
+            .await
+            .map_err(PmWriteError::Db)?;
+            let Some((criterion_id,)) = criterion else {
+                return Err(PmWriteError::ValidationMsg(
+                    "pinned outcome criterion not found".to_string(),
+                ));
+            };
+            sqlx::query_as(
+                "SELECT t.id AS task_id, t.status AS task_status, tc.text \
+                 FROM delivery.task_criterion_delivery_ref d \
+                 JOIN delivery.task t \
+                   ON t.tenant_id = d.tenant_id AND t.project_id = d.project_id \
+                  AND t.id = d.task_id \
+                 JOIN delivery.task_acceptance_criterion tc \
+                   ON tc.tenant_id = d.tenant_id AND tc.project_id = d.project_id \
+                  AND tc.id = d.task_criterion_id \
+                 WHERE d.tenant_id = $1 AND d.project_id = $2 \
+                   AND d.outcome_criterion_id = $3 \
+                 ORDER BY t.created_at",
+            )
+            .bind(tenant_id)
+            .bind(project_id)
+            .bind(criterion_id)
+            .fetch_all(pool)
+            .await
+            .map_err(PmWriteError::Db)?
+        }
+        // Task 验收标准引用：任务书原文即该判据行（C1 自身）。
+        "task_criterion" => {
+            let Some(tc) = tc_id else {
+                return Err(PmWriteError::ValidationMsg(
+                    "task_criterion ref lost its criterion row".to_string(),
+                ));
+            };
+            sqlx::query_as(
+                "SELECT t.id AS task_id, t.status AS task_status, tc.text \
+                 FROM delivery.task_acceptance_criterion tc \
+                 JOIN delivery.task t \
+                   ON t.tenant_id = tc.tenant_id AND t.project_id = tc.project_id \
+                  AND t.id = tc.task_id \
+                 WHERE tc.tenant_id = $1 AND tc.project_id = $2 AND tc.id = $3",
+            )
+            .bind(tenant_id)
+            .bind(project_id)
+            .bind(tc)
+            .fetch_all(pool)
+            .await
+            .map_err(PmWriteError::Db)?
+        }
+        other => {
+            return Err(PmWriteError::ValidationMsg(format!(
+                "unknown ref_kind {other:?}"
+            )));
+        }
+    };
+
+    let c2_upstream: Option<UpstreamMaterial> = match ref_kind.as_str() {
+        "ac" | "rule" | "example" => {
+            let Some(rev) = rev_id else {
+                return Err(PmWriteError::ValidationMsg(
+                    "item ref lost its pinned revision".to_string(),
+                ));
+            };
+            let row: Option<(serde_json::Value,)> = sqlx::query_as(
+                "SELECT item \
+                 FROM delivery.requirement_revision rr, \
+                      jsonb_array_elements(rr.content->'items') item \
+                 WHERE rr.id = $1 \
+                   AND item->>'id' = $2 AND item->>'kind' = $3 \
+                   AND COALESCE(item->>'deleted', 'false') <> 'true'",
+            )
+            .bind(rev)
+            .bind(&item_key)
+            .bind(match ref_kind.as_str() {
+                "ac" => "acceptance_criterion",
+                other => other,
+            })
+            .fetch_optional(pool)
+            .await
+            .map_err(PmWriteError::Db)?;
+            row.map(|(item,)| UpstreamMaterial {
+                source: format!("{}@{} ({})", item_key, rev, ref_kind),
+                text: item
+                    .get("text")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                refs: item
+                    .get("refs")
+                    .and_then(|r| r.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            })
+        }
+        "outcome_criterion" => {
+            let Some(wp) = wp_id else {
+                return Err(PmWriteError::ValidationMsg(
+                    "outcome_criterion ref lost its work package".to_string(),
+                ));
+            };
+            let Some(rev) = wp_rev else {
+                return Err(PmWriteError::ValidationMsg(
+                    "outcome_criterion ref lost its pinned revision".to_string(),
+                ));
+            };
+            let row: Option<(bool, String, String)> = sqlx::query_as(
+                "SELECT required, verification_kind, \
+                        COALESCE(criterion_definition_hash, '') \
+                 FROM delivery.work_package_outcome_criterion \
+                 WHERE tenant_id = $1 AND project_id = $2 \
+                   AND work_package_id = $3 AND work_package_revision_id = $4 \
+                   AND criterion_key = $5",
+            )
+            .bind(tenant_id)
+            .bind(project_id)
+            .bind(wp)
+            .bind(rev)
+            .bind(&item_key)
+            .fetch_optional(pool)
+            .await
+            .map_err(PmWriteError::Db)?;
+            row.map(|(required, vk, h)| UpstreamMaterial {
+                source: format!("{}/{}@{} (outcome_criterion)", item_key, wp, rev),
+                text: format!("required={required} verification_kind={vk} definition_hash={h}"),
+                refs: vec![],
+            })
+        }
+        // Task 验收标准引用的 C2 = 其交付指向的上游结果标准（如已登记）。
+        "task_criterion" => {
+            let Some(tc) = tc_id else {
+                return Err(PmWriteError::ValidationMsg(
+                    "task_criterion ref lost its criterion row".to_string(),
+                ));
+            };
+            let row: Option<(String, Uuid, Uuid, String)> = sqlx::query_as(
+                "SELECT oc.criterion_key, d.work_package_id, \
+                        oc.work_package_revision_id, \
+                        COALESCE(oc.criterion_definition_hash, '') \
+                 FROM delivery.task_criterion_delivery_ref d \
+                 JOIN delivery.work_package_outcome_criterion oc \
+                   ON oc.tenant_id = d.tenant_id AND oc.project_id = d.project_id \
+                  AND oc.id = d.outcome_criterion_id \
+                 WHERE d.tenant_id = $1 AND d.project_id = $2 \
+                   AND d.task_criterion_id = $3 \
+                 LIMIT 1",
+            )
+            .bind(tenant_id)
+            .bind(project_id)
+            .bind(tc)
+            .fetch_optional(pool)
+            .await
+            .map_err(PmWriteError::Db)?;
+            row.map(|(key, wp, rev, h)| UpstreamMaterial {
+                source: format!("{}/{}@{} (outcome_criterion)", key, wp, rev),
+                text: format!("criterion_key={key} definition_hash={h}"),
+                refs: vec![],
+            })
+        }
+        _ => None,
+    };
+
+    Ok(TriageMaterials {
+        ref_id: defect_ref_id,
+        ref_kind,
+        item_key,
+        c1_task_criteria,
+        c2_upstream,
+        c3_note: "C3 意图对照：比较上游条目原文与 Owner 现在的意图陈述；确认由 Owner 或其授权的规划会话作出（OD-04），AI 只准备材料",
+    })
 }

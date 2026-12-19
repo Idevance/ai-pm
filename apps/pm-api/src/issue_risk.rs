@@ -183,6 +183,7 @@ async fn resolve_issue_handler(
     State(state): State<AppState>,
     Extension(principal): Extension<AuthedPrincipal>,
     Path(issue_id): Path<Uuid>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<Response> {
     // R-04-03：ID 级写操作——实体归属 → 项目可见性 → 人工决策门（先于迁移/审计）。
     require_entity_write_context(
@@ -193,12 +194,16 @@ async fn resolve_issue_handler(
         &principal,
     )
     .await?;
+    // 077 OD-05：带分流判定记录的 Issue 关闭须路由目的地对照证据（query
+    // 参数携带，空 body 调用方不受影响）。
+    let closure_evidence = query.get("closure_evidence").cloned();
     issue_risk::transition_issue(
         &state.pool,
         principal.tenant_id,
         issue_id,
         "resolved",
         None,
+        closure_evidence.as_deref(),
         &actor_of(&principal),
     )
     .await?;
@@ -226,6 +231,7 @@ async fn cancel_issue_handler(
         issue_id,
         "cancelled",
         Some(&body.reason),
+        None,
         &actor_of(&principal),
     )
     .await?;
