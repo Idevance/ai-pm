@@ -85,7 +85,9 @@ pub async fn propose_acceptance_baseline(
     .await
     .map_err(PmWriteError::Db)?;
     let Some((_row_tenant, _milestone_revision)) = locked else {
-        return Err(PmWriteError::ValidationMsg("milestone not found".to_string()));
+        return Err(PmWriteError::ValidationMsg(
+            "milestone not found".to_string(),
+        ));
     };
     let no: i32 = sqlx::query_scalar(
         "SELECT COALESCE(MAX(acceptance_revision_no), 0) + 1 \
@@ -206,7 +208,9 @@ pub async fn approve_acceptance_baseline(
     .await
     .map_err(PmWriteError::Db)?;
     if milestone_locked.is_none() {
-        return Err(PmWriteError::ValidationMsg("milestone not found".to_string()));
+        return Err(PmWriteError::ValidationMsg(
+            "milestone not found".to_string(),
+        ));
     }
     sqlx::query(
         "UPDATE delivery.milestone_acceptance_revision \
@@ -269,7 +273,13 @@ pub async fn list_acceptance_baselines(
     tenant_id: Uuid,
     project_id: Uuid,
     milestone_id: Uuid,
-) -> Result<(Vec<AcceptanceBaselineView>, Vec<AcceptanceBaselineCriterionView>), PmWriteError> {
+) -> Result<
+    (
+        Vec<AcceptanceBaselineView>,
+        Vec<AcceptanceBaselineCriterionView>,
+    ),
+    PmWriteError,
+> {
     let revisions: Vec<AcceptanceBaselineView> = sqlx::query_as(
         "SELECT id, acceptance_revision_no, baseline_status, content_hash, change_reason, \
                 created_at \

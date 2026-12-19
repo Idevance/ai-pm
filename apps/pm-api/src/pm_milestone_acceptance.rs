@@ -15,9 +15,7 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::{require_project_visible, ApiError, ApiResult};
-use pm_application::work_package_milestone_acceptance::{
-    self, ProposeAcceptanceBaselineRequest,
-};
+use pm_application::work_package_milestone_acceptance::{self, ProposeAcceptanceBaselineRequest};
 
 async fn milestone_project_id(
     state: &AppState,

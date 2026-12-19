@@ -1385,7 +1385,12 @@ async fn milestone_acceptance_baseline_propose_and_approve(pool: PgPool) {
     .unwrap();
     // ① 提议 → draft，修订号 1，判据随修订冻结。
     let rev1 = ma::propose_acceptance_baseline(
-        &pool, SYSTEM_TENANT, fx.project_id, milestone_id, &req1, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        milestone_id,
+        &req1,
+        fx.human_id,
     )
     .await
     .unwrap();
@@ -1410,7 +1415,10 @@ async fn milestone_acceptance_baseline_propose_and_approve(pool: PgPool) {
     )
     .await
     .unwrap_err();
-    assert!(format!("{err:?}").contains("content hash mismatch"), "{err:?}");
+    assert!(
+        format!("{err:?}").contains("content hash mismatch"),
+        "{err:?}"
+    );
 
     // ③ 正确哈希 → approved + 指针切换（同事务）。
     let hash: String = sqlx::query_scalar(
@@ -1421,7 +1429,13 @@ async fn milestone_acceptance_baseline_propose_and_approve(pool: PgPool) {
     .await
     .unwrap();
     ma::approve_acceptance_baseline(
-        &pool, SYSTEM_TENANT, fx.project_id, milestone_id, rev1, &hash, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        milestone_id,
+        rev1,
+        &hash,
+        fx.human_id,
     )
     .await
     .unwrap();
@@ -1436,7 +1450,13 @@ async fn milestone_acceptance_baseline_propose_and_approve(pool: PgPool) {
 
     // ④ 重复批准同基线（哈希相符）→ 幂等成功；修订号 2 提议并批准 → 指针迁移。
     ma::approve_acceptance_baseline(
-        &pool, SYSTEM_TENANT, fx.project_id, milestone_id, rev1, &hash, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        milestone_id,
+        rev1,
+        &hash,
+        fx.human_id,
     )
     .await
     .unwrap();
@@ -1468,7 +1488,13 @@ async fn milestone_acceptance_baseline_propose_and_approve(pool: PgPool) {
     .await
     .unwrap();
     ma::approve_acceptance_baseline(
-        &pool, SYSTEM_TENANT, fx.project_id, milestone_id, rev2, &hash2, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        milestone_id,
+        rev2,
+        &hash2,
+        fx.human_id,
     )
     .await
     .unwrap();
@@ -1492,5 +1518,8 @@ async fn milestone_acceptance_baseline_propose_and_approve(pool: PgPool) {
     )
     .await
     .unwrap_err();
-    assert!(format!("{err:?}").contains("at least one criterion"), "{err:?}");
+    assert!(
+        format!("{err:?}").contains("at least one criterion"),
+        "{err:?}"
+    );
 }
