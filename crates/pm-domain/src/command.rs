@@ -54,18 +54,16 @@ pub enum ProjectCommand {
     },
     /// Red line: never executed without pre-confirmation.
     ///
-    /// 081 增量 2（DEV-计划-005 v0.5 §6.3/§6.4；DEV-计划-006 §8）：给出
-    /// `acceptance_revision_id` 时走完整验收流程——基线必须为当前 approved
-    /// 指针，必需判据证据全覆盖，验收记录 + 证据 + 状态翻转 + 审计同一
-    /// 事务，按 (milestone, acceptance_revision) 幂等（载荷哈希绑定，§6.3
-    /// 第 2/5 条）。`None` 为存量路径（仅状态翻转，事务边界不变），待既有
-    /// 流程接入基线后退役。
+    /// 081 增量 2 + 087 退役（DEV-计划-005 v0.5 §6.3/§6.4；DEV-计划-006 §8）：
+    /// 完整验收流程——基线必须为当前 approved 指针，必需判据证据全覆盖，
+    /// 验收记录 + 证据 + 状态翻转 + 审计同一事务，按 (milestone,
+    /// acceptance_revision) 幂等（载荷哈希绑定，§6.3 第 2/5 条）。
+    /// `acceptance_revision_id` 为必填（087 退役存量“仅状态翻转”路径）。
     SignAcceptance {
         project_id: ProjectId,
         milestone_id: MilestoneId,
         expected_revision: i64,
-        #[serde(default)]
-        acceptance_revision_id: Option<Uuid>,
+        acceptance_revision_id: Uuid,
         #[serde(default)]
         evidence: Vec<AcceptanceEvidenceInput>,
         #[serde(default)]
@@ -181,7 +179,7 @@ mod tests {
                 project_id: ProjectId::nil(),
                 milestone_id: MilestoneId::nil(),
                 expected_revision: 1,
-                acceptance_revision_id: None,
+                acceptance_revision_id: uuid::Uuid::nil(),
                 evidence: Vec::new(),
                 decision_reason: None,
             },
@@ -251,7 +249,7 @@ mod tests {
             project_id: ProjectId::nil(),
             milestone_id: MilestoneId::nil(),
             expected_revision: 1,
-            acceptance_revision_id: None,
+            acceptance_revision_id: uuid::Uuid::nil(),
             evidence: Vec::new(),
             decision_reason: None,
         })

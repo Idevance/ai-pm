@@ -326,7 +326,7 @@ impl PgCommandExecutor {
         project_id: ProjectId,
         milestone_id: MilestoneId,
         expected_revision: i64,
-        acceptance_revision_id: Option<Uuid>,
+        acceptance_revision_id: Uuid,
         evidence: &[AcceptanceEvidenceInput],
         decision_reason: Option<&str>,
         ctx: &ExecutionContext,
@@ -357,47 +357,6 @@ impl PgCommandExecutor {
                     ctx.project_id
                 )))
             }
-        };
-        let Some(acceptance_revision_id) = acceptance_revision_id else {
-            // 存量路径（无基线）：仅状态翻转。事务边界与红线门不变。
-            if revision != expected_revision {
-                return Err(CommandError::RevisionConflict {
-                    expected: expected_revision,
-                    actual: revision,
-                });
-            }
-            sqlx::query("UPDATE delivery.milestone SET status = 'accepted', revision = revision + 1 WHERE id = $1")
-                .bind(milestone_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(db_err)?;
-            let resulting_revision = revision + 1;
-            let before = json!({ "status": status_before, "revision": revision });
-            let after = json!({
-                "status": "accepted",
-                "revision": resulting_revision,
-                "legacy": true,
-                "decision_reason": decision_reason,
-            });
-            let audit_id = insert_audit(
-                &mut tx,
-                ctx,
-                "sign_acceptance",
-                "milestone",
-                Some(milestone_id),
-                &before,
-                &after,
-                None,
-                audit_source(ctx),
-            )
-            .await?;
-            tx.commit().await.map_err(db_err)?;
-            return Ok(ExecutionReceipt {
-                audit_id,
-                command_kind: "sign_acceptance",
-                target_id: milestone_id,
-                resulting_revision,
-            });
         };
         let payload_hash = crate::pm_write::content_hash_of(&json!({
             "milestone_id": milestone_id,
