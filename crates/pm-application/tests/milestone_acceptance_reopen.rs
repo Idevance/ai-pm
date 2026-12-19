@@ -9,8 +9,8 @@ use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::command_executor::{
     ActorKind, CommandSource, ExecutionContext, PgCommandExecutor,
 };
-use pm_application::PolicyEngine;
 use pm_application::work_package_milestone_acceptance as ma;
+use pm_application::PolicyEngine;
 use pm_domain::ProjectCommand;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -61,12 +61,7 @@ async fn milestone(pool: &PgPool, project_id: Uuid, name: &str) -> Uuid {
     .unwrap()
 }
 
-async fn propose_and_approve(
-    pool: &PgPool,
-    fx: &Fx,
-    milestone_id: Uuid,
-    keys: &[&str],
-) -> Uuid {
+async fn propose_and_approve(pool: &PgPool, fx: &Fx, milestone_id: Uuid, keys: &[&str]) -> Uuid {
     let criteria: Vec<serde_json::Value> = keys
         .iter()
         .enumerate()
@@ -140,8 +135,7 @@ async fn reopen_reaccept_lifecycle_preserves_history(pool: PgPool) {
     let ex = PgCommandExecutor::new(pool.clone(), Arc::new(PolicyEngine::for_tests()));
 
     // 基线 1 批准 → 签收（验收记录 1，里程碑 revision 2）。
-    let rev1 =
-        propose_and_approve(&pool, &fx, milestone_id, &["MAC-1"]).await;
+    let rev1 = propose_and_approve(&pool, &fx, milestone_id, &["MAC-1"]).await;
     ex.execute(
         sign_cmd(fx.project_id, milestone_id, 1, rev1),
         human_ctx(fx.project_id, fx.human_id),

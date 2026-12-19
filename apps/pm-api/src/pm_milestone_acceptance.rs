@@ -125,7 +125,9 @@ async fn reopen_milestone(
         caller.principal_id,
     )
     .await?;
-    Ok(Json(serde_json::json!({ "resulting_revision": resulting_revision })))
+    Ok(Json(
+        serde_json::json!({ "resulting_revision": resulting_revision }),
+    ))
 }
 
 async fn list_acceptances(
@@ -141,7 +143,9 @@ async fn list_acceptances(
         milestone_id,
     )
     .await?;
-    Ok(Json(serde_json::json!({ "acceptances": records, "evidence": evidence })))
+    Ok(Json(
+        serde_json::json!({ "acceptances": records, "evidence": evidence }),
+    ))
 }
 
 pub(crate) fn router() -> axum::Router<AppState> {

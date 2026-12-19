@@ -279,7 +279,9 @@ pub async fn reopen_milestone(
     .await
     .map_err(PmWriteError::Db)?;
     let Some((status, revision, current_baseline)) = row else {
-        return Err(PmWriteError::ValidationMsg("milestone not found".to_string()));
+        return Err(PmWriteError::ValidationMsg(
+            "milestone not found".to_string(),
+        ));
     };
     if revision != expected_revision {
         return Err(PmWriteError::Conflict("milestone revision conflict"));
