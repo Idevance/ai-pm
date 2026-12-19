@@ -122,6 +122,73 @@ pub async fn ensure_active_human_team_member(
     }
 }
 
+/// DEV-TASK-084 设计 §4.4：**团队凭据**的项目可见性判定（仅 `/mcp` 工具层使用，
+/// 不进任何 REST 谓词——`CallerScope` 枚举与既有谓词不动，OD-02）。
+///
+/// C-5 口径：项目存在、与凭据同租户、未软删，且 `core.project.team_id` 等于
+/// 凭据的所属团队。项目归属随 `project.team_id` 实时生效（每次请求都读该列）。
+/// 跨租户 / 他团队 / 已软删一律 `NotMember`（上层映射 404，不泄露存在性）。
+pub async fn require_project_member_for_team(
+    pool: &PgPool,
+    caller_tenant_id: Uuid,
+    caller_team_id: Uuid,
+    project_id: Uuid,
+) -> Result<(), AuthzError> {
+    let ok: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.project p \
+              WHERE p.id = $1 AND p.tenant_id = $2 AND p.status <> 'deleted' \
+                AND p.team_id = $3)",
+    )
+    .bind(project_id)
+    .bind(caller_tenant_id)
+    .bind(caller_team_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| AuthzError::Db(e.to_string()))?;
+    if ok.unwrap_or(false) {
+        Ok(())
+    } else {
+        Err(AuthzError::NotMember)
+    }
+}
+
+/// DEV-TASK-084 设计 §4.2：**按团队限定且带通道参数**的 Owner 判定（团队凭据
+/// 签发/撤销/权限裁剪的管理闸）。
+///
+/// 与既有 `caller_is_team_owner`（租户内任一 Team 的 Owner、不看通道）不同：
+/// - `scope` 必须是 [`CallerScope::TrustedHuman`]（交互人类会话）——机器/委托
+///   通道一律 false，不因 token 解析到人类 principal 而继承管理权；
+/// - 只认**该 Team** 的有效人类 Owner——租户内其他 Team 的 Owner 与租户管理员
+///   不因此获得该团队凭据的管理权（OD-03 的判定原语；租户 Owner 兜底撤销是
+///   调用侧的独立分支，不在本原语内）。
+pub async fn is_scoped_team_owner(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    team_id: Uuid,
+    principal_id: Uuid,
+    scope: CallerScope,
+) -> Result<bool, AuthzError> {
+    if scope != CallerScope::TrustedHuman {
+        return Ok(false);
+    }
+    let ok: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.team_member tm \
+             JOIN core.principal pr ON pr.id = tm.principal_id \
+              AND pr.kind = 'human' AND pr.is_active \
+              WHERE tm.team_id = $1 AND tm.tenant_id = $2 \
+                AND tm.principal_id = $3 AND tm.role = 'owner')",
+    )
+    .bind(team_id)
+    .bind(tenant_id)
+    .bind(principal_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| AuthzError::Db(e.to_string()))?;
+    Ok(ok.unwrap_or(false))
+}
+
 /// 判断主体是否为**项目归属 Team** 的 Owner（受保护生命周期操作闸）。
 /// 项目不存在/跨租户 → false（不泄露存在性）。
 ///

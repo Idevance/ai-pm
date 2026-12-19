@@ -96,6 +96,15 @@ pub trait GuardQueryRepo: Send + Sync {
         device_id: Uuid,
     ) -> Result<Option<Uuid>, sqlx::Error>;
 
+    /// 设备归属三元组（DEV-TASK-084：`(owner_kind, owner_principal_id,
+    /// owner_team_id)`；团队归属设备 owner_principal_id 为 NULL）。凭据管理守卫
+    /// 按归属种类分流（个人 owner / 团队 Owner / 租户 Owner 兜底撤销）。
+    async fn device_ownership(
+        &self,
+        tenant_id: Uuid,
+        device_id: Uuid,
+    ) -> Result<Option<(String, Option<Uuid>, Option<Uuid>)>, sqlx::Error>;
+
     /// 发现问题存在性（租户 + 会话边界）。
     async fn discovery_question_exists(
         &self,

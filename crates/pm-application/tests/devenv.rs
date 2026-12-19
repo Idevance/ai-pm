@@ -123,6 +123,7 @@ fn register_req(id: Option<Uuid>) -> RegisterDeviceRequest {
         executor_kind: Some("codex".into()),
         executor_version: Some("0.163".into()),
         is_runner: None,
+        owner_team_id: None,
     }
 }
 
@@ -790,7 +791,9 @@ async fn migration_0027_shape(pool: PgPool) {
         .unwrap();
         assert_eq!(n, 1, "governance.{table}.claimed_device_id");
     }
-    // 四条跨租户组合 FK 存在（device 1 条 + binding 3 条）
+    // 五条跨租户组合 FK 存在（device 2 条 + binding 3 条）——0075 团队级凭据
+    //（DEV-TASK-084，2026-12-19）为 devenv.device 增加第 2 条组合外键
+    // `fk_device_owner_team_tenant (tenant_id, owner_team_id) → core.team`。
     let fks: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_constraint con \
          JOIN pg_class rel ON rel.oid = con.conrelid \
@@ -801,7 +804,7 @@ async fn migration_0027_shape(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(fks, 4, "devenv 两表共 4 条组合外键");
+    assert_eq!(fks, 5, "devenv 两表共 5 条组合外键（0075 后）");
     // 幂等唯一键
     let uq: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_constraint con \

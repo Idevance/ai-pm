@@ -222,16 +222,19 @@ pub async fn require_bearer(
     // V-05-1 Client Registry（0049）：`cpk_` 前缀 = Client 凭据通道。
     // 约束 A：仅 /mcp 面开放；解析（四项验证链）失败一律 401，**绝不回退
     // 真人 JWT 认证路径**；每请求直查库（约束 C：撤销即时，无缓存窗口）。
+    // C-7 路径检查（DEV-REVIEW-075 F-05 规范性约束）：**段级匹配**
+    //（`/mcp` 或 `/mcp/` 前缀），不得退回任意前缀匹配；此检查先于凭据解析，
+    // 位置与顺序不动。SSE query 回退的 cpk_ 令牌进入同一分支受同一约束。
     if let Some(token) = request_token(&headers, request.uri()) {
         if token.starts_with(pm_application::device_credential::CREDENTIAL_PREFIX) {
-            if !request.uri().path().starts_with("/mcp") {
+            let path = request.uri().path();
+            if !(path == "/mcp" || path.starts_with("/mcp/")) {
                 return unauthorized("IAM_AUTH_1007", "client credentials are only valid on /mcp");
             }
             return match pm_application::device_credential::resolve(&auth.pool, token).await {
                 Ok(Some(resolved)) => {
-                    let team_role = team_role_of(&auth.pool, resolved.owner_principal_id).await;
                     // 权限门（require_mcp_permission）读 AuthenticatedIdentity——
-                    // cpk 通道的权限真源 = granted_permissions 列（Q-C 双轨）。
+                    // 两种归属的权限真源都是 granted_permissions 列（Q-C 双轨）。
                     let identity = AuthenticatedIdentity {
                         provider: "client-registry",
                         claims_tenant_key: "-".to_string(),
@@ -245,24 +248,51 @@ pub async fn require_bearer(
                         nickname: None,
                         username: None,
                     };
-                    let principal = AuthedPrincipal {
-                        principal_id: resolved.owner_principal_id,
-                        identity_id: None,
-                        display_name: format!("client:{}", resolved.device_id),
-                        is_active: true,
-                        tenant_id: resolved.tenant_id,
-                        team_role,
-                        is_admin: team_role.is_owner(),
-                        auth_mode: "client_credential".to_string(),
-                        provider: "client-registry".to_string(),
-                        claims_tenant_key: "-".to_string(),
-                        subject: resolved.device_id.to_string(),
-                        client: Some("cpk".to_string()),
-                    };
                     let mut request = request;
                     request.extensions_mut().insert(identity);
-                    request.extensions_mut().insert(principal.human_actor());
-                    request.extensions_mut().insert(principal);
+                    // 归属分流（DEV-TASK-084 设计 §4.5）：
+                    match resolved.owner {
+                        // 个人归属（存量行为不变）：注入 AuthedPrincipal +
+                        // HumanActor（授权主体 = 凭据 owner）。
+                        pm_application::device_credential::CredentialOwner::Principal {
+                            principal_id,
+                        } => {
+                            let team_role = team_role_of(&auth.pool, principal_id).await;
+                            let principal = AuthedPrincipal {
+                                principal_id,
+                                identity_id: None,
+                                display_name: format!("client:{}", resolved.device_id),
+                                is_active: true,
+                                tenant_id: resolved.tenant_id,
+                                team_role,
+                                is_admin: team_role.is_owner(),
+                                auth_mode:
+                                    pm_application::device_credential::CLIENT_CREDENTIAL_AUTH_MODE
+                                        .to_string(),
+                                provider: "client-registry".to_string(),
+                                claims_tenant_key: "-".to_string(),
+                                subject: resolved.device_id.to_string(),
+                                client: Some("cpk".to_string()),
+                            };
+                            request.extensions_mut().insert(principal.human_actor());
+                            request.extensions_mut().insert(principal);
+                        }
+                        // 团队归属（通道③ team_credential）：注入团队凭据标记
+                        //（resolve_principal / require_active 识别放行；pm-mcp
+                        // 工具层读取），**不注入** `HumanActor` 与
+                        // `AuthedPrincipal`——团队凭据请求全程不存在人类形态
+                        // 主体，任何提取 AuthedPrincipal 的 REST 处理器即使
+                        // 路径检查被绕过也拿不到主体（C-6/C-7 结构性保证）。
+                        pm_application::device_credential::CredentialOwner::Team { team_id } => {
+                            request.extensions_mut().insert(
+                                pm_application::caller::TeamCredentialActor {
+                                    tenant_id: resolved.tenant_id,
+                                    team_id,
+                                    device_id: resolved.device_id,
+                                },
+                            );
+                        }
+                    }
                     request
                         .extensions_mut()
                         .insert(pm_application::caller::ClientChannel {
@@ -317,6 +347,19 @@ pub async fn resolve_principal(
     if is_public_path(request.uri().path()) {
         return next.run(request).await;
     }
+    // DEV-TASK-084（必改点，设计 §4.5 / DEV-REVIEW-075 F-01）：团队凭据标记
+    // 命中即放行——有效性已由 require_bearer 的解析确立（active 设备、未撤销、
+    // 所属团队存在）。**绝不进入既有 JWT 身份路径**：不镜像租户、不
+    // provision 主体（该路径若被走进，会为 claims_tenant_key="-" 镜像假租户
+    // 并 provision 未激活主体，每请求留垃圾行——C7-4 守住这一点）。未命中时
+    // 行为不变。
+    if request
+        .extensions()
+        .get::<pm_application::caller::TeamCredentialActor>()
+        .is_some()
+    {
+        return next.run(request).await;
+    }
     // V-05-1：cpk_ 凭据通道在 require_bearer 已产出完整 principal——直接放行。
     if request.extensions().get::<AuthedPrincipal>().is_some() {
         return next.run(request).await;
@@ -364,6 +407,16 @@ pub async fn require_active(request: Request, next: Next) -> Response {
     if is_public_path(&path)
         || is_self_service_path(&path)
         || request.method() == axum::http::Method::OPTIONS
+    {
+        return next.run(request).await;
+    }
+    // DEV-TASK-084（必改点，设计 §4.5）：团队凭据标记识别放行——有效性已由
+    // require_bearer 解析确立（active 设备、未撤销、团队存在；无 principal
+    // 激活态可言）。其余行为不变。
+    if request
+        .extensions()
+        .get::<pm_application::caller::TeamCredentialActor>()
+        .is_some()
     {
         return next.run(request).await;
     }

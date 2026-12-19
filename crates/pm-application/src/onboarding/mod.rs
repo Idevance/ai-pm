@@ -362,6 +362,8 @@ pub fn install_guide_with_artifacts(
         known_constraints: vec![
             "/mcp 默认只接受回环 Host；跨机接入需服务端设置 AI_PM_MCP_ALLOWED_HOSTS 放行本平台地址（T-081）。".to_string(),
             "cpk_ 设备凭据仅允许访问 /mcp，不可用于调用 /v1/pm/* REST 管理接口；登记设备/绑定项目/上报自检需使用用户个人访问令牌（JWT）。".to_string(),
+            // DEV-TASK-084（OD-07）：无人值守 Harness 用团队凭据路径；个人 cpk_ 保留并冻结。
+            "无人值守的 Harness 应使用团队凭据：由团队 Owner 在登记设备时传入 owner_team_id（团队名下设备，is_runner 必须缺省/false），签发的 cpk_ 归团队名下、不依赖任何个人账号；个人归属设备不建议用于无人值守 Harness（保留并冻结，仅限有个人在场的场景）。".to_string(),
             "ai-pm-runner 会自动读取可执行文件同目录（或当前目录）的 .env，且进程环境变量优先级高于 .env；无需额外包装脚本。".to_string(),
         ],
     }

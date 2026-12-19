@@ -534,12 +534,17 @@ pub async fn confirm_document_proposal(
     // T-088 §4.6：`confirmed_by` 参数仅为 wire 兼容保留；审计依据改为**认证调用人**
     // （真人 Principal 是唯一授权依据，不接受客户端自称的第三人）。
     let _ = args.confirmed_by;
+    // DEV-TASK-084：团队凭据主体在此**根本不存在**人类 principal（通道门已
+    // 结构性拒绝；此处二次 fail-closed，不伪造主体）。
+    let confirmed_by = caller.human_principal_id().ok_or_else(|| {
+        ToolError::Forbidden("confirmation requires an interactive human session".into())
+    })?;
     let outcome = pm_application::knowledge_proposal::confirm_redline_proposal(
         pool,
         root,
         args.proposal_id,
         args.project_id,
-        caller.human.principal_id,
+        confirmed_by,
         args.operation_id,
     )
     .await
@@ -559,12 +564,16 @@ pub async fn veto_document_revision(
     crate::caller::ensure_human_decision_channel(caller)?;
     // T-088 §4.6：同 confirm——`vetoed_by` 仅 wire 兼容，审计依据为认证调用人。
     let _ = args.vetoed_by;
+    // DEV-TASK-084：同 confirm——团队凭据主体无人类 principal（结构性拒绝）。
+    let vetoed_by = caller.human_principal_id().ok_or_else(|| {
+        ToolError::Forbidden("confirmation requires an interactive human session".into())
+    })?;
     let outcome = pm_application::knowledge_proposal::veto_revision(
         pool,
         root,
         args.project_id,
         args.revision_id,
-        caller.human.principal_id,
+        vetoed_by,
         &args.reason,
         args.operation_id,
     )
@@ -1742,7 +1751,7 @@ pub async fn discover_runs(
     ensure_member(pool, caller, args.project_id).await?;
     let runs = pm_application::recovery::discover_runs(
         pool,
-        caller.human.tenant_id,
+        caller.tenant_id(),
         args.project_id,
         channel.device_id,
         args.limit,
@@ -1779,7 +1788,7 @@ pub async fn reacquire_lease(
     let cfg = pm_application::run_dispatch::RunDispatchConfig::from_env();
     let lease = pm_application::recovery::reacquire_lease(
         pool,
-        caller.human.tenant_id,
+        caller.tenant_id(),
         args.project_id,
         args.run_id,
         channel.device_id,
@@ -1825,7 +1834,7 @@ pub async fn report_checkpoint(
     let device = caller.claimed_device_id();
     let id = pm_application::acp06_07::register_checkpoint(
         pool,
-        caller.human.tenant_id,
+        caller.tenant_id(),
         args.project_id,
         args.task_id,
         args.run_id,

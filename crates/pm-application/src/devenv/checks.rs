@@ -42,7 +42,9 @@ pub async fn report_checks(
     let (tenant_id, owner) = device_owner(pool, device_id)
         .await?
         .ok_or(DeviceError::NotFound)?;
-    if tenant_id != caller.tenant_id || owner != caller.principal_id {
+    // 团队归属设备 owner_principal_id 为空（0075）→ None ≠ Some(principal)
+    // → 404：绑定/自检是个人设备工作流，团队凭据不经它们（fail-closed）。
+    if tenant_id != caller.tenant_id || owner != Some(caller.principal_id) {
         return Err(DeviceError::NotFound);
     }
     let device = fetch_device(pool, device_id)

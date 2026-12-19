@@ -64,9 +64,13 @@ struct RegisterBody {
     os_version: Option<String>,
     executor_kind: Option<String>,
     executor_version: Option<String>,
-    /// D-2=c：领取型 Runner 载体声明（缺省 false）。
+    /// D-2=c：领取型 Runner 载体声明（缺省 false）。团队归属登记必须缺省/false
+    ///（true 被拒绝——DEV-TASK-084 设计 §4.2）。
     #[serde(default)]
     is_runner: bool,
+    /// DEV-TASK-084：团队归属登记（缺省 None = 个人归属，存量行为不变）。
+    /// 非 None 时要求调用人是该 Team 的有效人类 Owner（交互人类通道），否则 404。
+    owner_team_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,6 +108,7 @@ async fn register_handler(
         executor_kind: body.executor_kind,
         executor_version: body.executor_version,
         is_runner: Some(body.is_runner),
+        owner_team_id: body.owner_team_id,
     };
     match register_device(&state.pool, &principal.human_actor(), &req).await {
         Ok(outcome) => {
@@ -195,37 +200,90 @@ async fn checks_handler(
     }
 }
 
-/// V-05-1 守卫：租户 admin 或 device owner（§5 管理面口径；其余一律 404
-/// 不泄露存在性——与 revoke_device 服务内守卫同规格）。
+/// 凭据管理守卫的归属信息（`ensure_credential_manager` 返回，供响应带出）。
+struct DeviceOwnership {
+    owner_kind: String,
+    owner_team_id: Option<Uuid>,
+}
+
+/// 凭据管理动作（守卫口径差异）：
+/// - `Issue` / `SetPermissions`（OD-03）：仅所属 Team 的 Owner（TrustedHuman）；
+/// - `Revoke`（OD-03 兜底）：另允许可信人类的**租户 Owner**（`principal.is_admin`
+///   ——`core.tenant_member.role` 唯一事实源）作为兜底撤销人。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CredentialAction {
+    Issue,
+    SetPermissions,
+    Revoke,
+}
+
+/// V-05-1 守卫（DEV-TASK-084 扩展团队归属分支）：按设备归属种类分流——
+/// - 个人归属设备（存量行为不变）：device owner（任意通道，设备 owner 行视为
+///   显式资源级授权）或 TrustedHuman 租户 admin；
+/// - 团队归属设备：该 Team 的有效人类 Owner（TrustedHuman 通道，按团队限定的
+///   Owner 原语）；`Revoke` 另允许可信人类的租户 Owner 兜底（OD-03）。
+/// 租户内其他 Team 的 Owner 与（非兜底场景的）租户管理员不因此获得管理权。
+/// 其余一律 404，不泄露存在性。返回归属信息供签发响应带出 `owner_team_id`。
 async fn ensure_credential_manager(
     state: &AppState,
     principal: &AuthedPrincipal,
     device_id: Uuid,
-) -> Result<(), Response> {
-    let owner: Option<Uuid> = guard_query_repo(&state.pool)
-        .device_owner(principal.tenant_id, device_id)
+    action: CredentialAction,
+) -> Result<DeviceOwnership, Response> {
+    let db_err = |e: sqlx::Error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "code": "internal", "message": e.to_string() })),
+        )
+            .into_response()
+    };
+    let ownership = guard_query_repo(&state.pool)
+        .device_ownership(principal.tenant_id, device_id)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "code": "internal", "message": e.to_string() })),
-            )
-                .into_response()
-        })?;
-    let Some(owner) = owner else {
+        .map_err(db_err)?;
+    let Some((owner_kind, owner_principal_id, owner_team_id)) = ownership else {
         return Err(not_found_response());
     };
+    let trusted_human = pm_application::authz::CallerScope::from_auth_mode(&principal.auth_mode)
+        == pm_application::authz::CallerScope::TrustedHuman;
     // DEV-TASK-051（043 F-1 同族）：`is_admin` 是租户角色字段，机器令牌解析到
     // 同一管理员主体时不得借它管理他人设备/签发凭据（V-05-1 保护面）。
     // 设备 owner 行是显式资源级授权（设备绑定该主体），对 ExplicitGrant 通道
     // 仍然有效；跨设备管理角色权限仅 TrustedHuman 可用。其余一律 404
     // 不泄露存在性。
-    let trusted_human = pm_application::authz::CallerScope::from_auth_mode(&principal.auth_mode)
-        == pm_application::authz::CallerScope::TrustedHuman;
-    if owner != principal.principal_id && !(trusted_human && principal.is_admin) {
+    let allowed = match owner_kind.as_str() {
+        // 个人归属：存量口径不变。
+        "principal" => {
+            owner_principal_id == Some(principal.principal_id)
+                || (trusted_human && principal.is_admin)
+        }
+        // 团队归属：该 Team Owner（TrustedHuman）；撤销另允许租户 Owner 兜底。
+        "team" => {
+            let Some(team_id) = owner_team_id else {
+                return Err(not_found_response());
+            };
+            let is_team_owner = pm_application::authz::is_scoped_team_owner(
+                &state.pool,
+                principal.tenant_id,
+                team_id,
+                principal.principal_id,
+                pm_application::authz::CallerScope::from_auth_mode(&principal.auth_mode),
+            )
+            .await
+            .map_err(|e| db_err(sqlx::Error::Protocol(e.to_string())))?;
+            is_team_owner
+                || (action == CredentialAction::Revoke && trusted_human && principal.is_admin)
+        }
+        // 未知归属（CHECK 之外，防御）：fail-closed。
+        _ => false,
+    };
+    if !allowed {
         return Err(not_found_response());
     }
-    Ok(())
+    Ok(DeviceOwnership {
+        owner_kind,
+        owner_team_id,
+    })
 }
 
 fn not_found_response() -> Response {
@@ -242,9 +300,13 @@ async fn issue_credential_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(device_id): Path<Uuid>,
 ) -> Response {
-    if let Err(resp) = ensure_credential_manager(&state, &principal, device_id).await {
-        return resp;
-    }
+    let ownership =
+        match ensure_credential_manager(&state, &principal, device_id, CredentialAction::Issue)
+            .await
+        {
+            Ok(o) => o,
+            Err(resp) => return resp,
+        };
     let actor = principal.audit_actor();
     match pm_application::device_credential::issue_device_credential(
         &state.pool,
@@ -261,6 +323,10 @@ async fn issue_credential_handler(
                 "key": issued.plaintext,
                 "issued_at": issued.issued_at,
                 "warning": "store this key now; it is not retrievable later",
+                // DEV-TASK-084（设计 §4.10 REST）：签发响应带出归属；团队设备的
+                // `owner_team_id` 非空（对外可观察变更，IVP-AI-PM-MCP-001 §10）。
+                "owner_kind": ownership.owner_kind,
+                "owner_team_id": ownership.owner_team_id,
             })),
         )
             .into_response(),
@@ -288,7 +354,9 @@ async fn revoke_credential_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(device_id): Path<Uuid>,
 ) -> Response {
-    if let Err(resp) = ensure_credential_manager(&state, &principal, device_id).await {
+    if let Err(resp) =
+        ensure_credential_manager(&state, &principal, device_id, CredentialAction::Revoke).await
+    {
         return resp;
     }
     let actor = principal.audit_actor();
@@ -321,7 +389,14 @@ async fn set_permissions_handler(
     Path(device_id): Path<Uuid>,
     axum::Json(body): axum::Json<SetPermissionsBody>,
 ) -> Response {
-    if let Err(resp) = ensure_credential_manager(&state, &principal, device_id).await {
+    if let Err(resp) = ensure_credential_manager(
+        &state,
+        &principal,
+        device_id,
+        CredentialAction::SetPermissions,
+    )
+    .await
+    {
         return resp;
     }
     let actor = principal.audit_actor();
@@ -367,7 +442,12 @@ fn device_json(d: &DeviceRow) -> serde_json::Value {
     json!({
         "id": d.id,
         "tenant_id": d.tenant_id,
+        // DEV-TASK-084（设计 §4.10 REST；对外可观察变更）：归属三字段——
+        // 团队设备 `owner_principal_id` 为 null、`owner_kind='team'`、
+        // `owner_team_id` 非空（IVP-AI-PM-MCP-001 §10 兼容性记录）。
+        "owner_kind": d.owner_kind.as_str(),
         "owner_principal_id": d.owner_principal_id,
+        "owner_team_id": d.owner_team_id,
         "name": d.name,
         "platform": d.platform,
         "os_version": d.os_version,

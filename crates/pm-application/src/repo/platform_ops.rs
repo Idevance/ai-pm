@@ -42,11 +42,12 @@ pub trait PlatformOpsRepo: Send + Sync {
     async fn document_id_of_version_row(&self, version_id: Uuid) -> Result<Uuid, sqlx::Error>;
 
     // ── 杂项守卫 ──
-    /// 设备状态：不存在 → None。
+    /// 设备状态：不存在 → None。`owner_principal_id` 可空（0075 团队归属
+    /// 设备为 NULL——X-Header 声明路径按「无个人 owner」分流）。
     async fn device_status(
         &self,
         device_id: Uuid,
-    ) -> Result<Option<(Uuid, Uuid, String)>, sqlx::Error>;
+    ) -> Result<Option<(Uuid, Option<Uuid>, String)>, sqlx::Error>;
 
     /// 活跃 Team 成员判定（守卫 Team 读面：principal ACTIVE 且在 Team 名册）。
     async fn active_team_membership(

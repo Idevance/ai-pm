@@ -33,7 +33,9 @@ pub async fn bind_project(
     let (tenant_id, owner) = device_owner(pool, device_id)
         .await?
         .ok_or(DeviceError::NotFound)?;
-    if tenant_id != caller.tenant_id || owner != caller.principal_id {
+    // 团队归属设备 owner_principal_id 为空（0075）→ None ≠ Some(principal)
+    // → 404：绑定/自检是个人设备工作流，团队凭据不经它们（fail-closed）。
+    if tenant_id != caller.tenant_id || owner != Some(caller.principal_id) {
         return Err(DeviceError::NotFound);
     }
     // 绑定人必须可访问该项目（TEAM-COLLAB：交互人类=owning Team 成员；凭据
@@ -174,7 +176,9 @@ pub async fn unbind_binding(
     let (tenant_id, owner) = device_owner(pool, device_id)
         .await?
         .ok_or(DeviceError::NotFound)?;
-    if tenant_id != caller.tenant_id || owner != caller.principal_id {
+    // 团队归属设备 owner_principal_id 为空（0075）→ None ≠ Some(principal)
+    // → 404：绑定/自检是个人设备工作流，团队凭据不经它们（fail-closed）。
+    if tenant_id != caller.tenant_id || owner != Some(caller.principal_id) {
         return Err(DeviceError::NotFound);
     }
     let mut tx = pool
