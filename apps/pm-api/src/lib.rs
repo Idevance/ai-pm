@@ -43,6 +43,7 @@ pub mod pm_plans;
 pub mod pm_repositories;
 pub mod pm_requirement_read;
 pub mod pm_requirements;
+pub mod pm_traceability;
 pub mod pm_work_packages;
 pub mod pm_reviews;
 pub mod pm_runs;

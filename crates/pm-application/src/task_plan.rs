@@ -614,6 +614,33 @@ pub async fn submit_plan_revision(
         TaskPlanRevisionState::Submitted,
         "illegal plan revision transition to submitted",
     )?;
+    // 076（072 候选稿 §5，DEV-决策-010）：计划路径的 TR1/TR2 挂载。
+    // TR2 阻止：本计划物化任务的主 WorkPackage 当前修订中必需且无交付方的
+    // 结果标准列出并拒绝提交（OD-05）。TR1 只报告：未覆盖 AC / 无下游指向的
+    // realizes 链接随提交审计呈现。计划修订内容尚未携带类型化指向（§7 的
+    // "指向"列未实现），作用域以物化任务回链为准；首次提交（尚无物化任务）
+    // 无可查对象，如实放行——非计划路径与首次提交的覆盖指示由覆盖读模型
+    // （§4.3 派生状态）与 ready 受控转换点的 TR3 承载。
+    let tr2_missing = crate::work_package_traceability::tr2_block_for_plan(
+        &mut tx, tenant_id, project_id, plan_id,
+    )
+    .await
+    .map_err(PmWriteError::Db)?;
+    if !tr2_missing.is_empty() {
+        let listed: Vec<String> = tr2_missing
+            .iter()
+            .map(|(code, key)| format!("{code}/{key}"))
+            .collect();
+        return Err(PmWriteError::ValidationMsg(format!(
+            "TR2: required outcome criteria without a deliverer: {}",
+            listed.join(", ")
+        )));
+    }
+    let tr1_rows = crate::work_package_traceability::tr1_report_for_plan(
+        &mut tx, tenant_id, project_id, plan_id,
+    )
+    .await
+    .map_err(PmWriteError::Db)?;
     sqlx::query(
         "UPDATE plan.task_plan_revision \
          SET state = 'submitted', submitted_at = now() \
@@ -641,7 +668,11 @@ pub async fn submit_plan_revision(
         "task_plan.submitted",
         "task_plan_revision",
         Some(revision_id),
-        json!({ "version": version, "content_hash": content_hash }),
+        json!({
+            "version": version,
+            "content_hash": content_hash,
+            "tr1_report": tr1_rows,
+        }),
     )
     .await?;
     tx.commit().await.map_err(PmWriteError::Db)?;
@@ -1132,7 +1163,7 @@ pub async fn prepare_handoff(
             Some(_) => {
                 return Err(PmWriteError::Conflict(
                     "the source task plan is not approved",
-                ))
+                ));
             }
             None => return Err(PmWriteError::NotFound("source plan revision not found")),
         }

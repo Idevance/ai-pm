@@ -388,6 +388,7 @@ fn build_router(
         .merge(crate::pm_cognition::router())
         .merge(crate::pm_requirements::router())
         .merge(crate::pm_work_packages::router())
+        .merge(crate::pm_traceability::router())
         .merge(crate::pm_designs::router())
         .merge(crate::pm_plans::router())
         // 文件代理（2026-11-07）：file-service 收口 mesh-only 后的用户面
@@ -815,7 +816,7 @@ async fn decide_handler(
                 StatusCode::NOT_FOUND,
                 Json(json!({ "error": "approval_not_found" })),
             )
-                .into_response()
+                .into_response();
         }
         Err(err) => {
             tracing::error!(error = %err, "approval lookup failed");
