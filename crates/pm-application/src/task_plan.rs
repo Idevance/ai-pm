@@ -268,7 +268,10 @@ pub(crate) async fn validate_plan_deliveries(
             named_criteria.insert(d.outcome_criterion_id);
         }
     }
-    Ok((named.into_iter().collect(), named_criteria.into_iter().collect()))
+    Ok((
+        named.into_iter().collect(),
+        named_criteria.into_iter().collect(),
+    ))
 }
 
 /// 项目内顺序发号（通用实现见 `pm_write::next_code`）。
@@ -692,13 +695,11 @@ pub async fn submit_plan_revision(
     // 指示由覆盖读模型（§4.3 派生状态）与 ready 受控转换点的 TR3 承载。
     // 计划级 TR3（逐条交付/支撑性）仍留待计划判据结构化增量（见任务档案
     // Non-goals）。
-    let tasks: Vec<PlanTaskDraft> = serde_json::from_value(
-        content
-            .get("tasks")
-            .cloned()
-            .unwrap_or_else(|| json!([])),
-    )
-    .map_err(|e| PmWriteError::ValidationMsg(format!("revision content.tasks malformed: {e}")))?;
+    let tasks: Vec<PlanTaskDraft> =
+        serde_json::from_value(content.get("tasks").cloned().unwrap_or_else(|| json!([])))
+            .map_err(|e| {
+                PmWriteError::ValidationMsg(format!("revision content.tasks malformed: {e}"))
+            })?;
     let (named_wps, named_criteria) =
         validate_plan_deliveries(&mut tx, tenant_id, project_id, &tasks).await?;
     let tr2_missing = crate::work_package_traceability::tr2_block_for_plan(
@@ -722,11 +723,7 @@ pub async fn submit_plan_revision(
         )));
     }
     let tr1_rows = crate::work_package_traceability::tr1_report_for_plan(
-        &mut tx,
-        tenant_id,
-        project_id,
-        plan_id,
-        &named_wps,
+        &mut tx, tenant_id, project_id, plan_id, &named_wps,
     )
     .await
     .map_err(PmWriteError::Db)?;

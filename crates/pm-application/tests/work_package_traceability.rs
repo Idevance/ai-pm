@@ -1211,7 +1211,11 @@ async fn tr2_first_submission_blocking_via_plan_pointers(pool: PgPool) {
             .await
             .unwrap();
     pm_application::task_plan::submit_plan_revision(
-        &pool, SYSTEM_TENANT, plan_a.plan.id, rev_a, &fx.human,
+        &pool,
+        SYSTEM_TENANT,
+        plan_a.plan.id,
+        rev_a,
+        &fx.human,
     )
     .await
     .unwrap();
@@ -1237,7 +1241,11 @@ async fn tr2_first_submission_blocking_via_plan_pointers(pool: PgPool) {
             .await
             .unwrap();
     let err = pm_application::task_plan::submit_plan_revision(
-        &pool, SYSTEM_TENANT, plan_b.plan.id, rev_b, &fx.human,
+        &pool,
+        SYSTEM_TENANT,
+        plan_b.plan.id,
+        rev_b,
+        &fx.human,
     )
     .await
     .unwrap_err();
@@ -1268,7 +1276,11 @@ async fn tr2_first_submission_blocking_via_plan_pointers(pool: PgPool) {
             .await
             .unwrap();
     pm_application::task_plan::submit_plan_revision(
-        &pool, SYSTEM_TENANT, plan_c.plan.id, rev_c, &fx.human,
+        &pool,
+        SYSTEM_TENANT,
+        plan_c.plan.id,
+        rev_c,
+        &fx.human,
     )
     .await
     .unwrap();
@@ -1294,11 +1306,18 @@ async fn tr2_first_submission_blocking_via_plan_pointers(pool: PgPool) {
             .await
             .unwrap();
     let err = pm_application::task_plan::submit_plan_revision(
-        &pool, SYSTEM_TENANT, plan_d.plan.id, rev_d, &fx.human,
+        &pool,
+        SYSTEM_TENANT,
+        plan_d.plan.id,
+        rev_d,
+        &fx.human,
     )
     .await
     .unwrap_err();
-    assert_err_contains(&format!("{err:?}"), "does not exist on work package revision");
+    assert_err_contains(
+        &format!("{err:?}"),
+        "does not exist on work package revision",
+    );
 
     // ⑤ criterion_index 越界 → 拒绝。
     let plan_e = pm_application::task_plan::create_plan(
@@ -1327,7 +1346,11 @@ async fn tr2_first_submission_blocking_via_plan_pointers(pool: PgPool) {
             .await
             .unwrap();
     let err = pm_application::task_plan::submit_plan_revision(
-        &pool, SYSTEM_TENANT, plan_e.plan.id, rev_e, &fx.human,
+        &pool,
+        SYSTEM_TENANT,
+        plan_e.plan.id,
+        rev_e,
+        &fx.human,
     )
     .await
     .unwrap_err();
