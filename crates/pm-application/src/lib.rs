@@ -15,6 +15,7 @@ pub mod authz;
 pub mod bootstrap;
 pub mod caller;
 pub mod comm_overview;
+pub mod defect_triage;
 pub mod command_center;
 pub mod command_executor;
 pub mod continuation;
