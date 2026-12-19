@@ -1,11 +1,12 @@
 //! DEV-TASK-074 — 071 落地：Requirement 修订内容结构化与收敛检查。
 //!
 //! 设计基线：`dev-ai-om` `docs/设计/需求-澄清收敛与修订内容结构设计-V1-2026-12-18.md`
-//! （Owner 已接受，blob `759d817b`；DEV-决策-009/010）。
+//! （Owner 已接受，blob `759d817b`；DEV-决策-009/010；C9 见 2026-12-19 修订与
+//! DEV-决策-012）。
 //!
 //! 修订 `content`（JSONB）在此模型下携带 `items` 数组：五类内容条目
 //! （NG/R/EX/A/Q）加 AC 验收标准与 D 决策引用，条目标识跨修订稳定
-//! （只增不减、不复用、删除留痕）。C1–C8 为机械检查，挂在
+//! （只增不减、不复用、删除留痕）。C1–C9 为机械检查，挂在
 //! `requirement::submit_revision`（draft → pending_confirmation）之前；
 //! 不满足即阻止提交确认，返回结构化违规清单。检查是对条目集合的
 //! 纯集合运算——模型判断不参与（DEV-计划-006 §6 的对称延伸）。
@@ -62,6 +63,16 @@ pub struct NoExampleMark {
     pub based_on: Vec<String>,
 }
 
+/// "不单独验收"标注（071 §6 C9、§7.2；DEV-决策-012：规则没有被任何验收
+/// 标准覆盖时，写明理由并指向它所依据的 NG/Q/D）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NoAcceptanceMark {
+    pub reason: String,
+    /// 依据条目（NG/Q/D）标识。
+    #[serde(default)]
+    pub based_on: Vec<String>,
+}
+
 /// 修订内容中的一个条目。字段并集按种类取用；序列化时省略 None。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClarityItem {
@@ -90,6 +101,9 @@ pub struct ClarityItem {
     /// Rule 的"无例子"标注。
     #[serde(default)]
     pub no_example: Option<NoExampleMark>,
+    /// Rule 的"不单独验收"标注（C9）。
+    #[serde(default)]
+    pub no_acceptance: Option<NoAcceptanceMark>,
     /// AC 验证方式。
     #[serde(default)]
     pub verification: Option<String>,
@@ -129,6 +143,57 @@ impl ClarityItem {
         }
         Ok(())
     }
+
+    /// 条目的全部出站引用：`refs`、延期/标注的依据、取代指向。C8 的引用
+    /// 完整性检查与影响闭包（072 §6 第 1 步）共用这一张边表。
+    pub fn outgoing_references(&self) -> impl Iterator<Item = &str> {
+        self.refs
+            .iter()
+            .chain(self.basis.iter())
+            .chain(self.no_example.iter().flat_map(|m| m.based_on.iter()))
+            .chain(self.no_acceptance.iter().flat_map(|m| m.based_on.iter()))
+            .chain(self.superseded_by.iter())
+            .map(String::as_str)
+    }
+}
+
+/// 依据是否至少指向一条现存（未删除）的 NG、Q 或 D。C3 的"无例子"标注与
+/// C9 的"不单独验收"标注共用。
+fn cites_ng_q_d(items: &[ClarityItem], based_on: &[String]) -> bool {
+    based_on.iter().any(|b| {
+        has_ref(
+            items,
+            b,
+            &[
+                ItemKind::NonGoal,
+                ItemKind::OpenQuestion,
+                ItemKind::DecisionRef,
+            ],
+        )
+    })
+}
+
+/// 覆盖某条规则的验收标准（DEV-决策-012 U-1a）：验收标准直接指向该规则，
+/// 或指向一个检查该规则的例子（`AC`→`R` 或 `AC`→`EX`→`R`）。只计未删除的
+/// 条目。返回验收标准标识，按修订内的出现顺序。071 的 C9、072 §6 的影响
+/// 闭包、073 的 C1 取交付方都以这一函数为覆盖关系的唯一定义。
+pub fn acceptance_criteria_covering_rule<'a>(
+    items: &'a [ClarityItem],
+    rule_id: &str,
+) -> Vec<&'a str> {
+    let checking_examples: Vec<&str> = live(items)
+        .filter(|i| i.kind == ItemKind::Example && i.refs.iter().any(|x| x == rule_id))
+        .map(|i| i.id.as_str())
+        .collect();
+    live(items)
+        .filter(|i| i.kind == ItemKind::AcceptanceCriterion)
+        .filter(|a| {
+            a.refs
+                .iter()
+                .any(|x| x == rule_id || checking_examples.contains(&x.as_str()))
+        })
+        .map(|i| i.id.as_str())
+        .collect()
 }
 
 /// 从修订 `content` 读取条目；缺 `items` 视为空集合（C5/C7 随即失败）。
@@ -156,7 +221,7 @@ fn has_ref(items: &[ClarityItem], id: &str, kinds: &[ItemKind]) -> bool {
     live(items).any(|i| i.id == id && kinds.contains(&i.kind))
 }
 
-/// C1–C8（071 §6）。全部通过返回空表。
+/// C1–C9（071 §6；C9 见 DEV-决策-012）。全部通过返回空表。
 pub fn run_convergence_checks(items: &[ClarityItem]) -> Vec<Violation> {
     let mut v = Vec::new();
 
@@ -232,17 +297,7 @@ pub fn run_convergence_checks(items: &[ClarityItem]) -> Vec<Violation> {
                         message: "no-example mark needs a reason".into(),
                     });
                 }
-                if !mark.based_on.iter().any(|b| {
-                    has_ref(
-                        items,
-                        b,
-                        &[
-                            ItemKind::NonGoal,
-                            ItemKind::OpenQuestion,
-                            ItemKind::DecisionRef,
-                        ],
-                    )
-                }) {
+                if !cites_ng_q_d(items, &mark.based_on) {
                     v.push(Violation {
                         check: "C3",
                         item: Some(r.id.clone()),
@@ -327,15 +382,7 @@ pub fn run_convergence_checks(items: &[ClarityItem]) -> Vec<Violation> {
 
     // C8：引用完整——被引用者存在且未删除。
     for i in live(items) {
-        let mut refs: Vec<String> = i.refs.clone();
-        refs.extend(i.basis.clone());
-        if let Some(m) = &i.no_example {
-            refs.extend(m.based_on.clone());
-        }
-        if let Some(t) = &i.superseded_by {
-            refs.push(t.clone());
-        }
-        for r in refs {
+        for r in i.outgoing_references() {
             if !live(items).any(|x| x.id == r) {
                 v.push(Violation {
                     check: "C8",
@@ -343,6 +390,39 @@ pub fn run_convergence_checks(items: &[ClarityItem]) -> Vec<Violation> {
                     message: format!("reference {r:?} does not exist or is deleted"),
                 });
             }
+        }
+    }
+
+    // C9：每条规则被至少一条验收标准覆盖（直接指向，或经检查该规则的例子），
+    // 或有"不单独验收"标注（理由+依据 NG/Q/D）。
+    for r in live(items).filter(|i| i.kind == ItemKind::Rule) {
+        if !acceptance_criteria_covering_rule(items, &r.id).is_empty() {
+            continue;
+        }
+        match &r.no_acceptance {
+            Some(mark) => {
+                if mark.reason.trim().is_empty() {
+                    v.push(Violation {
+                        check: "C9",
+                        item: Some(r.id.clone()),
+                        message: "no-acceptance mark needs a reason".into(),
+                    });
+                }
+                if !cites_ng_q_d(items, &mark.based_on) {
+                    v.push(Violation {
+                        check: "C9",
+                        item: Some(r.id.clone()),
+                        message: "no-acceptance mark must cite an existing NG, Q or D".into(),
+                    });
+                }
+            }
+            None => v.push(Violation {
+                check: "C9",
+                item: Some(r.id.clone()),
+                message: "rule is covered by no acceptance criterion and has no \
+                          no-acceptance mark"
+                    .into(),
+            }),
         }
     }
 
@@ -401,6 +481,7 @@ mod tests {
             answer: None,
             basis: vec![],
             no_example: None,
+            no_acceptance: None,
             verification: None,
             superseded_by: None,
             deleted: false,
@@ -554,6 +635,151 @@ mod tests {
             .any(|x| x.check == "C8" && x.item.as_deref() == Some("R-2")));
         // ng2 自身引用无关；删除条目不参与覆盖计算（EX-1 不覆盖 R-2）。
         assert!(!v.iter().any(|x| x.item.as_deref() == Some("NG-2")));
+    }
+
+    /// 071 §9 示例形态：验收标准指向例子，例子检查规则（AC→EX→R）。
+    fn canonical_via_example() -> Vec<ClarityItem> {
+        let ng = item("NG-1", ItemKind::NonGoal);
+        let mut r1 = item("R-1", ItemKind::Rule);
+        r1.source = Some("owner".into());
+        let mut r2 = item("R-2", ItemKind::Rule);
+        r2.source = Some("owner".into());
+        let mut ex1 = item("EX-1", ItemKind::Example);
+        ex1.origin = Some("owner".into());
+        ex1.refs = vec!["R-1".into(), "R-2".into()];
+        let mut ac1 = item("AC-1", ItemKind::AcceptanceCriterion);
+        ac1.refs = vec!["EX-1".into()];
+        ac1.verification = Some("界面场景".into());
+        vec![ng, r1, r2, ex1, ac1]
+    }
+
+    #[test]
+    fn c9_rule_covered_directly_or_via_example_passes() {
+        // AC→R
+        assert!(run_convergence_checks(&sample_passing()).is_empty());
+        // AC→EX→R；一个例子检查两条规则，两条都算被覆盖。
+        assert!(run_convergence_checks(&canonical_via_example()).is_empty());
+        assert_eq!(
+            acceptance_criteria_covering_rule(&canonical_via_example(), "R-2"),
+            vec!["AC-1"]
+        );
+    }
+
+    #[test]
+    fn c9_uncovered_rule_blocks_until_marked() {
+        let mut items = sample_passing();
+        let mut r2 = item("R-2", ItemKind::Rule);
+        r2.no_example = Some(NoExampleMark {
+            reason: "内部约束".into(),
+            based_on: vec!["NG-1".into()],
+        });
+        items.push(r2.clone());
+        // 有"无例子"豁免，但没有任何验收标准覆盖 → C9 阻断。
+        assert!(run_convergence_checks(&items)
+            .iter()
+            .any(|x| x.check == "C9" && x.item.as_deref() == Some("R-2")));
+
+        // 标注缺理由 → C9。
+        r2.no_acceptance = Some(NoAcceptanceMark {
+            reason: "  ".into(),
+            based_on: vec!["NG-1".into()],
+        });
+        items.pop();
+        items.push(r2.clone());
+        assert!(run_convergence_checks(&items)
+            .iter()
+            .any(|x| x.check == "C9" && x.item.as_deref() == Some("R-2")));
+
+        // 标注依据不存在 → C9；依据同时进入 C8 的引用完整性。
+        r2.no_acceptance = Some(NoAcceptanceMark {
+            reason: "由架构评审保障".into(),
+            based_on: vec!["NG-9".into()],
+        });
+        items.pop();
+        items.push(r2.clone());
+        let v = run_convergence_checks(&items);
+        assert!(v
+            .iter()
+            .any(|x| x.check == "C9" && x.item.as_deref() == Some("R-2")));
+        assert!(v
+            .iter()
+            .any(|x| x.check == "C8" && x.item.as_deref() == Some("R-2")));
+
+        // 标注完整（理由 + 现存 NG 依据）→ 无 C9、无 C8。
+        r2.no_acceptance = Some(NoAcceptanceMark {
+            reason: "由架构评审保障".into(),
+            based_on: vec!["NG-1".into()],
+        });
+        items.pop();
+        items.push(r2);
+        let v = run_convergence_checks(&items);
+        assert!(!v.iter().any(|x| x.check == "C9" || x.check == "C8"));
+    }
+
+    #[test]
+    fn c9_deleted_covering_items_do_not_count() {
+        // 覆盖它的例子被删除 → 不算覆盖；两条规则都报 C9。
+        let mut items = canonical_via_example();
+        for i in items.iter_mut() {
+            if i.id == "EX-1" {
+                i.deleted = true;
+                i.deletion_reason = Some("示例作废".into());
+            }
+        }
+        let v = run_convergence_checks(&items);
+        assert!(v
+            .iter()
+            .any(|x| x.check == "C9" && x.item.as_deref() == Some("R-1")));
+        assert!(v
+            .iter()
+            .any(|x| x.check == "C9" && x.item.as_deref() == Some("R-2")));
+
+        // 覆盖它的验收标准被删除 → 不算覆盖。
+        let mut items = canonical_via_example();
+        for i in items.iter_mut() {
+            if i.id == "AC-1" {
+                i.deleted = true;
+                i.deletion_reason = Some("标准作废".into());
+            }
+        }
+        assert_eq!(
+            run_convergence_checks(&items)
+                .iter()
+                .filter(|x| x.check == "C9")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn c9_only_rules_are_subject_to_coverage() {
+        let mut items = sample_passing();
+        items.push(item("NG-2", ItemKind::NonGoal));
+        items.push(item("D-1", ItemKind::DecisionRef));
+        assert!(run_convergence_checks(&items).is_empty());
+    }
+
+    #[test]
+    fn no_acceptance_field_is_optional_in_json() {
+        // 已确认修订的内容没有该字段，必须仍能解析（DEV-决策-012 U-1c 不追溯）。
+        let legacy: Vec<ClarityItem> = serde_json::from_value(
+            serde_json::json!([{ "id": "R-1", "kind": "rule", "text": "t" }]),
+        )
+        .unwrap();
+        assert!(legacy[0].no_acceptance.is_none());
+        let marked: Vec<ClarityItem> = serde_json::from_value(serde_json::json!([
+            {
+                "id": "R-1",
+                "kind": "rule",
+                "text": "t",
+                "no_acceptance": { "reason": "由架构评审保障", "based_on": ["NG-1"] }
+            }
+        ]))
+        .unwrap();
+        assert_eq!(
+            marked[0].no_acceptance.as_ref().unwrap().based_on,
+            vec!["NG-1".to_string()]
+        );
     }
 
     #[test]

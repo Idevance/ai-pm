@@ -744,3 +744,184 @@ async fn triage_materials_three_way(pool: PgPool) {
     assert_eq!(m4.c1_task_criteria[0].text, "TC");
     assert!(m4.c2_upstream.as_ref().unwrap().source.contains("OC-1"));
 }
+
+/// U-1d（DEV-决策-012）：缺陷引用规则时，C1 材料按覆盖关系取交付方——
+/// 直接指向该规则的验收标准，或经检查该规则的例子（071 §9 的 AC→EX→R
+/// 形态下，旧实现只认直接指向会取到空集）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn rule_ref_materials_via_covering_example(pool: PgPool) {
+    let fx = fixture(&pool, "DR-F").await;
+    let issue_id = issue_risk::create_issue(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        "缺陷 F",
+        None,
+        None,
+        &fx.human,
+    )
+    .await
+    .unwrap();
+
+    // 已确认修订（经 C9 门）：AC 只指向例子，例子检查 R-1。
+    let entry = requirement::create_requirement(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        serde_json::from_value(serde_json::json!({
+            "code": "DR-4", "title": "需求 DR-4", "markdown": "# DR-4\n",
+            "items": [
+                {"id": "NG-1", "kind": "non_goal", "text": "无"},
+                {"id": "R-1", "kind": "rule", "text": "规则", "source": "owner"},
+                {"id": "EX-1", "kind": "example", "text": "例子", "origin": "owner",
+                 "refs": ["R-1"]},
+                {"id": "AC-1", "kind": "acceptance_criterion", "text": "验收",
+                 "refs": ["EX-1"], "verification": "测试"}
+            ]
+        }))
+        .unwrap(),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let rev1 = entry.latest_revision_id.unwrap();
+    let root = KnowledgeRoot::new(std::env::temp_dir().join(format!("dt077f-{}", Uuid::new_v4())));
+    requirement::submit_revision(&pool, SYSTEM_TENANT, entry.id, rev1, &fx.human, &root)
+        .await
+        .unwrap();
+    let (hash,): (String,) =
+        sqlx::query_as("SELECT content_hash FROM delivery.requirement_revision WHERE id = $1")
+            .bind(rev1)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    requirement::confirm_revision(
+        &pool,
+        SYSTEM_TENANT,
+        entry.id,
+        rev1,
+        ConfirmRevisionRequest {
+            expected_content_hash: hash,
+            expected_current_revision_id: None,
+            expected_row_revision: None,
+        },
+        &fx.human,
+    )
+    .await
+    .unwrap();
+
+    // WP + 上游指向（AC-1）+ Task 交付指向 + 任务书判据。
+    let wp = pm_application::work_package::create_work_package(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        serde_json::from_value(serde_json::json!({
+            "code": "DR-W3", "markdown": "# WP\n",
+            "criteria": [
+                {"criterion_key": "OC-1", "ordinal": 1, "required": true,
+                 "verification_kind": "automated_test", "criterion_definition_hash": "h1"}
+            ]
+        }))
+        .unwrap(),
+        &KnowledgeRoot::new(std::env::temp_dir().join(format!("dt077f-wp-{}", Uuid::new_v4()))),
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let cid: Uuid = sqlx::query_scalar(
+        "SELECT c.id FROM delivery.work_package_outcome_criterion c \
+         JOIN delivery.work_package w ON w.id = c.work_package_id \
+         WHERE c.work_package_revision_id = w.current_revision_id AND w.id = $1",
+    )
+    .bind(wp.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    pm_application::work_package::pin_realizes(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp.id,
+        &pm_application::work_package::RealizesPin {
+            requirement_id: entry.id,
+            requirement_revision_id: rev1,
+        },
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    pm_application::work_package_traceability::save_upstream_ref(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        cid,
+        entry.id,
+        rev1,
+        "AC-1",
+        None,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let task_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.task (id, project_id, title, status, tenant_id) \
+         SELECT $1, $2, 't', 'draft', tenant_id FROM core.project WHERE id = $2",
+    )
+    .bind(task_id)
+    .bind(fx.project_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    pm_application::work_package::assign_primary_task(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        task_id,
+        wp.id,
+        None,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let tc_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task_acceptance_criterion \
+         (project_id, task_id, ordinal, text, tenant_id) \
+         SELECT project_id, id, 1, 'TC', tenant_id FROM delivery.task WHERE id = $1 \
+         RETURNING id",
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    pm_application::work_package_traceability::save_delivery_ref(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        tc_id,
+        cid,
+        None,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+
+    // 规则引用：材料经 EX-1 找到覆盖它的 AC-1 及其交付任务。
+    let rule_ref_id = defect_triage::register_defect_ref(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        issue_id,
+        &item_ref("rule", entry.id, rev1, "R-1").await,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let m =
+        defect_triage::triage_materials_for_ref(&pool, SYSTEM_TENANT, fx.project_id, rule_ref_id)
+            .await
+            .unwrap();
+    assert_eq!(m.c1_task_criteria.len(), 1, "{m:?}");
+    assert_eq!(m.c1_task_criteria[0].task_id, task_id);
+    assert_eq!(m.c2_upstream.as_ref().unwrap().text, "规则");
+}

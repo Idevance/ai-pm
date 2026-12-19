@@ -990,3 +990,145 @@ async fn impact_list_and_lookup(pool: PgPool) {
     assert!(lk[0].evidence_ids.is_empty());
     assert_eq!(lk[0].criterion_key, "OC-1");
 }
+
+/// 071 §9 形态的条目集：AC 只指向例子，例子检查规则（AC→EX→R）。
+fn via_example_items(rule_text: &str) -> serde_json::Value {
+    serde_json::json!([
+        {"id": "NG-1", "kind": "non_goal", "text": "无"},
+        {"id": "R-1", "kind": "rule", "text": rule_text, "source": "owner"},
+        {"id": "EX-1", "kind": "example", "text": "例子", "origin": "owner", "refs": ["R-1"]},
+        {"id": "AC-1", "kind": "acceptance_criterion", "text": "验收", "refs": ["EX-1"],
+         "verification": "测试"}
+    ])
+}
+
+/// U-1d（DEV-决策-012）：影响闭包沿条目引用传递——规则文本变更经例子
+/// 到达覆盖它的验收标准（其上游指向、交付 Task 进影响清单）。
+/// 只走一跳的旧实现会给空清单。
+#[sqlx::test(migrations = "../../migrations")]
+async fn impact_closure_reaches_ac_through_example(pool: PgPool) {
+    let fx = fixture(&pool, "IM-B").await;
+    // rev1：经 C9 门提交确认（AC→EX→R）。
+    let entry = requirement::create_requirement(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        serde_json::from_value(serde_json::json!({
+            "code": "IM-2", "title": "需求 IM-2", "markdown": "# IM-2\n",
+            "items": via_example_items("规则原文")
+        }))
+        .unwrap(),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let rev1 = entry.latest_revision_id.unwrap();
+    requirement::submit_revision(&pool, SYSTEM_TENANT, entry.id, rev1, &fx.human, &fx.root)
+        .await
+        .unwrap();
+    let (hash,): (String,) =
+        sqlx::query_as("SELECT content_hash FROM delivery.requirement_revision WHERE id = $1")
+            .bind(rev1)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    requirement::confirm_revision(
+        &pool,
+        SYSTEM_TENANT,
+        entry.id,
+        rev1,
+        ConfirmRevisionRequest {
+            expected_content_hash: hash,
+            expected_current_revision_id: None,
+            expected_row_revision: None,
+        },
+        &fx.human,
+    )
+    .await
+    .unwrap();
+
+    let wp = work_package::create_work_package(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp_create("IM-W2"),
+        &fx.root,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let cid = outcome_criterion_of(&pool, wp.id).await;
+    work_package::pin_realizes(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        wp.id,
+        &work_package::RealizesPin {
+            requirement_id: entry.id,
+            requirement_revision_id: rev1,
+        },
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    work_package_traceability::save_upstream_ref(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        cid,
+        entry.id,
+        rev1,
+        "AC-1",
+        None,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let (task_id, tcs) = task_with_criteria(&pool, &fx, wp.id, "IM2", 1).await;
+    work_package_traceability::save_delivery_ref(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        tcs[0],
+        cid,
+        None,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+
+    // rev2：只改规则文本。EX-1、AC-1 自身未变——闭包须沿引用传递：
+    // R-1(direct) → EX-1(referenced) → AC-1(referenced)。
+    let rev2 =
+        new_approved_revision(&pool, &fx, entry.id, via_example_items("规则原文（修订）")).await;
+    let rows = work_package_traceability::impact_of_requirement_revision_change(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        entry.id,
+        rev1,
+        rev2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].item_key, "AC-1");
+    assert_eq!(rows[0].impact_kind, "referenced");
+    assert_eq!(rows[0].task_id, Some(task_id));
+    assert_eq!(rows[0].work_package_code, "IM-W2");
+
+    // rev3 与 rev2 条目全同 → 空闭包 → 空清单。
+    let rev3 =
+        new_approved_revision(&pool, &fx, entry.id, via_example_items("规则原文（修订）")).await;
+    let rows3 = work_package_traceability::impact_of_requirement_revision_change(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        entry.id,
+        rev2,
+        rev3,
+    )
+    .await
+    .unwrap();
+    assert!(rows3.is_empty(), "{rows3:?}");
+}

@@ -546,7 +546,8 @@ pub async fn triage_materials_for_ref(
 
     let c1_task_criteria: Vec<TaskCriterionMaterial> = match ref_kind.as_str() {
         // 判据编号引用：经由上游指向链找交付方 Task（072 §6 查表）；
-        // 规则/例子引用再取指向它们的 AC 的交付方（引用链一层）。
+        // 规则引用按覆盖关系（直接或经例子）、例子引用按直接指向，取
+        // 对应验收标准的交付方。
         "ac" | "rule" | "example" => {
             let Some(req) = req_id else {
                 return Err(PmWriteError::ValidationMsg(
@@ -558,24 +559,44 @@ pub async fn triage_materials_for_ref(
                     "item ref lost its pinned revision".to_string(),
                 ));
             };
-            let keys: Vec<String> = if ref_kind == "ac" {
-                vec![item_key.clone()]
-            } else {
-                sqlx::query_scalar(
+            let keys: Vec<String> = match ref_kind.as_str() {
+                "ac" => vec![item_key.clone()],
+                // 规则引用：按覆盖关系取验收标准——直接指向该规则，或经检查
+                // 该规则的例子（DEV-决策-012 U-1a；071 §9 的 AC→EX→R 形态下
+                // 只认直接指向会取到空集）。
+                "rule" => {
+                    let content: serde_json::Value = sqlx::query_scalar(
+                        "SELECT content FROM delivery.requirement_revision \
+                         WHERE id = $1 AND requirement_id = $2",
+                    )
+                    .bind(rev)
+                    .bind(req)
+                    .fetch_one(pool)
+                    .await
+                    .map_err(PmWriteError::Db)?;
+                    let items = crate::requirement_clarity::parse_items(&content)
+                        .map_err(PmWriteError::ValidationMsg)?;
+                    crate::requirement_clarity::acceptance_criteria_covering_rule(&items, &item_key)
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect()
+                }
+                // 例子引用：直接指向该例子的验收标准。
+                _ => sqlx::query_scalar(
                     "SELECT item->>'id' \
-                     FROM delivery.requirement_revision rr, \
-                          jsonb_array_elements(rr.content->'items') item \
-                     WHERE rr.id = $1 \
-                       AND item->>'kind' = 'acceptance_criterion' \
-                       AND COALESCE(item->>'deleted', 'false') <> 'true' \
-                       AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(item->'refs') ref \
-                                    WHERE ref = $2)",
+                         FROM delivery.requirement_revision rr, \
+                              jsonb_array_elements(rr.content->'items') item \
+                         WHERE rr.id = $1 \
+                           AND item->>'kind' = 'acceptance_criterion' \
+                           AND COALESCE(item->>'deleted', 'false') <> 'true' \
+                           AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(item->'refs') ref \
+                                        WHERE ref = $2)",
                 )
                 .bind(rev)
                 .bind(&item_key)
                 .fetch_all(pool)
                 .await
-                .map_err(PmWriteError::Db)?
+                .map_err(PmWriteError::Db)?,
             };
             let mut rows: Vec<TaskCriterionMaterial> = Vec::new();
             for key in keys {
