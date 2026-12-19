@@ -179,15 +179,17 @@ fn cites_ng_q_d(items: &[ClarityItem], based_on: &[String]) -> bool {
 /// `EX` 不是有效依据（检查本规则且被 AC 引用的例子本身已使 C9 满足；未被
 /// 引用的例子太弱）。
 fn cites_valid_no_acceptance_basis(items: &[ClarityItem], based_on: &[String]) -> bool {
-    based_on.iter().any(|b| match live(items).find(|i| i.id == *b) {
-        Some(item) => match item.kind {
-            ItemKind::NonGoal | ItemKind::OpenQuestion | ItemKind::DecisionRef => true,
-            ItemKind::AcceptanceCriterion => true,
-            ItemKind::Rule => !acceptance_criteria_covering_rule(items, b).is_empty(),
-            ItemKind::Example | ItemKind::Assumption => false,
-        },
-        None => false,
-    })
+    based_on
+        .iter()
+        .any(|b| match live(items).find(|i| i.id == *b) {
+            Some(item) => match item.kind {
+                ItemKind::NonGoal | ItemKind::OpenQuestion | ItemKind::DecisionRef => true,
+                ItemKind::AcceptanceCriterion => true,
+                ItemKind::Rule => !acceptance_criteria_covering_rule(items, b).is_empty(),
+                ItemKind::Example | ItemKind::Assumption => false,
+            },
+            None => false,
+        })
 }
 
 /// 覆盖某条规则的验收标准（DEV-决策-012 U-1a）：验收标准直接指向该规则，
