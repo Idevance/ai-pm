@@ -1179,13 +1179,20 @@ async fn tr2_first_submission_blocking_via_plan_pointers(pool: PgPool) {
     let cid2 = crit.iter().find(|(_, k)| k == "OC-2").unwrap().0;
 
     let mk_plan = |code: &str, deliveries: serde_json::Value| {
+        // 部分指向场景：c2 支撑性（TR3 满足），让 TR2 的 OC-2 缺口单独暴露。
+        let supportive = if deliveries.as_array().map(|a| a.len()).unwrap_or(0) == 1 {
+            serde_json::json!([{ "criterion_index": 1, "reason": "支撑性：验证准备" }])
+        } else {
+            serde_json::json!([])
+        };
         serde_json::from_value::<pm_application::task_plan::CreatePlanRequest>(serde_json::json!({
             "title": format!("计划 {code}"),
             "tasks": [{
                 "key": "T1",
                 "title": "任务 T1",
                 "acceptance_criteria": ["c1", "c2"],
-                "deliveries": deliveries
+                "deliveries": deliveries,
+                "supportive_criteria": supportive
             }]
         }))
         .unwrap()
@@ -1522,4 +1529,220 @@ async fn milestone_acceptance_baseline_propose_and_approve(pool: PgPool) {
         format!("{err:?}").contains("at least one criterion"),
         "{err:?}"
     );
+}
+
+/// 086：计划级 TR3（072 §5 计划提交时机）+ 支撑性标注物化。
+/// 交付类任务建议（有指向）的每条判据要么有指向、要么支撑性（理由强制）；
+/// 物化把支撑性写入判据行，与 ready 点 TR3 口径一致。
+#[sqlx::test(migrations = "../../migrations")]
+async fn plan_level_tr3_and_supportive_materialization(pool: PgPool) {
+    let fx = fixture(&pool, "PT-A").await;
+    let (_req_id, rev_id, _key) = approved_requirement(&pool, &fx, "PT-1").await;
+    let wp = work_package::create_work_package(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        serde_json::from_value(serde_json::json!({
+            "code": "PT-W1", "markdown": "# WP\n",
+            "criteria": [
+                {"criterion_key": "OC-1", "ordinal": 1, "required": true,
+                 "verification_kind": "automated_test", "criterion_definition_hash": "h1"}
+            ]
+        }))
+        .unwrap(),
+        &fx.root,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let wp_rev: Uuid =
+        sqlx::query_scalar("SELECT current_revision_id FROM delivery.work_package WHERE id = $1")
+            .bind(wp.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let cid: Uuid = sqlx::query_scalar(
+        "SELECT id FROM delivery.work_package_outcome_criterion \
+         WHERE work_package_revision_id = $1 AND criterion_key = 'OC-1'",
+    )
+    .bind(wp_rev)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let mk_plan = |code: &str, criteria: usize, deliveries: serde_json::Value,
+                   supportive: serde_json::Value| {
+        let mut criteria_json = Vec::new();
+        for i in 0..criteria {
+            criteria_json.push(serde_json::json!(format!("c{}", i + 1)));
+        }
+        serde_json::from_value::<pm_application::task_plan::CreatePlanRequest>(serde_json::json!({
+            "title": format!("计划 {code}"),
+            "tasks": [{
+                "key": "T1",
+                "title": "任务 T1",
+                "acceptance_criteria": criteria_json,
+                "deliveries": deliveries,
+                "supportive_criteria": supportive
+            }]
+        }))
+        .unwrap()
+    };
+    async fn submit(
+        pool: &PgPool,
+        human: &AuditActor,
+        plan_id: Uuid,
+    ) -> Result<
+        pm_application::task_plan::TaskPlanRevisionView,
+        pm_application::pm_write::PmWriteError,
+    > {
+        let rev: Uuid =
+            sqlx::query_scalar("SELECT current_revision_id FROM plan.task_plan WHERE id = $1")
+                .bind(plan_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        pm_application::task_plan::submit_plan_revision(pool, SYSTEM_TENANT, plan_id, rev, human)
+            .await
+    }
+
+    // ① 交付类任务（有指向）但 c2 既无指向又无支撑性 → 计划级 TR3 阻止。
+    let plan_a = pm_application::task_plan::create_plan(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        mk_plan(
+            "PT-A",
+            2,
+            serde_json::json!([{ "criterion_index": 0, "outcome_criterion_id": cid,
+                                 "work_package_revision_id": wp_rev }]),
+            serde_json::json!([]),
+        ),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let err = submit(&pool, &fx.human, plan_a.plan.id).await.unwrap_err();
+    assert!(
+        format!("{err:?}").contains("neither a delivery pointer nor a supportive mark"),
+        "{err:?}"
+    );
+
+    // ② 同一判据既指向又支撑 → 互斥拒绝。
+    let plan_b = pm_application::task_plan::create_plan(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        mk_plan(
+            "PT-B",
+            2,
+            serde_json::json!([{ "criterion_index": 0, "outcome_criterion_id": cid,
+                                 "work_package_revision_id": wp_rev }]),
+            serde_json::json!([{ "criterion_index": 0, "reason": "双重标注" }]),
+        ),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let err = submit(&pool, &fx.human, plan_b.plan.id).await.unwrap_err();
+    assert!(format!("{err:?}").contains("mutually exclusive"), "{err:?}");
+
+    // ③ 交付类任务（有指向）的支撑性理由缺失 → 拒绝
+    //    （无指向任务不受检——非交付链，见 DEV-TASK-086 设计）。
+    let plan_c = pm_application::task_plan::create_plan(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        mk_plan(
+            "PT-C",
+            2,
+            serde_json::json!([{ "criterion_index": 0, "outcome_criterion_id": cid,
+                                 "work_package_revision_id": wp_rev }]),
+            serde_json::json!([{ "criterion_index": 1, "reason": "  " }]),
+        ),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let err = submit(&pool, &fx.human, plan_c.plan.id).await.unwrap_err();
+    assert!(format!("{err:?}").contains("supportive mark needs a reason"), "{err:?}");
+
+    // ④ 越界下标 → 拒绝。
+    let plan_d = pm_application::task_plan::create_plan(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        mk_plan(
+            "PT-D",
+            1,
+            serde_json::json!([{ "criterion_index": 0, "outcome_criterion_id": cid,
+                                 "work_package_revision_id": wp_rev }]),
+            serde_json::json!([{ "criterion_index": 5, "reason": "r" }]),
+        ),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let err = submit(&pool, &fx.human, plan_d.plan.id).await.unwrap_err();
+    assert!(format!("{err:?}").contains("criterion index"), "{err:?}");
+
+    // ⑤ 合法组合（c1 指向 + c2 支撑性）→ 提交放行。
+    let plan_e = pm_application::task_plan::create_plan(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        mk_plan(
+            "PT-E",
+            2,
+            serde_json::json!([{ "criterion_index": 0, "outcome_criterion_id": cid,
+                                 "work_package_revision_id": wp_rev }]),
+            serde_json::json!([{ "criterion_index": 1, "reason": "支撑性：验证准备" }]),
+        ),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    submit(&pool, &fx.human, plan_e.plan.id).await.unwrap();
+
+    // ⑥ 物化（SQL 钉批准）→ 支撑性随判据写入，与 ready 点 TR3 口径一致。
+    let rev_e: Uuid =
+        sqlx::query_scalar("SELECT current_revision_id FROM plan.task_plan WHERE id = $1")
+            .bind(plan_e.plan.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE plan.task_plan SET status = 'approved' WHERE id = $1")
+        .bind(plan_e.plan.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE plan.task_plan_revision SET state = 'approved' WHERE id = $1")
+        .bind(rev_e)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let materialized = pm_application::task_plan::materialize_plan(
+        &pool,
+        SYSTEM_TENANT,
+        plan_e.plan.id,
+        serde_json::from_value(serde_json::json!({})).unwrap(),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let task_id: Uuid = materialized["created"][0]["task_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let (supportive_count, with_reason): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE supportive), \
+                count(*) FILTER (WHERE supportive AND supportive_reason IS NOT NULL) \
+          FROM delivery.task_acceptance_criterion WHERE task_id = $1",
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((supportive_count, with_reason), (1, 1), "c2 支撑性随物化落库");
 }
