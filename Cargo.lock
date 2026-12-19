@@ -601,38 +601,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "digua_file_sdk"
-version = "1.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df3c3d5a35c18480b648db3e57d5d1fc134664f429d9736e657c7094f6a21e93"
-dependencies = [
- "chrono",
- "digua_http_client",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "digua_http_client"
-version = "1.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b2ea625ffdd03f4100b0e1ce3ba4d8099951928631d3d161f2841bc26e13070"
-dependencies = [
- "async-trait",
- "hex",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "displaydoc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1361,6 +1329,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "idevance_file_sdk"
+version = "1.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2698ec2816bbb52cfe8aed764d59afe7d3bed6cdfb9b4dee1da8b7731c4439b"
+dependencies = [
+ "chrono",
+ "idevance_http_client",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "idevance_http_client"
+version = "1.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f16a5eecccaf0148f19feb9e957810c2a86c582b0ca56e54bfd91e522b04b6e"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures-core",
+ "hex",
+ "http",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "idna"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1888,7 +1890,7 @@ dependencies = [
  "chrono",
  "digua_common_consul",
  "digua_common_jwt",
- "digua_file_sdk",
+ "idevance_file_sdk",
  "pm-ai",
  "pm-application",
  "pm-domain",
@@ -1956,10 +1958,10 @@ dependencies = [
  "async-trait",
  "chrono",
  "digua_common_jwt",
- "digua_file_sdk",
  "idevance-artifact-client",
  "idevance-sem-protocol",
  "idevance-sem-sdk",
+ "idevance_file_sdk",
  "pm-ai",
  "pm-application",
  "pm-domain",
@@ -2317,12 +2319,14 @@ dependencies = [
  "tokio",
  "tokio-native-tls",
  "tokio-rustls",
+ "tokio-util",
  "tower",
  "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-streams",
  "web-sys",
  "webpki-roots",
 ]
@@ -3555,6 +3559,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23939e44bb9a5d7576fa2b563dc2e136628f1224e88a8deed09e04858b77871f"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasm-streams"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15053d8d85c7eccdbefef60f06769760a563c7f0a9d6902a13d35c7800b0ad65"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

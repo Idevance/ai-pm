@@ -95,7 +95,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for crate in digua_common_jwt digua_common_consul digua_file_sdk digua_http_client; do
+          for crate in digua_common_jwt digua_common_consul idevance_file_sdk idevance_http_client; do
             grep -A3 -F "name = \"$crate\"" Cargo.lock | grep -F "registry+https://github.com/rust-lang/crates.io-index"
           done
       - name: Build workspace from public registries
