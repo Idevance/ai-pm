@@ -9,7 +9,7 @@ sha2.workspace = true
 axum.workspace = true
 chrono.workspace = true
 digua_common_jwt.workspace = true
-digua_file_sdk.workspace = true
+idevance_file_sdk.workspace = true
 digua_common_consul.workspace = true
 pm-application = { path = "../../crates/pm-application" }
 # DK-A：对话载体判定的意图分类 LLM 实现（conversation_router_model）。

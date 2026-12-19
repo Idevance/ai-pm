@@ -84,7 +84,11 @@ wiremock = "0.6"
 # rustls/aws-lc-sys 构建链并保持 reqwest 的 native-tls 后端一致。
 digua_common_jwt = { version = "1.9.0", default-features = false, features = ["tls-native"] }
 digua_common_consul = { version = "1.9.0", default-features = false, features = ["tls-native"] }
-digua_file_sdk = { version = "1.9.0", default-features = false, features = ["tls-native"] }
+# File Service 消费 SDK：随 Idevance/infra 品牌迁移改名 idevance_file_sdk
+# （infra #93/#94，rev bb94a487；API 与 digua_file_sdk 1.9.0 完全同源）。
+# 内网 kellnr（crates.kudi.inter）亦有同名 1.9.0 发布，但 GitHub-hosted CI
+# runner 不可达内网，故按本仓既有 git-rev 钉源模式解析；infra 升版后随动 bump。
+idevance_file_sdk = { git = "https://github.com/Idevance/infra", rev = "bb94a487fed95ff42859343b85d6a9895041c825", default-features = false, features = ["tls-native"] }
 # SEM 执行通道 SDK：源码随本仓迁移（crates/idevance-sem-sdk），上游
 # Idevance/sem PR #36 head 2708cf7b（sem-sdks-integration-guide §3 既定缝）。
 idevance-sem-sdk = { path = "crates/idevance-sem-sdk" }

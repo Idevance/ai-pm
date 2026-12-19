@@ -9,7 +9,7 @@ idevance-sem-protocol.workspace = true
 idevance-sem-sdk.workspace = true
 url.workspace = true
 digua_common_jwt.workspace = true
-digua_file_sdk.workspace = true
+idevance_file_sdk.workspace = true
 reqwest.workspace = true
 pm-domain = { path = "../pm-domain" }
 sha2.workspace = true
