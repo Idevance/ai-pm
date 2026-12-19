@@ -469,13 +469,19 @@ pub async fn tr2_report(
 // ─────────────────────────────────────────────── 门禁挂载（§5，增量 2）
 
 /// TR2 计划路径阻止面（§5；OD-05）：提交 Task Plan revision 时，本计划
-/// 物化任务的主 WorkPackage 当前修订中必需且无交付方的结果标准。
-/// 返回 (work_package_code, criterion_key) 列表；非空 = 阻止提交。
+/// 连接的 WorkPackage 当前修订中必需且无交付方的结果标准。计划连接 =
+/// 任务书“指向”列命名的 WP（072 §7；首次提交即真实阻止）∪ 已物化任务
+/// 回链的 WP。交付方在该时点的形态：类型化交付指向（物化后）、分解指向，
+/// 或本计划修订“指向”列对该结果标准的交付承诺（经计划的路径上，计划
+/// 内容即交付计划）。返回 (work_package_code, criterion_key)；非空 = 阻止。
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn tr2_block_for_plan(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     project_id: Uuid,
     plan_id: Uuid,
+    named_work_packages: &[Uuid],
+    plan_named_criteria: &[Uuid],
 ) -> Result<Vec<(String, String)>, sqlx::Error> {
     sqlx::query_as(
         "SELECT w.code, c.criterion_key \
@@ -485,7 +491,7 @@ pub(crate) async fn tr2_block_for_plan(
           AND w.id = c.work_package_id \
          WHERE c.tenant_id = $1 AND c.project_id = $2 \
            AND c.work_package_revision_id = w.current_revision_id AND c.required \
-           AND w.id IN ( \
+           AND (w.id IN ( \
              SELECT DISTINCT wpt.work_package_id \
              FROM delivery.task t \
              JOIN delivery.work_package_task wpt \
@@ -494,6 +500,8 @@ pub(crate) async fn tr2_block_for_plan(
              WHERE t.tenant_id = $1 AND t.project_id = $2 \
                AND t.plan_revision_id IN ( \
                  SELECT id FROM plan.task_plan_revision WHERE plan_id = $3)) \
+             OR w.id = ANY($4)) \
+           AND NOT (c.id = ANY($5)) \
            AND NOT EXISTS (SELECT 1 FROM delivery.task_criterion_delivery_ref d \
                             WHERE d.tenant_id = c.tenant_id \
                               AND d.outcome_criterion_id = c.id) \
@@ -505,17 +513,21 @@ pub(crate) async fn tr2_block_for_plan(
     .bind(tenant_id)
     .bind(project_id)
     .bind(plan_id)
+    .bind(named_work_packages)
+    .bind(plan_named_criteria)
     .fetch_all(conn)
     .await
 }
 
-/// TR1 计划路径报告面（§5，只报告不阻止）：本计划物化任务的主 WP 所 realize
-/// 的需求修订中，未覆盖 AC 与无下游指向的 realizes 链接，随计划审批材料呈现。
+/// TR1 计划路径报告面（§5，只报告不阻止）：本计划连接的 WP 所 realize 的
+/// 需求修订中，未覆盖 AC 与无下游指向的 realizes 链接，随计划审批材料呈现。
+/// 连接来源同 TR2（指向列命名 ∪ 物化回链）。
 pub(crate) async fn tr1_report_for_plan(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     project_id: Uuid,
     plan_id: Uuid,
+    named_work_packages: &[Uuid],
 ) -> Result<Vec<Tr1Row>, sqlx::Error> {
     sqlx::query_as(
         "WITH plan_wps AS ( \
@@ -526,7 +538,9 @@ pub(crate) async fn tr1_report_for_plan(
             AND wpt.task_id = t.id \
            WHERE t.tenant_id = $1 AND t.project_id = $2 \
              AND t.plan_revision_id IN ( \
-               SELECT id FROM plan.task_plan_revision WHERE plan_id = $3)), \
+               SELECT id FROM plan.task_plan_revision WHERE plan_id = $3) \
+           UNION \
+           SELECT work_package_id FROM UNNEST($4::uuid[]) AS u(work_package_id)), \
          pinned AS ( \
            SELECT DISTINCT wpr.requirement_id, wpr.requirement_revision_id \
            FROM delivery.work_package_requirement wpr \
@@ -564,6 +578,7 @@ pub(crate) async fn tr1_report_for_plan(
     .bind(tenant_id)
     .bind(project_id)
     .bind(plan_id)
+    .bind(named_work_packages)
     .fetch_all(conn)
     .await
 }

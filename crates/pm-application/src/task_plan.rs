@@ -87,6 +87,22 @@ pub struct PlanTaskDraft {
     /// 变更标记（重拆 diff 用：add/update/remove）。
     #[serde(default)]
     pub change: Option<String>,
+    /// 任务书“指向”列（072 §7；DEV-TASK-080）：该任务每条验收标准交付的
+    /// 结果标准及其所属 WorkPackage 修订。提交时做 TR5 式校验（结果标准必须
+    /// 在钉住的修订上），并作为 TR1/TR2 计划路径作用域（计划命名的 WP）。
+    #[serde(default)]
+    pub deliveries: Vec<PlanCriterionDelivery>,
+}
+
+/// 任务书“指向”列的一格（072 §7）。
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct PlanCriterionDelivery {
+    /// 对应 `acceptance_criteria` 的下标（从 0）。
+    pub criterion_index: usize,
+    /// 该验收标准交付的结果标准。
+    pub outcome_criterion_id: Uuid,
+    /// 结果标准所属的 WorkPackage 修订。
+    pub work_package_revision_id: Uuid,
 }
 
 #[derive(Debug, Serialize)]
@@ -202,6 +218,57 @@ pub fn validate_plan_tasks(tasks: &[PlanTaskDraft]) -> Result<(), String> {
 
 fn build_revision_content(tasks: &[PlanTaskDraft]) -> Value {
     json!({ "tasks": tasks })
+}
+
+/// 指向列校验（072 §4.2 TR5 同型；072 §7；DEV-TASK-080）：每条指向的
+/// 结果标准必须存在于钉住的 WorkPackage 修订且属本项目；criterion_index
+/// 必须落在该任务的验收标准范围内。返回计划命名（去重）的 WP 集合与
+/// 结果标准集合——前者供 TR1/TR2 作用域（首次提交即真实阻止），后者是
+/// 提交时点的交付方承诺（072 §5 TR2 经计划的路径）。
+pub(crate) async fn validate_plan_deliveries(
+    conn: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    tasks: &[PlanTaskDraft],
+) -> Result<(Vec<Uuid>, Vec<Uuid>), PmWriteError> {
+    let mut named = std::collections::BTreeSet::new();
+    let mut named_criteria = std::collections::BTreeSet::new();
+    for t in tasks {
+        for d in &t.deliveries {
+            if d.criterion_index >= t.acceptance_criteria.len() {
+                return Err(PmWriteError::ValidationMsg(format!(
+                    "plan task {:?} delivery points at criterion index {} but only {} criteria are listed",
+                    t.key, d.criterion_index, t.acceptance_criteria.len()
+                )));
+            }
+            let wp: Option<Uuid> = sqlx::query_scalar(
+                "SELECT wr.work_package_id \
+                 FROM delivery.work_package_revision wr \
+                 JOIN delivery.work_package_outcome_criterion oc \
+                   ON oc.tenant_id = wr.tenant_id AND oc.project_id = wr.project_id \
+                  AND oc.work_package_revision_id = wr.id \
+                 WHERE wr.tenant_id = $1 AND wr.project_id = $2 \
+                   AND wr.id = $3 AND oc.id = $4",
+            )
+            .bind(tenant_id)
+            .bind(project_id)
+            .bind(d.work_package_revision_id)
+            .bind(d.outcome_criterion_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(PmWriteError::Db)?;
+            let Some(wp) = wp else {
+                return Err(PmWriteError::ValidationMsg(format!(
+                    "plan task {:?} delivery points at outcome criterion {} that does not \
+                     exist on work package revision {}",
+                    t.key, d.outcome_criterion_id, d.work_package_revision_id
+                )));
+            };
+            named.insert(wp);
+            named_criteria.insert(d.outcome_criterion_id);
+        }
+    }
+    Ok((named.into_iter().collect(), named_criteria.into_iter().collect()))
 }
 
 /// 项目内顺序发号（通用实现见 `pm_write::next_code`）。
@@ -605,7 +672,7 @@ pub async fn submit_plan_revision(
         TaskPlanStatus::InReview,
         "illegal plan status transition to in_review",
     )?;
-    let (version, state, content_hash, _) =
+    let (version, state, content_hash, content) =
         lock_plan_revision(&mut tx, tenant_id, plan_id, revision_id).await?;
     let from_rev = parse_revision_state(&state)?;
     transition_or_conflict(
@@ -614,15 +681,33 @@ pub async fn submit_plan_revision(
         TaskPlanRevisionState::Submitted,
         "illegal plan revision transition to submitted",
     )?;
-    // 076（072 候选稿 §5，DEV-决策-010）：计划路径的 TR1/TR2 挂载。
-    // TR2 阻止：本计划物化任务的主 WorkPackage 当前修订中必需且无交付方的
-    // 结果标准列出并拒绝提交（OD-05）。TR1 只报告：未覆盖 AC / 无下游指向的
-    // realizes 链接随提交审计呈现。计划修订内容尚未携带类型化指向（§7 的
-    // "指向"列未实现），作用域以物化任务回链为准；首次提交（尚无物化任务）
-    // 无可查对象，如实放行——非计划路径与首次提交的覆盖指示由覆盖读模型
-    // （§4.3 派生状态）与 ready 受控转换点的 TR3 承载。
+    // 076（072 候选稿 §5，DEV-决策-010）+ 072 §7 指向列（DEV-TASK-080）：
+    // 计划路径的 TR1/TR2 挂载。TR5 式校验：任务书“指向”列命名的结果标准
+    // 必须存在于钉住的 WorkPackage 修订（无效阻止提交）。TR2 阻止：本计划
+    // 连接的 WorkPackage（指向列命名 ∪ 物化任务回链）当前修订中必需且无
+    // 交付方的结果标准列出并拒绝提交（OD-05）——指向列使命名 WP 在首次
+    // 提交即被检查（076 记录的“首次提交空放行”残余闭合）。TR1 只报告：
+    // 未覆盖 AC / 无下游指向的 realizes 链接随提交审计呈现。计划未连接
+    // 任何 WP（无指向、无物化）时无可查对象，如实放行；非计划路径的覆盖
+    // 指示由覆盖读模型（§4.3 派生状态）与 ready 受控转换点的 TR3 承载。
+    // 计划级 TR3（逐条交付/支撑性）仍留待计划判据结构化增量（见任务档案
+    // Non-goals）。
+    let tasks: Vec<PlanTaskDraft> = serde_json::from_value(
+        content
+            .get("tasks")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    )
+    .map_err(|e| PmWriteError::ValidationMsg(format!("revision content.tasks malformed: {e}")))?;
+    let (named_wps, named_criteria) =
+        validate_plan_deliveries(&mut tx, tenant_id, project_id, &tasks).await?;
     let tr2_missing = crate::work_package_traceability::tr2_block_for_plan(
-        &mut tx, tenant_id, project_id, plan_id,
+        &mut tx,
+        tenant_id,
+        project_id,
+        plan_id,
+        &named_wps,
+        &named_criteria,
     )
     .await
     .map_err(PmWriteError::Db)?;
@@ -637,7 +722,11 @@ pub async fn submit_plan_revision(
         )));
     }
     let tr1_rows = crate::work_package_traceability::tr1_report_for_plan(
-        &mut tx, tenant_id, project_id, plan_id,
+        &mut tx,
+        tenant_id,
+        project_id,
+        plan_id,
+        &named_wps,
     )
     .await
     .map_err(PmWriteError::Db)?;

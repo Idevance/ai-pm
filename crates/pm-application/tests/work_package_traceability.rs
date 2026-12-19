@@ -1132,3 +1132,204 @@ async fn impact_closure_reaches_ac_through_example(pool: PgPool) {
     .unwrap();
     assert!(rows3.is_empty(), "{rows3:?}");
 }
+
+/// U-1 后续（DEV-TASK-080；072 §7 指向列）：任务书“指向”列使命名 WP 后，
+/// TR2 在首次提交即真实检查（076 记录的“首次提交空放行”残余闭合）；
+/// 指向列的交付承诺在该时点计为交付方；无效指向 TR5 式拒绝。
+#[sqlx::test(migrations = "../../migrations")]
+async fn tr2_first_submission_blocking_via_plan_pointers(pool: PgPool) {
+    let fx = fixture(&pool, "PP-A").await;
+    let (_req_id, rev_id, _key) = approved_requirement(&pool, &fx, "PP-1").await;
+
+    // WP 两条必需结果标准。
+    let wp = work_package::create_work_package(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        serde_json::from_value(serde_json::json!({
+            "code": "PP-W1", "markdown": "# WP\n",
+            "criteria": [
+                {"criterion_key": "OC-1", "ordinal": 1, "required": true,
+                 "verification_kind": "automated_test", "criterion_definition_hash": "h1"},
+                {"criterion_key": "OC-2", "ordinal": 2, "required": true,
+                 "verification_kind": "manual", "criterion_definition_hash": "h2"}
+            ]
+        }))
+        .unwrap(),
+        &fx.root,
+        fx.human_id,
+    )
+    .await
+    .unwrap();
+    let wp_rev: Uuid =
+        sqlx::query_scalar("SELECT current_revision_id FROM delivery.work_package WHERE id = $1")
+            .bind(wp.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let crit: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, criterion_key FROM delivery.work_package_outcome_criterion \
+         WHERE work_package_revision_id = $1 ORDER BY ordinal",
+    )
+    .bind(wp_rev)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let cid1 = crit.iter().find(|(_, k)| k == "OC-1").unwrap().0;
+    let cid2 = crit.iter().find(|(_, k)| k == "OC-2").unwrap().0;
+
+    let mk_plan = |code: &str, deliveries: serde_json::Value| {
+        serde_json::from_value::<pm_application::task_plan::CreatePlanRequest>(serde_json::json!({
+            "title": format!("计划 {code}"),
+            "tasks": [{
+                "key": "T1",
+                "title": "任务 T1",
+                "acceptance_criteria": ["c1", "c2"],
+                "deliveries": deliveries
+            }]
+        }))
+        .unwrap()
+    };
+    fn assert_err_contains(body: &str, needle: &str) {
+        assert!(body.contains(needle), "{body}");
+    }
+
+    // ① 无指向：计划未连接任何 WP → 如实放行（非本任务残余）。
+    let plan_a = pm_application::task_plan::create_plan(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        mk_plan("PP-A", serde_json::json!([])),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let rev_a: Uuid =
+        sqlx::query_scalar("SELECT current_revision_id FROM plan.task_plan WHERE id = $1")
+            .bind(plan_a.plan.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    pm_application::task_plan::submit_plan_revision(
+        &pool, SYSTEM_TENANT, plan_a.plan.id, rev_a, &fx.human,
+    )
+    .await
+    .unwrap();
+
+    // ② 指向只覆盖 OC-1 → 命名 WP 进作用域，OC-2 无交付方 → 首次提交阻止。
+    let plan_b = pm_application::task_plan::create_plan(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        mk_plan(
+            "PP-B",
+            serde_json::json!([{ "criterion_index": 0, "outcome_criterion_id": cid1,
+                                 "work_package_revision_id": wp_rev }]),
+        ),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let rev_b: Uuid =
+        sqlx::query_scalar("SELECT current_revision_id FROM plan.task_plan WHERE id = $1")
+            .bind(plan_b.plan.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let err = pm_application::task_plan::submit_plan_revision(
+        &pool, SYSTEM_TENANT, plan_b.plan.id, rev_b, &fx.human,
+    )
+    .await
+    .unwrap_err();
+    assert_err_contains(&format!("{err:?}"), "OC-2");
+
+    // ③ 指向补齐 OC-1+OC-2 → 提交放行（指向列计为交付方承诺）。
+    let plan_c = pm_application::task_plan::create_plan(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        mk_plan(
+            "PP-C",
+            serde_json::json!([
+                { "criterion_index": 0, "outcome_criterion_id": cid1,
+                  "work_package_revision_id": wp_rev },
+                { "criterion_index": 1, "outcome_criterion_id": cid2,
+                  "work_package_revision_id": wp_rev }
+            ]),
+        ),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let rev_c: Uuid =
+        sqlx::query_scalar("SELECT current_revision_id FROM plan.task_plan WHERE id = $1")
+            .bind(plan_c.plan.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    pm_application::task_plan::submit_plan_revision(
+        &pool, SYSTEM_TENANT, plan_c.plan.id, rev_c, &fx.human,
+    )
+    .await
+    .unwrap();
+
+    // ④ 指向不存在的结果标准 → TR5 式拒绝。
+    let plan_d = pm_application::task_plan::create_plan(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        mk_plan(
+            "PP-D",
+            serde_json::json!([{ "criterion_index": 0, "outcome_criterion_id": Uuid::new_v4(),
+                                 "work_package_revision_id": wp_rev }]),
+        ),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let rev_d: Uuid =
+        sqlx::query_scalar("SELECT current_revision_id FROM plan.task_plan WHERE id = $1")
+            .bind(plan_d.plan.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let err = pm_application::task_plan::submit_plan_revision(
+        &pool, SYSTEM_TENANT, plan_d.plan.id, rev_d, &fx.human,
+    )
+    .await
+    .unwrap_err();
+    assert_err_contains(&format!("{err:?}"), "does not exist on work package revision");
+
+    // ⑤ criterion_index 越界 → 拒绝。
+    let plan_e = pm_application::task_plan::create_plan(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        serde_json::from_value(serde_json::json!({
+            "title": "计划 PP-E",
+            "tasks": [{
+                "key": "T1",
+                "title": "任务 T1",
+                "acceptance_criteria": ["c1"],
+                "deliveries": [{ "criterion_index": 1, "outcome_criterion_id": cid1,
+                                 "work_package_revision_id": wp_rev }]
+            }]
+        }))
+        .unwrap(),
+        &fx.human,
+    )
+    .await
+    .unwrap();
+    let rev_e: Uuid =
+        sqlx::query_scalar("SELECT current_revision_id FROM plan.task_plan WHERE id = $1")
+            .bind(plan_e.plan.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let err = pm_application::task_plan::submit_plan_revision(
+        &pool, SYSTEM_TENANT, plan_e.plan.id, rev_e, &fx.human,
+    )
+    .await
+    .unwrap_err();
+    assert_err_contains(&format!("{err:?}"), "criterion index");
+}
