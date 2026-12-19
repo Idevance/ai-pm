@@ -9,8 +9,8 @@ use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::command_executor::{
     ActorKind, CommandSource, ExecutionContext, PgCommandExecutor,
 };
-use pm_application::PolicyEngine;
 use pm_application::work_package_milestone_acceptance as ma;
+use pm_application::PolicyEngine;
 use pm_domain::ProjectCommand;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -158,7 +158,10 @@ async fn sign_acceptance_full_flow_with_baseline_and_idempotency(pool: PgPool) {
 
     // ② 完整证据 → 单事务写入：验收记录 + 证据 + 状态翻转。
     let receipt = ex
-        .execute(mk_cmd(1, evidence.clone(), "证据齐备，正式验收"), ctx.clone())
+        .execute(
+            mk_cmd(1, evidence.clone(), "证据齐备，正式验收"),
+            ctx.clone(),
+        )
         .await
         .unwrap();
     assert_eq!(receipt.resulting_revision, 2);
@@ -189,16 +192,20 @@ async fn sign_acceptance_full_flow_with_baseline_and_idempotency(pool: PgPool) {
 
     // ③ 幂等重放（expected_revision 过期仍返回原结果；§6.3 第 2/5 条）。
     let replay = ex
-        .execute(mk_cmd(1, evidence.clone(), "证据齐备，正式验收"), ctx.clone())
+        .execute(
+            mk_cmd(1, evidence.clone(), "证据齐备，正式验收"),
+            ctx.clone(),
+        )
         .await
         .unwrap();
     assert_eq!(replay.resulting_revision, 2);
-    let acc_count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM delivery.milestone_acceptance WHERE milestone_id = $1")
-            .bind(milestone_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let acc_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM delivery.milestone_acceptance WHERE milestone_id = $1",
+    )
+    .bind(milestone_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(acc_count, 1);
 
     // ④ 同基线不同载荷 → 拒绝。
@@ -206,7 +213,10 @@ async fn sign_acceptance_full_flow_with_baseline_and_idempotency(pool: PgPool) {
         .execute(mk_cmd(2, evidence.clone(), "另一条理由"), ctx.clone())
         .await
         .unwrap_err();
-    assert!(format!("{err:?}").contains("different command payload"), "{err:?}");
+    assert!(
+        format!("{err:?}").contains("different command payload"),
+        "{err:?}"
+    );
 
     // ⑤ 新基线 + 再次验收（reaccept 形态）：新验收记录、状态推进。
     let rev2 = ma::propose_acceptance_baseline(
@@ -261,12 +271,13 @@ async fn sign_acceptance_full_flow_with_baseline_and_idempotency(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(receipt2.resulting_revision, 3);
-    let acc_total: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM delivery.milestone_acceptance WHERE milestone_id = $1")
-            .bind(milestone_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let acc_total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM delivery.milestone_acceptance WHERE milestone_id = $1",
+    )
+    .bind(milestone_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(acc_total, 2);
 }
 
@@ -303,11 +314,12 @@ async fn legacy_sign_acceptance_without_baseline_unchanged(pool: PgPool) {
         milestone_state(&pool, milestone_id).await,
         ("accepted".to_string(), 2)
     );
-    let acc_bare: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM delivery.milestone_acceptance WHERE milestone_id = $1")
-            .bind(milestone_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let acc_bare: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM delivery.milestone_acceptance WHERE milestone_id = $1",
+    )
+    .bind(milestone_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(acc_bare, 0);
 }

@@ -592,7 +592,7 @@ impl PgCommandExecutor {
         })
     }
 
-/// 冷启动批量建里程碑：同一项目内按名称幂等复用。
+    /// 冷启动批量建里程碑：同一项目内按名称幂等复用。
     async fn create_milestones(
         &self,
         milestones: Vec<MilestoneDraft>,

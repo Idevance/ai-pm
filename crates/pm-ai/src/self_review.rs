@@ -162,10 +162,10 @@ mod tests {
             project_id: uuid::Uuid::nil(),
             milestone_id: uuid::Uuid::nil(),
             expected_revision: 4,
-                    acceptance_revision_id: None,
-                    evidence: Vec::new(),
-                    decision_reason: None,
-                }
+            acceptance_revision_id: None,
+            evidence: Vec::new(),
+            decision_reason: None,
+        }
     }
 
     fn adjust_milestone_plan() -> ProjectCommand {
