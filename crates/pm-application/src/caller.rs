@@ -61,6 +61,11 @@ pub enum DeviceClaimIgnoredReason {
     NotOwner,
     /// 设备已被撤销。
     Revoked,
+    /// 团队归属设备（DEV-TASK-084）：X-Header 声明路径**默认拒绝**——该路径
+    /// 的声明语义是「设备 owner 本人声明自己的设备」，团队设备没有个人 owner，
+    /// 不接受任何人的 X-Header 声明（明确语义，设计 §4.10 / DEV-REVIEW-075
+    /// F-03；团队设备的归因主路径是凭据即声明，不受影响）。
+    TeamOwned,
 }
 
 impl DeviceClaimIgnoredReason {
@@ -72,6 +77,7 @@ impl DeviceClaimIgnoredReason {
             Self::NotFound => "not_found",
             Self::NotOwner => "not_owner",
             Self::Revoked => "revoked",
+            Self::TeamOwned => "team_owned",
         }
     }
 }

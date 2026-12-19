@@ -200,6 +200,21 @@ impl GuardQueryRepo for PgGuardQueryRepo {
         Ok(owner)
     }
 
+    async fn device_ownership(
+        &self,
+        tenant_id: Uuid,
+        device_id: Uuid,
+    ) -> Result<Option<(String, Option<Uuid>, Option<Uuid>)>, sqlx::Error> {
+        let row: Option<(String, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+            "SELECT owner_kind, owner_principal_id, owner_team_id                FROM devenv.device WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(device_id)
+        .bind(tenant_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
     async fn discovery_question_exists(
         &self,
         tenant_id: Uuid,

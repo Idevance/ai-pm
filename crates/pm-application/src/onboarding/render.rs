@@ -120,6 +120,11 @@ pub fn to_markdown(guide: &Guide) -> String {
     out.push_str(&format!(
         "向用户当面索取个人访问令牌（若用户仅有账号密码，可让用户或代理调用 `POST {base}/v1/iam/auth/login` 获取 `access_token`），然后按顺序调用以下 REST 接口（请求头带 `\"Authorization\": \"Bearer {API_KEY_PLACEHOLDER}\"`）：\n\n"
     ));
+    // DEV-TASK-084（设计 §4.10 / OD-07）：团队凭据路径指引——无人值守 Harness
+    // 登记团队名下设备；个人流程保留给有个人在场的场景。
+    out.push_str(
+        "> **无人值守 Harness（团队凭据路径，推荐）**：若该执行端将由团队长期无人值守使用，请让**团队 Owner** 在第 3 步登记设备的请求体中增加 `\"owner_team_id\": \"<TEAM_ID>\"`（并**不要**传 `is_runner`，团队设备不接受 true）——签发出的 `cpk_` 凭据归团队名下，不依赖任何个人账号（成员停用/移除不影响凭据），可见范围 = 该团队的项目；后续个人设备登记请省略 `owner_team_id`。\n\n",
+    );
     out.push_str(&format!(
         "1. **校验身份**：`GET {base}/v1/pm/me` → 确认 `is_active == true`。\n\
          2. **查询目标项目与仓库**：`GET {base}/v1/pm/projects` 与 `GET {base}/v1/pm/projects/{{project_id}}/repositories`，确定要绑定的 `project_id` 与仓库 ID 列表。\n\

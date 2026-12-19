@@ -103,8 +103,8 @@ impl PlatformOpsRepo for PgPlatformOpsRepo {
     async fn device_status(
         &self,
         device_id: Uuid,
-    ) -> Result<Option<(Uuid, Uuid, String)>, sqlx::Error> {
-        let row: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+    ) -> Result<Option<(Uuid, Option<Uuid>, String)>, sqlx::Error> {
+        let row: Option<(Uuid, Option<Uuid>, String)> = sqlx::query_as(
             "SELECT tenant_id, owner_principal_id, status FROM devenv.device WHERE id = $1",
         )
         .bind(device_id)

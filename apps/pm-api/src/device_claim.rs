@@ -95,8 +95,17 @@ pub(crate) async fn attach_device_claim(
                     Err(_) => Some(DeviceClaimIgnoredReason::Malformed),
                     Ok(device_id) => match device_status(&state, device_id).await {
                         None => Some(DeviceClaimIgnoredReason::NotFound),
+                        // DEV-TASK-084（设计 §4.10 / DEV-REVIEW-075 F-03）：团队
+                        // 归属设备没有个人 owner（owner_principal_id 为空），
+                        // X-Header 声明路径**默认拒绝**（TeamOwned，明确语义并
+                        // 审计留痕）——该路径的语义是「设备 owner 本人声明自己
+                        // 的设备」；团队设备的归因主路径是凭据即声明
+                        //（ClientChannel 扩展，上方分支原样放行），不受影响。
+                        Some((tenant_id, None, _)) if tenant_id == caller.tenant_id => {
+                            Some(DeviceClaimIgnoredReason::TeamOwned)
+                        }
                         Some((tenant_id, owner, _))
-                            if tenant_id != caller.tenant_id || owner != caller.principal_id =>
+                            if tenant_id != caller.tenant_id || owner != Some(caller.principal_id) =>
                         {
                             Some(DeviceClaimIgnoredReason::NotOwner)
                         }
@@ -130,7 +139,8 @@ pub(crate) async fn attach_device_claim(
 }
 
 /// 一次设备查询：返回 `(tenant_id, owner, status)`；不存在 → None。
-async fn device_status(state: &AppState, device_id: Uuid) -> Option<(Uuid, Uuid, String)> {
+/// `owner` 可空（0075 团队归属设备为 NULL——上方按 TeamOwned 分流）。
+async fn device_status(state: &AppState, device_id: Uuid) -> Option<(Uuid, Option<Uuid>, String)> {
     platform_ops_repo(&state.pool)
         .device_status(device_id)
         .await
