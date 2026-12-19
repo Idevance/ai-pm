@@ -123,6 +123,7 @@ fn register_req(id: Option<Uuid>) -> RegisterDeviceRequest {
         executor_kind: Some("codex".into()),
         executor_version: Some("0.163".into()),
         is_runner: None,
+        owner_team_id: None,
     }
 }
 

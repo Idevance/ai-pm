@@ -314,6 +314,7 @@ async fn c176_device_claim_valid_lands_executor_id_and_audit(pool: PgPool) {
             executor_kind: Some("codex".into()),
             executor_version: None,
             is_runner: None,
+            owner_team_id: None,
         },
     )
     .await
@@ -395,7 +396,7 @@ async fn c176_device_claim_valid_lands_executor_id_and_audit(pool: PgPool) {
 }
 
 fn member_identity_of(caller: &CallerContext) -> Option<Uuid> {
-    caller.human.identity_id
+    caller.human().and_then(|human| human.identity_id)
 }
 
 fn fx_member_human(fx: &Fx) -> HumanActor {
