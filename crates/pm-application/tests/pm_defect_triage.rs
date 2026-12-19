@@ -751,10 +751,17 @@ async fn triage_materials_three_way(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn rule_ref_materials_via_covering_example(pool: PgPool) {
     let fx = fixture(&pool, "DR-F").await;
-    let issue_id =
-        issue_risk::create_issue(&pool, SYSTEM_TENANT, fx.project_id, "缺陷 F", None, None, &fx.human)
-            .await
-            .unwrap();
+    let issue_id = issue_risk::create_issue(
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        "缺陷 F",
+        None,
+        None,
+        &fx.human,
+    )
+    .await
+    .unwrap();
 
     // 已确认修订（经 C9 门）：AC 只指向例子，例子检查 R-1。
     let entry = requirement::create_requirement(
@@ -782,13 +789,12 @@ async fn rule_ref_materials_via_covering_example(pool: PgPool) {
     requirement::submit_revision(&pool, SYSTEM_TENANT, entry.id, rev1, &fx.human, &root)
         .await
         .unwrap();
-    let (hash,): (String,) = sqlx::query_as(
-        "SELECT content_hash FROM delivery.requirement_revision WHERE id = $1",
-    )
-    .bind(rev1)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let (hash,): (String,) =
+        sqlx::query_as("SELECT content_hash FROM delivery.requirement_revision WHERE id = $1")
+            .bind(rev1)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     requirement::confirm_revision(
         &pool,
         SYSTEM_TENANT,
@@ -868,7 +874,13 @@ async fn rule_ref_materials_via_covering_example(pool: PgPool) {
     .await
     .unwrap();
     pm_application::work_package::assign_primary_task(
-        &pool, SYSTEM_TENANT, fx.project_id, task_id, wp.id, None, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        task_id,
+        wp.id,
+        None,
+        fx.human_id,
     )
     .await
     .unwrap();
@@ -883,7 +895,13 @@ async fn rule_ref_materials_via_covering_example(pool: PgPool) {
     .await
     .unwrap();
     pm_application::work_package_traceability::save_delivery_ref(
-        &pool, SYSTEM_TENANT, fx.project_id, tc_id, cid, None, fx.human_id,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        tc_id,
+        cid,
+        None,
+        fx.human_id,
     )
     .await
     .unwrap();

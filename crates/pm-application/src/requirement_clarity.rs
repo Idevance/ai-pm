@@ -762,9 +762,10 @@ mod tests {
     #[test]
     fn no_acceptance_field_is_optional_in_json() {
         // 已确认修订的内容没有该字段，必须仍能解析（DEV-决策-012 U-1c 不追溯）。
-        let legacy: Vec<ClarityItem> =
-            serde_json::from_value(serde_json::json!([{ "id": "R-1", "kind": "rule", "text": "t" }]))
-                .unwrap();
+        let legacy: Vec<ClarityItem> = serde_json::from_value(
+            serde_json::json!([{ "id": "R-1", "kind": "rule", "text": "t" }]),
+        )
+        .unwrap();
         assert!(legacy[0].no_acceptance.is_none());
         let marked: Vec<ClarityItem> = serde_json::from_value(serde_json::json!([
             {

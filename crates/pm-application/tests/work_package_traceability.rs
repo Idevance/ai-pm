@@ -1026,13 +1026,12 @@ async fn impact_closure_reaches_ac_through_example(pool: PgPool) {
     requirement::submit_revision(&pool, SYSTEM_TENANT, entry.id, rev1, &fx.human, &fx.root)
         .await
         .unwrap();
-    let (hash,): (String,) = sqlx::query_as(
-        "SELECT content_hash FROM delivery.requirement_revision WHERE id = $1",
-    )
-    .bind(rev1)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let (hash,): (String,) =
+        sqlx::query_as("SELECT content_hash FROM delivery.requirement_revision WHERE id = $1")
+            .bind(rev1)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     requirement::confirm_revision(
         &pool,
         SYSTEM_TENANT,
@@ -1100,10 +1099,15 @@ async fn impact_closure_reaches_ac_through_example(pool: PgPool) {
 
     // rev2：只改规则文本。EX-1、AC-1 自身未变——闭包须沿引用传递：
     // R-1(direct) → EX-1(referenced) → AC-1(referenced)。
-    let rev2 = new_approved_revision(&pool, &fx, entry.id, via_example_items("规则原文（修订）"))
-        .await;
+    let rev2 =
+        new_approved_revision(&pool, &fx, entry.id, via_example_items("规则原文（修订）")).await;
     let rows = work_package_traceability::impact_of_requirement_revision_change(
-        &pool, SYSTEM_TENANT, fx.project_id, entry.id, rev1, rev2,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        entry.id,
+        rev1,
+        rev2,
     )
     .await
     .unwrap();
@@ -1117,7 +1121,12 @@ async fn impact_closure_reaches_ac_through_example(pool: PgPool) {
     let rev3 =
         new_approved_revision(&pool, &fx, entry.id, via_example_items("规则原文（修订）")).await;
     let rows3 = work_package_traceability::impact_of_requirement_revision_change(
-        &pool, SYSTEM_TENANT, fx.project_id, entry.id, rev2, rev3,
+        &pool,
+        SYSTEM_TENANT,
+        fx.project_id,
+        entry.id,
+        rev2,
+        rev3,
     )
     .await
     .unwrap();

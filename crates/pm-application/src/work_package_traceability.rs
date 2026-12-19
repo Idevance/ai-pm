@@ -800,7 +800,10 @@ async fn requirement_item_closure(
                 closure.insert((*k).to_string(), ("direct".into(), "deleted".into()));
             }
             Some(t) if **t != **f => {
-                closure.insert((*k).to_string(), ("direct".into(), "content_changed".into()));
+                closure.insert(
+                    (*k).to_string(),
+                    ("direct".into(), "content_changed".into()),
+                );
             }
             Some(_) => {}
         }

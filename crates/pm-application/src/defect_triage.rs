@@ -582,9 +582,8 @@ pub async fn triage_materials_for_ref(
                         .collect()
                 }
                 // 例子引用：直接指向该例子的验收标准。
-                _ => {
-                    sqlx::query_scalar(
-                        "SELECT item->>'id' \
+                _ => sqlx::query_scalar(
+                    "SELECT item->>'id' \
                          FROM delivery.requirement_revision rr, \
                               jsonb_array_elements(rr.content->'items') item \
                          WHERE rr.id = $1 \
@@ -592,13 +591,12 @@ pub async fn triage_materials_for_ref(
                            AND COALESCE(item->>'deleted', 'false') <> 'true' \
                            AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(item->'refs') ref \
                                         WHERE ref = $2)",
-                    )
-                    .bind(rev)
-                    .bind(&item_key)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(PmWriteError::Db)?
-                }
+                )
+                .bind(rev)
+                .bind(&item_key)
+                .fetch_all(pool)
+                .await
+                .map_err(PmWriteError::Db)?,
             };
             let mut rows: Vec<TaskCriterionMaterial> = Vec::new();
             for key in keys {
