@@ -42,6 +42,7 @@ pub mod pm_lists;
 pub mod pm_plans;
 pub mod pm_repositories;
 pub mod pm_requirement_read;
+pub mod pm_defect_triage;
 pub mod pm_requirements;
 pub mod pm_traceability;
 pub mod pm_work_packages;
