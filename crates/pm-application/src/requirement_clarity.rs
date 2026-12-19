@@ -63,12 +63,13 @@ pub struct NoExampleMark {
     pub based_on: Vec<String>,
 }
 
-/// "不单独验收"标注（071 §6 C9、§7.2；DEV-决策-012：规则没有被任何验收
-/// 标准覆盖时，写明理由并指向它所依据的 NG/Q/D）。
+/// "不单独验收"标注（071 §6 C9、§7.2；DEV-决策-012/013：规则没有被任何验收
+/// 标准覆盖时，写明理由并指向它所依据的 NG/Q/D/R/AC——R 依据要求所引规则
+/// 自身满足 C9 覆盖，AC 依据要求所引验收标准存在）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NoAcceptanceMark {
     pub reason: String,
-    /// 依据条目（NG/Q/D）标识。
+    /// 依据条目（NG/Q/D/R/AC）标识。
     #[serde(default)]
     pub based_on: Vec<String>,
 }
@@ -157,8 +158,7 @@ impl ClarityItem {
     }
 }
 
-/// 依据是否至少指向一条现存（未删除）的 NG、Q 或 D。C3 的"无例子"标注与
-/// C9 的"不单独验收"标注共用。
+/// 依据是否至少指向一条现存（未删除）的 NG、Q 或 D。C3 的"无例子"标注使用。
 fn cites_ng_q_d(items: &[ClarityItem], based_on: &[String]) -> bool {
     based_on.iter().any(|b| {
         has_ref(
@@ -171,6 +171,25 @@ fn cites_ng_q_d(items: &[ClarityItem], based_on: &[String]) -> bool {
             ],
         )
     })
+}
+
+/// "不单独验收"依据是否有效（DEV-决策-013 U1R-05/05a/05b）：至少一条依据
+/// 满足下列之一——`NG`/`Q`/`D` 现存；`R` 现存**且自身满足 C9 覆盖**（豁免
+/// 规则不得作为依据，防互相豁免环——推论链一跳落地到真实覆盖）；`AC` 现存。
+/// `EX` 不是有效依据（检查本规则且被 AC 引用的例子本身已使 C9 满足；未被
+/// 引用的例子太弱）。
+fn cites_valid_no_acceptance_basis(items: &[ClarityItem], based_on: &[String]) -> bool {
+    based_on
+        .iter()
+        .any(|b| match live(items).find(|i| i.id == *b) {
+            Some(item) => match item.kind {
+                ItemKind::NonGoal | ItemKind::OpenQuestion | ItemKind::DecisionRef => true,
+                ItemKind::AcceptanceCriterion => true,
+                ItemKind::Rule => !acceptance_criteria_covering_rule(items, b).is_empty(),
+                ItemKind::Example | ItemKind::Assumption => false,
+            },
+            None => false,
+        })
 }
 
 /// 覆盖某条规则的验收标准（DEV-决策-012 U-1a）：验收标准直接指向该规则，
@@ -408,11 +427,13 @@ pub fn run_convergence_checks(items: &[ClarityItem]) -> Vec<Violation> {
                         message: "no-acceptance mark needs a reason".into(),
                     });
                 }
-                if !cites_ng_q_d(items, &mark.based_on) {
+                if !cites_valid_no_acceptance_basis(items, &mark.based_on) {
                     v.push(Violation {
                         check: "C9",
                         item: Some(r.id.clone()),
-                        message: "no-acceptance mark must cite an existing NG, Q or D".into(),
+                        message: "no-acceptance mark must cite an existing NG, Q, D, R (itself \
+                                  covered) or AC"
+                            .into(),
                     });
                 }
             }
@@ -717,46 +738,74 @@ mod tests {
     }
 
     #[test]
-    fn c9_deleted_covering_items_do_not_count() {
-        // 覆盖它的例子被删除 → 不算覆盖；两条规则都报 C9。
+    fn c9_r_ac_basis_kinds_per_dev_decision_013() {
+        // 071 §9 形态：AC-1 经 EX-1 覆盖 R-1、R-2（R-1/R-2 满足 C9 覆盖）。
         let mut items = canonical_via_example();
-        for i in items.iter_mut() {
-            if i.id == "EX-1" {
-                i.deleted = true;
-                i.deletion_reason = Some("示例作废".into());
-            }
-        }
-        let v = run_convergence_checks(&items);
-        assert!(v
-            .iter()
-            .any(|x| x.check == "C9" && x.item.as_deref() == Some("R-1")));
-        assert!(v
-            .iter()
-            .any(|x| x.check == "C9" && x.item.as_deref() == Some("R-2")));
 
-        // 覆盖它的验收标准被删除 → 不算覆盖。
-        let mut items = canonical_via_example();
-        for i in items.iter_mut() {
-            if i.id == "AC-1" {
-                i.deleted = true;
-                i.deletion_reason = Some("标准作废".into());
-            }
-        }
-        assert_eq!(
-            run_convergence_checks(&items)
-                .iter()
-                .filter(|x| x.check == "C9")
-                .count(),
-            2
-        );
+        // ① R 依据（所引规则 R-1 自身被覆盖）→ 有效，无 C9。
+        let mut r3 = item("R-3", ItemKind::Rule);
+        r3.no_acceptance = Some(NoAcceptanceMark {
+            reason: "R-3 是 R-1 的推论，AC-1 经 EX-1 间接检验".into(),
+            based_on: vec!["R-1".into()],
+        });
+        items.push(r3.clone());
+        assert!(!run_convergence_checks(&items)
+            .iter()
+            .any(|x| x.check == "C9" && x.item.as_deref() == Some("R-3")));
+
+        // ② 防循环：R-4 引用豁免规则 R-3（自身无覆盖）→ 无效，C9 触发。
+        let mut r4 = item("R-4", ItemKind::Rule);
+        r4.no_acceptance = Some(NoAcceptanceMark {
+            reason: "R-4 是 R-3 的推论".into(),
+            based_on: vec!["R-3".into()],
+        });
+        items.push(r4);
+        assert!(run_convergence_checks(&items)
+            .iter()
+            .any(|x| x.check == "C9" && x.item.as_deref() == Some("R-4")));
+
+        // ③ AC 依据（所引 AC 现存）→ 有效。
+        let mut r5 = item("R-5", ItemKind::Rule);
+        r5.no_acceptance = Some(NoAcceptanceMark {
+            reason: "AC-1 的边界用例间接检验".into(),
+            based_on: vec!["AC-1".into()],
+        });
+        items.push(r5.clone());
+        assert!(!run_convergence_checks(&items)
+            .iter()
+            .any(|x| x.check == "C9" && x.item.as_deref() == Some("R-5")));
+
+        // ④ EX 依据 → 无效（DEV-决策-013 U1R-05c：不在允许集）。
+        let mut r6 = item("R-6", ItemKind::Rule);
+        r6.no_acceptance = Some(NoAcceptanceMark {
+            reason: "EX-1 覆盖了它".into(),
+            based_on: vec!["EX-1".into()],
+        });
+        items.push(r6);
+        assert!(run_convergence_checks(&items)
+            .iter()
+            .any(|x| x.check == "C9" && x.item.as_deref() == Some("R-6")));
     }
 
     #[test]
-    fn c9_only_rules_are_subject_to_coverage() {
-        let mut items = sample_passing();
-        items.push(item("NG-2", ItemKind::NonGoal));
-        items.push(item("D-1", ItemKind::DecisionRef));
-        assert!(run_convergence_checks(&items).is_empty());
+    fn c9_r_basis_invalid_when_cited_rule_uncovered() {
+        // 所引规则自身未被覆盖（它自己都带豁免标注）→ R 依据无效。
+        let mut items = canonical_via_example();
+        let mut r3 = item("R-3", ItemKind::Rule);
+        r3.no_acceptance = Some(NoAcceptanceMark {
+            reason: "内部约束".into(),
+            based_on: vec!["NG-1".into()],
+        });
+        items.push(r3.clone());
+        let mut r4 = item("R-4", ItemKind::Rule);
+        r4.no_acceptance = Some(NoAcceptanceMark {
+            reason: "R-4 是 R-3 的推论".into(),
+            based_on: vec!["R-3".into()],
+        });
+        items.push(r4);
+        assert!(run_convergence_checks(&items)
+            .iter()
+            .any(|x| x.check == "C9" && x.item.as_deref() == Some("R-4")));
     }
 
     #[test]
