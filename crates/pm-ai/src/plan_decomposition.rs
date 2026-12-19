@@ -239,6 +239,7 @@ fn draft_tasks_from_batch(batch: &crate::discovery_writeback::RawTaskBatch) -> V
                 priority: None,
                 change: None,
                 deliveries: Vec::new(),
+                supportive_criteria: Vec::new(),
             });
         }
     }

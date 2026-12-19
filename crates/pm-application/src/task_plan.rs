@@ -92,6 +92,21 @@ pub struct PlanTaskDraft {
     /// 在钉住的修订上），并作为 TR1/TR2 计划路径作用域（计划命名的 WP）。
     #[serde(default)]
     pub deliveries: Vec<PlanCriterionDelivery>,
+    /// 支撑性标注（072 §5 TR3；DEV-TASK-086）：声明该下标的验收标准为
+    /// “支撑性”并写明理由。提交时计划级 TR3 校验（交付类任务建议的每条
+    /// 判据要么有指向、要么有支撑性标注）；物化时写入判据行
+    /// （supportive + supportive_reason），与 ready 点 TR3 口径一致。
+    #[serde(default)]
+    pub supportive_criteria: Vec<PlanCriterionSupport>,
+}
+
+/// 支撑性标注（TR3 另一分支；DEV-决策-013 同源的“理由强制”语义）。
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct PlanCriterionSupport {
+    /// 对应 `acceptance_criteria` 的下标（从 0）。
+    pub criterion_index: usize,
+    /// 支撑性理由（强制非空）。
+    pub reason: String,
 }
 
 /// 任务书“指向”列的一格（072 §7）。
@@ -272,6 +287,66 @@ pub(crate) async fn validate_plan_deliveries(
         named.into_iter().collect(),
         named_criteria.into_iter().collect(),
     ))
+}
+
+/// 计划级 TR3（072 §5 TR3 计划提交时机；DEV-TASK-086）：交付类任务建议
+/// （有 ≥1 指向）的每条验收标准要么有指向、要么标为支撑性并写明理由；
+/// 同一判据不得既指向又支撑（互斥）；支撑性理由强制；下标越界拒绝。
+/// 无指向的任务建议不属交付链，不受检（与 ready 点 TR3 的“有主 WP 归属”
+/// 交付类判定一致——交付对象需要才创建）。
+pub(crate) fn validate_plan_criterion_contract(
+    tasks: &[PlanTaskDraft],
+) -> Result<(), PmWriteError> {
+    for t in tasks {
+        if t.deliveries.is_empty() {
+            continue;
+        }
+        let mut delivered: std::collections::BTreeSet<usize> = Default::default();
+        for d in &t.deliveries {
+            delivered.insert(d.criterion_index);
+        }
+        let mut supportive: std::collections::BTreeSet<usize> = Default::default();
+        for m in &t.supportive_criteria {
+            if m.criterion_index >= t.acceptance_criteria.len() {
+                return Err(PmWriteError::ValidationMsg(format!(
+                    "plan task {:?} supportive mark points at criterion index {} but only {} \
+                     criteria are listed",
+                    t.key,
+                    m.criterion_index,
+                    t.acceptance_criteria.len()
+                )));
+            }
+            if m.reason.trim().is_empty() {
+                return Err(PmWriteError::ValidationMsg(format!(
+                    "plan task {:?} criterion #{} supportive mark needs a reason",
+                    t.key, m.criterion_index
+                )));
+            }
+            if delivered.contains(&m.criterion_index) {
+                return Err(PmWriteError::ValidationMsg(format!(
+                    "plan task {:?} criterion #{} cannot be both a delivery pointer and \
+                     supportive (TR3 is mutually exclusive)",
+                    t.key, m.criterion_index
+                )));
+            }
+            if !supportive.insert(m.criterion_index) {
+                return Err(PmWriteError::ValidationMsg(format!(
+                    "plan task {:?} criterion #{} has a duplicate supportive mark",
+                    t.key, m.criterion_index
+                )));
+            }
+        }
+        for (i, _) in t.acceptance_criteria.iter().enumerate() {
+            if !delivered.contains(&i) && !supportive.contains(&i) {
+                return Err(PmWriteError::ValidationMsg(format!(
+                    "TR3: plan task {:?} criterion #{} has neither a delivery pointer nor a \
+                     supportive mark",
+                    t.key, i
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 项目内顺序发号（通用实现见 `pm_write::next_code`）。
@@ -702,6 +777,8 @@ pub async fn submit_plan_revision(
             })?;
     let (named_wps, named_criteria) =
         validate_plan_deliveries(&mut tx, tenant_id, project_id, &tasks).await?;
+    // 计划级 TR3（DEV-TASK-086）：交付类任务建议的逐条判据契约。
+    validate_plan_criterion_contract(&tasks)?;
     let tr2_missing = crate::work_package_traceability::tr2_block_for_plan(
         &mut tx,
         tenant_id,
@@ -1100,12 +1177,18 @@ pub async fn materialize_plan(
         .execute(&mut *tx)
         .await
         .map_err(PmWriteError::Db)?;
-        // 验收标准同事务（ordinal 按批内序 ×10，与 pm_write 纪律一致）。
+        // 验收标准同事务（ordinal 按批内序 ×10，与 pm_write 纪律一致）；
+        // 支撑性标注（DEV-TASK-086）随判据写入，与 ready 点 TR3 口径一致。
         for (i, criterion) in t.acceptance_criteria.iter().enumerate() {
+            let support = t
+                .supportive_criteria
+                .iter()
+                .find(|m| m.criterion_index == i);
             sqlx::query(
                 "INSERT INTO delivery.task_acceptance_criterion \
-                 (id, project_id, task_id, ordinal, text, verification_kind, tenant_id) \
-                 VALUES ($1, $2, $3, $4, $5, 'manual', \
+                 (id, project_id, task_id, ordinal, text, verification_kind, \
+                  supportive, supportive_reason, tenant_id) \
+                 VALUES ($1, $2, $3, $4, $5, 'manual', $6, $7, \
                          (SELECT tenant_id FROM core.project WHERE id = $2))",
             )
             .bind(Uuid::new_v4())
@@ -1113,6 +1196,8 @@ pub async fn materialize_plan(
             .bind(task_id)
             .bind(((i + 1) * 10) as i32)
             .bind(criterion.trim())
+            .bind(support.is_some())
+            .bind(support.map(|m| m.reason.as_str()))
             .execute(&mut *tx)
             .await
             .map_err(PmWriteError::Db)?;
