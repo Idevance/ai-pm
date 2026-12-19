@@ -272,6 +272,7 @@ fn plan_tasks() -> Vec<task_plan::PlanTaskDraft> {
             repository_ids: vec![],
             priority: None,
             change: None,
+            deliveries: Vec::new(),
         },
         task_plan::PlanTaskDraft {
             key: "T002".to_string(),
@@ -282,6 +283,7 @@ fn plan_tasks() -> Vec<task_plan::PlanTaskDraft> {
             repository_ids: vec![],
             priority: Some("high".to_string()),
             change: None,
+            deliveries: Vec::new(),
         },
         task_plan::PlanTaskDraft {
             key: "T003".to_string(),
@@ -292,6 +294,7 @@ fn plan_tasks() -> Vec<task_plan::PlanTaskDraft> {
             repository_ids: vec![],
             priority: None,
             change: None,
+            deliveries: Vec::new(),
         },
     ]
 }
@@ -598,6 +601,7 @@ async fn plan_draft_validation_rejects_bad_batches(pool: PgPool) {
                 repository_ids: vec![],
                 priority: None,
                 change: None,
+                deliveries: Vec::new(),
             }],
             "no criteria",
         ),
@@ -612,6 +616,7 @@ async fn plan_draft_validation_rejects_bad_batches(pool: PgPool) {
                     repository_ids: vec![],
                     priority: None,
                     change: None,
+                    deliveries: Vec::new(),
                 },
                 task_plan::PlanTaskDraft {
                     key: "A".to_string(),
@@ -622,6 +627,7 @@ async fn plan_draft_validation_rejects_bad_batches(pool: PgPool) {
                     repository_ids: vec![],
                     priority: None,
                     change: None,
+                    deliveries: Vec::new(),
                 },
             ],
             "dup key",
@@ -636,6 +642,7 @@ async fn plan_draft_validation_rejects_bad_batches(pool: PgPool) {
                 repository_ids: vec![],
                 priority: None,
                 change: None,
+                deliveries: Vec::new(),
             }],
             "forward dep",
         ),
@@ -650,6 +657,7 @@ async fn plan_draft_validation_rejects_bad_batches(pool: PgPool) {
                     repository_ids: vec![],
                     priority: None,
                     change: None,
+                    deliveries: Vec::new(),
                 },
                 task_plan::PlanTaskDraft {
                     key: "B".to_string(),
@@ -660,6 +668,7 @@ async fn plan_draft_validation_rejects_bad_batches(pool: PgPool) {
                     repository_ids: vec![],
                     priority: None,
                     change: None,
+                    deliveries: Vec::new(),
                 },
             ],
             "backward dep ok but first has forward dep",
@@ -874,6 +883,7 @@ async fn decomposition_requires_frozen_baseline(pool: PgPool) {
                 repository_ids: vec![],
                 priority: None,
                 change: None,
+                deliveries: Vec::new(),
             }],
             instructions: None,
         },

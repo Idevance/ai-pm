@@ -238,6 +238,7 @@ fn draft_tasks_from_batch(batch: &crate::discovery_writeback::RawTaskBatch) -> V
                 repository_ids: Vec::new(),
                 priority: None,
                 change: None,
+                deliveries: Vec::new(),
             });
         }
     }
