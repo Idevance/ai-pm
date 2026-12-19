@@ -195,8 +195,10 @@ async fn s1_exclusive_ownership_check_rejects_both_and_neither(pool: PgPool) {
     assert!(err.is_err(), "kind/ownership mismatch must be rejected");
 }
 
-/// S-2：篡改 `owner_kind` 为未知值 → 值域 CHECK（device_owner_kind_allowed）
-/// 拒绝。解析层对未知取值的「视为无效」防御分支见 `device_credential::resolve`
+/// S-2：篡改 `owner_kind` 为未知值 → CHECK 拒绝。未知值同时违反值域 CHECK
+///（`device_owner_kind_allowed`）与互斥 CHECK（`device_owner_exclusive`，
+/// 不匹配任一归属分支）——PostgreSQL 报告其中一条（顺序不保证），断言两者之一。
+/// 解析层对未知取值的「视为无效」防御分支见 `device_credential::resolve`
 ///（CHECK 使其不可达，属纵深防御；解析负路径由集成测试覆盖 hash 不命中）。
 #[sqlx::test(migrations = "../../migrations")]
 async fn s2_unknown_owner_kind_rejected_by_domain_check(pool: PgPool) {
@@ -217,11 +219,10 @@ async fn s2_unknown_owner_kind_rejected_by_domain_check(pool: PgPool) {
         .execute(&pool)
         .await;
     assert!(err.is_err(), "unknown owner_kind must be rejected");
+    let msg = err.unwrap_err().to_string();
     assert!(
-        err.unwrap_err()
-            .to_string()
-            .contains("device_owner_kind_allowed"),
-        "must name the domain CHECK"
+        msg.contains("device_owner_kind_allowed") || msg.contains("device_owner_exclusive"),
+        "must be rejected by one of the 0075 CHECKs: {msg}"
     );
 }
 
@@ -252,3 +253,4 @@ async fn s1_team_with_devices_cannot_be_deleted(pool: PgPool) {
         "deletion must be blocked by the device FK"
     );
 }
+

@@ -270,7 +270,7 @@ async fn ensure_credential_manager(
                 pm_application::authz::CallerScope::from_auth_mode(&principal.auth_mode),
             )
             .await
-            .map_err(db_err)?;
+            .map_err(|e| db_err(sqlx::Error::Protocol(e.to_string())))?;
             is_team_owner
                 || (action == CredentialAction::Revoke && trusted_human && principal.is_admin)
         }
