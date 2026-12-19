@@ -186,3 +186,7 @@ E2E 必测（roadmap 第二阶段收口）：真实栈 Client Key 全链（签�
 ---
 
 **文档结束**
+
+## 补记（2026-12-19，DEV-TASK-084 增量 2，PR #79）
+
+**Q-B owner 锚点语义的延伸（Owner 裁决 OD-02，[DEV-决策-014](dev-ai-om `docs/开发/决策/DEV-决策-014-1.0-alpha-阶段A-设计确认与裁决.md`)）**：本文件 §2 的 owner 锚点（`owner_principal_id` 个人归属）之上新增并列的归属种类——`owner_kind = 'team'` + `owner_team_id`（迁移 0075）：团队归属凭据的有效性 = 所属团队存在且同租户 ∩ 凭据未撤销 ∩ device active（个人归属的三项交集不变）；授权记录为团队归属行为、资源范围为所属团队的项目，仅在 `/mcp` 工具层生效；`CallerScope` 冻结（DEV-决策-005）与 REST 谓词不变。权威表述见 dev-ai-om《团队级 Harness 凭据设计 V1》§4.1/§4.4；个人 `cpk_` 路径保留并冻结（OD-07）。本补记不改变本文其余内容。
