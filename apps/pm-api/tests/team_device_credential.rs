@@ -6,10 +6,14 @@
 //! 通道③ 的线路语义以本套件为一致性证据。
 //!
 //! 覆盖：
-//! - C3-1…C3-7 签发/撤销/轮换不依赖个人；
+//! - C3-1…C3-7 签发/撤销/轮换不依赖个人（C3-6 含租约按 `lease_expires_at` 收敛
+//!   断言，DEV-REVIEW-077 F-04）；
+//! - C3-8 团队归属登记守卫负路径直接用例（DEV-REVIEW-077 F-06 加固，超出设计
+//!   清单的加固项）；
 //! - C4-1…C4-4 停用/移除成员不影响凭据（C4-3 个人对照）；
 //! - C5-1…C5-5 可见范围限所属团队项目（双团队夹具，C5-2）；
-//! - C6-1…C6-3 不能执行正式人工决策（两种拒绝形态，IVP-AI-PM-MCP-001 §7.2）；
+//! - C6-1…C6-3 不能执行正式人工决策（两种拒绝形态，IVP-AI-PM-MCP-001 §7.2；
+//!   C6-2 含与 C6-1 相同的无审计行断言，DEV-REVIEW-077 F-03）；
 //! - C7-1…C7-5 只能访问 `/mcp`（段级路径检查、无身份残留、X-Header 团队语义）。
 
 use std::sync::Arc;
@@ -280,7 +284,12 @@ async fn seed_team_credential(
     .await;
     assert_eq!(status, StatusCode::CREATED, "credential issue: {v}");
     let plaintext = v["key"].as_str().unwrap().to_string();
-    assert!(plaintext.starts_with("cpk_"));
+    // 明文形状联合断言：`cpk_` 前缀 + 64 hex（32 字节）——DEV-REVIEW-077 F-05。
+    assert!(
+        plaintext.starts_with("cpk_") && plaintext.len() == 4 + 64,
+        "credential shape must be `cpk_` + 64 hex: len={}",
+        plaintext.len()
+    );
     // 落库只有哈希。
     let stored: String =
         sqlx::query_scalar("SELECT credential_key_hash FROM devenv.device WHERE id = $1")
@@ -335,7 +344,7 @@ async fn c3_1_owner_registers_team_device_and_issues(pool: PgPool) {
     let token = interactive_token("owner-a");
 
     let (device_id, plaintext) = seed_team_credential(&app, &pool, &token, team, "harness-1").await;
-    assert_eq!(plaintext.len(), 4 + 64, "32-byte random as hex");
+    // 明文形状（前缀 + 长度）已在 seed_team_credential 联合断言（F-05）。
     assert_team_default_permissions(&pool, device_id).await;
 
     // 设备 JSON 带出归属（对外可观察变更）。
@@ -719,7 +728,11 @@ async fn c5_2_other_team_project_in_same_tenant_is_not_found(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let (is_error, text) = tool_result_text(response).await;
     assert!(is_error, "other-team project must not be visible");
-    assert!(text.contains("not found"), "must read as not found: {text}");
+    // 前缀精确断言（NotFound 渲染词表 `not found: `，DEV-REVIEW-077 F-05）。
+    assert!(
+        text.starts_with("not found:"),
+        "must read as not found: {text}"
+    );
 }
 
 /// C5-3：读已软删的项目——NotFound。
@@ -750,7 +763,8 @@ async fn c5_3_soft_deleted_project_is_not_found(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let (is_error, text) = tool_result_text(response).await;
     assert!(is_error);
-    assert!(text.contains("not found"), "{text}");
+    // 前缀精确断言（NotFound 渲染词表 `not found: `，DEV-REVIEW-077 F-05）。
+    assert!(text.starts_with("not found:"), "{text}");
 }
 
 /// C5-4：`tools/list`——清单仍是 26 个，无新增。
@@ -933,7 +947,8 @@ async fn c6_1_document_write_cannot_confirm(pool: PgPool) {
     assert_eq!(audit_before, audit_after, "no confirmation audit row");
 }
 
-/// C6-2：调用否决工具——同上（同一通道门）。
+/// C6-2：调用否决工具——同上（同一通道门；含与 C6-1 相同的「无确认审计行」
+/// 断言——设计 §4.10 C6-2 断言列「同上」，DEV-REVIEW-077 F-03）。
 #[sqlx::test(migrations = "../../migrations")]
 async fn c6_2_document_write_cannot_veto(pool: PgPool) {
     let tenant = seed_tenant(&pool).await;
@@ -943,6 +958,11 @@ async fn c6_2_document_write_cannot_veto(pool: PgPool) {
     let app = app(pool.clone());
     let token = interactive_token("owner-a");
     let (_, plaintext) = seed_team_credential(&app, &pool, &token, team, "harness-15").await;
+
+    let audit_before: i64 = sqlx::query_scalar("SELECT count(*) FROM governance.audit_log")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
 
     let response = app
         .oneshot(mcp_tool_call(
@@ -962,6 +982,12 @@ async fn c6_2_document_write_cannot_veto(pool: PgPool) {
     let (is_error, text) = tool_result_text(response).await;
     assert!(is_error);
     assert!(text.starts_with("forbidden:"), "{text}");
+
+    let audit_after: i64 = sqlx::query_scalar("SELECT count(*) FROM governance.audit_log")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(audit_before, audit_after, "no veto audit row");
 }
 
 /// C6-3：未持 `PM_MCP_DOCUMENT_WRITE` 的凭据调用确认工具——HTTP 403
@@ -1353,6 +1379,7 @@ async fn c3_6_revoked_credential_closes_in_flight_lease(pool: PgPool) {
 
     // 撤销后：任何 MCP 调用（含持有效租约令牌的 get_run_context）一律 401。
     let response = app
+        .clone()
         .oneshot(mcp_tool_call(
             &plaintext,
             "pm_get_run_context",
@@ -1368,6 +1395,82 @@ async fn c3_6_revoked_credential_closes_in_flight_lease(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let (_, v) = body_json(response).await;
     assert_eq!(v["code"], json!("IAM_AUTH_1008"));
+
+    // 「租约按 lease_expires_at 收敛」（设计 §4.10 C3-6 断言列；DEV-REVIEW-077
+    // F-04）：模拟时间推进越过租约到期点后，claimed Run 回到可重领状态——
+    // 同一团队设备换新凭据（轮换两步制）可对同一 Run 重领（generation+1）。
+    // 时间推进用 SQL 把 lease_expires_at 置为过去（避免真实等待）。
+    sqlx::query(
+        "UPDATE delivery.task_run \
+            SET lease_expires_at = now() - interval '1 second' \
+          WHERE id = $1",
+    )
+    .bind(run_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 同一团队设备签发新凭据（旧凭据已撤销 → 签发成功）。
+    let (status, v) = body_json(
+        app.clone()
+            .oneshot(rest(
+                "POST",
+                &format!("/v1/pm/devices/{device_id}/credential"),
+                &token,
+                None,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "rotation after revoke: {v}");
+    let renewed = v["key"].as_str().unwrap().to_string();
+
+    // 过期 Run 重领成功：同一 Run、generation+1、租约重新绑定团队设备。
+    let response = app
+        .oneshot(mcp_tool_call(
+            &renewed,
+            "pm_claim_task",
+            json!({
+                "project_id": project,
+                "task_id": task_id,
+                "client_name": "harness-22",
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let (_, v) = body_json(response).await;
+    let reclaimed_run: Uuid = v
+        .pointer("/result/structuredContent/run_id")
+        .or_else(|| v.pointer("/result/run_id"))
+        .and_then(|x| x.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .unwrap_or_else(|| panic!("expired lease must be reclaimable: {v}"));
+    assert_eq!(reclaimed_run, run_id, "same run converges to reclaimable");
+    let generation: i32 =
+        v.pointer("/result/structuredContent/lease_generation")
+            .or_else(|| v.pointer("/result/lease_generation"))
+            .and_then(|x| x.as_i64())
+            .unwrap_or_else(|| panic!("claim must return lease_generation: {v}")) as i32;
+    assert_eq!(generation, 2, "re-claim issues generation+1");
+    let (lease_client, lease_exp): (Option<Uuid>, Option<chrono::DateTime<chrono::Utc>>) =
+        sqlx::query_as(
+            "SELECT lease_client_id, lease_expires_at FROM delivery.task_run WHERE id = $1",
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        lease_client,
+        Some(device_id),
+        "lease re-bound to the team device"
+    );
+    assert!(
+        lease_exp.is_some_and(|exp| exp > chrono::Utc::now()),
+        "fresh lease with future expiry"
+    );
 }
 
 /// C3-7：团队设备登记请求体带 `is_runner: true`——登记被拒绝（DEV-REVIEW-075
@@ -1401,4 +1504,52 @@ async fn c3_7_team_device_rejects_is_runner_true(pool: PgPool) {
         StatusCode::BAD_REQUEST,
         "is_runner=true must be rejected: {v}"
     );
+}
+
+/// 团队归属登记守卫的负路径直接用例（DEV-REVIEW-077 F-06 加固建议）：非 Owner
+/// 的三种身份（普通团队成员 / 以机器令牌出面的同一 Owner / 其他团队的 Owner）
+/// 带 `owner_team_id` 登记团队设备——均 404（不泄露存在性），且无设备落库。
+/// 守卫与签发守卫共用 `is_scoped_team_owner`（C3-5 已间接覆盖签发侧）；本用例
+/// 锁定登记侧的直接负路径。
+#[sqlx::test(migrations = "../../migrations")]
+async fn c3_8_team_registration_rejects_non_owners(pool: PgPool) {
+    let tenant = seed_tenant(&pool).await;
+    let owner = seed_human(&pool, tenant, "owner-a").await;
+    let team = seed_team(&pool, tenant, "team-a", owner).await;
+    let other_owner = seed_human(&pool, tenant, "owner-b").await;
+    let _team_b = seed_team(&pool, tenant, "team-b", other_owner).await;
+    let member = seed_human(&pool, tenant, "member-a").await;
+    add_team_member(&pool, tenant, team, member).await;
+
+    let app = app(pool.clone());
+    for (label, token) in [
+        ("ordinary team member", interactive_token("member-a")),
+        ("machine token of the owner", machine_token("owner-a")),
+        ("other team owner", interactive_token("owner-b")),
+    ] {
+        let (status, v) = body_json(
+            app.clone()
+                .oneshot(rest(
+                    "POST",
+                    "/v1/pm/devices",
+                    &token,
+                    Some(json!({
+                        "name": "harness-negative",
+                        "platform": "linux",
+                        "owner_team_id": team,
+                    })),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{label}: {v}");
+    }
+
+    // 守卫拒绝发生在任何 INSERT 之前：无设备落库。
+    let devices: i64 = sqlx::query_scalar("SELECT count(*) FROM devenv.device")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(devices, 0, "no device row may be created by rejected calls");
 }
