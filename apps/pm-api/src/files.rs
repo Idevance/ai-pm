@@ -18,7 +18,7 @@
 //!   pm-api，不是浏览器）。
 //! - 客户端传入的 `tenant_id` 一律丢弃（server-derived，防越权写）。
 //!
-//! 复用 `digua_file_sdk`（kellnr 发行版，与 lmms 上游同源）。FileClient
+//! 复用 `idevance_file_sdk`（kellnr 发行版，与 lmms 上游同源）。FileClient
 //! 的 bearer 是进程级 supplier 闭包，而本层 token 按请求租户变化——为避免
 //! 共享 bearer 槽的租户串号，每请求构建独立 FileClient（文件操作低频，
 //! mesh 内明文 HTTP，代价可接受）。
@@ -33,7 +33,7 @@ use axum::{
     Extension, Json, Router,
 };
 use digua_common_jwt::{ServiceJwtCache, ServiceJwtConfig, ServiceJwtError};
-use digua_file_sdk::{CreatePresignUrl, FileClient, ListFilesQuery, SdkError, UploadFileMeta};
+use idevance_file_sdk::{CreatePresignUrl, FileClient, ListFilesQuery, SdkError, UploadFileMeta};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -142,7 +142,7 @@ fn sdk_err(e: SdkError) -> Response {
             tracing::warn!(error = %e, "file proxy: upstream rejected service call");
             (StatusCode::BAD_GATEWAY, message.clone())
         }
-        // digua_file_sdk 1.9.0（WP-RELEASE-FIX-3 错误分类对齐）：NotFound/Conflict/
+        // idevance_file_sdk 1.9.0（WP-RELEASE-FIX-3 错误分类对齐）：NotFound/Conflict/
         // HttpStatus 为新增变体，业务状态照常透传。
         SdkError::NotFound { message, .. } => (StatusCode::NOT_FOUND, message.clone()),
         SdkError::Conflict { message, .. } => (StatusCode::CONFLICT, message.clone()),
@@ -153,6 +153,23 @@ fn sdk_err(e: SdkError) -> Response {
             message.clone(),
         ),
         SdkError::Network(m) => (StatusCode::BAD_GATEWAY, m.clone()),
+        // 共享传输（idevance_http_client 1.10）新增变体：Unsupported 是本仓
+        // 与 SDK 能力面失配的编程错误（500）；InvalidHeader 是请求头构造非法
+        //（400，头由本仓代码生成，出现即 bug，但按客户端错误回给前端更安全）。
+        SdkError::Unsupported { capability, .. } => {
+            tracing::error!(capability, "file proxy: sdk transport capability missing");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("file transport capability unsupported: {capability}"),
+            )
+        }
+        SdkError::InvalidHeader { reason, .. } => {
+            tracing::error!(reason, "file proxy: sdk built an invalid request header");
+            (
+                StatusCode::BAD_REQUEST,
+                format!("invalid request header: {reason}"),
+            )
+        }
     };
     (status, message).into_response()
 }
@@ -199,7 +216,7 @@ async fn upload_handler(
     State(state): State<crate::routes::AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
     mut multipart: Multipart,
-) -> Result<Json<digua_file_sdk::FileInfo>, Response> {
+) -> Result<Json<idevance_file_sdk::FileInfo>, Response> {
     let px = proxy(state.file.as_ref())?;
     let mut meta: Option<IncomingUploadMeta> = None;
     let mut data: Option<Bytes> = None;
@@ -262,7 +279,7 @@ async fn list_handler(
     State(state): State<crate::routes::AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
     Query(q): Query<ListParams>,
-) -> Result<Json<digua_file_sdk::PagedFiles>, Response> {
+) -> Result<Json<idevance_file_sdk::PagedFiles>, Response> {
     let px = proxy(state.file.as_ref())?;
     let token = px.token(&caller).await?;
     let mut query = ListFilesQuery::new();
@@ -284,7 +301,7 @@ async fn info_handler(
     State(state): State<crate::routes::AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
     Path(id): Path<String>,
-) -> Result<Json<digua_file_sdk::FileInfo>, Response> {
+) -> Result<Json<idevance_file_sdk::FileInfo>, Response> {
     let px = proxy(state.file.as_ref())?;
     let token = px.token(&caller).await?;
     let client = px.client_for(token);
@@ -343,7 +360,7 @@ async fn presign_handler(
     State(state): State<crate::routes::AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
     Json(req): Json<CreatePresignUrl>,
-) -> Result<Json<digua_file_sdk::PresignUrlResponse>, Response> {
+) -> Result<Json<idevance_file_sdk::PresignUrlResponse>, Response> {
     let px = proxy(state.file.as_ref())?;
     let token = px.token(&caller).await?;
     let client = px.client_for(token);

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use digua_common_jwt::{ServiceJwtCache, ServiceJwtConfig, ServiceJwtError};
-use digua_file_sdk::{FileClient, SdkError};
+use idevance_file_sdk::{FileClient, SdkError};
 
 use pm_application::docproc_service::{ArtifactStore, StoreError};
 
@@ -107,7 +107,7 @@ impl ArtifactStore for FileServiceStore {
     ) -> Result<String, StoreError> {
         let token = self.token(tenant_key).await?;
         let client = self.client_for(token);
-        let meta = digua_file_sdk::UploadFileMeta {
+        let meta = idevance_file_sdk::UploadFileMeta {
             filename: filename.to_string(),
             content_type: Some("application/octet-stream".to_string()),
             user_id: Some(self.caller_service.to_string()),
@@ -131,7 +131,7 @@ impl ArtifactStore for FileServiceStore {
     async fn presign(&self, tenant_key: &str, storage_key: &str) -> Result<String, StoreError> {
         let token = self.token(tenant_key).await?;
         let client = self.client_for(token);
-        let req = digua_file_sdk::CreatePresignUrl {
+        let req = idevance_file_sdk::CreatePresignUrl {
             file_id: storage_key.to_string(),
             // 对齐 lmms file-service PresignOperation 枚举（`get`，非 `download`）。
             operation: "get".to_string(),

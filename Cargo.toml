@@ -84,7 +84,11 @@ wiremock = "0.6"
 # rustls/aws-lc-sys 构建链并保持 reqwest 的 native-tls 后端一致。
 digua_common_jwt = { version = "1.9.0", default-features = false, features = ["tls-native"] }
 digua_common_consul = { version = "1.9.0", default-features = false, features = ["tls-native"] }
-digua_file_sdk = { version = "1.9.0", default-features = false, features = ["tls-native"] }
+# File Service 消费 SDK：随 Idevance/infra 品牌迁移改名 idevance_file_sdk
+# （infra #93/#94）。crates.io 同版本号 1.9.0，内容为 HTTP-03/04 共享传输
+# 改造后形态（SdkError 较 crates.io 旧 digua_file_sdk 1.9.0 多
+# Unsupported/InvalidHeader 变体，见 apps/pm-api/src/files.rs sdk_err）。
+idevance_file_sdk = { version = "1.9.0", default-features = false, features = ["tls-native"] }
 # SEM 执行通道 SDK：源码随本仓迁移（crates/idevance-sem-sdk），上游
 # Idevance/sem PR #36 head 2708cf7b（sem-sdks-integration-guide §3 既定缝）。
 idevance-sem-sdk = { path = "crates/idevance-sem-sdk" }
