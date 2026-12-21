@@ -113,6 +113,8 @@ async fn claim_finalize_happy_path(pool: PgPool) {
         FinalReply {
             content: "团队回复".to_string(),
             metadata: serde_json::json!({}),
+            retain_outputs: Vec::new(),
+            cognition_digest: None,
         },
     )
     .await
@@ -132,6 +134,8 @@ async fn claim_finalize_happy_path(pool: PgPool) {
         FinalReply {
             content: "迟到回复".to_string(),
             metadata: serde_json::json!({}),
+            retain_outputs: Vec::new(),
+            cognition_digest: None,
         },
     )
     .await
@@ -232,6 +236,8 @@ async fn reclaim_after_lease_expiry_and_old_worker_fence(pool: PgPool) {
         FinalReply {
             content: "旧 Worker 的回复".to_string(),
             metadata: serde_json::json!({}),
+            retain_outputs: Vec::new(),
+            cognition_digest: None,
         },
     )
     .await
@@ -256,6 +262,8 @@ async fn reclaim_after_lease_expiry_and_old_worker_fence(pool: PgPool) {
         FinalReply {
             content: "新 Worker 的回复".to_string(),
             metadata: serde_json::json!({}),
+            retain_outputs: Vec::new(),
+            cognition_digest: None,
         },
     )
     .await
@@ -428,6 +436,8 @@ async fn failure_classification_retryable_and_terminal(pool: PgPool) {
         FinalReply {
             content: "x".to_string(),
             metadata: serde_json::json!({}),
+            retain_outputs: Vec::new(),
+            cognition_digest: None,
         },
     )
     .await
@@ -496,6 +506,8 @@ async fn lifecycle_terminalize_supersedes_worker(pool: PgPool) {
         FinalReply {
             content: "迟到".to_string(),
             metadata: serde_json::json!({}),
+            retain_outputs: Vec::new(),
+            cognition_digest: None,
         },
     )
     .await
@@ -619,6 +631,8 @@ async fn context_manifest_fenced_append(pool: PgPool) {
         FinalReply {
             content: "done".to_string(),
             metadata: serde_json::json!({}),
+            retain_outputs: Vec::new(),
+            cognition_digest: None,
         },
     )
     .await
