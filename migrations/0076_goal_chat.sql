@@ -411,7 +411,7 @@ CREATE INDEX idx_handoff_goal_chat_created
 -- - Product OwnerScope requires active human + Product Member + Product.status=normal.
 -- - Project OwnerScope uses current Team/ExplicitGrant authorization predicates.
 --
--- This candidate has not been run against PostgreSQL. Validate all DDL, including
--- FK target unique keys, deferred circular reference, partial indexes and CHECKs,
--- before assigning migration 0076 or changing AI-PM source.
+-- This migration has not yet been executed against PostgreSQL. Validate all DDL,
+-- including FK target unique keys, deferred circular reference, partial indexes and
+-- CHECKs, with PostgreSQL 16 migration integration tests before treating S1 as complete.
 
