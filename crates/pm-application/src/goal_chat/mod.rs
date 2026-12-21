@@ -15,8 +15,10 @@
 //! 不在本模块（后续切片）：Worker claim/fencing/finalize（S2）、Goal/Output/
 //! Workspace（S3）、discovery（S4）、complete/cancel/handoff（S5）。
 
+pub mod discovery;
 pub mod execution;
 pub mod fingerprint;
+pub mod lifecycle;
 pub mod orchestration;
 pub mod workspace;
 
@@ -205,7 +207,7 @@ impl GoalChatRecord {
 
 /// principal 门（AUTH-03）：Goal-chat 所有入口要求 DB 核验的 active human——
 /// 不信任 token 声明，与 `require_human_decision_context` 同口径（查库 kind）。
-async fn is_active_human(
+pub(crate) async fn is_active_human(
     conn: &mut sqlx::PgConnection,
     principal_id: Uuid,
 ) -> Result<bool, GoalChatError> {

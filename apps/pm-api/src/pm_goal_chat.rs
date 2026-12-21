@@ -291,6 +291,88 @@ async fn get_workspace(
     ))
 }
 
+// ───────────────────────────────────── 生命周期与 Handoff（S5）+ Discovery（S4）
+
+async fn complete_goal_chat(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(goal_chat_id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view =
+        goal_chat::lifecycle::complete_goal_chat(&state.pool, &acting(&caller), goal_chat_id)
+            .await?
+            .view();
+    Ok(Json(json!({ "goal_chat": view })))
+}
+
+async fn cancel_goal_chat(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(goal_chat_id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = goal_chat::lifecycle::cancel_goal_chat(&state.pool, &acting(&caller), goal_chat_id)
+        .await?
+        .view();
+    Ok(Json(json!({ "goal_chat": view })))
+}
+
+async fn create_handoff(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(goal_chat_id): Path<Uuid>,
+    Json(body): Json<goal_chat::lifecycle::CreateHandoffRequest>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let view =
+        goal_chat::lifecycle::create_handoff(&state.pool, &acting(&caller), goal_chat_id, body)
+            .await?;
+    Ok((StatusCode::CREATED, Json(json!({ "handoff": view }))))
+}
+
+async fn mark_handoff_submitted(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, handoff_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = goal_chat::lifecycle::mark_handoff_submitted(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        handoff_id,
+    )
+    .await?;
+    Ok(Json(json!({ "handoff": view })))
+}
+
+async fn list_handoffs(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(goal_chat_id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let items =
+        goal_chat::lifecycle::list_handoffs(&state.pool, &acting(&caller), goal_chat_id).await?;
+    Ok(Json(json!({ "items": items })))
+}
+
+/// 「找一下」（HCI-14/15）：授权前置过滤的 retained Outputs 最小 metadata。
+/// 详情读取走 GET /outputs/{id}（请求时再授权；引用不是授权 token）。
+async fn discover_outputs(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let query = params.get("q").cloned().unwrap_or_default();
+    if query.trim().is_empty() {
+        return Err(invalid_request("invalid_goal_chat_request"));
+    }
+    let limit = parse_i64_param(&params, "limit")?
+        .unwrap_or(10)
+        .clamp(1, 50);
+    let items =
+        goal_chat::discovery::discover_outputs(&state.pool, &acting(&caller), &query, limit)
+            .await?;
+    Ok(Json(json!({ "items": items })))
+}
+
 pub(crate) fn router() -> axum::Router<AppState> {
     use axum::routing::{get, post, put};
     axum::Router::new()
@@ -335,6 +417,23 @@ pub(crate) fn router() -> axum::Router<AppState> {
             "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/workspace",
             get(get_workspace),
         )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/complete",
+            post(complete_goal_chat),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/cancel",
+            post(cancel_goal_chat),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/handoffs",
+            post(create_handoff).get(list_handoffs),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/handoffs/{handoff_id}/mark-submitted",
+            post(mark_handoff_submitted),
+        )
+        .route("/v1/pm/goal-chat-outputs/discover", get(discover_outputs))
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/messages",
             get(list_subject_messages),

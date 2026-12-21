@@ -21,7 +21,7 @@ use super::execution::{
     append_context_manifest, fail_execution, finalize_completed, heartbeat, FailureDisposition,
     FencingError, FinalReply, HEARTBEAT_SECS,
 };
-use super::{GoalChatError, MessageView};
+use super::{ActingPrincipal, GoalChatError, MessageView};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -45,6 +45,7 @@ pub const TEAM_SYSTEM_PROMPT: &str = r#"你是一个固定软件团队的统一�
   "subject_suggestions": [ {"action": "create"|"fork", "title": str, "fork_message_sequence": int|null, "reason": str} ],
   "output_drafts": [ {"title": str, "content": str, "maturity": "draft"|"confirmed", "source_message_ids": [uuid...] } ],
   "retain_action": null 或 {"title": str, "content": str, "maturity": "draft"|"confirmed", "source_message_ids": [uuid...]},
+  "discovery_query": null 或 "需要查找历史成果时的简短搜索词（此时 reply 置空字符串等待结果注入）",
   "workspace_digest": null 或 {"objects": [ {"domain": str, "key": str, "title": str, "summary": str, "detail": str, "authoritative": {"kind": str, "id": uuid}|null} ], "notes": str|null}
 }
 2. reply 区分事实、推测、假设、未知和建议；出现实质分歧时简要说明分歧与依据；不为迎合用户而改变事实。
@@ -114,6 +115,9 @@ pub struct TeamEnvelope {
     pub structured: serde_json::Value,
     pub retain_action: Option<super::workspace::CreateOutputRequest>,
     pub cognition_digest: Option<serde_json::Value>,
+    /// 受控发现：reply 为空且本字段非空 = 模型请求执行一次授权发现
+    /// （S4；至多一轮，不做通用工具循环）。
+    pub discovery_query: Option<String>,
 }
 
 /// 解析模型输出为 envelope。fail-open：非 JSON / 缺 reply / reply 为空 →
@@ -128,7 +132,9 @@ pub fn parse_envelope(raw: &str, source_subject_id: Uuid) -> TeamEnvelope {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim();
-        if !reply.is_empty() {
+        // envelope 分支：JSON 对象且含字符串 reply 键（可为空串——空 reply +
+        // discovery_query = 受控发现请求，S4）。完全非 JSON → 文本回退。
+        if obj.get("reply").is_some_and(|v| v.is_string()) {
             let retain_action = obj
                 .get("retain_action")
                 .filter(|v| !v.is_null())
@@ -142,11 +148,17 @@ pub fn parse_envelope(raw: &str, source_subject_id: Uuid) -> TeamEnvelope {
             structured.remove("reply");
             structured.remove("retain_action");
             structured.remove("workspace_digest");
+            let discovery_query = obj
+                .get("discovery_query")
+                .and_then(|v| v.as_str())
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty());
             return TeamEnvelope {
                 reply: reply.to_string(),
                 structured: serde_json::Value::Object(structured),
                 retain_action,
                 cognition_digest,
+                discovery_query,
             };
         }
     }
@@ -155,6 +167,7 @@ pub fn parse_envelope(raw: &str, source_subject_id: Uuid) -> TeamEnvelope {
         structured: serde_json::json!({}),
         retain_action: None,
         cognition_digest: None,
+        discovery_query: None,
     }
 }
 
@@ -301,32 +314,45 @@ pub async fn run_execution(
         }
     });
 
-    // ③ 模型调用（timeout 由解析到的 Provider 配置给定）。
-    let outcome = model.complete(turns, meta.timeout).await;
-    hb_task.abort();
+    // ③ 模型调用（timeout 由解析到的 Provider 配置给定）。心跳看护存活至
+    // 全部调用轮次结束（含至多一轮受控发现）。
+    let mut turns = turns;
+    let outcome = model.complete(turns.clone(), meta.timeout).await;
     if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
+        hb_task.abort();
         // 租约已易主/失效：本 Worker 从此不得写库（V0.2 §5.3）。
         return Ok(RunOutcome::Requeued);
     }
 
-    // ④ manifest 留痕（fenced；每次实际调用一条）。
-    let manifest = serde_json::json!({
-        "context_source": "subject_visible_history_resolver",
-        "subject_id": claimed.source_subject_id,
-        "visible_history": history.iter().map(|m| serde_json::json!({
-            "sequence": m.sequence,
-            "message_id": m.id,
-            "speaker": m.speaker,
-            "message_kind": m.message_kind,
-            "content": m.content,
-        })).collect::<Vec<_>>(),
-        "provider_name": meta.provider_name,
-        "model_name": meta.model_name,
-    });
-    let fingerprint = manifest_fingerprint(&manifest)?;
+    // ④ manifest 构造器（fenced；每次实际调用一条，call_no 递增）。
+    let base_manifest =
+        |phase: &'static str, discovery: Option<&Vec<super::discovery::DiscoveryItem>>| {
+            serde_json::json!({
+                "context_source": "subject_visible_history_resolver",
+                "subject_id": claimed.source_subject_id,
+                "visible_history": history.iter().map(|m| serde_json::json!({
+                    "sequence": m.sequence,
+                    "message_id": m.id,
+                    "speaker": m.speaker,
+                    "message_kind": m.message_kind,
+                    "content": m.content,
+                })).collect::<Vec<_>>(),
+                "discovery_results": discovery.map(|items| items.iter().map(|d| serde_json::json!({
+                    "output_id": d.output_id,
+                    "title": d.title,
+                    "summary": d.summary,
+                    "subject_title": d.subject_title,
+                    "matched_on": d.matched_on,
+                })).collect::<Vec<_>>()),
+                "phase": phase,
+                "provider_name": meta.provider_name,
+                "model_name": meta.model_name,
+            })
+        };
 
     match outcome {
         Ok(raw) => {
+            let m1 = base_manifest("initial", None);
             append_context_manifest(
                 pool,
                 claimed.tenant_id,
@@ -336,12 +362,101 @@ pub async fn run_execution(
                 &claimed.lease_token,
                 &meta.provider_name,
                 &meta.model_name,
-                manifest,
-                fingerprint,
+                m1.clone(),
+                manifest_fingerprint(&m1)?,
             )
             .await
             .map_err(map_fencing)?;
-            let envelope = parse_envelope(&raw, claimed.source_subject_id);
+            let mut envelope = parse_envelope(&raw, claimed.source_subject_id);
+
+            // ④b 受控发现轮（至多一轮）：reply 为空且 discovery_query 非空时，
+            // 以消息主体的当前资格执行授权发现（OUT-03 同口径请求时检查），
+            // 注入最小 metadata 后做最终一次调用。不做通用工具循环。
+            if envelope.reply.trim().is_empty() {
+                if let Some(query) = envelope.discovery_query.clone() {
+                    let discovery = run_authorized_discovery(
+                        pool,
+                        claimed.tenant_id,
+                        claimed.source_message_id,
+                        &query,
+                    )
+                    .await;
+                    let (note, results) = match &discovery {
+                        Ok(items) => (
+                            format!("发现到 {} 条候选（仅元数据）。", items.len()),
+                            items.clone(),
+                        ),
+                        Err(_) => (
+                            "（发现不可用：当前无权限或发生错误，结果为空。）".to_string(),
+                            Vec::new(),
+                        ),
+                    };
+                    let rendered: String = results
+                        .iter()
+                        .map(|d| {
+                            format!(
+                                "- output_id={} 标题={} 来源主题={} 匹配={} 摘要={}",
+                                d.output_id,
+                                d.title,
+                                d.subject_title.clone().unwrap_or_default(),
+                                d.matched_on,
+                                d.summary
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(
+                            "
+",
+                        );
+                    turns.push(ModelTurn {
+                        role: "assistant".to_string(),
+                        content: raw.clone(),
+                    });
+                    turns.push(ModelTurn {
+                        role: "user".to_string(),
+                        content: format!(
+                            "受控发现结果（授权过滤后，仅最小元数据；详情读取需用户明确请求）：
+{rendered}
+
+{note}
+请基于以上结果给出最终 JSON envelope（reply 必须非空）。"
+                        ),
+                    });
+                    let second = model.complete(turns.clone(), meta.timeout).await;
+                    if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
+                        hb_task.abort();
+                        return Ok(RunOutcome::Requeued);
+                    }
+                    let raw2 = match second {
+                        Ok(r) => r,
+                        Err(f) => {
+                            hb_task.abort();
+                            return fail_execution_for(pool, claimed, &f).await;
+                        }
+                    };
+                    let m2 = base_manifest("discovery_round", Some(&results));
+                    append_context_manifest(
+                        pool,
+                        claimed.tenant_id,
+                        claimed.goal_chat_id,
+                        claimed.execution_id,
+                        claimed.claim_generation,
+                        &claimed.lease_token,
+                        &meta.provider_name,
+                        &meta.model_name,
+                        m2.clone(),
+                        manifest_fingerprint(&m2)?,
+                    )
+                    .await
+                    .map_err(map_fencing)?;
+                    envelope = parse_envelope(&raw2, claimed.source_subject_id);
+                }
+            }
+            hb_task.abort();
+            if envelope.reply.trim().is_empty() {
+                // 两轮后仍无 reply：不伪报成功（HCI-22）。
+                envelope.reply = "（模型未返回有效回复内容；请重试或换一种问法。）".to_string();
+            }
             let reply = FinalReply {
                 content: envelope.reply,
                 metadata: serde_json::json!({ "goal_chat_envelope": envelope.structured }),
@@ -365,30 +480,65 @@ pub async fn run_execution(
             }
         }
         Err(failure) => {
-            // ⑤ 失败分类（V0.2 §5.4）：可重试 → 回 queued 退避（指数、上限
-            // BACKOFF_CAP）；确定性 → terminal failed。attempt 预算由 worker
-            // 循环配置承载（claim 次数即 attempt_count）。
-            let backoff = backoff_secs_for_attempt(claimed.attempt_count);
-            let disposition = fail_execution(
-                pool,
-                claimed.tenant_id,
-                claimed.goal_chat_id,
-                claimed.execution_id,
-                claimed.claim_generation,
-                &claimed.lease_token,
-                failure.code(),
-                failure.detail().as_deref(),
-                failure.retryable(),
-                backoff,
-            )
-            .await
-            .map_err(map_fencing)?;
-            Ok(match disposition {
-                FailureDisposition::Requeued => RunOutcome::Requeued,
-                FailureDisposition::Failed => RunOutcome::Failed,
-            })
+            hb_task.abort();
+            fail_execution_for(pool, claimed, &failure).await
         }
     }
+}
+
+/// 失败分类（V0.2 §5.4）：可重试 → 回 queued 退避（指数、上限 BACKOFF_CAP）；
+/// 确定性 → terminal failed。attempt 预算由 worker 循环配置承载。
+async fn fail_execution_for(
+    pool: &PgPool,
+    claimed: &super::execution::ClaimedExecution,
+    failure: &ModelFailure,
+) -> Result<RunOutcome, GoalChatError> {
+    let backoff = backoff_secs_for_attempt(claimed.attempt_count);
+    let disposition = fail_execution(
+        pool,
+        claimed.tenant_id,
+        claimed.goal_chat_id,
+        claimed.execution_id,
+        claimed.claim_generation,
+        &claimed.lease_token,
+        failure.code(),
+        failure.detail().as_deref(),
+        failure.retryable(),
+        backoff,
+    )
+    .await
+    .map_err(map_fencing)?;
+    Ok(match disposition {
+        FailureDisposition::Requeued => RunOutcome::Requeued,
+        FailureDisposition::Failed => RunOutcome::Failed,
+    })
+}
+
+/// 以消息主体的当前资格执行授权发现（编排层受控入口）。消息主体在提交时已
+/// 验证为 active human；此处按其 principal 重新检查 OwnerScope（请求时检查）。
+async fn run_authorized_discovery(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    source_message_id: Uuid,
+    query: &str,
+) -> Result<Vec<super::discovery::DiscoveryItem>, GoalChatError> {
+    let actor: Option<Uuid> = sqlx::query_scalar(
+        "SELECT actor_principal_id FROM goal_chat.message          WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(source_message_id)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    let Some(actor) = actor else {
+        return Ok(Vec::new());
+    };
+    let acting = ActingPrincipal {
+        tenant_id,
+        principal_id: actor,
+        auth_mode: "interactive",
+    };
+    super::discovery::discover_outputs(pool, &acting, query, 8).await
 }
 
 /// 指数退避：1s 起步、2 倍增长、上限 300s（S0 §5 候选值）。
