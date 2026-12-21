@@ -307,10 +307,16 @@ pub async fn append_context_manifest(
 }
 
 /// 最终团队回复内容（S2 机制层只承载内容；S3 编排负责由模型调用产出）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FinalReply {
     pub content: String,
     pub metadata: serde_json::Value,
+    /// 用户自然语言明确保留（AC-19）时由编排层带来的待建 Outputs；
+    /// 本事务内创建 + 保留；lineage 校验失败者记入 metadata.retain_rejected
+    ///（不因单条校验失败回滚整次回复——保留动作逐条独立）。
+    pub retain_outputs: Vec<super::workspace::CreateOutputRequest>,
+    /// LLM 维护的当前源 Subject 工作认知摘要（设计基线 §2.6；None/Null = 不更新）。
+    pub cognition_digest: Option<serde_json::Value>,
 }
 
 /// Worker finalize：先锁 GoalChat 并确认 Active，再锁 Execution 并验证
@@ -371,6 +377,54 @@ pub async fn finalize_completed(
     .bind(conversation_id)
     .fetch_one(&mut *tx)
     .await?;
+    // 自然语言保留动作：逐条创建 + 保留；lineage 校验失败者记入
+    // metadata.retain_rejected（不覆盖、不静默丢弃语义——HCI-19/AC-19）。
+    let mut metadata = reply.metadata;
+    if !reply.retain_outputs.is_empty() {
+        let mut retained_ids = Vec::new();
+        let mut rejected = Vec::new();
+        for (index, request) in reply.retain_outputs.iter().enumerate() {
+            match super::workspace::create_output_tx(&mut tx, tenant_id, goal_chat_id, request)
+                .await
+            {
+                Ok(output_id) => {
+                    super::workspace::retain_output_tx(&mut tx, tenant_id, goal_chat_id, output_id)
+                        .await
+                        .map_err(|_| FencingError::Db)?;
+                    retained_ids.push(serde_json::json!(output_id));
+                }
+                Err(super::GoalChatError::Validation(code)) => {
+                    rejected.push(serde_json::json!({"index": index, "reason": code}));
+                }
+                // DB/NotFound 不可能在此形态出现；fail-closed 终止本事务。
+                Err(_) => return Err(FencingError::Db),
+            }
+        }
+        if let Some(obj) = metadata.as_object_mut() {
+            obj.insert(
+                "retained_output_ids".to_string(),
+                serde_json::json!(retained_ids),
+            );
+            if !rejected.is_empty() {
+                obj.insert("retain_rejected".to_string(), serde_json::json!(rejected));
+            }
+        }
+    }
+    // 工作认知摘要（同事务、fenced；HCI-24：不触碰任何权威领域对象）。
+    let digest_is_present = matches!(&reply.cognition_digest, Some(v) if !v.is_null());
+    if digest_is_present {
+        let digest = reply.cognition_digest.clone().unwrap_or_default();
+        sqlx::query(
+            "UPDATE goal_chat.subject SET cognition_digest = $4, updated_at = now() \
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .bind(source_subject_id)
+        .bind(digest)
+        .execute(&mut *tx)
+        .await?;
+    }
     let message_id = Uuid::new_v4();
     let created_at: DateTime<Utc> = sqlx::query_scalar(
         "INSERT INTO goal_chat.message \
@@ -386,7 +440,7 @@ pub async fn finalize_completed(
     .bind(source_subject_id)
     .bind(sequence)
     .bind(&reply.content)
-    .bind(&reply.metadata)
+    .bind(&metadata)
     .bind(execution_id)
     .fetch_one(&mut *tx)
     .await?;
@@ -418,7 +472,7 @@ pub async fn finalize_completed(
         speaker: "assistant".to_string(),
         message_kind: "team_reply".to_string(),
         content: reply.content,
-        metadata: reply.metadata,
+        metadata,
         attachments: serde_json::json!([]),
         actor_principal_id: None,
         created_at,

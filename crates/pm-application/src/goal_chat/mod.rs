@@ -17,6 +17,8 @@
 
 pub mod execution;
 pub mod fingerprint;
+pub mod orchestration;
+pub mod workspace;
 
 use crate::authz::{self, CallerScope};
 use serde::{Deserialize, Serialize};
@@ -607,7 +609,7 @@ pub async fn select_subject(
 /// 目标 Subject 上界为 NULL（自身消息全可见）；每条祖先边的上界 = 该边
 /// fork_message 在祖先内的 sequence。祖先的祖先同样按其自身 fork 边截断。
 /// 任何一条消息可见 ⇔ 它属于链上某 Subject 且 sequence ≤ 该 Subject 上界。
-async fn message_visible_in_subject(
+pub(crate) async fn message_visible_in_subject(
     conn: &mut sqlx::PgConnection,
     tenant_id: Uuid,
     goal_chat_id: Uuid,
@@ -667,7 +669,35 @@ pub async fn list_subject_messages(
     let limit = limit
         .unwrap_or(DEFAULT_MESSAGE_PAGE)
         .clamp(1, MAX_MESSAGE_PAGE);
-    let items: Vec<MessageView> = sqlx::query_as(
+    let items = visible_history_rows(
+        pool,
+        acting.tenant_id,
+        goal_chat_id,
+        subject_id,
+        after_sequence,
+        limit,
+    )
+    .await?;
+    let next_cursor = if items.len() as i64 == limit {
+        items.last().map(|m| m.sequence)
+    } else {
+        None
+    };
+    Ok(MessagesPage { items, next_cursor })
+}
+
+/// Subject 可见历史解析（权威实现；读面 REST 与 Worker 编排共用同一 resolver
+/// ——设计基线 §2.4「所有读取、LLM 上下文、执行恢复遵守同一服务端可见性规则」）。
+/// 无授权检查：调用方必须先完成自身入口的授权（REST 入口 / Worker fencing）。
+pub(crate) async fn visible_history_rows(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    goal_chat_id: Uuid,
+    subject_id: Uuid,
+    after_sequence: Option<i64>,
+    limit: i64,
+) -> Result<Vec<MessageView>, GoalChatError> {
+    sqlx::query_as(
         "WITH RECURSIVE chain AS ( \
              SELECT s.id AS subject_id, NULL::bigint AS max_seq, \
                     s.parent_subject_id AS parent, s.fork_message_id AS fork_msg \
@@ -689,19 +719,14 @@ pub async fn list_subject_messages(
              AND ($4::bigint IS NULL OR m.sequence > $4) \
            ORDER BY m.sequence LIMIT $5",
     )
-    .bind(acting.tenant_id)
+    .bind(tenant_id)
     .bind(goal_chat_id)
     .bind(subject_id)
     .bind(after_sequence)
     .bind(limit)
     .fetch_all(pool)
-    .await?;
-    let next_cursor = if items.len() as i64 == limit {
-        items.last().map(|m| m.sequence)
-    } else {
-        None
-    };
-    Ok(MessagesPage { items, next_cursor })
+    .await
+    .map_err(Into::into)
 }
 
 // ───────────────────────────────────────────── 消息提交（HCI-07/08；V0.2 §3.4）

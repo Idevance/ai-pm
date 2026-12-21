@@ -75,6 +75,8 @@ dependencies = [
 name = "ai-pm-worker"
 version = "1.0.0"
 dependencies = [
+ "async-trait",
+ "chrono",
  "libc",
  "pm-ai",
  "pm-application",

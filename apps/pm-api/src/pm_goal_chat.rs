@@ -168,8 +168,131 @@ fn invalid_request(msg: &'static str) -> ApiError {
     ApiError::BadRequest(msg)
 }
 
+// ───────────────────────────────────── Goal（HCI-03/04）
+
+async fn list_goals(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(goal_chat_id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let items =
+        goal_chat::workspace::list_goals(&state.pool, &acting(&caller), goal_chat_id).await?;
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn create_goal(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(goal_chat_id): Path<Uuid>,
+    Json(body): Json<goal_chat::workspace::UpsertGoalRequest>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let view = goal_chat::workspace::create_goal(&state.pool, &acting(&caller), goal_chat_id, body)
+        .await?;
+    Ok((StatusCode::CREATED, Json(json!({ "goal": view }))))
+}
+
+async fn update_goal(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, goal_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::workspace::UpsertGoalRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = goal_chat::workspace::update_goal(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        goal_id,
+        body,
+    )
+    .await?;
+    Ok(Json(json!({ "goal": view })))
+}
+
+async fn confirm_goal(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, goal_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view =
+        goal_chat::workspace::confirm_goal(&state.pool, &acting(&caller), goal_chat_id, goal_id)
+            .await?;
+    Ok(Json(json!({ "goal": view })))
+}
+
+// ───────────────────────────────────── Output（HCI-09..13）
+
+async fn create_output(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(goal_chat_id): Path<Uuid>,
+    Json(body): Json<goal_chat::workspace::CreateOutputRequest>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let view =
+        goal_chat::workspace::create_output(&state.pool, &acting(&caller), goal_chat_id, body)
+            .await?;
+    Ok((StatusCode::CREATED, Json(json!({ "output": view }))))
+}
+
+async fn get_output(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, output_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view =
+        goal_chat::workspace::get_output(&state.pool, &acting(&caller), goal_chat_id, output_id)
+            .await?;
+    Ok(Json(json!({ "output": view })))
+}
+
+async fn update_output(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, output_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::workspace::UpdateOutputRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = goal_chat::workspace::update_output(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        output_id,
+        body,
+    )
+    .await?;
+    Ok(Json(json!({ "output": view })))
+}
+
+async fn retain_output(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, output_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view =
+        goal_chat::workspace::retain_output(&state.pool, &acting(&caller), goal_chat_id, output_id)
+            .await?;
+    Ok(Json(json!({ "output": view })))
+}
+
+// ───────────────────────────────────── Subject Workspace（HCI-11/24）
+
+async fn get_workspace(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = goal_chat::workspace::get_workspace(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+    )
+    .await?;
+    Ok(Json(
+        json!({ "outputs": view.outputs, "cognition": view.cognition, "goals": view.goals }),
+    ))
+}
+
 pub(crate) fn router() -> axum::Router<AppState> {
-    use axum::routing::{get, post};
+    use axum::routing::{get, post, put};
     axum::Router::new()
         .route(
             "/v1/pm/goal-chats",
@@ -183,6 +306,34 @@ pub(crate) fn router() -> axum::Router<AppState> {
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/select",
             post(select_subject),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/goals",
+            get(list_goals).post(create_goal),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/goals/{goal_id}",
+            put(update_goal),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/goals/{goal_id}/confirm",
+            post(confirm_goal),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/outputs",
+            post(create_output),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/outputs/{output_id}",
+            get(get_output).put(update_output),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/outputs/{output_id}/retain",
+            post(retain_output),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/workspace",
+            get(get_workspace),
         )
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/messages",

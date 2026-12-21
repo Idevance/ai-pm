@@ -32,6 +32,10 @@ const POLL_INTERVAL_MS: u64 = 60;
 const CONVERSATION_REPLY_POLL_MS: u64 = 1000;
 /// 第八条循环（DK-B 访谈编排）的轮询间隔，同上：LLM 调用以秒计。
 const DISCOVERY_ORCHESTRATOR_POLL_MS: u64 = 1000;
+/// 第九条循环（HCI-01 Goal-chat 团队回复执行）的轮询间隔与批量。LLM 调用以
+/// 秒计，1.5s 慢轮询与既有计费型循环节奏一致。
+const GOAL_CHAT_POLL: std::time::Duration = std::time::Duration::from_millis(1500);
+const GOAL_CHAT_CLAIM_BATCH: i64 = 8;
 /// Default on-disk policy — the red-line single source of truth
 /// (global constraint: `policies/ai-pm-ai-lead-v2.yaml`). Relative to the
 /// working directory the worker is started from (repo root in dev).
@@ -356,6 +360,47 @@ async fn main() {
     // 第八条循环：访谈编排（DK-B）。开关 off 时 spawn 立即返回。
     spawn_discovery_orchestrator(pool.clone());
 
+    // 第九条循环：HCI-01 Goal-chat 团队回复执行（S3）。开关
+    // `AI_PM_GOAL_CHAT_EXECUTION=off|on`（默认 off——计费型生产者谨慎传统；
+    // 实现准备设计 V0.2 §5.5）。claim/fencing/manifest/finalize 全部在
+    // `pm_application::goal_chat::{execution, orchestration}`；此处只做装配：
+    // OwnerScope → 模型解析（Project 四级 / Product 租户级）+ pm-ai 端口适配。
+    let goal_chat_pool = pool.clone();
+    tokio::spawn(async move {
+        let mode = pm_application::goal_chat::orchestration::GoalChatExecutionMode::from_env();
+        tracing::info!(
+            enabled = mode.enabled(),
+            "goal-chat execution loop (AI_PM_GOAL_CHAT_EXECUTION=off|on, default off)"
+        );
+        if !mode.enabled() {
+            return;
+        }
+        loop {
+            match pm_application::goal_chat::execution::claim_next(
+                &goal_chat_pool,
+                "ai-pm-worker:goal-chat",
+                GOAL_CHAT_CLAIM_BATCH,
+            )
+            .await
+            {
+                Ok(batch) if batch.is_empty() => tokio::time::sleep(GOAL_CHAT_POLL).await,
+                Ok(batch) => {
+                    for claimed in batch {
+                        let exec_pool = goal_chat_pool.clone();
+                        tokio::spawn(async move {
+                            process_goal_chat_execution(exec_pool, claimed).await;
+                        });
+                    }
+                    // 批内非空时不额外 sleep，立即回到 claim（串行吞吐优先）。
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "goal-chat claim failed; backing off");
+                    tokio::time::sleep(GOAL_CHAT_POLL).await;
+                }
+            }
+        }
+    });
+
     loop {
         match job_queue::claim(&pool, "ai_analysis", &worker_id, LEASE_SECS).await {
             Some(job) => {
@@ -583,6 +628,139 @@ async fn handle_job(orchestrator: &Orchestrator, job: &ClaimedJob) {
             {
                 tracing::error!(job_id = %job.job_id, error = %e, "job fail failed");
             }
+        }
+    }
+}
+
+/// Goal-chat 执行的模型端口（装配层）：把编排层的 [`TeamReplyModel`] 契约
+/// 适配到 pm-ai 的 chat-completions 端口（conversation_model::complete_raw，
+/// 全仓唯一 chat-completions HTTP 端点；timeout 由解析到的 Provider 配置给定）。
+struct GoalChatModelPort {
+    endpoint: String,
+    api_key: String,
+    model: String,
+}
+
+#[async_trait::async_trait]
+impl pm_application::goal_chat::orchestration::TeamReplyModel for GoalChatModelPort {
+    async fn complete(
+        &self,
+        turns: Vec<pm_application::goal_chat::orchestration::ModelTurn>,
+        timeout: std::time::Duration,
+    ) -> Result<String, pm_application::goal_chat::orchestration::ModelFailure> {
+        use pm_ai::model::ModelError;
+        use pm_application::goal_chat::orchestration::ModelFailure;
+        let chat_turns: Vec<pm_ai::conversation_model::ConversationTurn> = turns
+            .into_iter()
+            .map(|t| pm_ai::conversation_model::ConversationTurn::new(&t.role, t.content))
+            .collect();
+        let timeout_chrono =
+            chrono::Duration::from_std(timeout).unwrap_or_else(|_| chrono::Duration::seconds(120));
+        match pm_ai::conversation_model::complete_raw(
+            &self.endpoint,
+            &self.api_key,
+            &self.model,
+            timeout_chrono,
+            &chat_turns,
+            pm_ai::conversation_model::TEMPERATURE,
+        )
+        .await
+        {
+            Ok(completion) => Ok(completion.content),
+            Err(ModelError::Timeout) => Err(ModelFailure::Timeout),
+            Err(ModelError::Unavailable(reason)) => {
+                // 明确 4xx = 确定性拒绝（重试无益）；其余传输失败按瞬时处理。
+                if reason.contains("upstream returned HTTP 4") {
+                    Err(ModelFailure::Definitive(reason))
+                } else {
+                    Err(ModelFailure::Transient(reason))
+                }
+            }
+            Err(ModelError::BadOutput(reason)) => Err(ModelFailure::Definitive(reason)),
+            Err(ModelError::Configuration(reason)) => Err(ModelFailure::Configuration(reason)),
+        }
+    }
+}
+
+/// 处理一个已领取的 Goal-chat Execution：OwnerScope → 模型解析（Project 走
+/// 四级链；Product 走租户级链，不伪造 Project ID）→ 编排执行。解析失败按
+/// DEC-LLM-004 终态失败（不静默降级，V0.2 §5.6）。
+async fn process_goal_chat_execution(
+    pool: PgPool,
+    claimed: pm_application::goal_chat::execution::ClaimedExecution,
+) {
+    use pm_application::goal_chat::orchestration::{run_execution, ModelMeta, GOAL_CHAT_ROLE_KEY};
+    let scope: Option<(Option<uuid::Uuid>, Option<uuid::Uuid>)> = sqlx::query_as(
+        "SELECT owner_project_id, owner_product_id FROM goal_chat.goal_chat          WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(claimed.tenant_id)
+    .bind(claimed.goal_chat_id)
+    .fetch_optional(&pool)
+    .await
+    .unwrap_or(None);
+    let resolution = match scope {
+        Some((Some(project_id), _)) => {
+            pm_application::team_llm_catalog::resolve_model_for_role(
+                &pool,
+                project_id,
+                GOAL_CHAT_ROLE_KEY,
+            )
+            .await
+        }
+        Some((None, Some(_))) => {
+            pm_application::team_llm_catalog::resolve_model_for_role_tenant_scoped(
+                &pool,
+                claimed.tenant_id,
+                GOAL_CHAT_ROLE_KEY,
+            )
+            .await
+        }
+        _ => {
+            tracing::warn!(
+                execution = %claimed.execution_id,
+                "goal-chat execution has no owner scope; abandoning claim"
+            );
+            return;
+        }
+    };
+    let resolved = match resolution {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, execution = %claimed.execution_id, "goal-chat model resolution failed; failing execution");
+            let _ = pm_application::goal_chat::execution::fail_execution(
+                &pool,
+                claimed.tenant_id,
+                claimed.goal_chat_id,
+                claimed.execution_id,
+                claimed.claim_generation,
+                &claimed.lease_token,
+                "model_configuration",
+                Some(&e.to_string()),
+                false,
+                1,
+            )
+            .await;
+            return;
+        }
+    };
+    let port = GoalChatModelPort {
+        endpoint: resolved.endpoint.clone(),
+        api_key: resolved.api_key.clone(),
+        model: resolved.model.clone(),
+    };
+    let meta = ModelMeta {
+        provider_name: format!("provider:{}", resolved.provider_id),
+        model_name: resolved.model.clone(),
+        timeout: std::time::Duration::from_secs(
+            u64::try_from(resolved.timeout_secs).unwrap_or(120),
+        ),
+    };
+    match run_execution(&pool, &claimed, &meta, &port).await {
+        Ok(outcome) => {
+            tracing::info!(?outcome, execution = %claimed.execution_id, "goal-chat execution processed");
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, execution = %claimed.execution_id, "goal-chat execution errored");
         }
     }
 }
