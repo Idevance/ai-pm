@@ -607,7 +607,11 @@ async fn team_policies_put_and_inheritance(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let items = body["items"].as_array().unwrap();
-    assert_eq!(items.len(), 8, "八 Role 全量返回（含 goal_chat_team_lead，HCI-01 S3）");
+    assert_eq!(
+        items.len(),
+        8,
+        "八 Role 全量返回（含 goal_chat_team_lead，HCI-01 S3）"
+    );
     let general = items.iter().find(|r| r["role_key"] == "general").unwrap();
     assert_eq!(general["model_id"], json!(model_id));
     let risk = items
