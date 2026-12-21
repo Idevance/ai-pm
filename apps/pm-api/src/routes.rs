@@ -393,6 +393,9 @@ fn build_router(
         .merge(crate::pm_milestone_acceptance::router())
         .merge(crate::pm_designs::router())
         .merge(crate::pm_plans::router())
+        // HCI-01 Goal-chat 1.0 Alpha（S1：创建/Subject/消息基座；独立领域模块，
+        // 独立 schema goal_chat——不复用旧 Conversation 业务实现）。
+        .merge(crate::pm_goal_chat::router())
         // 文件代理（2026-11-07）：file-service 收口 mesh-only 后的用户面
         // 入口，同形状复刻其 REST 契约，出站走 per-tenant 服务 JWT。
         .merge(crate::files::router())

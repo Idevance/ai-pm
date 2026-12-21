@@ -63,6 +63,8 @@ thiserror = "2"
 async-trait = "0.1"
 # Content hashing (inbound event payload fingerprint)
 sha2 = "0.10"
+# RFC 8785 JSON Canonicalization Scheme（Goal-chat 提交指纹，S0 物理契约 V0.3 §2）
+serde_json_canonicalizer = "0.4.1"
 # Secret at rest: AES-256-GCM for LLM provider API keys, CSPRNG for nonces
 aes-gcm = "0.10"
 getrandom = "0.3"

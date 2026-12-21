@@ -132,6 +132,21 @@ pub(crate) async fn require_human_decision_context(
     Ok(())
 }
 
+/// HCI-01 Goal-chat（S0 API 契约 §5）：NotFound/Conflict/Validation/Forbidden →
+/// 统一 `{message}` 包络；404 不泄露失败原因（存在性/租户/权限/生命周期同形）。
+impl From<pm_application::goal_chat::GoalChatError> for ApiError {
+    fn from(e: pm_application::goal_chat::GoalChatError) -> Self {
+        use pm_application::goal_chat::GoalChatError as E;
+        match e {
+            E::NotFound(m) => ApiError::NotFound(m),
+            E::Conflict(m) => ApiError::Conflict(m),
+            E::Validation(m) => ApiError::BadRequest(m),
+            E::Forbidden(m) => ApiError::Forbidden(m),
+            E::Db(err) => ApiError::Internal(err),
+        }
+    }
+}
+
 impl From<pm_application::outbox_ops::ReplayError> for ApiError {
     fn from(e: pm_application::outbox_ops::ReplayError) -> Self {
         match e {
