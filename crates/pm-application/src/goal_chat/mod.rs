@@ -15,6 +15,7 @@
 //! 不在本模块（后续切片）：Worker claim/fencing/finalize（S2）、Goal/Output/
 //! Workspace（S3）、discovery（S4）、complete/cancel/handoff（S5）。
 
+pub mod execution;
 pub mod fingerprint;
 
 use crate::authz::{self, CallerScope};
@@ -705,15 +706,25 @@ pub async fn list_subject_messages(
 
 // ───────────────────────────────────────────── 消息提交（HCI-07/08；V0.2 §3.4）
 
+fn default_metadata() -> serde_json::Value {
+    serde_json::json!({})
+}
+
+fn default_attachments() -> serde_json::Value {
+    serde_json::json!([])
+}
+
 #[derive(Debug, Deserialize)]
 pub struct AppendMessageRequest {
     pub subject_id: Uuid,
     /// 同一逻辑提交的网络重试必须逐字节复用。
     pub client_submission_id: Uuid,
     pub content: String,
-    #[serde(default)]
+    /// 缺省 = 空 object（缺省 Null 会被形状校验拒绝，不是合法缺省）。
+    #[serde(default = "default_metadata")]
     pub metadata: serde_json::Value,
-    #[serde(default)]
+    /// 缺省 = 空 array。
+    #[serde(default = "default_attachments")]
     pub attachments: serde_json::Value,
 }
 
