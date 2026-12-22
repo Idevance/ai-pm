@@ -401,6 +401,45 @@ async fn main() {
         }
     });
 
+    // 第十条循环：HCI-01 Goal-chat 工作认知刷新（DEV-TASK-119）。开关
+    // `AI_PM_GOAL_CHAT_COGNITION_REFRESH=off|on`（默认 off；与聊天执行开关相互
+    // 独立）。claim/fencing/比较/CAS 写回全部在
+    // `pm_application::goal_chat::refresh`；此处只做装配（模型端口同第九条循环）。
+    let refresh_pool = pool.clone();
+    tokio::spawn(async move {
+        let mode = pm_application::goal_chat::refresh::CognitionRefreshMode::from_env();
+        tracing::info!(
+            enabled = mode.enabled(),
+            "goal-chat cognition refresh loop (AI_PM_GOAL_CHAT_COGNITION_REFRESH=off|on, default off)"
+        );
+        if !mode.enabled() {
+            return;
+        }
+        loop {
+            match pm_application::goal_chat::refresh::claim_next_cognition_refresh(
+                &refresh_pool,
+                "ai-pm-worker:goal-chat-cognition-refresh",
+                GOAL_CHAT_CLAIM_BATCH,
+            )
+            .await
+            {
+                Ok(batch) if batch.is_empty() => tokio::time::sleep(GOAL_CHAT_POLL).await,
+                Ok(batch) => {
+                    for claimed in batch {
+                        let refresh_job_pool = refresh_pool.clone();
+                        tokio::spawn(async move {
+                            process_goal_chat_cognition_refresh(refresh_job_pool, claimed).await;
+                        });
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "goal-chat cognition refresh claim failed; backing off");
+                    tokio::time::sleep(GOAL_CHAT_POLL).await;
+                }
+            }
+        }
+    });
+
     loop {
         match job_queue::claim(&pool, "ai_analysis", &worker_id, LEASE_SECS).await {
             Some(job) => {
@@ -761,6 +800,84 @@ async fn process_goal_chat_execution(
         }
         Err(e) => {
             tracing::warn!(error = %e, execution = %claimed.execution_id, "goal-chat execution errored");
+        }
+    }
+}
+
+/// 处理一个已领取的工作认知刷新：OwnerScope → 模型解析（与聊天执行同链，
+/// role 复用 `goal_chat_team_lead`；DEC-LLM-004 失败即终态 failed，不静默降级）
+/// → 刷新执行（比较/CAS 写回/记录终态均在 refresh 模块）。
+async fn process_goal_chat_cognition_refresh(
+    pool: PgPool,
+    claimed: pm_application::goal_chat::refresh::ClaimedCognitionRefresh,
+) {
+    use pm_application::goal_chat::orchestration::{ModelMeta, GOAL_CHAT_ROLE_KEY};
+    use pm_application::goal_chat::refresh::run_cognition_refresh;
+    let scope: Option<(Option<uuid::Uuid>, Option<uuid::Uuid>)> = sqlx::query_as(
+        "SELECT owner_project_id, owner_product_id FROM goal_chat.goal_chat          WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(claimed.tenant_id)
+    .bind(claimed.goal_chat_id)
+    .fetch_optional(&pool)
+    .await
+    .unwrap_or(None);
+    let resolution = match scope {
+        Some((Some(project_id), _)) => {
+            pm_application::team_llm_catalog::resolve_model_for_role(
+                &pool,
+                project_id,
+                GOAL_CHAT_ROLE_KEY,
+            )
+            .await
+        }
+        Some((None, Some(_))) => {
+            pm_application::team_llm_catalog::resolve_model_for_role_tenant_scoped(
+                &pool,
+                claimed.tenant_id,
+                GOAL_CHAT_ROLE_KEY,
+            )
+            .await
+        }
+        _ => {
+            tracing::warn!(
+                refresh = %claimed.refresh_id,
+                "goal-chat cognition refresh has no owner scope; abandoning claim"
+            );
+            return;
+        }
+    };
+    let resolved = match resolution {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, refresh = %claimed.refresh_id, "goal-chat cognition refresh model resolution failed");
+            let _ = pm_application::goal_chat::refresh::fail_claimed_cognition_refresh(
+                &pool,
+                &claimed,
+                "model_configuration",
+            )
+            .await;
+            return;
+        }
+    };
+    let port = GoalChatModelPort {
+        endpoint: resolved.endpoint.clone(),
+        api_key: resolved.api_key.clone(),
+        model: resolved.model.clone(),
+    };
+    let meta = ModelMeta {
+        provider_name: format!("provider:{}", resolved.provider_id),
+        model_name: resolved.model.clone(),
+        timeout: std::time::Duration::from_secs(
+            u64::try_from(resolved.timeout_secs).unwrap_or(120),
+        ),
+    };
+    let registry = pm_application::goal_chat::domain_object::ResolverRegistry::alpha_default();
+    match run_cognition_refresh(&pool, &claimed, &meta, &port, &registry).await {
+        Ok(outcome) => {
+            tracing::info!(?outcome, refresh = %claimed.refresh_id, "goal-chat cognition refresh processed");
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, refresh = %claimed.refresh_id, "goal-chat cognition refresh errored");
         }
     }
 }
