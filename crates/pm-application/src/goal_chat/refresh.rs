@@ -655,6 +655,16 @@ async fn build_compared_objects(
                     Some(super::domain_object::REASON_UNRESOLVABLE),
                 ),
             };
+        // R2 泄漏修复：**当前解析不可用（跨 Scope/权威源未接通/通道故障）时，
+        // 历史快照中的 previous_authority_version 一律置 null**——旧快照可能在
+        // 越权读取时期生成，其携带的外部 Project 版本号不得经新快照或 LLM
+        // payload 再次出现（不走旧快照 fallback、不走任何旁路）。可解析对象的
+        // 版本比较行为不变（prev_version 仅在 available 分支参与判定与输出）。
+        let previous_authority_version = if availability == "available" {
+            prev_version.clone()
+        } else {
+            None
+        };
         // change 判定：本次不可用 → unavailable；上次不可用/无记录 → first_observation；
         // 版本相同 → none；版本不同 → changed。
         let change = if availability == "unavailable" {
@@ -674,7 +684,7 @@ async fn build_compared_objects(
             },
             "canonical_ref": canonical,
             "authority_version": authority_version,
-            "previous_authority_version": prev_version,
+            "previous_authority_version": previous_authority_version,
             "availability": availability,
             "unavailable_reason": unavailable_reason,
             "change": change,
