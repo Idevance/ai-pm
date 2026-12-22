@@ -30,7 +30,9 @@ concurrency:
 
 on:
   pull_request:
-    branches: [master]
+    # HCI-01 Goal-chat Alpha 栈式 PR（如 #82/#83）base 为 goal-chat 栈分支而非
+    # master，须列入 branches 过滤器才能获得独立 CI 验证；栈合并结束后可移除。
+    branches: [master, feat/goal-chat-alpha-s1-foundation]
   workflow_dispatch:
 
 permissions:
