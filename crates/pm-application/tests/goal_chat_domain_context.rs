@@ -423,9 +423,16 @@ async fn cross_scope_and_nonexistent_uuid_are_indistinguishable(pool: PgPool) {
     assert_eq!(cross.unavailable_reason, missing.unavailable_reason);
     assert_eq!(cross.authority_version, missing.authority_version);
     assert_eq!(cross.last_updated_at, missing.last_updated_at);
+    // R2：lifecycle_status 断言补强——序列化后整体比较（剥除 ref 身份三元组），
+    // 覆盖其内部字段（code/label）而非仅 is_some()；任何未来新增字段也自动
+    // 纳入不可区分性判据。
+    let mut cross_json = serde_json::to_value(&cross).unwrap();
+    let mut missing_json = serde_json::to_value(&missing).unwrap();
+    cross_json.as_object_mut().unwrap().remove("ref");
+    missing_json.as_object_mut().unwrap().remove("ref");
     assert_eq!(
-        cross.lifecycle_status.is_some(),
-        missing.lifecycle_status.is_some()
+        cross_json, missing_json,
+        "越权与不存在除 ref 身份外必须逐字段同响应（含 lifecycle_status 内部字段）"
     );
 }
 

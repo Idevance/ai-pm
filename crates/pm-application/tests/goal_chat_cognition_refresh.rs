@@ -1391,3 +1391,243 @@ async fn cross_project_object_never_leaks_into_refresh_payload(pool: PgPool) {
     // ref 身份（用户提供的绑定事实）允许出现在 payload 中——这正是比对的输入。
     assert!(turns.contains(&req_b.to_string()));
 }
+
+// ───────────────────── R2：历史快照 previous_authority_version 泄漏修复
+
+/// 测试（R2）：遗留快照中的越权版本号不得经新快照或 LLM payload 复现。
+/// 场景（Owner R2 规范）：历史比较快照生成于越权读取时期，已含 Project B 的
+/// authority_version=42；当前刷新在 Project A scope 下执行，B 解析为
+/// unavailable——新快照必须清除 B 的历史版本；A 的正常对象版本比较
+///（7→8，changed）不受影响。
+#[sqlx::test(migrations = "../../migrations")]
+async fn stale_leaked_previous_version_is_never_propagated(pool: PgPool) {
+    // 双 Project + A 的 GoalChat + 双对象（A rev=7，B rev=42）。
+    let boot_a = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "GC-R2-A".to_string(),
+            project_name: "gc-r2-a".to_string(),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    let boot_b = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "GC-R2-B".to_string(),
+            project_name: "gc-r2-b".to_string(),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    let principal = Uuid::new_v4();
+    sqlx::query("INSERT INTO core.principal (id, kind, display_name, is_active) VALUES ($1, 'human', 'r2-test', true)")
+        .bind(principal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) VALUES ($1, $2, $3, 'member')")
+        .bind(pm_domain::FIXTURE_TEAM)
+        .bind(principal)
+        .bind(pm_domain::SYSTEM_TENANT)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let acting = ActingPrincipal {
+        tenant_id: pm_domain::SYSTEM_TENANT,
+        principal_id: principal,
+        auth_mode: "interactive",
+    };
+    let gc_view = create_goal_chat(
+        &pool,
+        &acting,
+        CreateGoalChatRequest {
+            owner_scope: OwnerScope::Project(boot_a.project_id),
+        },
+    )
+    .await
+    .unwrap();
+    let gc = gc_view.id;
+    let subject = gc_view.current_subject_id;
+    seed_digest(&pool, acting.tenant_id, gc, subject, "base").await;
+
+    let req_a = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.requirement (id, tenant_id, project_id, code, title, row_revision) \
+         VALUES ($1, $2, $3, $4, 'Project A 需求标题', 7)",
+    )
+    .bind(req_a)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(boot_a.project_id)
+    .bind(format!("REQ-{}", req_a.simple()))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let req_b = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.requirement (id, tenant_id, project_id, code, title, row_revision) \
+         VALUES ($1, $2, $3, $4, 'Project B 需求标题', 42)",
+    )
+    .bind(req_b)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(boot_b.project_id)
+    .bind(format!("REQ-{}", req_b.simple()))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 遗留泄漏快照：直接注入一条 completed 刷新记录（模拟越权读取时期的产物），
+    // compared_objects 同时含 B（leaked authority_version="42"）与 A（"7"）。
+    let legacy_compared = serde_json::json!([
+        {
+            "ref": {"authority": "delivery", "object_type": "requirement", "object_id": req_b.to_string()},
+            "canonical_ref": format!("delivery/requirement/{req_b}"),
+            "authority_version": "42",
+            "previous_authority_version": null,
+            "availability": "available",
+            "unavailable_reason": null,
+            "change": "first_observation"
+        },
+        {
+            "ref": {"authority": "delivery", "object_type": "requirement", "object_id": req_a.to_string()},
+            "canonical_ref": format!("delivery/requirement/{req_a}"),
+            "authority_version": "7",
+            "previous_authority_version": null,
+            "availability": "available",
+            "unavailable_reason": null,
+            "change": "first_observation"
+        }
+    ]);
+    sqlx::query(
+        "INSERT INTO goal_chat.cognition_refresh \
+             (tenant_id, goal_chat_id, subject_id, status, digest_version_before, \
+              digest_version_after, compared_objects, result, created_at, updated_at, finished_at) \
+         VALUES ($1, $2, $3, 'completed', 1, 1, $4, '{\"affected\": []}', \
+                 now() - interval '1 hour', now() - interval '1 hour', now() - interval '59 minutes')",
+    )
+    .bind(acting.tenant_id)
+    .bind(gc)
+    .bind(subject)
+    .bind(legacy_compared)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 两个引用都处于激活态（绑定是 Goal-chat 侧事实；边界在解析器）。
+    for (authority, object_type, object_id) in [
+        ("delivery", "requirement", req_a.to_string()),
+        ("delivery", "requirement", req_b.to_string()),
+    ] {
+        activate_domain_object(
+            &pool,
+            &acting,
+            gc,
+            subject,
+            ActivateDomainObjectRequest {
+                authority: authority.to_string(),
+                object_type: object_type.to_string(),
+                object_id,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    // A 的权威版本正常推进（7→8）：验证正常对象的历史版本比较不被误伤。
+    sqlx::query(
+        "UPDATE delivery.requirement SET row_revision = 8, updated_at = now() \
+          WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(req_a)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let model = CapturingModel {
+        inner: StubRefreshModel {
+            response: Some(refresh_payload(&["base"], serde_json::json!([]))),
+            failure: None,
+        },
+        captured: captured.clone(),
+    };
+    let outcome = drive_refresh(&pool, &acting, gc, subject, &model)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        pm_application::goal_chat::refresh::RefreshOutcome::Completed
+    );
+
+    // 新快照：B = unavailable + 历史版本清除（不得出现 "42"）；A = 正常比较
+    //（changed，previous "7" → current "8"）。
+    let (_, _, compared) = refresh_record(&pool, acting.tenant_id, gc, subject).await;
+    let items = compared.as_ref().unwrap().as_array().unwrap();
+    let b_entry = items
+        .iter()
+        .find(|i| i["ref"]["object_id"] == req_b.to_string())
+        .unwrap();
+    assert_eq!(b_entry["availability"], "unavailable");
+    assert_eq!(b_entry["authority_version"], serde_json::Value::Null);
+    assert_eq!(
+        b_entry["previous_authority_version"],
+        serde_json::Value::Null,
+        "遗留越权版本 42 不得经 previous_authority_version 复现"
+    );
+    assert_eq!(b_entry["change"], "unavailable");
+    assert_eq!(b_entry["unavailable_reason"], "domain_object_not_found");
+    let a_entry = items
+        .iter()
+        .find(|i| i["ref"]["object_id"] == req_a.to_string())
+        .unwrap();
+    assert_eq!(a_entry["availability"], "available");
+    assert_eq!(a_entry["authority_version"], "8");
+    assert_eq!(a_entry["previous_authority_version"], "7");
+    assert_eq!(a_entry["change"], "changed");
+    let compared_json = compared.unwrap().to_string();
+    assert!(
+        !compared_json.contains("\"42\""),
+        "新快照不得含遗留越权版本值: {compared_json}"
+    );
+
+    // LLM payload（结构化解析）：B 条目历史版本为 null，payload 无 "42" 字符串
+    // 值；A 条目正常比较值在场。
+    let turns = captured.lock().unwrap().join("\n");
+    let marker = "权威读取结果与当前工作认知如下（JSON）：";
+    let payload_text = turns
+        .split(marker)
+        .nth(1)
+        .expect("刷新 user turn 未包含 payload 标记");
+    let payload_text = payload_text
+        .strip_prefix("\n\n")
+        .and_then(|rest| rest.split("\n\n请按系统提示输出 JSON。").next())
+        .expect("payload 边界不完整");
+    let payload: serde_json::Value =
+        serde_json::from_str(payload_text.trim()).expect("payload JSON 可解析");
+    let payload_items = payload["compared_objects"].as_array().unwrap();
+    let payload_b = payload_items
+        .iter()
+        .find(|i| i["ref"]["object_id"] == req_b.to_string())
+        .expect("payload 缺少 B 引用条目");
+    assert_eq!(payload_b["availability"], "unavailable");
+    assert_eq!(payload_b["authority_version"], serde_json::Value::Null);
+    assert_eq!(
+        payload_b["previous_authority_version"],
+        serde_json::Value::Null,
+        "遗留越权版本不得进入 LLM payload"
+    );
+    let payload_a = payload_items
+        .iter()
+        .find(|i| i["ref"]["object_id"] == req_a.to_string())
+        .expect("payload 缺少 A 引用条目");
+    assert_eq!(payload_a["authority_version"], "8");
+    assert_eq!(payload_a["previous_authority_version"], "7");
+    assert!(
+        !payload.to_string().contains("\"42\""),
+        "LLM payload 不得含遗留越权版本值"
+    );
+}
