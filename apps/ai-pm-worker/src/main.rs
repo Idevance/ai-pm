@@ -813,38 +813,30 @@ async fn process_goal_chat_cognition_refresh(
 ) {
     use pm_application::goal_chat::orchestration::{ModelMeta, GOAL_CHAT_ROLE_KEY};
     use pm_application::goal_chat::refresh::run_cognition_refresh;
-    let scope: Option<(Option<uuid::Uuid>, Option<uuid::Uuid>)> = sqlx::query_as(
-        "SELECT owner_project_id, owner_product_id FROM goal_chat.goal_chat          WHERE tenant_id = $1 AND id = $2",
-    )
-    .bind(claimed.tenant_id)
-    .bind(claimed.goal_chat_id)
-    .fetch_optional(&pool)
-    .await
-    .unwrap_or(None);
-    let resolution = match scope {
-        Some((Some(project_id), _)) => {
-            pm_application::team_llm_catalog::resolve_model_for_role(
-                &pool,
-                project_id,
-                GOAL_CHAT_ROLE_KEY,
-            )
+    // OwnerScope 解析（独立复核 R1）：查询失败/记录缺失/双空 scope 三类都经
+    // `resolve_refresh_owner_scope_or_fail` 进入可追踪终态（owner_scope_query_failed /
+    // owner_scope_missing），不再 `unwrap_or(None)` 伪装成"无 scope"静默放弃
+    // ——否则 running 单将反复重领、永不收敛。None = 已终态化，立即停止。
+    let Some(scope) =
+        pm_application::goal_chat::refresh::resolve_refresh_owner_scope_or_fail(&pool, &claimed)
             .await
-        }
-        Some((None, Some(_))) => {
-            pm_application::team_llm_catalog::resolve_model_for_role_tenant_scoped(
-                &pool,
-                claimed.tenant_id,
-                GOAL_CHAT_ROLE_KEY,
-            )
-            .await
-        }
-        _ => {
-            tracing::warn!(
-                refresh = %claimed.refresh_id,
-                "goal-chat cognition refresh has no owner scope; abandoning claim"
-            );
-            return;
-        }
+    else {
+        return;
+    };
+    let resolution = if let Some(project_id) = scope.0 {
+        pm_application::team_llm_catalog::resolve_model_for_role(
+            &pool,
+            project_id,
+            GOAL_CHAT_ROLE_KEY,
+        )
+        .await
+    } else {
+        pm_application::team_llm_catalog::resolve_model_for_role_tenant_scoped(
+            &pool,
+            claimed.tenant_id,
+            GOAL_CHAT_ROLE_KEY,
+        )
+        .await
     };
     let resolved = match resolution {
         Ok(r) => r,

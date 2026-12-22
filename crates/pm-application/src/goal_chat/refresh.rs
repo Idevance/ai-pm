@@ -361,6 +361,30 @@ async fn try_claim_refresh_one(
     .fetch_optional(&mut *tx)
     .await?;
     if gc_status.as_deref() != Some("active") {
+        // 终态收敛（独立复核 R1）：GoalChat 已非 active 且刷新记录仍 queued →
+        // 就地终结为 failed，不留永久滞留单（否则 worker 扫描每轮都再遇它）。
+        // 并发安全：本事务已持有 GoalChat 行锁（claim/finalize 同锁序，天然串行
+        // ——其他 worker 的 claim 必须先在本锁上排队）；UPDATE 以 status='queued'
+        // 为唯一写入条件——已被领取（running）或已终态（completed/failed）的记录
+        // 零行不覆盖；零行 = 记录已被其他事务处理，安全返回（不视为错误）。
+        // failure_code 沿用现有词表 goal_chat_not_active；租约字段清理 +
+        // finished_at/updated_at 落值，满足 0078 failed 状态 CHECK 矩阵。
+        let _terminalized: Option<Uuid> = sqlx::query_scalar(
+            "UPDATE goal_chat.cognition_refresh \
+                SET status = 'failed', \
+                    failure_code = 'goal_chat_not_active', \
+                    finished_at = now(), updated_at = now(), \
+                    lease_token_hash = NULL, lease_owner = NULL, lease_expires_at = NULL \
+              WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
+                AND status = 'queued' \
+             RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .bind(refresh_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
         return Ok(None);
     }
     // 锁序第二步：刷新行（SKIP LOCKED）。
@@ -898,4 +922,75 @@ pub async fn fail_claimed_cognition_refresh(
     failure_code: &str,
 ) {
     let _ = finish_refresh(pool, claimed, false, None, None, None, Some(failure_code)).await;
+}
+
+// ───────────────────── OwnerScope 解析（独立复核 R1：错误处理可追踪化）
+
+/// OwnerScope 查询的三分类结果（纯分类，无副作用；独立可测）。
+#[derive(Debug)]
+pub enum OwnerScopeOutcome {
+    /// 查询成功且 OwnerScope 有效（XOR 至少一侧）。
+    Scope(Option<Uuid>, Option<Uuid>),
+    /// 查询成功但 GoalChat 行缺失，或行存在而双空 scope——FK/XOR CHECK 下的
+    /// 数据完整性异常。
+    Missing,
+    /// 查询本身失败（连接/基础设施故障）。
+    QueryFailed(sqlx::Error),
+}
+
+/// 领取单 OwnerScope 分类：区分「查询成功但无记录」与「查询本身失败」
+///（独立复核 R1 §四.1；不把 DB 错误伪装成 None）。
+pub async fn classify_refresh_owner_scope(
+    pool: &PgPool,
+    claimed: &ClaimedCognitionRefresh,
+) -> OwnerScopeOutcome {
+    match sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>)>(
+        "SELECT owner_project_id, owner_product_id FROM goal_chat.goal_chat \
+          WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(claimed.tenant_id)
+    .bind(claimed.goal_chat_id)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(Some((project, product))) if project.is_some() || product.is_some() => {
+            OwnerScopeOutcome::Scope(project, product)
+        }
+        Ok(_) => OwnerScopeOutcome::Missing,
+        Err(e) => OwnerScopeOutcome::QueryFailed(e),
+    }
+}
+
+/// worker 装配层入口：解析已领取刷新的 OwnerScope。
+/// - [`OwnerScopeOutcome::Scope`] → 返回 scope（调用方继续模型解析）；
+/// - Missing / QueryFailed → **终态 failed**（`owner_scope_missing` /
+///   `owner_scope_query_failed`，可追踪）并返回 None，调用方立即停止。
+///
+/// fail-closed 不变：无有效 scope 的任务不执行任何模型调用；QueryFailed 时
+/// fail 写入通常同样失败（DB 故障），记录由日志追踪、租约到期重领后重新
+/// 分类，DB 恢复即收敛。
+pub async fn resolve_refresh_owner_scope_or_fail(
+    pool: &PgPool,
+    claimed: &ClaimedCognitionRefresh,
+) -> Option<(Option<Uuid>, Option<Uuid>)> {
+    match classify_refresh_owner_scope(pool, claimed).await {
+        OwnerScopeOutcome::Scope(project, product) => Some((project, product)),
+        OwnerScopeOutcome::Missing => {
+            tracing::warn!(
+                refresh = %claimed.refresh_id,
+                "cognition refresh owner scope missing; failing refresh"
+            );
+            fail_claimed_cognition_refresh(pool, claimed, "owner_scope_missing").await;
+            None
+        }
+        OwnerScopeOutcome::QueryFailed(e) => {
+            tracing::warn!(
+                error = %e,
+                refresh = %claimed.refresh_id,
+                "cognition refresh owner-scope query failed; failing refresh"
+            );
+            fail_claimed_cognition_refresh(pool, claimed, "owner_scope_query_failed").await;
+            None
+        }
+    }
 }
