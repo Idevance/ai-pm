@@ -8,9 +8,11 @@ use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::goal_chat::execution::{
     self, FailureDisposition, FencingError, FinalReply, LEASE_SECS,
 };
+use pm_application::goal_chat::workspace;
 use pm_application::goal_chat::{
-    append_user_message, create_goal_chat, ActingPrincipal, AppendMessageRequest,
-    CreateGoalChatRequest, GoalChatError, OwnerScope,
+    append_user_message, create_goal_chat, fork_subject, list_subject_messages, select_subject,
+    ActingPrincipal, AppendMessageRequest, CreateGoalChatRequest, ForkSubjectRequest,
+    GoalChatError, OwnerScope,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -692,4 +694,245 @@ async fn claim_skips_inactive_goal_chat(pool: PgPool) {
 #[allow(unused)]
 fn assert_error_shape(e: GoalChatError) {
     let _ = e.to_string();
+}
+
+// ───────────── 2026-12-22 方案探索语义：切换不改执行上下文 + Child 隔离（任务 §10-D/E）
+// 语义来源：dev-ai-om 设计基线 V0.1 §2.3 2026-12-22 补记 + 可见性契约 §6/§7。
+
+/// 读取 Subject 行的 cognition_digest。
+async fn subject_digest(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    gc_id: Uuid,
+    subject_id: Uuid,
+) -> Option<serde_json::Value> {
+    sqlx::query_scalar(
+        "SELECT cognition_digest FROM goal_chat.subject \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+    )
+    .bind(tenant_id)
+    .bind(gc_id)
+    .bind(subject_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// D：不同 Child 的 cognition_digest / Outputs / 消息互不覆盖、派生不复制成果、
+/// Child 变化不回写 Parent；E：已启动 Execution 绑定 SourceSubjectId，
+/// 用户切换 CurrentSubjectId 不改变其上下文与回复归属。
+#[sqlx::test(migrations = "../../migrations")]
+async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
+    let (gc, root, acting) = fixture(&pool, "GC-EXEC-ISO").await;
+
+    // ① Root 自身消息 M1（claim+finalize 走真实机制路径）。
+    let (m1, _e1) = submit_message(&pool, &acting, gc, root).await;
+    let claimed_root = execution::claim_next(&pool, "worker-a", 10).await.unwrap();
+    assert_eq!(claimed_root.len(), 1);
+    let r1 = &claimed_root[0];
+    assert_eq!(r1.source_subject_id, root);
+    execution::finalize_completed(
+        &pool,
+        r1.tenant_id,
+        gc,
+        r1.execution_id,
+        r1.claim_generation,
+        &r1.lease_token,
+        FinalReply {
+            content: "Root 回复".to_string(),
+            metadata: serde_json::json!({}),
+            retain_outputs: Vec::new(),
+            cognition_digest: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    // ② 同一 Parent 派生两个 Child（A、B 均 @M1）。
+    let child_a = fork_subject(
+        &pool,
+        &acting,
+        gc,
+        ForkSubjectRequest {
+            parent_subject_id: root,
+            fork_message_id: m1,
+            title: Some("方向A".to_string()),
+            description: None,
+        },
+    )
+    .await
+    .unwrap();
+    let child_a = child_a.id;
+    let child_b = fork_subject(
+        &pool,
+        &acting,
+        gc,
+        ForkSubjectRequest {
+            parent_subject_id: root,
+            fork_message_id: m1,
+            title: Some("方向B".to_string()),
+            description: None,
+        },
+    )
+    .await
+    .unwrap();
+    let child_b = child_b.id;
+
+    // ③ Child A 上启动 Execution（queued → running）。
+    select_subject(&pool, &acting, gc, child_a).await.unwrap();
+    let (ma1, e_a) = submit_message(&pool, &acting, gc, child_a).await;
+    let claimed_a = execution::claim_next(&pool, "worker-a", 10).await.unwrap();
+    assert_eq!(claimed_a.len(), 1);
+    let ca = &claimed_a[0];
+    assert_eq!(ca.execution_id, e_a);
+    // E-1：已启动 Execution 绑定原始 SourceSubjectId。
+    assert_eq!(ca.source_subject_id, child_a);
+
+    // E-2：Execution 运行中用户切换 CurrentSubjectId → 合法且不影响执行上下文。
+    select_subject(&pool, &acting, gc, root).await.unwrap();
+    let current = sqlx::query_scalar::<_, Uuid>(
+        "SELECT current_subject_id FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(acting.tenant_id)
+    .bind(gc)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(current, root, "切换应生效");
+    assert_eq!(
+        ca.source_subject_id, child_a,
+        "切换不得改写已启动 Execution 的源 Subject"
+    );
+
+    // ④ finalize（此刻 current=root）：回复与 digest 仍归属源 Subject A；
+    // 自然语言保留动作在该事务内创建+保留 A 的 Output。
+    let digest_a = serde_json::json!({"direction": "A", "summary": "A 的工作认知"});
+    let reply_a = execution::finalize_completed(
+        &pool,
+        ca.tenant_id,
+        gc,
+        ca.execution_id,
+        ca.claim_generation,
+        &ca.lease_token,
+        FinalReply {
+            content: "A 的回复".to_string(),
+            metadata: serde_json::json!({}),
+            retain_outputs: vec![pm_application::goal_chat::workspace::CreateOutputRequest {
+                source_subject_id: child_a,
+                source_message_ids: vec![ma1],
+                title: "A 的结论".to_string(),
+                content: "A 方向形成的结论内容".to_string(),
+                maturity: None,
+            }],
+            cognition_digest: Some(digest_a.clone()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reply_a.subject_id, child_a,
+        "回复必须归属源 Subject 而非切换后的 Current"
+    );
+
+    // E-3：切换后读取路径——回复只在 A 的可见历史，不在 Root 的。
+    let root_msgs = list_subject_messages(&pool, &acting, gc, root, None, None)
+        .await
+        .unwrap();
+    assert!(root_msgs.items.iter().all(|msg| msg.content != "A 的回复"));
+    let a_msgs = list_subject_messages(&pool, &acting, gc, child_a, None, None)
+        .await
+        .unwrap();
+    assert!(a_msgs.items.iter().any(|msg| msg.content == "A 的回复"));
+
+    // D-1：digest 只写源 Subject 行；Parent 与兄弟仍为 NULL。
+    assert_eq!(
+        subject_digest(&pool, acting.tenant_id, gc, child_a).await,
+        Some(digest_a.clone()),
+        "A 的 digest 应写入 A 行"
+    );
+    assert_eq!(
+        subject_digest(&pool, acting.tenant_id, gc, root).await,
+        None,
+        "Child 变化不得回写 Parent"
+    );
+    assert_eq!(
+        subject_digest(&pool, acting.tenant_id, gc, child_b).await,
+        None
+    );
+
+    // D-2：Output 只归属 A；派生未复制 Root/任何成果；兄弟 Workspace 为空。
+    let ws_a = workspace::get_workspace(&pool, &acting, gc, child_a)
+        .await
+        .unwrap();
+    assert_eq!(ws_a.outputs.len(), 1);
+    assert_eq!(ws_a.outputs[0].row.title, "A 的结论");
+    let ws_root = workspace::get_workspace(&pool, &acting, gc, root)
+        .await
+        .unwrap();
+    assert!(ws_root.outputs.is_empty(), "Parent 不得收到 Child 的成果");
+    let ws_b = workspace::get_workspace(&pool, &acting, gc, child_b)
+        .await
+        .unwrap();
+    assert!(ws_b.outputs.is_empty(), "兄弟不得自动获得彼此成果");
+    let output_total: i64 = sqlx::query_scalar("SELECT count(*) FROM goal_chat.output")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(output_total, 1, "派生后全库仍只有 A 自己的成果，无复制");
+
+    // D-3：兄弟 B 自己的 digest 写入不覆盖 A、不回写 Root。
+    select_subject(&pool, &acting, gc, child_b).await.unwrap();
+    let (_mb1, _e_b) = submit_message(&pool, &acting, gc, child_b).await;
+    let claimed_b = execution::claim_next(&pool, "worker-a", 10).await.unwrap();
+    assert_eq!(claimed_b.len(), 1);
+    let cb = &claimed_b[0];
+    assert_eq!(cb.source_subject_id, child_b);
+    let digest_b = serde_json::json!({"direction": "B", "summary": "B 的工作认知"});
+    execution::finalize_completed(
+        &pool,
+        cb.tenant_id,
+        gc,
+        cb.execution_id,
+        cb.claim_generation,
+        &cb.lease_token,
+        FinalReply {
+            content: "B 的回复".to_string(),
+            metadata: serde_json::json!({}),
+            retain_outputs: Vec::new(),
+            cognition_digest: Some(digest_b.clone()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        subject_digest(&pool, acting.tenant_id, gc, child_a).await,
+        Some(digest_a),
+        "B 的 digest 不得覆盖 A"
+    );
+    assert_eq!(
+        subject_digest(&pool, acting.tenant_id, gc, child_b).await,
+        Some(digest_b)
+    );
+    assert_eq!(
+        subject_digest(&pool, acting.tenant_id, gc, root).await,
+        None
+    );
+
+    // D-4：消息面互不影响——A/B/Root 各自可见集互不泄漏。
+    let b_msgs = list_subject_messages(&pool, &acting, gc, child_b, None, None)
+        .await
+        .unwrap();
+    assert!(b_msgs.items.iter().any(|msg| msg.content == "B 的回复"));
+    assert!(b_msgs.items.iter().all(|msg| msg.content != "A 的回复"));
+    let a_msgs = list_subject_messages(&pool, &acting, gc, child_a, None, None)
+        .await
+        .unwrap();
+    assert!(a_msgs.items.iter().all(|msg| msg.content != "B 的回复"));
+    let root_msgs = list_subject_messages(&pool, &acting, gc, root, None, None)
+        .await
+        .unwrap();
+    assert!(root_msgs
+        .items
+        .iter()
+        .all(|msg| msg.content != "A 的回复" && msg.content != "B 的回复"));
 }

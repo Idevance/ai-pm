@@ -978,3 +978,254 @@ async fn auth_matrix_project_and_product_and_tenant(pool: PgPool) {
     assert!(!outcome.replay);
     assert_eq!(outcome.execution.status, "queued");
 }
+
+// ───────────────────────── 2026-12-22 方案探索语义：多子派生 / 多层边界 / 创建不自动切换
+// （HCI-01 后台调整任务 §10-A/B/C；语义来源：dev-ai-om 设计基线 V0.1 §2.3 2026-12-22 补记）
+
+/// 提交一条用户消息并置其 Execution 终态（解除同 Subject 串行约束的替身），
+/// 返回 (message_id, sequence)。
+async fn submit_and_complete(
+    pool: &PgPool,
+    gc_id: Uuid,
+    subject_id: Uuid,
+    content: &str,
+) -> (Uuid, i64) {
+    let payload = serde_json::json!({
+        "subject_id": subject_id.to_string(),
+        "client_submission_id": Uuid::new_v4().to_string(),
+        "content": content,
+        "metadata": {},
+        "attachments": []
+    });
+    let (status, body) = send(
+        pool,
+        post_json(&format!("/v1/pm/goal-chats/{gc_id}/messages"), payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+    let exec: Uuid = body["execution"]["id"].as_str().unwrap().parse().unwrap();
+    complete_execution(pool, exec).await;
+    let message_id: Uuid = body["message"]["id"].as_str().unwrap().parse().unwrap();
+    (message_id, body["message"]["sequence"].as_i64().unwrap())
+}
+
+/// 从 parent 的 fork_message 派生子 Subject，返回新 Subject id。
+async fn fork_child(
+    pool: &PgPool,
+    gc_id: Uuid,
+    parent: Uuid,
+    fork_message: Uuid,
+    title: &str,
+) -> Uuid {
+    let (status, body) = send(
+        pool,
+        post_json(
+            &format!("/v1/pm/goal-chats/{gc_id}/subjects"),
+            serde_json::json!({
+                "parent_subject_id": parent.to_string(),
+                "fork_message_id": fork_message.to_string(),
+                "title": title
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+    body["subject"]["id"].as_str().unwrap().parse().unwrap()
+}
+
+/// 读取聚合根当前 CurrentSubjectId。
+async fn current_subject(pool: &PgPool, gc_id: Uuid) -> Uuid {
+    let (status, body) = send(pool, get(&format!("/v1/pm/goal-chats/{gc_id}"))).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    body["goal_chat"]["current_subject_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// 显式切换当前 Subject，并复核响应已指向目标。
+async fn select(pool: &PgPool, gc_id: Uuid, subject_id: Uuid) {
+    let (status, body) = send(
+        pool,
+        post_json(
+            &format!("/v1/pm/goal-chats/{gc_id}/subjects/{subject_id}/select"),
+            serde_json::json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(
+        body["goal_chat"]["current_subject_id"],
+        subject_id.to_string()
+    );
+}
+
+/// 目标 Subject 的可见历史 sequence 列表。
+async fn visible_seqs(pool: &PgPool, gc_id: Uuid, subject_id: Uuid) -> Vec<i64> {
+    let (status, body) = send(
+        pool,
+        get(&format!(
+            "/v1/pm/goal-chats/{gc_id}/subjects/{subject_id}/messages"
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["sequence"].as_i64().unwrap())
+        .collect()
+}
+
+/// A：一个 Parent 派生多个 Child、Child 继续派生；B：ForkMessageId 含边界 +
+/// 兄弟互不可见 + 多层逐层截断；C：创建不自动切换、切换独立、切换后上下文对应。
+#[sqlx::test(migrations = "../../migrations")]
+async fn fork_multi_child_multilevel_visibility_no_autoswitch(pool: PgPool) {
+    let boot = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "GC-S1X".to_string(),
+            project_name: "gc-s1x".to_string(),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    seed_dev_off_team_member(&pool).await;
+    let (_, body) = create_project_goal_chat(&pool, boot.project_id).await;
+    let gc_id: Uuid = body["goal_chat"]["id"].as_str().unwrap().parse().unwrap();
+    let root: Uuid = body["goal_chat"]["current_subject_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // Parent（Root）自身消息 M1..M4。
+    let mut m = Vec::new();
+    for content in ["M1", "M2", "M3", "M4"] {
+        let (id, seq) = submit_and_complete(&pool, gc_id, root, content).await;
+        assert_eq!(seq, m.len() as i64 + 1);
+        m.push(id);
+    }
+
+    // A-1：同一 Parent 派生两个 Child（A@M2、B@M3）——多候选方案方向。
+    let child_a = fork_child(&pool, gc_id, root, m[1], "方向A").await;
+    let child_b = fork_child(&pool, gc_id, root, m[2], "方向B").await;
+    assert_ne!(child_a, child_b);
+
+    // C-1：每次创建 Child 成功后 CurrentSubjectId 不变（不得隐式切换）。
+    assert_eq!(
+        current_subject(&pool, gc_id).await,
+        root,
+        "派生不得自动切换"
+    );
+
+    // A-2：两个 Child 均已持久化，且 ParentSubjectId/ForkMessageId 保存正确。
+    let (status, body) = send(&pool, get(&format!("/v1/pm/goal-chats/{gc_id}/subjects"))).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    let subjects = body["items"].as_array().unwrap();
+    assert_eq!(subjects.len(), 3, "Root + 2 Child 应全部持久化: {body}");
+    for subject in subjects {
+        let id: Uuid = subject["id"].as_str().unwrap().parse().unwrap();
+        let parent: Option<Uuid> = subject["parent_subject_id"]
+            .as_str()
+            .map(|v| v.parse().unwrap());
+        let fork: Option<Uuid> = subject["fork_message_id"]
+            .as_str()
+            .map(|v| v.parse().unwrap());
+        if id == root {
+            assert_eq!(parent, None, "Root 无父节点");
+            assert_eq!(fork, None);
+        } else {
+            assert_eq!(parent, Some(root), "派生 Subject 必须成对记录 Parent");
+            assert_eq!(
+                fork,
+                if id == child_a {
+                    Some(m[1])
+                } else {
+                    Some(m[2])
+                },
+                "派生 Subject 必须成对记录 ForkMessageId"
+            );
+        }
+    }
+
+    // B-1：继承边界含 ForkMessageId 本身（A@M2 → [1,2]；B@M3 → [1,2,3]）。
+    select(&pool, gc_id, child_a).await;
+    assert_eq!(visible_seqs(&pool, gc_id, child_a).await, vec![1, 2]);
+    select(&pool, gc_id, child_b).await;
+    assert_eq!(visible_seqs(&pool, gc_id, child_b).await, vec![1, 2, 3]);
+
+    // A-3：Child A 派生后的自身后续消息（同 Subject 串行已由替身解除）。
+    select(&pool, gc_id, child_a).await;
+    let (ma1, seq5) = submit_and_complete(&pool, gc_id, child_a, "MA1").await;
+    assert_eq!(seq5, 5);
+    let (_ma2, seq6) = submit_and_complete(&pool, gc_id, child_a, "MA2").await;
+    assert_eq!(seq6, 6);
+
+    // B-2：兄弟隔离——B 不可见 A 的后续；Root 不受 Child 后续影响。
+    select(&pool, gc_id, child_b).await;
+    assert_eq!(visible_seqs(&pool, gc_id, child_b).await, vec![1, 2, 3]);
+    assert_eq!(visible_seqs(&pool, gc_id, child_a).await, vec![1, 2, 5, 6]);
+    assert_eq!(visible_seqs(&pool, gc_id, root).await, vec![1, 2, 3, 4]);
+
+    // B-3：多层派生以祖先**自身**消息（MA1）为 fork 点——每层 ForkMessageId
+    // 边界独立生效（孙可见 [1,2,5]，不可见 MA2=6 与更早边界外的 3、4）。
+    let grand = fork_child(&pool, gc_id, child_a, ma1, "方向A-1").await;
+    select(&pool, gc_id, grand).await;
+    assert_eq!(visible_seqs(&pool, gc_id, grand).await, vec![1, 2, 5]);
+
+    // B-4：B 的后续消息对 A / 孙不可见（跨分支隔离）。
+    select(&pool, gc_id, child_b).await;
+    let (mb1, seq7) = submit_and_complete(&pool, gc_id, child_b, "MB1").await;
+    assert_eq!(seq7, 7);
+    assert_eq!(visible_seqs(&pool, gc_id, child_a).await, vec![1, 2, 5, 6]);
+    assert_eq!(visible_seqs(&pool, gc_id, grand).await, vec![1, 2, 5]);
+
+    // B-5：跨分支越界 fork → 400（MB1 不在 A 的可见 lineage 内）。
+    let (status, body) = send(
+        &pool,
+        post_json(
+            &format!("/v1/pm/goal-chats/{gc_id}/subjects"),
+            serde_json::json!({
+                "parent_subject_id": child_a.to_string(),
+                "fork_message_id": mb1.to_string(),
+                "title": "越界派生"
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+    assert_eq!(body["message"], "fork_message_not_visible");
+
+    // C-2：切换后消息历史与 Workspace 数据对应目标 Subject；Root 不被污染。
+    select(&pool, gc_id, root).await;
+    assert_eq!(current_subject(&pool, gc_id).await, root);
+    assert_eq!(visible_seqs(&pool, gc_id, root).await, vec![1, 2, 3, 4]);
+    let (status, ws_root) = send(
+        &pool,
+        get(&format!(
+            "/v1/pm/goal-chats/{gc_id}/subjects/{root}/workspace"
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ws_root["outputs"].as_array().unwrap().len(), 0);
+    assert!(ws_root["cognition"].is_null());
+
+    select(&pool, gc_id, child_a).await;
+    assert_eq!(visible_seqs(&pool, gc_id, child_a).await, vec![1, 2, 5, 6]);
+    let (status, ws_a) = send(
+        &pool,
+        get(&format!(
+            "/v1/pm/goal-chats/{gc_id}/subjects/{child_a}/workspace"
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ws_a["outputs"].as_array().unwrap().len(), 0);
+    assert!(ws_a["cognition"].is_null());
+}

@@ -558,3 +558,56 @@ fn envelope_fallback_shape() {
     assert!(e.retain_action.is_none());
     assert!(e.cognition_digest.is_none());
 }
+
+// ───────────────── 2026-12-22 语义对齐：Goal 字段允许为空（任务 §6/§10-F）
+
+/// F：Goal 四个内容字段允许为空（全空创建）；显式确认 → Confirmed；
+/// 修改已确认 Goal → 回到 Pending（全量替换语义下未填字段回到 null）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn goal_all_fields_nullable_and_confirm_cycle(pool: PgPool) {
+    let (gc, _subject) = fixture(&pool, "GC-S3-GOALNULL").await;
+
+    // ① 全空字段创建 → Pending，四字段均为 null。
+    let (status, body) = send(
+        &pool,
+        post_json(
+            &format!("/v1/pm/goal-chats/{gc}/goals"),
+            serde_json::json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+    let goal: Uuid = body["goal"]["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(body["goal"]["status"], "pending");
+    for field in ["title", "description", "background", "expected_outcome"] {
+        assert!(body["goal"][field].is_null(), "{field} 应允许为空: {body}");
+    }
+
+    // ② 显式确认 → Confirmed（唯一确认通道；与 Subject 创建确认无关）。
+    let (status, body) = send(
+        &pool,
+        post_json(
+            &format!("/v1/pm/goal-chats/{gc}/goals/{goal}/confirm"),
+            serde_json::json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["goal"]["status"], "confirmed");
+
+    // ③ 修改已确认 Goal → 同一请求回到 Pending；未填字段回到 null。
+    let (status, body) = send(
+        &pool,
+        put_json(
+            &format!("/v1/pm/goal-chats/{gc}/goals/{goal}"),
+            serde_json::json!({"title": "只填标题"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["goal"]["status"], "pending");
+    assert_eq!(body["goal"]["title"], "只填标题");
+    assert!(body["goal"]["description"].is_null());
+    assert!(body["goal"]["background"].is_null());
+    assert!(body["goal"]["expected_outcome"].is_null());
+}
