@@ -17,6 +17,7 @@
 | 查找 PA-07 工程落地映射与实施任务 | [PA-07 Developer Implementation Specification](architecture/smark-pm-architecture-decisions/PA-07-developer-implementation-specification-v1.0.md) |
 | 查找 PA-07 已完成的代码核对 | [PA07-IMP-001 Schema Mapping](architecture/pa-07-implementation/PA07-IMP-001-schema-mapping.md) |
 | 查找 PA-07 实施审计与当前状态 | [PA-07 实施产物索引](architecture/pa-07-implementation/README.md)（IMP-001~003 + 最终验收报告） |
+| 查找 Harness Bootstrap Reference、Runner-bound Ticket 与 per-execution Grant 的 AI-PM 侧代码审查和设计提案 | [Harness Delegated Execution Authorization Design Audit](architecture/harness-delegated-execution-authorization-design-v1.md)（Proposed；Owner review required；未授权实现） |
 | 查找 PA-08 执行可靠性实施计划 | [PA-08 实施索引](architecture/pa-08-implementation/README.md) |
 | 查找 Cognivance 通用 Artifact Service 架构基线 | [ADR-ART-001](architecture/smark-pm-architecture-decisions/ADR-ART-001-artifact-service-v1.0.md) |
 | 查找 AI-PM SDK 与前后端仓库边界提案 | [ADR-IDE-001](architecture/smark-pm-architecture-decisions/ADR-IDE-001-ai-pm-repository-boundaries-v1.0.md)（Proposed，等待 Owner 批准） |
