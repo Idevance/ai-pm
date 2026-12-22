@@ -836,16 +836,27 @@ async fn claim_never_rewrites_failed_refresh_records(pool: PgPool) {
 /// 记录置 running（未提交）时，T2（claim）在 GoalChat 锁上排队；T1 提交后
 /// T2 恢复，看到 running（租约未到期）→ 零行不覆盖。
 ///
-/// 确定性证明机制：**T1 提交前，先以 `pg_stat_activity` + `pg_blocking_pids`
-/// 直接观测 T2 的会话已实际处于 Lock 等待、且阻塞者恰为 T1 的 backend pid**
-///（`state='active' AND wait_event_type='Lock' AND t1_pid = ANY(pg_blocking_pids(pid))`）
-/// ——这是数据库内核上报的可验证同步条件，不是 yield/sleep 时序假设。
-/// 观测循环仅在 await 点（sleep 轮询间隔）让出调度，使 T2 得以推进到锁等待
-///（sqlx::test 为 current-thread runtime，await 是 T2 被调度的必要条件）；
-/// sleep 本身不构成「阻塞已发生」的证明——证明只来自观测到的锁等待行。
-/// 观测有界（500×20ms）：超时则断言失败（证明失败即测试失败），不静默通过。
-/// 观测到之后才提交 T1——提交必然发生在 T2 处于行锁等待期间；T2 恢复后的
-/// 执行全序由行锁保证。
+/// 确定性证明机制（证据链：T1 持锁 → **T2 已被身份识别并处于该 SQL 的实际锁
+/// 等待** → 内核报告 T1 是 T2 的阻塞者 → T1 提交 → T2 恢复 → 租约未覆盖）：
+///
+/// 1. **T2 身份识别**：T2 的 claim 跑在测试自建的**专用单连接 PgPool** 上，
+///    连接串注入独占 `application_name='dev-task-119-r1-d1-t2-claim'`（连接级
+///    startup 标识；该池仅本测试创建并随测试结束 drop，连接关闭不回池，不会
+///    污染其他测试或会话）。主测试 pool 与其他任何会话都不携带该标识——
+///    `pg_stat_activity.application_name` 命中即唯一确定 T2 backend，不依赖
+///    `pid <> t1_pid` 推断。
+/// 2. **屏障条件（全部成立才允许 T1 提交）**：`datname = current_database()
+///    AND application_name = <T2 标识> AND state='active' AND
+///    wait_event_type='Lock' AND t1_pid = ANY(pg_blocking_pids(pid))`。
+/// 3. **二次取证**：观测命中后回读该会话 `query` 文本，断言其确为 claim 的
+///    GoalChat `FOR UPDATE` 语句（排除「T2 在别处等锁」的误配）。
+/// 4. `pg_stat_activity`/`pg_blocking_pids` 是内核上报，非 yield/sleep 时序
+///    假设；观测循环仅在 await 点（sleep 轮询间隔）让出调度，使 T2 得以推进
+///    到锁等待（sqlx::test 为 current-thread runtime）。sleep 不构成证明。
+/// 5. **有界与失败语义**：500×20ms 轮询上限；超时断言失败（证明失败即测试
+///    失败），绝不降级为直接提交 T1。
+/// 6. 观测命中后提交 T1——提交必然发生在 T2 行锁等待期间；T2 恢复后的执行
+///    全序由行锁保证。
 #[sqlx::test(migrations = "../../migrations")]
 async fn interleaved_claim_resumes_after_concurrent_state_change(pool: PgPool) {
     let (gc, subject, acting) = fixture(&pool, "GC-R1-D1").await;
@@ -855,7 +866,7 @@ async fn interleaved_claim_resumes_after_concurrent_state_change(pool: PgPool) {
     terminalize_goal_chat(&pool, acting.tenant_id, gc).await;
 
     // 事务 T1：持 GoalChat 行锁，模拟另一 worker 的 claim 已更新未提交；
-    // 记录本事务 backend pid（观测屏障的锚点）。
+    // 记录本事务 backend pid（屏障条件的阻塞者锚点）。
     let mut conn1 = pool.acquire().await.unwrap();
     let mut tx1 = conn1.begin().await.unwrap();
     let t1_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -886,35 +897,60 @@ async fn interleaved_claim_resumes_after_concurrent_state_change(pool: PgPool) {
     .await
     .unwrap();
 
-    // T2（claim）：spawn 后不提交 T1——先观测。
-    let poll_pool = pool.clone();
+    // T2（claim）：专用单连接池（独占 application_name 身份标识，测试私有，
+    // 随 drop 关闭不回共享池——隔离要求）。spawn 后不提交 T1——先观测。
+    const T2_APP_NAME: &str = "dev-task-119-r1-d1-t2-claim";
+    let t2_opts = pool
+        .connect_options()
+        .as_ref()
+        .clone()
+        .application_name(T2_APP_NAME);
+    let t2_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(t2_opts)
+        .await
+        .unwrap();
+    let claim_task_pool = t2_pool.clone();
     let claim_task = tokio::spawn(async move {
-        claim_next_cognition_refresh(&poll_pool, "r1-worker-b", 8)
+        claim_next_cognition_refresh(&claim_task_pool, "r1-worker-b", 8)
             .await
             .unwrap()
     });
-    // 观测同步屏障：等待出现「active 且 Lock 等待、且被 T1 阻塞」的会话
-    //（即 T2 的 claim 已实际进入 GoalChat 行锁等待）。观察到才允许 T1 提交。
-    let mut observed = false;
+    // 观测同步屏障（完整条件：T2 backend 已识别 + active + Lock 等待 + 阻塞者
+    // = T1）。命中才允许 T1 提交。
+    let mut t2_pid: Option<i32> = None;
     for _ in 0..500 {
-        let blocked_by_t1: Option<i32> = sqlx::query_scalar(
+        let hit: Option<i32> = sqlx::query_scalar(
             "SELECT pid FROM pg_stat_activity \
-              WHERE state = 'active' AND wait_event_type = 'Lock' \
-                AND pid <> $1 AND $1 = ANY(pg_blocking_pids(pid))",
+              WHERE datname = current_database() \
+                AND application_name = $2 \
+                AND state = 'active' \
+                AND wait_event_type = 'Lock' \
+                AND $1 = ANY(pg_blocking_pids(pid))",
         )
         .bind(t1_pid)
+        .bind(T2_APP_NAME)
         .fetch_optional(&pool)
         .await
         .unwrap();
-        if blocked_by_t1.is_some() {
-            observed = true;
+        if let Some(pid) = hit {
+            t2_pid = Some(pid);
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
+    let t2_pid = t2_pid.unwrap_or_else(|| {
+        panic!("T2 claim 未被观测到（application_name={T2_APP_NAME}）阻塞在 T1 的 GoalChat 行锁上——交错证明失败（提交时机未被同步条件约束）")
+    });
+    // 二次取证：被阻塞语句确为 claim 的 GoalChat FOR UPDATE（排除误配）。
+    let t2_query: String = sqlx::query_scalar("SELECT query FROM pg_stat_activity WHERE pid = $1")
+        .bind(t2_pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert!(
-        observed,
-        "T2 claim 未被观测到阻塞在 T1 的 GoalChat 行锁上——交错证明失败（提交时机未被同步条件约束）"
+        t2_query.contains("goal_chat.goal_chat") && t2_query.contains("FOR UPDATE"),
+        "T2 会话当前语句与预期不符，非 GoalChat 行锁等待：{t2_query}"
     );
     tx1.commit().await.unwrap();
     drop(conn1);
@@ -925,6 +961,8 @@ async fn interleaved_claim_resumes_after_concurrent_state_change(pool: PgPool) {
     assert_eq!(state.0, "running");
     assert_eq!(state.4, Some(other_token_hash), "租约字段保持 T1 写入值");
     assert_eq!(state.5.as_deref(), Some("other-worker"));
+    // T2 专用池随作用域结束关闭（连接不回共享池，application_name 不外泄）。
+    t2_pool.close().await;
 }
 
 /// 测试 D-2（claim 内收敛的幂等性）：同一 queued 单被连续两轮 claim——首轮
