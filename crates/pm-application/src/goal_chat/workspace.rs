@@ -500,7 +500,8 @@ pub struct WorkspaceView {
     /// Subject 的成果；跨 Subject 引用走 discovery/显式引用路径）。
     pub outputs: Vec<OutputView>,
     /// LLM 维护的当前工作认知摘要（可为 null；不是权威 Domain Object）。
-    pub cognition: Option<serde_json::Value>,
+    /// DEV-TASK-119：信封 v2（authority 恒为 non_authoritative_working_cognition）。
+    pub cognition: Option<super::cognition::CognitionDigestView>,
     /// 当前 Subject 的可见 Goals（Workspace Goal 区）。
     pub goals: Vec<GoalView>,
 }
@@ -551,15 +552,13 @@ pub async fn get_workspace(
         .await?;
         outputs.push(OutputView { row, sources });
     }
-    let cognition: Option<serde_json::Value> = sqlx::query_scalar(
-        "SELECT cognition_digest FROM goal_chat.subject \
-          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
-    )
-    .bind(acting.tenant_id)
-    .bind(goal_chat_id)
-    .bind(subject_id)
-    .fetch_one(pool)
-    .await?;
+    // DEV-TASK-119：工作认知走信封 v2 容错读取（服务端补非权威标记/版本；
+    // objects[] 展示形状保持不变，前端 S6/PR #12 兼容）。workspace 摘要视图
+    // 剥离 detail；完整内容经 GET …/cognition?include=full。
+    let cognition_row =
+        super::cognition::load_subject_cognition(pool, acting.tenant_id, goal_chat_id, subject_id)
+            .await?;
+    let cognition = super::cognition::read_digest_view(&cognition_row, false);
     let goals: Vec<GoalView> = sqlx::query_as(
         "SELECT id, title, description, background, expected_outcome, status, revision, \
                 created_at, updated_at \
