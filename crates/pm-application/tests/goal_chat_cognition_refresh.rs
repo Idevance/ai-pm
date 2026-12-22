@@ -22,7 +22,7 @@ use pm_application::goal_chat::{
     append_user_message, create_goal_chat, fork_subject, ActingPrincipal, AppendMessageRequest,
     CreateGoalChatRequest, ForkSubjectRequest, GoalChatError, OwnerScope,
 };
-use sqlx::PgPool;
+use sqlx::{Acquire, PgPool};
 use uuid::Uuid;
 
 /// 项目 + 交互人类 principal + Project-scoped Goal-chat（含 Root Subject）。
@@ -666,4 +666,430 @@ async fn refresh_on_completed_goal_chat_fails_cleanly(pool: PgPool) {
         GoalChatError::Conflict("goal_chat_not_active")
     ));
     let _ = subject;
+}
+
+// ───────────────────── 独立复核 R1：终态收敛与并发安全
+
+/// 读刷新单的完整状态行（status, failure_code, finished_at, claim_generation,
+/// lease_token_hash, lease_owner, lease_expires_at）。
+type RefreshStateRow = (
+    String,
+    Option<String>,
+    Option<chrono::DateTime<chrono::Utc>>,
+    i64,
+    Option<Vec<u8>>,
+    Option<String>,
+    Option<chrono::DateTime<chrono::Utc>>,
+);
+
+async fn refresh_state(pool: &PgPool, tenant_id: Uuid, gc: Uuid, subject: Uuid) -> RefreshStateRow {
+    sqlx::query_as(
+        "SELECT status, failure_code, finished_at, claim_generation, lease_token_hash, \
+                lease_owner, lease_expires_at \
+           FROM goal_chat.cognition_refresh \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND subject_id = $3 \
+          ORDER BY created_at DESC, id LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(gc)
+    .bind(subject)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// GoalChat 置为终态（completed）。
+async fn terminalize_goal_chat(pool: &PgPool, tenant_id: Uuid, gc: Uuid) {
+    sqlx::query(
+        "UPDATE goal_chat.goal_chat SET status = 'completed', finished_at = now() \
+          WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(gc)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// 测试 A：非 active GoalChat 的 queued 刷新任务被 claim 流程可靠终结。
+///（真实链路：active 期建单 → 聚合终态 → worker claim → 收敛。）
+#[sqlx::test(migrations = "../../migrations")]
+async fn claim_terminalizes_queued_refresh_of_inactive_goal_chat(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-R1-A").await;
+    request_cognition_refresh(&pool, &acting, gc, subject)
+        .await
+        .unwrap();
+    terminalize_goal_chat(&pool, acting.tenant_id, gc).await;
+
+    let batch = claim_next_cognition_refresh(&pool, "r1-worker", 8)
+        .await
+        .unwrap();
+    assert!(batch.is_empty(), "非 active 聚合不得授租约");
+
+    let (status, failure, finished, generation, token_hash, owner, expires) =
+        refresh_state(&pool, acting.tenant_id, gc, subject).await;
+    assert_eq!(status, "failed");
+    assert_eq!(failure.as_deref(), Some("goal_chat_not_active"));
+    assert!(finished.is_some(), "finished_at 必落值");
+    assert!(token_hash.is_none(), "lease_token_hash 清空");
+    assert!(owner.is_none(), "lease_owner 清空");
+    assert!(expires.is_none(), "lease_expires_at 清空");
+    assert_eq!(generation, 0, "终态收敛不是领取：不 bump claim_generation");
+
+    // 收敛后 worker 再扫描不再遇到该记录（不再滞留）。
+    let again = claim_next_cognition_refresh(&pool, "r1-worker", 8)
+        .await
+        .unwrap();
+    assert!(again.is_empty());
+}
+
+/// 测试 B：running 记录（其他 worker 已领取）不得被本逻辑终结——租约字段与
+/// claim_generation 保持不变。
+#[sqlx::test(migrations = "../../migrations")]
+async fn claim_never_overwrites_running_refresh_of_inactive_goal_chat(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-R1-B").await;
+    request_cognition_refresh(&pool, &acting, gc, subject)
+        .await
+        .unwrap();
+    let mut batch = claim_next_cognition_refresh(&pool, "r1-worker-a", 8)
+        .await
+        .unwrap();
+    assert_eq!(batch.len(), 1, "active 期正常领取");
+    let claimed = batch.pop().unwrap();
+
+    // 其他 worker 持租约期间聚合终态。
+    terminalize_goal_chat(&pool, acting.tenant_id, gc).await;
+    let before = refresh_state(&pool, acting.tenant_id, gc, subject).await;
+
+    let batch = claim_next_cognition_refresh(&pool, "r1-worker-b", 8)
+        .await
+        .unwrap();
+    assert!(batch.is_empty());
+
+    let after = refresh_state(&pool, acting.tenant_id, gc, subject).await;
+    assert_eq!(after.0, "running", "running 不被改写为 failed");
+    assert_eq!(after.1, None);
+    assert_eq!(after.3, before.3, "claim_generation 不变");
+    assert_eq!(after.4, before.4, "lease_token_hash 不变");
+    assert_eq!(after.5, before.5, "lease_owner 不变");
+    assert_eq!(after.6, before.6, "lease_expires_at 不变");
+    let _ = claimed;
+}
+
+/// 测试 C：completed / failed 终态记录不得被重复改写。
+#[sqlx::test(migrations = "../../migrations")]
+async fn claim_never_touches_terminal_refresh_records(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-R1-C").await;
+    seed_digest(&pool, acting.tenant_id, gc, subject, "c").await;
+
+    // ① completed 记录（真实完成一单）后聚合终态。
+    let model = StubRefreshModel {
+        response: Some(refresh_payload(&["c"], serde_json::json!([]))),
+        failure: None,
+    };
+    drive_refresh(&pool, &acting, gc, subject, &model)
+        .await
+        .unwrap();
+    terminalize_goal_chat(&pool, acting.tenant_id, gc).await;
+    let completed_before = refresh_state(&pool, acting.tenant_id, gc, subject).await;
+    claim_next_cognition_refresh(&pool, "r1-worker", 8)
+        .await
+        .unwrap();
+    let completed_after = refresh_state(&pool, acting.tenant_id, gc, subject).await;
+    assert_eq!(completed_after.0, "completed");
+    assert_eq!(completed_after.1, None);
+    assert_eq!(
+        completed_after.2, completed_before.2,
+        "finished_at 不被改写"
+    );
+    assert_eq!(completed_after.4, None);
+    assert_eq!(completed_after.5, None);
+    assert_eq!(completed_after.6, None);
+}
+
+/// 测试 C（续）：failed 记录同样不被改写（先经 goal_chat_not_active 收敛，
+/// 再触发一次 claim——不得二次改写 finished_at/failure_code）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn claim_never_rewrites_failed_refresh_records(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-R1-C2").await;
+    request_cognition_refresh(&pool, &acting, gc, subject)
+        .await
+        .unwrap();
+    terminalize_goal_chat(&pool, acting.tenant_id, gc).await;
+    let batch = claim_next_cognition_refresh(&pool, "r1-worker", 8)
+        .await
+        .unwrap();
+    assert!(batch.is_empty());
+    let failed_before = refresh_state(&pool, acting.tenant_id, gc, subject).await;
+    assert_eq!(failed_before.0, "failed");
+
+    // 再次 claim（无新单可领，但验证已终态记录零行不覆盖）。
+    let batch = claim_next_cognition_refresh(&pool, "r1-worker", 8)
+        .await
+        .unwrap();
+    assert!(batch.is_empty());
+    let failed_after = refresh_state(&pool, acting.tenant_id, gc, subject).await;
+    assert_eq!(failed_after, failed_before, "failed 记录逐字段不变");
+}
+
+/// 测试 D-1（事务内交错）：另一事务持有 GoalChat 行锁并已把记录置 running
+///（未提交）时，claim 在 GoalChat 锁上排队；对方提交后 claim 恢复，看到
+/// running（租约未到期）→ 零行不覆盖。锁保证确定性：对方先取锁，claim 必然
+/// 阻塞至其提交，无时序假设。
+#[sqlx::test(migrations = "../../migrations")]
+async fn interleaved_claim_resumes_after_concurrent_state_change(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-R1-D1").await;
+    request_cognition_refresh(&pool, &acting, gc, subject)
+        .await
+        .unwrap();
+    terminalize_goal_chat(&pool, acting.tenant_id, gc).await;
+
+    // 事务 T1：持 GoalChat 行锁，模拟另一 worker 的 claim 已更新未提交。
+    let mut conn1 = pool.acquire().await.unwrap();
+    let mut tx1 = conn1.begin().await.unwrap();
+    sqlx::query(
+        "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(gc)
+    .fetch_one(&mut *tx1)
+    .await
+    .unwrap();
+    let other_token_hash: Vec<u8> = (0u8..32).collect();
+    sqlx::query(
+        "UPDATE goal_chat.cognition_refresh \
+            SET status = 'running', claim_generation = claim_generation + 1, \
+                lease_token_hash = $3, lease_owner = 'other-worker', \
+                lease_expires_at = now() + make_interval(secs => 300), \
+                digest_version_before = 0, updated_at = now() \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND status = 'queued'",
+    )
+    .bind(acting.tenant_id)
+    .bind(gc)
+    .bind(other_token_hash.clone())
+    .execute(&mut *tx1)
+    .await
+    .unwrap();
+
+    // T2（claim）：在 GoalChat 行锁上阻塞——T1 提交前不可能越过该点。
+    let poll_pool = pool.clone();
+    let claim_task = tokio::spawn(async move {
+        claim_next_cognition_refresh(&poll_pool, "r1-worker-b", 8)
+            .await
+            .unwrap()
+    });
+    tokio::task::yield_now().await;
+    tx1.commit().await.unwrap();
+    drop(conn1);
+
+    let batch = claim_task.await.unwrap();
+    assert!(batch.is_empty(), "T1 提交的 running 记录不得被领取或终结");
+    let state = refresh_state(&pool, acting.tenant_id, gc, subject).await;
+    assert_eq!(state.0, "running");
+    assert_eq!(state.4, Some(other_token_hash), "租约字段保持 T1 写入值");
+    assert_eq!(state.5.as_deref(), Some("other-worker"));
+}
+
+/// 测试 D-2（claim 内收敛的幂等性）：同一 queued 单被连续两轮 claim——首轮
+/// 完成收敛（failed/goal_chat_not_active），第二轮为幂等空扫，终态逐字段不变。
+///（「收敛先于 claim」全序由 terminalize_before_claim_is_idempotent_under_lock_order
+/// 以显式事务锁序覆盖。）
+#[sqlx::test(migrations = "../../migrations")]
+async fn claim_terminalization_is_idempotent_across_scans(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-R1-D2").await;
+    request_cognition_refresh(&pool, &acting, gc, subject)
+        .await
+        .unwrap();
+    terminalize_goal_chat(&pool, acting.tenant_id, gc).await;
+
+    assert!(claim_next_cognition_refresh(&pool, "r1-w1", 8)
+        .await
+        .unwrap()
+        .is_empty());
+    let s1 = refresh_state(&pool, acting.tenant_id, gc, subject).await;
+    assert_eq!(s1.0, "failed");
+    assert_eq!(s1.1.as_deref(), Some("goal_chat_not_active"));
+
+    // 第二轮扫描：已终态记录零行不覆盖。
+    assert!(claim_next_cognition_refresh(&pool, "r1-w2", 8)
+        .await
+        .unwrap()
+        .is_empty());
+    let s2 = refresh_state(&pool, acting.tenant_id, gc, subject).await;
+    assert_eq!(s2, s1, "failed 记录逐字段不变");
+}
+
+/// 测试 D-2（续）：上述序 2 的 request 在非 active 聚合上应被拒绝，
+/// 改用 active→终态翻转的真实链路重建 queued 单后验证「先收敛后 claim」全序。
+#[sqlx::test(migrations = "../../migrations")]
+async fn terminalize_before_claim_is_idempotent_under_lock_order(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-R1-D3").await;
+    request_cognition_refresh(&pool, &acting, gc, subject)
+        .await
+        .unwrap();
+    terminalize_goal_chat(&pool, acting.tenant_id, gc).await;
+
+    // 持锁事务内做与 claim 相同锁序的收敛（GoalChat FOR UPDATE → 条件 UPDATE），
+    // 提交后 claim 再进入：GoalChat 锁串行，看到 failed → 零行。
+    let mut conn1 = pool.acquire().await.unwrap();
+    let mut tx1 = conn1.begin().await.unwrap();
+    sqlx::query(
+        "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(gc)
+    .fetch_one(&mut *tx1)
+    .await
+    .unwrap();
+    let n: i64 = sqlx::query_scalar(
+        "WITH doomed AS ( \
+             UPDATE goal_chat.cognition_refresh \
+                SET status = 'failed', failure_code = 'goal_chat_not_active', \
+                    finished_at = now(), updated_at = now(), \
+                    lease_token_hash = NULL, lease_owner = NULL, lease_expires_at = NULL \
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND status = 'queued' \
+             RETURNING id ) \
+         SELECT count(*) FROM doomed",
+    )
+    .bind(acting.tenant_id)
+    .bind(gc)
+    .fetch_one(&mut *tx1)
+    .await
+    .unwrap();
+    assert_eq!(n, 1);
+    tx1.commit().await.unwrap();
+    drop(conn1);
+
+    let batch = claim_next_cognition_refresh(&pool, "r1-worker", 8)
+        .await
+        .unwrap();
+    assert!(batch.is_empty());
+    let s = refresh_state(&pool, acting.tenant_id, gc, subject).await;
+    assert_eq!(s.0, "failed");
+    assert_eq!(s.1.as_deref(), Some("goal_chat_not_active"));
+    assert!(s.2.is_some());
+    assert_eq!(s.3, 0);
+}
+
+// ───────────────────── 独立复核 R1：OwnerScope 查询错误处理（refresh 装配路径）
+
+use pm_application::goal_chat::refresh::{
+    classify_refresh_owner_scope, resolve_refresh_owner_scope_or_fail, OwnerScopeOutcome,
+};
+
+/// 已领取单夹具：active 期建单并领取，返回 claimed。
+async fn claimed_refresh(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    gc: Uuid,
+    subject: Uuid,
+) -> pm_application::goal_chat::refresh::ClaimedCognitionRefresh {
+    request_cognition_refresh(pool, acting, gc, subject)
+        .await
+        .unwrap();
+    let mut batch = claim_next_cognition_refresh(pool, "r1-scope-worker", 8)
+        .await
+        .unwrap();
+    assert_eq!(batch.len(), 1);
+    batch.pop().unwrap()
+}
+
+/// 真实无记录（分类层确定性覆盖）：以幻影 goal_chat id 等价模拟「查询成功但
+/// 零行」→ Missing。FK（cognition_refresh.goal_chat_id）使真实已领取单的
+/// GoalChat 行缺失不可达，故「Missing → fail 写入真实记录」的组合 e2e 不可
+/// 构造；其写入环节由 fail_claimed 终态写回 e2e（见
+/// fail_claimed_writes_traceable_failure_for_real_claim）分段证明，组合缺口如实
+/// 登记于交付报告。
+#[sqlx::test(migrations = "../../migrations")]
+async fn owner_scope_missing_is_classified_and_resolves_to_none(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-R1-OS1").await;
+    let claimed = claimed_refresh(&pool, &acting, gc, subject).await;
+
+    let phantom = pm_application::goal_chat::refresh::ClaimedCognitionRefresh {
+        tenant_id: claimed.tenant_id,
+        goal_chat_id: Uuid::new_v4(),
+        refresh_id: claimed.refresh_id,
+        subject_id: claimed.subject_id,
+        claim_generation: claimed.claim_generation,
+        lease_token: claimed.lease_token.clone(),
+        lease_expires_at: claimed.lease_expires_at,
+        digest_version_before: claimed.digest_version_before,
+        attempt_count: claimed.attempt_count,
+    };
+    assert!(matches!(
+        classify_refresh_owner_scope(&pool, &phantom).await,
+        OwnerScopeOutcome::Missing
+    ));
+    // resolve 入口：Missing → None（内部对幻影 scope 的 fail 写零行、安全无副作用
+    // ——等价于"记录已被其他事务处理，安全返回"）。
+    assert!(resolve_refresh_owner_scope_or_fail(&pool, &phantom)
+        .await
+        .is_none());
+    // 真实记录不受幻影解析影响：仍在 running，租约完好。
+    let state = refresh_state(&pool, acting.tenant_id, gc, subject).await;
+    assert_eq!(state.0, "running");
+    assert!(state.4.is_some() && state.5.is_some() && state.6.is_some());
+}
+
+/// fail_claimed 终态写回 e2e（真实租约 fencing）：任意可追踪 failure_code
+/// 落 failed + 清租约 + finished_at（worker 装配层 Missing/QueryFailed/模型
+/// 解析失败共用的同一写回机制）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn fail_claimed_writes_traceable_failure_for_real_claim(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-R1-OS1B").await;
+    let claimed = claimed_refresh(&pool, &acting, gc, subject).await;
+    pm_application::goal_chat::refresh::fail_claimed_cognition_refresh(
+        &pool,
+        &claimed,
+        "owner_scope_missing",
+    )
+    .await;
+    let (status, failure, finished, _, token_hash, owner, expires) =
+        refresh_state(&pool, acting.tenant_id, gc, subject).await;
+    assert_eq!(status, "failed");
+    assert_eq!(failure.as_deref(), Some("owner_scope_missing"));
+    assert!(finished.is_some());
+    assert!(token_hash.is_none() && owner.is_none() && expires.is_none());
+}
+
+/// 查询成功且 scope 有效：返回 scope，不做任何终态写（fail-closed 边界不松动）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn owner_scope_present_passes_through_untouched(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-R1-OS2").await;
+    let claimed = claimed_refresh(&pool, &acting, gc, subject).await;
+    let project_id: Uuid = sqlx::query_scalar(
+        "SELECT owner_project_id FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(acting.tenant_id)
+    .bind(gc)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    match resolve_refresh_owner_scope_or_fail(&pool, &claimed).await {
+        Some((p, product)) => {
+            assert_eq!(p, Some(project_id));
+            assert!(product.is_none());
+        }
+        None => panic!("有效 scope 不得进入终态失败"),
+    }
+    let state = refresh_state(&pool, acting.tenant_id, gc, subject).await;
+    assert_eq!(
+        state.0, "running",
+        "scope 有效时记录保持 running 交由刷新执行"
+    );
+}
+
+/// 查询失败分类：连接池关闭 → QueryFailed（纯分类层确定性覆盖；
+/// e2e 限制见交付报告——DB 故障下 fail 写入同样无法落库，属基础设施边界）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn owner_scope_query_failure_is_classified_not_silently_none(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-R1-OS3").await;
+    let claimed = claimed_refresh(&pool, &acting, gc, subject).await;
+    let closed = pool.clone();
+    closed.close().await;
+    assert!(matches!(
+        classify_refresh_owner_scope(&closed, &claimed).await,
+        OwnerScopeOutcome::QueryFailed(_)
+    ));
+    let _ = (gc, subject, acting);
 }
