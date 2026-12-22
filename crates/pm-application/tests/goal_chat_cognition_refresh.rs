@@ -163,6 +163,28 @@ fn stub_meta() -> ModelMeta {
     }
 }
 
+/// 捕获型 stub：委托 [`StubRefreshModel`] 并记录全部 turns 内容
+///（P1 测试三：断言跨 Project 权威字段不进入 LLM payload）。
+struct CapturingModel {
+    inner: StubRefreshModel,
+    captured: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl TeamReplyModel for CapturingModel {
+    async fn complete(
+        &self,
+        turns: Vec<pm_application::goal_chat::orchestration::ModelTurn>,
+        timeout: std::time::Duration,
+    ) -> Result<String, pm_application::goal_chat::orchestration::ModelFailure> {
+        self.captured
+            .lock()
+            .unwrap()
+            .extend(turns.iter().map(|t| t.content.clone()));
+        self.inner.complete(turns, timeout).await
+    }
+}
+
 /// 合法刷新输出：重写 digest 并声明受影响项。
 fn refresh_payload(keys: &[&str], affected: serde_json::Value) -> String {
     serde_json::json!({
@@ -185,7 +207,7 @@ async fn drive_refresh(
     acting: &ActingPrincipal<'_>,
     gc: Uuid,
     subject: Uuid,
-    model: &StubRefreshModel,
+    model: &dyn TeamReplyModel,
 ) -> Result<pm_application::goal_chat::refresh::RefreshOutcome, GoalChatError> {
     request_cognition_refresh(pool, acting, gc, subject).await?;
     let mut batch = claim_next_cognition_refresh(pool, "refresh-test", 8).await?;
@@ -1167,4 +1189,205 @@ async fn owner_scope_query_failure_is_classified_not_silently_none(pool: PgPool)
         OwnerScopeOutcome::QueryFailed(_)
     ));
     let _ = (gc, subject, acting);
+}
+
+// ───────────────────── P1：刷新比较路径的 OwnerScope 归属边界
+
+/// 测试三（P1）：跨 Project 对象作为激活引用时，刷新比较快照不含其任何权威
+/// 字段，LLM payload（捕获型 stub 记录的全部 turns）同样不含——列表/详情/
+/// 刷新共享同一 scope-aware 解析 choke point 的刷新面证明。
+#[sqlx::test(migrations = "../../migrations")]
+async fn cross_project_object_never_leaks_into_refresh_payload(pool: PgPool) {
+    // 同租户双 Project：GoalChat 挂 Project A；A/B 各一条可辨识 requirement。
+    let boot_a = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "GC-P1-CR-A".to_string(),
+            project_name: "gc-p1-cr-a".to_string(),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    let boot_b = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "GC-P1-CR-B".to_string(),
+            project_name: "gc-p1-cr-b".to_string(),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    let principal = Uuid::new_v4();
+    sqlx::query("INSERT INTO core.principal (id, kind, display_name, is_active) VALUES ($1, 'human', 'p1-refresh-test', true)")
+        .bind(principal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) VALUES ($1, $2, $3, 'member')")
+        .bind(pm_domain::FIXTURE_TEAM)
+        .bind(principal)
+        .bind(pm_domain::SYSTEM_TENANT)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let acting = ActingPrincipal {
+        tenant_id: pm_domain::SYSTEM_TENANT,
+        principal_id: principal,
+        auth_mode: "interactive",
+    };
+    let gc_view = create_goal_chat(
+        &pool,
+        &acting,
+        CreateGoalChatRequest {
+            owner_scope: OwnerScope::Project(boot_a.project_id),
+        },
+    )
+    .await
+    .unwrap();
+    let gc = gc_view.id;
+    let subject = gc_view.current_subject_id;
+    seed_digest(&pool, acting.tenant_id, gc, subject, "base").await;
+
+    let req_a = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.requirement (id, tenant_id, project_id, code, title, row_revision) \
+         VALUES ($1, $2, $3, $4, 'Project A 需求标题', 7)",
+    )
+    .bind(req_a)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(boot_a.project_id)
+    .bind(format!("REQ-{}", req_a.simple()))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let req_b = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.requirement (id, tenant_id, project_id, code, title, row_revision) \
+         VALUES ($1, $2, $3, $4, 'Project B 需求标题', 42)",
+    )
+    .bind(req_b)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(boot_b.project_id)
+    .bind(format!("REQ-{}", req_b.simple()))
+    .execute(&pool)
+    .await
+    .unwrap();
+    // 绑定是 Goal-chat 侧事实：A 与 B 的 ref 均可激活；边界在解析器。
+    activate_domain_object(
+        &pool,
+        &acting,
+        gc,
+        subject,
+        ActivateDomainObjectRequest {
+            authority: "delivery".to_string(),
+            object_type: "requirement".to_string(),
+            object_id: req_a.to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    activate_domain_object(
+        &pool,
+        &acting,
+        gc,
+        subject,
+        ActivateDomainObjectRequest {
+            authority: "delivery".to_string(),
+            object_type: "requirement".to_string(),
+            object_id: req_b.to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let model = CapturingModel {
+        inner: StubRefreshModel {
+            response: Some(refresh_payload(&["base"], serde_json::json!([]))),
+            failure: None,
+        },
+        captured: captured.clone(),
+    };
+    let outcome = drive_refresh(&pool, &acting, gc, subject, &model)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        pm_application::goal_chat::refresh::RefreshOutcome::Completed
+    );
+
+    // 比较快照：B 引用 = ref 身份 + unavailable/not-found，无任何权威字段；
+    // A 引用照常 first_observation + 真实版本。
+    let (_, _, compared) = refresh_record(&pool, acting.tenant_id, gc, subject).await;
+    let items = compared.as_ref().unwrap().as_array().unwrap();
+    let a_entry = items
+        .iter()
+        .find(|i| i["ref"]["object_id"] == req_a.to_string())
+        .unwrap();
+    assert_eq!(a_entry["availability"], "available");
+    assert_eq!(a_entry["authority_version"], "7");
+    assert_eq!(a_entry["change"], "first_observation");
+    let b_entry = items
+        .iter()
+        .find(|i| i["ref"]["object_id"] == req_b.to_string())
+        .unwrap();
+    assert_eq!(b_entry["availability"], "unavailable");
+    assert_eq!(b_entry["authority_version"], serde_json::Value::Null);
+    assert_eq!(
+        b_entry["previous_authority_version"],
+        serde_json::Value::Null
+    );
+    assert_eq!(b_entry["unavailable_reason"], "domain_object_not_found");
+    assert!(b_entry.get("title").is_none(), "比较快照形状不含标题字段");
+    let compared_json = compared.unwrap().to_string();
+    // 标题是受控字符串（不含 UUID 十六进制撞车），子串检查安全；版本值不做
+    // 子串检查（ref 的 UUID 十六进制可能合法含 "42" 等），以结构化断言为准。
+    assert!(!compared_json.contains("Project B 需求标题"));
+
+    // LLM payload：结构化解析 user turn 中嵌入的 JSON，逐字段断言 B 条目无任何
+    // 权威字段；标题子串检查安全（受控字符串），版本值一律走结构化路径。
+    let turns = captured.lock().unwrap().join("\n");
+    assert!(
+        !turns.contains("Project B 需求标题"),
+        "B 标题进入 LLM payload"
+    );
+    assert!(
+        !turns.contains("Project A 需求标题"),
+        "任何对象标题都不进 payload"
+    );
+    let marker = "权威读取结果与当前工作认知如下（JSON）：";
+    let payload_text = turns
+        .split(marker)
+        .nth(1)
+        .expect("刷新 user turn 未包含 payload 标记");
+    let payload_text = payload_text
+        .strip_prefix("\n\n")
+        .and_then(|rest| rest.split("\n\n请按系统提示输出 JSON。").next())
+        .expect("payload 边界不完整");
+    let payload: serde_json::Value =
+        serde_json::from_str(payload_text.trim()).expect("payload JSON 可解析");
+    let payload_items = payload["compared_objects"].as_array().unwrap();
+    let payload_b = payload_items
+        .iter()
+        .find(|i| i["ref"]["object_id"] == req_b.to_string())
+        .expect("payload 缺少 B 引用条目");
+    assert_eq!(payload_b["availability"], "unavailable");
+    assert_eq!(payload_b["authority_version"], serde_json::Value::Null);
+    assert_eq!(
+        payload_b["previous_authority_version"],
+        serde_json::Value::Null
+    );
+    assert_eq!(payload_b["unavailable_reason"], "domain_object_not_found");
+    assert!(payload_b.get("title").is_none(), "payload 形状不含标题字段");
+    let payload_a = payload_items
+        .iter()
+        .find(|i| i["ref"]["object_id"] == req_a.to_string())
+        .expect("payload 缺少 A 引用条目");
+    assert_eq!(payload_a["authority_version"], "7");
+    // ref 身份（用户提供的绑定事实）允许出现在 payload 中——这正是比对的输入。
+    assert!(turns.contains(&req_b.to_string()));
 }

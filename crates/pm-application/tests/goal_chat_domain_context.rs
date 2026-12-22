@@ -19,7 +19,7 @@ use pm_application::goal_chat::cognition::{
     write_digest_cas_tx,
 };
 use pm_application::goal_chat::domain_object::{
-    list_domain_objects, DomainObjectRef, ResolverRegistry,
+    get_domain_object, list_domain_objects, DomainObjectRef, DomainObjectScope, ResolverRegistry,
 };
 use pm_application::goal_chat::{
     create_goal_chat, ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
@@ -96,6 +96,448 @@ fn ref_of(authority: &str, object_type: &str, object_id: &str) -> DomainObjectRe
     }
 }
 
+// ───────────────────────────── P1：OwnerScope 归属边界（跨 Project 不泄露）
+
+/// 带可辨识标题的 requirement 种子（越权断言用：标题字符串不得出现在响应中）。
+async fn seed_requirement_titled(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    title: &str,
+    row_revision: i64,
+) -> Uuid {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.requirement (id, tenant_id, project_id, code, title, row_revision) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(format!("REQ-{}", id.simple()))
+    .bind(title)
+    .bind(row_revision)
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
+/// 带可辨识 code 的 work_package 种子。
+async fn seed_work_package_titled(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    code: &str,
+) -> Uuid {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.work_package (id, tenant_id, project_id, code, doc_key) \
+         VALUES ($1, $2, $3, $4, 'docs/wp.md')",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(code)
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
+/// P1 夹具：同租户 Project A / Project B + A 的 GoalChat + 三类对象。
+/// A requirement（可辨识标题/版本 7）、B requirement（标题/版本 42）、B work_package。
+struct CrossScopeFixture {
+    goal_chat_id: Uuid,
+    subject_id: Uuid,
+    acting: ActingPrincipal<'static>,
+    project_a: Uuid,
+    requirement_a: Uuid,
+    requirement_b: Uuid,
+    work_package_b: Uuid,
+}
+
+async fn cross_scope_fixture(pool: &PgPool, code: &str) -> CrossScopeFixture {
+    let boot_a = bootstrap_project(
+        pool,
+        BootstrapRequest {
+            project_code: format!("{code}-A"),
+            project_name: format!("{code}-a"),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    let boot_b = bootstrap_project(
+        pool,
+        BootstrapRequest {
+            project_code: format!("{code}-B"),
+            project_name: format!("{code}-b"),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    let principal = Uuid::new_v4();
+    sqlx::query("INSERT INTO core.principal (id, kind, display_name, is_active) VALUES ($1, 'human', 'scope-test', true)")
+        .bind(principal)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) VALUES ($1, $2, $3, 'member')")
+        .bind(pm_domain::FIXTURE_TEAM)
+        .bind(principal)
+        .bind(pm_domain::SYSTEM_TENANT)
+        .execute(pool)
+        .await
+        .unwrap();
+    let acting = ActingPrincipal {
+        tenant_id: pm_domain::SYSTEM_TENANT,
+        principal_id: principal,
+        auth_mode: "interactive",
+    };
+    let gc = create_goal_chat(
+        pool,
+        &acting,
+        CreateGoalChatRequest {
+            owner_scope: OwnerScope::Project(boot_a.project_id),
+        },
+    )
+    .await
+    .unwrap();
+    let requirement_a = seed_requirement_titled(
+        pool,
+        pm_domain::SYSTEM_TENANT,
+        boot_a.project_id,
+        "Project A 需求标题",
+        7,
+    )
+    .await;
+    let requirement_b = seed_requirement_titled(
+        pool,
+        pm_domain::SYSTEM_TENANT,
+        boot_b.project_id,
+        "Project B 需求标题",
+        42,
+    )
+    .await;
+    let work_package_b = seed_work_package_titled(
+        pool,
+        pm_domain::SYSTEM_TENANT,
+        boot_b.project_id,
+        "WP-PROJECT-B-CODE",
+    )
+    .await;
+    CrossScopeFixture {
+        goal_chat_id: gc.id,
+        subject_id: gc.current_subject_id,
+        acting,
+        project_a: boot_a.project_id,
+        requirement_a,
+        requirement_b,
+        work_package_b,
+    }
+}
+
+async fn activate_ref(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    gc: Uuid,
+    subject: Uuid,
+    r: &DomainObjectRef,
+) {
+    activate_domain_object(
+        pool,
+        acting,
+        gc,
+        subject,
+        ActivateDomainObjectRequest {
+            authority: r.authority.clone(),
+            object_type: r.object_type.clone(),
+            object_id: r.object_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn json_of<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_string(value).unwrap()
+}
+
+/// 测试一（P1）：跨 Project 对象激活到 A 的 Subject 后，列表绝不返回 B 的
+/// 标题/状态/版本/时间；A 的合法对象照常解析（正常路径正向断言同在此）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn cross_project_object_never_leaks_via_list(pool: PgPool) {
+    let f = cross_scope_fixture(&pool, "GC-P1-LIST").await;
+    let registry = ResolverRegistry::alpha_default();
+
+    // Project B 的 requirement 与 work_package UUID 激活到 Project A 的 Subject
+    //（绑定是 Goal-chat 侧事实；安全边界在解析器）。
+    activate_ref(
+        &pool,
+        &f.acting,
+        f.goal_chat_id,
+        f.subject_id,
+        &ref_of("delivery", "requirement", &f.requirement_b.to_string()),
+    )
+    .await;
+    activate_ref(
+        &pool,
+        &f.acting,
+        f.goal_chat_id,
+        f.subject_id,
+        &ref_of("delivery", "work_package", &f.work_package_b.to_string()),
+    )
+    .await;
+    // Project A 的合法对象同列表（正常路径）。
+    activate_ref(
+        &pool,
+        &f.acting,
+        f.goal_chat_id,
+        f.subject_id,
+        &ref_of("delivery", "requirement", &f.requirement_a.to_string()),
+    )
+    .await;
+
+    let view = list_domain_objects(&pool, &f.acting, f.goal_chat_id, f.subject_id, &registry)
+        .await
+        .unwrap();
+    let json = json_of(&view);
+    assert!(!json.contains("Project B 需求标题"), "B 标题泄露: {json}");
+    assert!(
+        !json.contains("WP-PROJECT-B-CODE"),
+        "B work_package code 泄露: {json}"
+    );
+    assert!(!json.contains("\"42\""), "B row_revision 泄露: {json}");
+    // 正向：A 的合法对象完整解析（正常路径不被误伤）。
+    assert!(json.contains("Project A 需求标题"));
+    let a_entry = view
+        .objects
+        .iter()
+        .find(|o| o.r#ref.object_id == f.requirement_a.to_string())
+        .unwrap();
+    assert_eq!(
+        a_entry.availability,
+        pm_application::goal_chat::domain_object::Availability::Available
+    );
+    assert_eq!(a_entry.authority_version.as_deref(), Some("7"));
+    // 负向：两个 B 引用均为 not-found 等价不可用（与不存在 UUID 不可区分）。
+    for oid in [&f.requirement_b.to_string(), &f.work_package_b.to_string()] {
+        let entry = view
+            .objects
+            .iter()
+            .find(|o| &o.r#ref.object_id == oid)
+            .unwrap();
+        assert_eq!(
+            entry.availability,
+            pm_application::goal_chat::domain_object::Availability::Unavailable
+        );
+        assert_eq!(entry.unavailable_reason, Some("domain_object_not_found"));
+        assert!(entry.title.is_empty());
+        assert!(entry.authority_version.is_none());
+        assert!(entry.last_updated_at.is_none());
+        assert!(entry.lifecycle_status.is_none());
+    }
+    assert_eq!(view.integrity, "complete");
+}
+
+/// 测试二（P1）：详情与列表同一边界——B 对象详情不泄露，A 对象详情照常。
+#[sqlx::test(migrations = "../../migrations")]
+async fn cross_project_object_never_leaks_via_detail(pool: PgPool) {
+    let f = cross_scope_fixture(&pool, "GC-P1-DTL").await;
+    let registry = ResolverRegistry::alpha_default();
+
+    let b_detail = get_domain_object(
+        &pool,
+        &f.acting,
+        f.goal_chat_id,
+        f.subject_id,
+        ref_of("delivery", "requirement", &f.requirement_b.to_string()),
+        &registry,
+    )
+    .await
+    .unwrap();
+    let b_json = json_of(&b_detail);
+    assert!(!b_json.contains("Project B 需求标题"));
+    assert!(!b_json.contains("\"42\""));
+    assert_eq!(
+        b_detail.availability,
+        pm_application::goal_chat::domain_object::Availability::Unavailable
+    );
+    assert_eq!(b_detail.unavailable_reason, Some("domain_object_not_found"));
+    assert!(b_detail.title.is_empty());
+
+    let a_detail = get_domain_object(
+        &pool,
+        &f.acting,
+        f.goal_chat_id,
+        f.subject_id,
+        ref_of("delivery", "requirement", &f.requirement_a.to_string()),
+        &registry,
+    )
+    .await
+    .unwrap();
+    assert_eq!(a_detail.title, "Project A 需求标题");
+    assert_eq!(a_detail.authority_version.as_deref(), Some("7"));
+    assert_eq!(
+        a_detail.availability,
+        pm_application::goal_chat::domain_object::Availability::Available
+    );
+}
+
+/// 测试四（P1）：Project A 的合法对象全链路（激活→列表→详情）正常——由
+/// 测试一/二的正向断言覆盖；此处补充「不存在 UUID 与越权 UUID 同响应」的
+/// 不可区分性（统一不泄露语义的判据）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn cross_scope_and_nonexistent_uuid_are_indistinguishable(pool: PgPool) {
+    let f = cross_scope_fixture(&pool, "GC-P1-IND").await;
+    let registry = ResolverRegistry::alpha_default();
+    let cross = get_domain_object(
+        &pool,
+        &f.acting,
+        f.goal_chat_id,
+        f.subject_id,
+        ref_of("delivery", "requirement", &f.requirement_b.to_string()),
+        &registry,
+    )
+    .await
+    .unwrap();
+    let missing = get_domain_object(
+        &pool,
+        &f.acting,
+        f.goal_chat_id,
+        f.subject_id,
+        ref_of("delivery", "requirement", &Uuid::new_v4().to_string()),
+        &registry,
+    )
+    .await
+    .unwrap();
+    // 除身份三元组本身（调用方提供）外，越权与不存在的一切权威字段同响应：
+    // 不泄露语义判据 = 不可从响应区分「跨 Project 存在」与「不存在」。
+    assert_eq!(cross.title, missing.title);
+    assert_eq!(cross.summary, missing.summary);
+    assert_eq!(cross.availability, missing.availability);
+    assert_eq!(cross.unavailable_reason, missing.unavailable_reason);
+    assert_eq!(cross.authority_version, missing.authority_version);
+    assert_eq!(cross.last_updated_at, missing.last_updated_at);
+    assert_eq!(
+        cross.lifecycle_status.is_some(),
+        missing.lifecycle_status.is_some()
+    );
+}
+
+/// 测试五（P1）：Product-scoped GoalChat——仅 core.product_project_link 正式
+/// 关联的 Project 对象可解析；未关联 fail-closed（not-found 等价，不泄露）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn product_scope_resolves_only_formally_linked_projects(pool: PgPool) {
+    let f = cross_scope_fixture(&pool, "GC-P1-PROD").await;
+    // Product（status=normal 满足 ensure_scope_access 谓词）+ principal 为 member。
+    let product_id = Uuid::new_v4();
+    let product_key = product_id.simple().to_string()[..12].to_uppercase();
+    sqlx::query(
+        "INSERT INTO core.product (id, team_id, tenant_id, name, key, status) \
+         VALUES ($1, $2, $3, 'p1-scope-fixture', $4, 'normal')",
+    )
+    .bind(product_id)
+    .bind(pm_domain::FIXTURE_TEAM)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(product_key)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.product_member (product_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(product_id)
+    .bind(f.acting.principal_id)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let gc = create_goal_chat(
+        &pool,
+        &f.acting,
+        CreateGoalChatRequest {
+            owner_scope: OwnerScope::Product(product_id),
+        },
+    )
+    .await
+    .unwrap();
+    let registry = ResolverRegistry::alpha_default();
+
+    // 未建立任何 link：A/B 的对象一律 fail-closed。
+    activate_ref(
+        &pool,
+        &f.acting,
+        gc.id,
+        gc.current_subject_id,
+        &ref_of("delivery", "requirement", &f.requirement_a.to_string()),
+    )
+    .await;
+    activate_ref(
+        &pool,
+        &f.acting,
+        gc.id,
+        gc.current_subject_id,
+        &ref_of("delivery", "requirement", &f.requirement_b.to_string()),
+    )
+    .await;
+    let view = list_domain_objects(&pool, &f.acting, gc.id, gc.current_subject_id, &registry)
+        .await
+        .unwrap();
+    for entry in &view.objects {
+        assert_eq!(
+            entry.availability,
+            pm_application::goal_chat::domain_object::Availability::Unavailable
+        );
+        assert_eq!(entry.unavailable_reason, Some("domain_object_not_found"));
+        assert!(entry.title.is_empty());
+    }
+    let json = json_of(&view);
+    assert!(!json.contains("Project A 需求标题"));
+    assert!(!json.contains("Project B 需求标题"));
+
+    // 正式关联 Project A → 该 Project 对象可解析；B 仍 fail-closed。
+    sqlx::query(
+        "INSERT INTO core.product_project_link (product_id, project_id, tenant_id) \
+         VALUES ($1, $2, $3)",
+    )
+    .bind(product_id)
+    .bind(f.project_a)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let view = list_domain_objects(&pool, &f.acting, gc.id, gc.current_subject_id, &registry)
+        .await
+        .unwrap();
+    let a_entry = view
+        .objects
+        .iter()
+        .find(|o| o.r#ref.object_id == f.requirement_a.to_string())
+        .unwrap();
+    assert_eq!(
+        a_entry.availability,
+        pm_application::goal_chat::domain_object::Availability::Available
+    );
+    assert_eq!(a_entry.title, "Project A 需求标题");
+    assert_eq!(a_entry.authority_version.as_deref(), Some("7"));
+    let b_entry = view
+        .objects
+        .iter()
+        .find(|o| o.r#ref.object_id == f.requirement_b.to_string())
+        .unwrap();
+    assert_eq!(
+        b_entry.availability,
+        pm_application::goal_chat::domain_object::Availability::Unavailable
+    );
+    assert!(b_entry.title.is_empty());
+}
+
 // ───────────────────────────── 解析器注册表（验收 1/2）
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -113,12 +555,14 @@ async fn registry_resolves_delivery_and_reports_unavailable_cognition(pool: PgPo
     let project_id = scope.0.unwrap();
     let (requirement_id, _code) = seed_requirement(&pool, acting.tenant_id, project_id).await;
     let registry = ResolverRegistry::alpha_default();
+    let scope = DomainObjectScope::Project(project_id);
 
     // delivery.requirement：真实解析，权威版本 = row_revision（验收 2）。
     let resolved = registry
         .resolve(
             &pool,
             acting.tenant_id,
+            &scope,
             &ref_of("delivery", "requirement", &requirement_id.to_string()),
         )
         .await
@@ -148,6 +592,7 @@ async fn registry_resolves_delivery_and_reports_unavailable_cognition(pool: PgPo
         .resolve(
             &pool,
             acting.tenant_id,
+            &scope,
             &ref_of("delivery", "work_package", &wp_id.to_string()),
         )
         .await
@@ -160,6 +605,7 @@ async fn registry_resolves_delivery_and_reports_unavailable_cognition(pool: PgPo
         .resolve(
             &pool,
             acting.tenant_id,
+            &scope,
             &ref_of("kb", "document", &Uuid::new_v4().to_string()),
         )
         .await
@@ -176,7 +622,12 @@ async fn registry_resolves_delivery_and_reports_unavailable_cognition(pool: PgPo
 
     // 未注册 authority → 404 不猜测。
     let err = registry
-        .resolve(&pool, acting.tenant_id, &ref_of("magic", "thing", "x"))
+        .resolve(
+            &pool,
+            acting.tenant_id,
+            &scope,
+            &ref_of("magic", "thing", "x"),
+        )
         .await
         .unwrap_err();
     assert!(matches!(
