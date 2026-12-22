@@ -291,6 +291,188 @@ async fn get_workspace(
     ))
 }
 
+// ───────────────────────────────────── Domain Context（DEV-TASK-119）
+
+/// 解析器注册表：每请求构建（alpha 默认集；Arc 内共享，开销可忽略）。
+fn domain_object_registry() -> goal_chat::domain_object::ResolverRegistry {
+    goal_chat::domain_object::ResolverRegistry::alpha_default()
+}
+
+/// `GET …/subjects/{sid}/domain-objects`——正式领域对象列表（active 激活引用
+/// 实时解析；显式空态 + integrity；无法读取的对象如实 unavailable）。
+async fn list_domain_objects(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let registry = domain_object_registry();
+    let view = goal_chat::domain_object::list_domain_objects(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+        &registry,
+    )
+    .await?;
+    Ok(Json(
+        json!({ "objects": view.objects, "integrity": view.integrity }),
+    ))
+}
+
+/// `GET …/subjects/{sid}/domain-objects/{authority}/{object_type}/{object_id}`——
+/// 对象详情（与列表同一解析路径，身份一致）。
+async fn get_domain_object(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id, authority, object_type, object_id)): Path<(
+        Uuid,
+        Uuid,
+        String,
+        String,
+        String,
+    )>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let registry = domain_object_registry();
+    let view = goal_chat::domain_object::get_domain_object(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+        goal_chat::domain_object::DomainObjectRef {
+            authority,
+            object_type,
+            object_id,
+        },
+        &registry,
+    )
+    .await?;
+    Ok(Json(json!({ "object": view })))
+}
+
+/// `POST …/subjects/{sid}/domain-objects/activate`——绑定引用（幂等）。
+async fn activate_domain_object(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::activation::ActivateDomainObjectRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = goal_chat::activation::activate_domain_object(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+        body,
+    )
+    .await?;
+    Ok(Json(json!({ "activation": view })))
+}
+
+/// `POST …/subjects/{sid}/domain-objects/deactivate`——解绑（幂等；显式
+/// inactive 行保留历史）。
+async fn deactivate_domain_object(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::activation::ActivateDomainObjectRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = goal_chat::activation::deactivate_domain_object(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+        body,
+    )
+    .await?;
+    Ok(Json(json!({ "activation": view })))
+}
+
+/// `GET …/subjects/{sid}/activations`——激活快照。
+async fn list_activations(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = goal_chat::activation::list_activations(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+    )
+    .await?;
+    Ok(Json(json!({ "activation_snapshot": view })))
+}
+
+/// `GET …/subjects/{sid}/cognition?include=full`——当前 Subject 工作认知读取
+///（默认摘要；`include=full` 返回完整内容）。
+async fn get_subject_cognition(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let include_full = params.get("include").map(String::as_str) == Some("full");
+    let view = goal_chat::cognition::get_subject_cognition(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+        include_full,
+    )
+    .await?;
+    Ok(Json(json!({ "cognition": view })))
+}
+
+/// `POST …/subjects/{sid}/cognition/refresh`——用户主动触发刷新（异步建单；
+/// 202 = 已受理，状态以刷新记录为准，不伪造完成）。
+async fn request_cognition_refresh(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let view = goal_chat::refresh::request_cognition_refresh(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "refresh": view }))))
+}
+
+/// `GET …/subjects/{sid}/cognition/refresh`——刷新历史（LIST_CAP 截断）。
+async fn list_cognition_refreshes(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let items = goal_chat::refresh::list_cognition_refreshes(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+    )
+    .await?;
+    Ok(Json(json!({ "items": items })))
+}
+
+/// `GET …/subjects/{sid}/cognition/refresh/{refresh_id}`——单条刷新记录
+///（比较对象/权威版本/受影响项/失败原因）。
+async fn get_cognition_refresh(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id, refresh_id)): Path<(Uuid, Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = goal_chat::refresh::get_cognition_refresh(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+        refresh_id,
+    )
+    .await?;
+    Ok(Json(json!({ "refresh": view })))
+}
+
 // ───────────────────────────────────── 生命周期与 Handoff（S5）+ Discovery（S4）
 
 async fn complete_goal_chat(
@@ -416,6 +598,38 @@ pub(crate) fn router() -> axum::Router<AppState> {
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/workspace",
             get(get_workspace),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/domain-objects",
+            get(list_domain_objects),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/domain-objects/{authority}/{object_type}/{object_id}",
+            get(get_domain_object),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/domain-objects/activate",
+            post(activate_domain_object),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/domain-objects/deactivate",
+            post(deactivate_domain_object),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/activations",
+            get(list_activations),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/cognition",
+            get(get_subject_cognition),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/cognition/refresh",
+            post(request_cognition_refresh).get(list_cognition_refreshes),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/cognition/refresh/{refresh_id}",
+            get(get_cognition_refresh),
         )
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/complete",
