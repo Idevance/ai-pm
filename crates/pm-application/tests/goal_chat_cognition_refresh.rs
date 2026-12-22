@@ -832,10 +832,20 @@ async fn claim_never_rewrites_failed_refresh_records(pool: PgPool) {
     assert_eq!(failed_after, failed_before, "failed 记录逐字段不变");
 }
 
-/// 测试 D-1（事务内交错）：另一事务持有 GoalChat 行锁并已把记录置 running
-///（未提交）时，claim 在 GoalChat 锁上排队；对方提交后 claim 恢复，看到
-/// running（租约未到期）→ 零行不覆盖。锁保证确定性：对方先取锁，claim 必然
-/// 阻塞至其提交，无时序假设。
+/// 测试 D-1（事务内交错，观测同步屏障）：另一事务 T1 持有 GoalChat 行锁并把
+/// 记录置 running（未提交）时，T2（claim）在 GoalChat 锁上排队；T1 提交后
+/// T2 恢复，看到 running（租约未到期）→ 零行不覆盖。
+///
+/// 确定性证明机制：**T1 提交前，先以 `pg_stat_activity` + `pg_blocking_pids`
+/// 直接观测 T2 的会话已实际处于 Lock 等待、且阻塞者恰为 T1 的 backend pid**
+///（`state='active' AND wait_event_type='Lock' AND t1_pid = ANY(pg_blocking_pids(pid))`）
+/// ——这是数据库内核上报的可验证同步条件，不是 yield/sleep 时序假设。
+/// 观测循环仅在 await 点（sleep 轮询间隔）让出调度，使 T2 得以推进到锁等待
+///（sqlx::test 为 current-thread runtime，await 是 T2 被调度的必要条件）；
+/// sleep 本身不构成「阻塞已发生」的证明——证明只来自观测到的锁等待行。
+/// 观测有界（500×20ms）：超时则断言失败（证明失败即测试失败），不静默通过。
+/// 观测到之后才提交 T1——提交必然发生在 T2 处于行锁等待期间；T2 恢复后的
+/// 执行全序由行锁保证。
 #[sqlx::test(migrations = "../../migrations")]
 async fn interleaved_claim_resumes_after_concurrent_state_change(pool: PgPool) {
     let (gc, subject, acting) = fixture(&pool, "GC-R1-D1").await;
@@ -844,9 +854,14 @@ async fn interleaved_claim_resumes_after_concurrent_state_change(pool: PgPool) {
         .unwrap();
     terminalize_goal_chat(&pool, acting.tenant_id, gc).await;
 
-    // 事务 T1：持 GoalChat 行锁，模拟另一 worker 的 claim 已更新未提交。
+    // 事务 T1：持 GoalChat 行锁，模拟另一 worker 的 claim 已更新未提交；
+    // 记录本事务 backend pid（观测屏障的锚点）。
     let mut conn1 = pool.acquire().await.unwrap();
     let mut tx1 = conn1.begin().await.unwrap();
+    let t1_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx1)
+        .await
+        .unwrap();
     sqlx::query(
         "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
     )
@@ -871,14 +886,36 @@ async fn interleaved_claim_resumes_after_concurrent_state_change(pool: PgPool) {
     .await
     .unwrap();
 
-    // T2（claim）：在 GoalChat 行锁上阻塞——T1 提交前不可能越过该点。
+    // T2（claim）：spawn 后不提交 T1——先观测。
     let poll_pool = pool.clone();
     let claim_task = tokio::spawn(async move {
         claim_next_cognition_refresh(&poll_pool, "r1-worker-b", 8)
             .await
             .unwrap()
     });
-    tokio::task::yield_now().await;
+    // 观测同步屏障：等待出现「active 且 Lock 等待、且被 T1 阻塞」的会话
+    //（即 T2 的 claim 已实际进入 GoalChat 行锁等待）。观察到才允许 T1 提交。
+    let mut observed = false;
+    for _ in 0..500 {
+        let blocked_by_t1: Option<i32> = sqlx::query_scalar(
+            "SELECT pid FROM pg_stat_activity \
+              WHERE state = 'active' AND wait_event_type = 'Lock' \
+                AND pid <> $1 AND $1 = ANY(pg_blocking_pids(pid))",
+        )
+        .bind(t1_pid)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        if blocked_by_t1.is_some() {
+            observed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        observed,
+        "T2 claim 未被观测到阻塞在 T1 的 GoalChat 行锁上——交错证明失败（提交时机未被同步条件约束）"
+    );
     tx1.commit().await.unwrap();
     drop(conn1);
 
