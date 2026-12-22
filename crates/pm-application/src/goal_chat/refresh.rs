@@ -599,7 +599,11 @@ async fn load_previous_compared(
     Ok(map)
 }
 
-/// 比较对象快照构造（解析 + change 判定；契约 §5.1）。
+/// 比较对象快照构造（解析 + change 判定；契约 §5.1）。**OwnerScope 归属约束
+/// 与列表/详情同一 choke point**（P1）：现取 GoalChat OwnerScope 构造
+/// [`DomainObjectScope`]，所有 ref 经 scope-aware resolve——跨 Project/未链接
+/// Product 的对象在比较快照中只有 ref 身份 + unavailable + not-found 原因，
+/// 任何权威字段（标题/状态/版本/时间）不进入本快照，故也不进入 LLM payload。
 async fn build_compared_objects(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -607,6 +611,9 @@ async fn build_compared_objects(
     subject_id: Uuid,
     registry: &ResolverRegistry,
 ) -> Result<serde_json::Value, GoalChatError> {
+    let scope =
+        super::domain_object::DomainObjectScope::load_for_goal_chat(pool, tenant_id, goal_chat_id)
+            .await?;
     let refs: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT authority, object_type, object_id \
            FROM goal_chat.subject_domain_object_activation \
@@ -637,7 +644,7 @@ async fn build_compared_objects(
             .map(|p| p.get("availability").and_then(|v| v.as_str()) == Some("available"))
             .unwrap_or(false);
         let (availability, authority_version, unavailable_reason) =
-            match registry.resolve(pool, tenant_id, &r#ref).await {
+            match registry.resolve(pool, tenant_id, &scope, &r#ref).await {
                 Ok(resolved) if resolved.availability == Availability::Available => {
                     ("available", resolved.authority_version, None)
                 }
@@ -693,14 +700,29 @@ pub async fn run_cognition_refresh(
         claimed.subject_id,
     )
     .await?;
-    let compared = build_compared_objects(
+    // 比较快照（scope-aware，P1）。前置 Err（GoalChat 行缺失/OwnerScope 不变量
+    // 破坏——FK/CHECK 下不可达）必须收敛为终态 failed，不得让 running 单孤儿化
+    // （租约到期重领循环）。
+    let compared = match build_compared_objects(
         pool,
         claimed.tenant_id,
         claimed.goal_chat_id,
         claimed.subject_id,
         registry,
     )
-    .await?;
+    .await
+    {
+        Ok(compared) => compared,
+        Err(e) => {
+            let code = if matches!(e, GoalChatError::NotFound(_)) {
+                "owner_scope_missing"
+            } else {
+                "compared_objects_query_failed"
+            };
+            finish_refresh(pool, claimed, false, None, None, None, Some(code)).await?;
+            return Ok(RefreshOutcome::Failed);
+        }
+    };
 
     // ② LLM 比较（fenced heartbeat 看护，execution 同款）。
     let payload = serde_json::json!({

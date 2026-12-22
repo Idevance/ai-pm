@@ -25,10 +25,63 @@ use super::{load_goal_chat, ActingPrincipal, GoalChatError};
 
 /// 认知域权威源未接通的统一机器原因码（契约 §2.2）。
 pub const REASON_SOURCE_NOT_CONNECTED: &str = "authoritative_source_not_connected";
-/// 权威侧查无此对象（含 object_id 非法形态）。
+/// 权威侧查无此对象（含 object_id 非法形态）。**OwnerScope 归属校验失败与
+/// 真实不存在共用此码**——统一不泄露语义：跨 Project/未链接 Product 的对象
+/// 与不存在的 UUID 在响应上不可区分，不返回标题/状态/版本/时间。
 pub const REASON_OBJECT_NOT_FOUND: &str = "domain_object_not_found";
 /// 解析通道故障（DB 错误；列表降级 partial 时使用）。
 pub const REASON_UNRESOLVABLE: &str = "domain_object_unresolvable";
+
+/// Domain Object 解析的授权上下文（GoalChat OwnerScope 绑定，P1 修复）。
+///
+/// 授权边界 = `GoalChat → OwnerScope → Resolver → 权威数据`：任何正式领域对象
+/// 的解析都必须经此上下文校验对象归属，**不允许只按 tenant_id + object_id
+/// 读取**（同租户跨 Project 泄露）。resolver 签名强制携带 scope，调用方漏传
+/// 即编译失败——不可绕过。绑定调用方提供的 UUID 不是安全保障，归属判定在
+/// resolver 的 SQL 谓词内完成。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DomainObjectScope {
+    /// Project-scoped GoalChat：仅可解析归属该 Project 的 delivery 对象。
+    Project(Uuid),
+    /// Product-scoped GoalChat：仅可解析其 Project 与该 Product 存在
+    /// `core.product_project_link` 正式关联（同租户）的 delivery 对象。
+    Product(Uuid),
+}
+
+impl DomainObjectScope {
+    /// 从 GoalChat 聚合根 owner 列构造（DB XOR CHECK 保证恰一侧非空；
+    /// 双空 = 不变量破坏，fail-closed 统一 404）。
+    pub fn from_goal_chat(
+        owner_project_id: Option<Uuid>,
+        owner_product_id: Option<Uuid>,
+    ) -> Result<Self, GoalChatError> {
+        match (owner_project_id, owner_product_id) {
+            (Some(project_id), _) => Ok(Self::Project(project_id)),
+            (None, Some(product_id)) => Ok(Self::Product(product_id)),
+            (None, None) => Err(GoalChatError::NotFound("owner_scope_not_found")),
+        }
+    }
+
+    /// 查询 GoalChat owner 列并构造（刷新 worker 路径用：claim 后按
+    /// tenant + goal_chat_id 现取，不信任调用方携带的任何 scope）。
+    pub async fn load_for_goal_chat(
+        pool: &PgPool,
+        tenant_id: Uuid,
+        goal_chat_id: Uuid,
+    ) -> Result<Self, GoalChatError> {
+        let row: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+            "SELECT owner_project_id, owner_product_id \
+               FROM goal_chat.goal_chat \
+              WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .fetch_optional(pool)
+        .await?;
+        let (project, product) = row.ok_or(GoalChatError::NotFound("goal_chat_not_found"))?;
+        Self::from_goal_chat(project, product)
+    }
+}
 
 /// 对象身份三元组（可视化契约 V0.1 §3.1；canonical 小写，`/` 为分隔符）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -105,6 +158,8 @@ pub enum ResolverError {
 }
 
 /// 权威解析器端口（按 authority 分派；congition 读协议定案后新增实现即接入点）。
+/// **签名强制携带 [`DomainObjectScope`]**——归属校验是 resolver 的义务，
+/// 调用方无法绕过（P1 修复：编译期强制，不是入口的一次性 UUID 检查）。
 #[async_trait::async_trait]
 pub trait DomainObjectResolver: Send + Sync {
     fn authority(&self) -> &'static str;
@@ -112,12 +167,21 @@ pub trait DomainObjectResolver: Send + Sync {
         &self,
         pool: &PgPool,
         tenant_id: Uuid,
+        scope: &DomainObjectScope,
         r#ref: &DomainObjectRef,
     ) -> Result<ResolvedDomainObject, ResolverError>;
 }
 
 /// alpha 的 `delivery` 权威域解析器：ai-pm 自有交付域权威表直读（真实
 /// revision/updated_at；验收 2 的真实权威来源）。
+///
+/// 归属谓词（P1 修复；统一不泄露——归属失败与不存在共用
+/// [`REASON_OBJECT_NOT_FOUND`]，不返回任何对象字段）：
+/// - Project scope：`project_id = <scope project>`；
+/// - Product scope：对象所属 Project 与 scope Product 存在
+///   `core.product_project_link`（0038，UNIQUE pair + 同租户 FK）正式关联
+///   ——delivery 模型本身无 Product 归属列，该链接表是 schema 中唯一正式
+///   Product↔Project 关系；未关联 = fail-closed。
 struct DeliveryResolver;
 
 #[async_trait::async_trait]
@@ -130,11 +194,18 @@ impl DomainObjectResolver for DeliveryResolver {
         &self,
         pool: &PgPool,
         tenant_id: Uuid,
+        scope: &DomainObjectScope,
         r#ref: &DomainObjectRef,
     ) -> Result<ResolvedDomainObject, ResolverError> {
         match r#ref.object_type.as_str() {
-            "requirement" => self.resolve_requirement(pool, tenant_id, r#ref).await,
-            "work_package" => self.resolve_work_package(pool, tenant_id, r#ref).await,
+            "requirement" => {
+                self.resolve_requirement(pool, tenant_id, scope, r#ref)
+                    .await
+            }
+            "work_package" => {
+                self.resolve_work_package(pool, tenant_id, scope, r#ref)
+                    .await
+            }
             _ => Ok(unavailable(r#ref.clone(), REASON_OBJECT_NOT_FOUND)),
         }
     }
@@ -145,21 +216,43 @@ impl DeliveryResolver {
         &self,
         pool: &PgPool,
         tenant_id: Uuid,
+        scope: &DomainObjectScope,
         r#ref: &DomainObjectRef,
     ) -> Result<ResolvedDomainObject, ResolverError> {
         // delivery.requirement（0001）：title/lifecycle_status/row_revision/updated_at。
         let Ok(object_id) = Uuid::parse_str(&r#ref.object_id) else {
             return Ok(unavailable(r#ref.clone(), REASON_OBJECT_NOT_FOUND));
         };
-        let row: Option<(String, String, i64, DateTime<Utc>)> = sqlx::query_as(
-            "SELECT title, lifecycle_status, row_revision, updated_at \
-               FROM delivery.requirement \
-              WHERE tenant_id = $1 AND id = $2",
-        )
-        .bind(tenant_id)
-        .bind(object_id)
-        .fetch_optional(pool)
-        .await?;
+        let row: Option<(String, String, i64, DateTime<Utc>)> = match scope {
+            DomainObjectScope::Project(project_id) => {
+                sqlx::query_as(
+                    "SELECT title, lifecycle_status, row_revision, updated_at \
+                   FROM delivery.requirement \
+                  WHERE tenant_id = $1 AND id = $2 AND project_id = $3",
+                )
+                .bind(tenant_id)
+                .bind(object_id)
+                .bind(project_id)
+                .fetch_optional(pool)
+                .await?
+            }
+            DomainObjectScope::Product(product_id) => {
+                sqlx::query_as(
+                    "SELECT r.title, r.lifecycle_status, r.row_revision, r.updated_at \
+                   FROM delivery.requirement r \
+                  WHERE r.tenant_id = $1 AND r.id = $2 \
+                    AND EXISTS (SELECT 1 FROM core.product_project_link l \
+                                 WHERE l.tenant_id = r.tenant_id \
+                                   AND l.product_id = $3 \
+                                   AND l.project_id = r.project_id)",
+                )
+                .bind(tenant_id)
+                .bind(object_id)
+                .bind(product_id)
+                .fetch_optional(pool)
+                .await?
+            }
+        };
         let Some((title, lifecycle, revision, updated_at)) = row else {
             return Ok(unavailable(r#ref.clone(), REASON_OBJECT_NOT_FOUND));
         };
@@ -183,6 +276,7 @@ impl DeliveryResolver {
         &self,
         pool: &PgPool,
         tenant_id: Uuid,
+        scope: &DomainObjectScope,
         r#ref: &DomainObjectRef,
     ) -> Result<ResolvedDomainObject, ResolverError> {
         // delivery.work_package（0068）：code/status/revision/updated_at；title=code
@@ -190,15 +284,36 @@ impl DeliveryResolver {
         let Ok(object_id) = Uuid::parse_str(&r#ref.object_id) else {
             return Ok(unavailable(r#ref.clone(), REASON_OBJECT_NOT_FOUND));
         };
-        let row: Option<(String, String, i64, DateTime<Utc>)> = sqlx::query_as(
-            "SELECT code, status, revision, updated_at \
-               FROM delivery.work_package \
-              WHERE tenant_id = $1 AND id = $2",
-        )
-        .bind(tenant_id)
-        .bind(object_id)
-        .fetch_optional(pool)
-        .await?;
+        let row: Option<(String, String, i64, DateTime<Utc>)> = match scope {
+            DomainObjectScope::Project(project_id) => {
+                sqlx::query_as(
+                    "SELECT code, status, revision, updated_at \
+                   FROM delivery.work_package \
+                  WHERE tenant_id = $1 AND id = $2 AND project_id = $3",
+                )
+                .bind(tenant_id)
+                .bind(object_id)
+                .bind(project_id)
+                .fetch_optional(pool)
+                .await?
+            }
+            DomainObjectScope::Product(product_id) => {
+                sqlx::query_as(
+                    "SELECT w.code, w.status, w.revision, w.updated_at \
+                   FROM delivery.work_package w \
+                  WHERE w.tenant_id = $1 AND w.id = $2 \
+                    AND EXISTS (SELECT 1 FROM core.product_project_link l \
+                                 WHERE l.tenant_id = w.tenant_id \
+                                   AND l.product_id = $3 \
+                                   AND l.project_id = w.project_id)",
+                )
+                .bind(tenant_id)
+                .bind(object_id)
+                .bind(product_id)
+                .fetch_optional(pool)
+                .await?
+            }
+        };
         let Some((code, status, revision, updated_at)) = row else {
             return Ok(unavailable(r#ref.clone(), REASON_OBJECT_NOT_FOUND));
         };
@@ -234,6 +349,7 @@ impl DomainObjectResolver for UnavailableAuthorityResolver {
         &self,
         _pool: &PgPool,
         _tenant_id: Uuid,
+        _scope: &DomainObjectScope,
         _ref: &DomainObjectRef,
     ) -> Result<ResolvedDomainObject, ResolverError> {
         Err(ResolverError::Unavailable(REASON_SOURCE_NOT_CONNECTED))
@@ -277,15 +393,18 @@ impl ResolverRegistry {
             .ok_or_else(|| GoalChatError::NotFound("unknown_domain_object_authority"))
     }
 
-    /// 单对象解析。未注册 authority → 404 `unknown_domain_object_authority`。
+    /// 单对象解析。**必须携带 GoalChat OwnerScope**（P1：归属校验在 resolver
+    /// 内完成，调用方无法绕过）。未注册 authority → 404
+    /// `unknown_domain_object_authority`。
     pub async fn resolve(
         &self,
         pool: &PgPool,
         tenant_id: Uuid,
+        scope: &DomainObjectScope,
         r#ref: &DomainObjectRef,
     ) -> Result<ResolvedDomainObject, GoalChatError> {
         let resolver = self.get(&r#ref.authority)?;
-        match resolver.resolve(pool, tenant_id, r#ref).await {
+        match resolver.resolve(pool, tenant_id, scope, r#ref).await {
             Ok(resolved) => Ok(resolved),
             Err(ResolverError::Unavailable(reason)) => Ok(unavailable(r#ref.clone(), reason)),
             Err(ResolverError::Db(e)) => Err(GoalChatError::from(e)),
@@ -336,7 +455,9 @@ pub async fn list_domain_objects(
     subject_id: Uuid,
     registry: &ResolverRegistry,
 ) -> Result<DomainObjectListView, GoalChatError> {
-    load_goal_chat(pool, acting, goal_chat_id).await?;
+    let record = load_goal_chat(pool, acting, goal_chat_id).await?;
+    let scope =
+        DomainObjectScope::from_goal_chat(record.owner_project_id, record.owner_product_id)?;
     ensure_subject_in_goal_chat(pool, acting.tenant_id, goal_chat_id, subject_id).await?;
     let refs: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT authority, object_type, object_id \
@@ -367,7 +488,10 @@ pub async fn list_domain_objects(
                 continue;
             }
         };
-        match resolver.resolve(pool, acting.tenant_id, &r#ref).await {
+        match resolver
+            .resolve(pool, acting.tenant_id, &scope, &r#ref)
+            .await
+        {
             Ok(resolved) => objects.push(resolved),
             Err(ResolverError::Unavailable(reason)) => {
                 objects.push(unavailable(r#ref, reason));
@@ -385,7 +509,8 @@ pub async fn list_domain_objects(
     })
 }
 
-/// 正式领域对象详情（与列表同一解析路径——身份一致，验收 3）。
+/// 正式领域对象详情（与列表同一解析路径——身份一致，验收 3；同一 OwnerScope
+/// 归属约束，P1）。
 pub async fn get_domain_object(
     pool: &PgPool,
     acting: &ActingPrincipal<'_>,
@@ -394,7 +519,11 @@ pub async fn get_domain_object(
     r#ref: DomainObjectRef,
     registry: &ResolverRegistry,
 ) -> Result<ResolvedDomainObject, GoalChatError> {
-    load_goal_chat(pool, acting, goal_chat_id).await?;
+    let record = load_goal_chat(pool, acting, goal_chat_id).await?;
+    let scope =
+        DomainObjectScope::from_goal_chat(record.owner_project_id, record.owner_product_id)?;
     ensure_subject_in_goal_chat(pool, acting.tenant_id, goal_chat_id, subject_id).await?;
-    registry.resolve(pool, acting.tenant_id, &r#ref).await
+    registry
+        .resolve(pool, acting.tenant_id, &scope, &r#ref)
+        .await
 }
