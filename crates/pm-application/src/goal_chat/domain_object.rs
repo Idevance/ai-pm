@@ -1,0 +1,400 @@
+//! Domain Context 正式领域对象读取（DEV-TASK-119；契约 V0.1 §2）。
+//!
+//! 权威契约：dev-ai-om `docs/设计/HCI-01-Goal-chat-Domain-Context-数据契约与工作认知刷新-V0.1.md`。
+//!
+//! - 正式领域对象来自权威来源，**每次读取实时解析**，Goal-chat 不落第二份权威数据
+//!   （HCI-24；Owner 契约：并列展示，不是把工作认知转换成正式对象的流程）。
+//! - 解析器注册表按 authority 分派；alpha 注册：`delivery`（ai-pm 自有交付域，
+//!   真实解析 requirement/work_package）与 `kb`/`pc`/`projc`（认知域权威在
+//!   congition，alpha 未接通 → 显式 unavailable，不伪造）。
+//! - 解析失败分两层：权威侧显式不可用（对象不存在/权威源未接通）→ 对象仍以身份
+//!   出现并携带 unavailable_reason；解析通道故障（DB 错误）→ 列表 integrity=partial，
+//!   不让单个对象毁掉整个视图。未注册 authority → 404 不猜测。
+//! - **TB-006 披露**：alpha 解析全部进程内完成，不发起任何跨仓库调用；congition
+//!   读侧接入须待协议定案（目录预留位 IVP-KB/PC/PROJC-SERVICE-001）。
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use super::{load_goal_chat, ActingPrincipal, GoalChatError};
+
+/// 认知域权威源未接通的统一机器原因码（契约 §2.2）。
+pub const REASON_SOURCE_NOT_CONNECTED: &str = "authoritative_source_not_connected";
+/// 权威侧查无此对象（含 object_id 非法形态）。
+pub const REASON_OBJECT_NOT_FOUND: &str = "domain_object_not_found";
+/// 解析通道故障（DB 错误；列表降级 partial 时使用）。
+pub const REASON_UNRESOLVABLE: &str = "domain_object_unresolvable";
+
+/// 对象身份三元组（可视化契约 V0.1 §3.1；canonical 小写，`/` 为分隔符）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DomainObjectRef {
+    pub authority: String,
+    pub object_type: String,
+    pub object_id: String,
+}
+
+impl DomainObjectRef {
+    /// canonical 字符串（`<authority>/<object_type>/<object_id>`）。
+    pub fn canonical(&self) -> String {
+        format!("{}/{}/{}", self.authority, self.object_type, self.object_id)
+    }
+
+    /// 形状校验（与 0078 DB CHECK 同规则；不校验 authority 是否已注册——
+    /// 绑定时允许权威源未接通）。
+    pub fn validate(&self) -> Result<(), GoalChatError> {
+        let segment_ok = |s: &str| {
+            let mut chars = s.chars();
+            matches!(chars.next(), Some(c) if c.is_ascii_lowercase())
+                && chars
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        };
+        if !segment_ok(&self.authority)
+            || !segment_ok(&self.object_type)
+            || self.object_id.trim().is_empty()
+            || self.object_id.contains('/')
+        {
+            return Err(GoalChatError::Validation("invalid_domain_object_ref"));
+        }
+        Ok(())
+    }
+}
+
+/// 权威侧对象自身业务生命周期（只读透传 code/label；前端不解释——可视化契约 §5.1）。
+#[derive(Debug, Clone, Serialize)]
+pub struct LifecycleStatus {
+    pub code: String,
+    pub label: Option<String>,
+}
+
+/// 单对象可用性（权威侧显式声明；缺省 available）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Availability {
+    Available,
+    Unavailable,
+}
+
+/// 权威数据视图（契约 §2.3；与可视化契约 DomainObjectData 对齐，snake_case）。
+#[derive(Debug, Clone, Serialize)]
+pub struct ResolvedDomainObject {
+    pub r#ref: DomainObjectRef,
+    pub title: String,
+    pub summary: Option<String>,
+    pub lifecycle_status: Option<LifecycleStatus>,
+    pub authority_version: Option<String>,
+    pub last_updated_at: Option<DateTime<Utc>>,
+    pub availability: Availability,
+    /// availability=unavailable 时的机器原因码（authoritative_source_not_connected /
+    /// domain_object_not_found / domain_object_unresolvable）。
+    pub unavailable_reason: Option<&'static str>,
+}
+
+/// 解析器错误。`Unavailable` 是**成功的解析**（报告不可用事实），不中断列表；
+/// `Db` 是通道故障。
+#[derive(Debug, thiserror::Error)]
+pub enum ResolverError {
+    #[error("{0}")]
+    Unavailable(&'static str),
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+}
+
+/// 权威解析器端口（按 authority 分派；congition 读协议定案后新增实现即接入点）。
+#[async_trait::async_trait]
+pub trait DomainObjectResolver: Send + Sync {
+    fn authority(&self) -> &'static str;
+    async fn resolve(
+        &self,
+        pool: &PgPool,
+        tenant_id: Uuid,
+        r#ref: &DomainObjectRef,
+    ) -> Result<ResolvedDomainObject, ResolverError>;
+}
+
+/// alpha 的 `delivery` 权威域解析器：ai-pm 自有交付域权威表直读（真实
+/// revision/updated_at；验收 2 的真实权威来源）。
+struct DeliveryResolver;
+
+#[async_trait::async_trait]
+impl DomainObjectResolver for DeliveryResolver {
+    fn authority(&self) -> &'static str {
+        "delivery"
+    }
+
+    async fn resolve(
+        &self,
+        pool: &PgPool,
+        tenant_id: Uuid,
+        r#ref: &DomainObjectRef,
+    ) -> Result<ResolvedDomainObject, ResolverError> {
+        match r#ref.object_type.as_str() {
+            "requirement" => self.resolve_requirement(pool, tenant_id, r#ref).await,
+            "work_package" => self.resolve_work_package(pool, tenant_id, r#ref).await,
+            _ => Ok(unavailable(r#ref.clone(), REASON_OBJECT_NOT_FOUND)),
+        }
+    }
+}
+
+impl DeliveryResolver {
+    async fn resolve_requirement(
+        &self,
+        pool: &PgPool,
+        tenant_id: Uuid,
+        r#ref: &DomainObjectRef,
+    ) -> Result<ResolvedDomainObject, ResolverError> {
+        // delivery.requirement（0001）：title/lifecycle_status/row_revision/updated_at。
+        let Ok(object_id) = Uuid::parse_str(&r#ref.object_id) else {
+            return Ok(unavailable(r#ref.clone(), REASON_OBJECT_NOT_FOUND));
+        };
+        let row: Option<(String, String, i64, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT title, lifecycle_status, row_revision, updated_at \
+               FROM delivery.requirement \
+              WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant_id)
+        .bind(object_id)
+        .fetch_optional(pool)
+        .await?;
+        let Some((title, lifecycle, revision, updated_at)) = row else {
+            return Ok(unavailable(r#ref.clone(), REASON_OBJECT_NOT_FOUND));
+        };
+        Ok(ResolvedDomainObject {
+            r#ref: r#ref.clone(),
+            title,
+            // requirement 无摘要列——不虚构（契约 §2.3）。
+            summary: None,
+            lifecycle_status: Some(LifecycleStatus {
+                code: lifecycle,
+                label: None,
+            }),
+            authority_version: Some(revision.to_string()),
+            last_updated_at: Some(updated_at),
+            availability: Availability::Available,
+            unavailable_reason: None,
+        })
+    }
+
+    async fn resolve_work_package(
+        &self,
+        pool: &PgPool,
+        tenant_id: Uuid,
+        r#ref: &DomainObjectRef,
+    ) -> Result<ResolvedDomainObject, ResolverError> {
+        // delivery.work_package（0068）：code/status/revision/updated_at；title=code
+        //（正文富化属 document store 接入，契约 R-2 未做）。
+        let Ok(object_id) = Uuid::parse_str(&r#ref.object_id) else {
+            return Ok(unavailable(r#ref.clone(), REASON_OBJECT_NOT_FOUND));
+        };
+        let row: Option<(String, String, i64, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT code, status, revision, updated_at \
+               FROM delivery.work_package \
+              WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant_id)
+        .bind(object_id)
+        .fetch_optional(pool)
+        .await?;
+        let Some((code, status, revision, updated_at)) = row else {
+            return Ok(unavailable(r#ref.clone(), REASON_OBJECT_NOT_FOUND));
+        };
+        Ok(ResolvedDomainObject {
+            r#ref: r#ref.clone(),
+            title: code,
+            summary: None,
+            lifecycle_status: Some(LifecycleStatus {
+                code: status,
+                label: None,
+            }),
+            authority_version: Some(revision.to_string()),
+            last_updated_at: Some(updated_at),
+            availability: Availability::Available,
+            unavailable_reason: None,
+        })
+    }
+}
+
+/// 认知域权威（kb/pc/projc）的显式不可用解析器：权威本体在 congition，
+/// alpha 未接通（无读侧协议，TB-006）——如实报告，不伪造数据。
+struct UnavailableAuthorityResolver {
+    label: &'static str,
+}
+
+#[async_trait::async_trait]
+impl DomainObjectResolver for UnavailableAuthorityResolver {
+    fn authority(&self) -> &'static str {
+        self.label
+    }
+
+    async fn resolve(
+        &self,
+        _pool: &PgPool,
+        _tenant_id: Uuid,
+        _ref: &DomainObjectRef,
+    ) -> Result<ResolvedDomainObject, ResolverError> {
+        Err(ResolverError::Unavailable(REASON_SOURCE_NOT_CONNECTED))
+    }
+}
+
+fn unavailable(r#ref: DomainObjectRef, reason: &'static str) -> ResolvedDomainObject {
+    ResolvedDomainObject {
+        r#ref,
+        title: String::new(),
+        summary: None,
+        lifecycle_status: None,
+        authority_version: None,
+        last_updated_at: None,
+        availability: Availability::Unavailable,
+        unavailable_reason: Some(reason),
+    }
+}
+
+/// 解析器注册表（authority → resolver）。alpha 默认集见 [`ResolverRegistry::alpha_default`]。
+#[derive(Clone)]
+pub struct ResolverRegistry {
+    resolvers: Arc<HashMap<&'static str, Arc<dyn DomainObjectResolver>>>,
+}
+
+impl ResolverRegistry {
+    pub fn alpha_default() -> Self {
+        let mut resolvers: HashMap<&'static str, Arc<dyn DomainObjectResolver>> = HashMap::new();
+        resolvers.insert("delivery", Arc::new(DeliveryResolver));
+        for label in ["kb", "pc", "projc"] {
+            resolvers.insert(label, Arc::new(UnavailableAuthorityResolver { label }));
+        }
+        Self {
+            resolvers: Arc::new(resolvers),
+        }
+    }
+
+    fn get(&self, authority: &str) -> Result<&Arc<dyn DomainObjectResolver>, GoalChatError> {
+        self.resolvers
+            .get(authority)
+            .ok_or_else(|| GoalChatError::NotFound("unknown_domain_object_authority"))
+    }
+
+    /// 单对象解析。未注册 authority → 404 `unknown_domain_object_authority`。
+    pub async fn resolve(
+        &self,
+        pool: &PgPool,
+        tenant_id: Uuid,
+        r#ref: &DomainObjectRef,
+    ) -> Result<ResolvedDomainObject, GoalChatError> {
+        let resolver = self.get(&r#ref.authority)?;
+        match resolver.resolve(pool, tenant_id, r#ref).await {
+            Ok(resolved) => Ok(resolved),
+            Err(ResolverError::Unavailable(reason)) => Ok(unavailable(r#ref.clone(), reason)),
+            Err(ResolverError::Db(e)) => Err(GoalChatError::from(e)),
+        }
+    }
+}
+
+/// 列表视图：对象数组 + 对象通道完整性（可视化契约 §9.2 listObjects 形状）。
+#[derive(Debug, Clone, Serialize)]
+pub struct DomainObjectListView {
+    pub objects: Vec<ResolvedDomainObject>,
+    /// complete = 每个绑定引用都完成解析（含显式 unavailable）；
+    /// partial = 至少一个引用解析通道故障（以 REASON_UNRESOLVABLE 占位呈现）。
+    pub integrity: &'static str,
+}
+
+// ───────────────────────────────── 服务入口（REST 与刷新共用）
+
+/// Subject 归属校验（与 workspace.rs get_workspace 同模式；统一 404 不泄露）。
+pub(crate) async fn ensure_subject_in_goal_chat(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    goal_chat_id: Uuid,
+    subject_id: Uuid,
+) -> Result<(), GoalChatError> {
+    let ok: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM goal_chat.subject \
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3)",
+    )
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .bind(subject_id)
+    .fetch_one(pool)
+    .await?;
+    if ok.unwrap_or(false) {
+        Ok(())
+    } else {
+        Err(GoalChatError::NotFound("subject_not_found"))
+    }
+}
+
+/// 当前 Subject 的正式领域对象列表 = 该 Subject 全部 `active` 激活引用逐一实时解析。
+/// 空绑定 → 空列表（显式空态；验收 12：不自动生成对象）。
+pub async fn list_domain_objects(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    goal_chat_id: Uuid,
+    subject_id: Uuid,
+    registry: &ResolverRegistry,
+) -> Result<DomainObjectListView, GoalChatError> {
+    load_goal_chat(pool, acting, goal_chat_id).await?;
+    ensure_subject_in_goal_chat(pool, acting.tenant_id, goal_chat_id, subject_id).await?;
+    let refs: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT authority, object_type, object_id \
+           FROM goal_chat.subject_domain_object_activation \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND subject_id = $3 \
+            AND state = 'active' \
+          ORDER BY updated_at DESC, id",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(subject_id)
+    .fetch_all(pool)
+    .await?;
+    let mut objects = Vec::with_capacity(refs.len());
+    let mut degraded = false;
+    for (authority, object_type, object_id) in refs {
+        let r#ref = DomainObjectRef {
+            authority,
+            object_type,
+            object_id,
+        };
+        let resolver = match registry.get(&r#ref.authority) {
+            Ok(resolver) => resolver,
+            // DB 内的 ref 形状受 0078 CHECK 约束；未注册 authority 视为通道故障。
+            Err(_) => {
+                degraded = true;
+                objects.push(unavailable(r#ref, REASON_UNRESOLVABLE));
+                continue;
+            }
+        };
+        match resolver.resolve(pool, acting.tenant_id, &r#ref).await {
+            Ok(resolved) => objects.push(resolved),
+            Err(ResolverError::Unavailable(reason)) => {
+                objects.push(unavailable(r#ref, reason));
+            }
+            // 单对象通道故障降级 partial，不毁整个列表（契约 §2.2）。
+            Err(ResolverError::Db(_)) => {
+                degraded = true;
+                objects.push(unavailable(r#ref, REASON_UNRESOLVABLE));
+            }
+        }
+    }
+    Ok(DomainObjectListView {
+        objects,
+        integrity: if degraded { "partial" } else { "complete" },
+    })
+}
+
+/// 正式领域对象详情（与列表同一解析路径——身份一致，验收 3）。
+pub async fn get_domain_object(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    goal_chat_id: Uuid,
+    subject_id: Uuid,
+    r#ref: DomainObjectRef,
+    registry: &ResolverRegistry,
+) -> Result<ResolvedDomainObject, GoalChatError> {
+    load_goal_chat(pool, acting, goal_chat_id).await?;
+    ensure_subject_in_goal_chat(pool, acting.tenant_id, goal_chat_id, subject_id).await?;
+    registry.resolve(pool, acting.tenant_id, &r#ref).await
+}

@@ -78,14 +78,14 @@ pub struct ClaimedExecution {
 
 /// 32 字节随机 → 小写 hex（与 run_context::generate_lease_token 同管线，
 /// 独立实现以免绑定其错误类型）。
-fn generate_token() -> Result<String, FencingError> {
+pub(crate) fn generate_token() -> Result<String, FencingError> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| FencingError::Db)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// SHA-256(明文 token) 的 32 字节原值（库内 `lease_token_hash bytea`）。
-fn hash_token(token: &str) -> [u8; 32] {
+pub(crate) fn hash_token(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
 }
 
@@ -411,19 +411,20 @@ pub async fn finalize_completed(
         }
     }
     // 工作认知摘要（同事务、fenced；HCI-24：不触碰任何权威领域对象）。
+    // DEV-TASK-119：写入走信封 v2 包装（服务端注入非权威标记/来源/时间）并 bump
+    // 认知版本（jsonb_set 原子注入 version 镜像，0078）。
     let digest_is_present = matches!(&reply.cognition_digest, Some(v) if !v.is_null());
     if digest_is_present {
         let digest = reply.cognition_digest.clone().unwrap_or_default();
-        sqlx::query(
-            "UPDATE goal_chat.subject SET cognition_digest = $4, updated_at = now() \
-              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+        super::cognition::write_digest_bump_tx(
+            &mut tx,
+            tenant_id,
+            goal_chat_id,
+            source_subject_id,
+            &digest,
         )
-        .bind(tenant_id)
-        .bind(goal_chat_id)
-        .bind(source_subject_id)
-        .bind(digest)
-        .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(|_| FencingError::Db)?;
     }
     let message_id = Uuid::new_v4();
     let created_at: DateTime<Utc> = sqlx::query_scalar(
