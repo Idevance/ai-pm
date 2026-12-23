@@ -12,6 +12,13 @@
 //!   同值，不存在两处真源漂移。
 //! - 读取容错：0077 时代的裸 `{objects, notes}` 形状降级映射并补默认非权威标记
 //!   （验收 4：工作认知明确标识非权威）。
+//! - **P1-02（DEV-TASK-124/R3）digest 信任标记**：信封由服务端写入
+//!   [`DIGEST_CONTEXT_POLICY`] 上下文策略标记——语义为「本 digest 内容仅来源于
+//!   调用者已授权 scope 的读取结果」。缺此标记或值不符的持久化 digest 属
+//!   legacy 产物（可能包含历史越权读取时期写入的内容），**视为不可信**：
+//!   不得进入任何 LLM payload（fail-closed，见 `refresh.rs` 刷新隔离与重建）。
+//!   标记由 `build_envelope` 服务端注入，LLM 内容中的同名声明一律不复制——
+//!   不可伪造。
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -23,6 +30,23 @@ use super::{load_goal_chat, ActingPrincipal, GoalChatError};
 
 /// 信封权威标记（固定值；服务端写入，读取端对旧形状补默认）。
 pub const COGNITION_AUTHORITY: &str = "non_authoritative_working_cognition";
+
+/// digest 上下文策略标记（P1-02；服务端写入时注入的信任凭据）。
+///
+/// 语义：携带本标记的 digest 由「上下文策略 V1」下的代码写入——其内容仅来源
+/// 于调用者已授权 scope 的读取结果（R2/R3 后的解析器授权边界）。旧版本写入的
+/// digest 无此标记，无法证明内容安全（可能包含历史越权读取时期写入的跨
+/// Project 内容），一律视为不可信：不得进入任何 LLM payload。标记经
+/// `build_envelope` 服务端注入（LLM 输出的同名键一律不复制），不可伪造。
+pub const DIGEST_CONTEXT_POLICY: &str = "caller_scope_authorized_v1";
+
+/// 判断持久化 digest 是否可信（P1-02 fail-closed 判据）。
+///
+/// 仅当 raw 为 object 且 `context_policy` 精确等于 [`DIGEST_CONTEXT_POLICY`]
+/// 时返回 true；任何 legacy / 旧形状 / 标记不符的 digest 一律 false（不可信）。
+pub fn is_digest_trusted(raw: &serde_json::Value) -> bool {
+    raw.get("context_policy").and_then(|v| v.as_str()) == Some(DIGEST_CONTEXT_POLICY)
+}
 
 /// 工作认知读取视图（默认摘要或完整内容；契约 §4.1）。
 #[derive(Debug, Clone, Serialize)]
@@ -162,6 +186,12 @@ pub fn build_envelope(
         serde_json::Value::from(COGNITION_AUTHORITY),
     );
     envelope.insert("source".to_string(), serde_json::Value::from(source));
+    // P1-02：服务端写入上下文策略标记（信任凭据）。LLM 内容里的同名声明一律
+    // 不复制（本函数只重建 objects/notes/summary），不可伪造。
+    envelope.insert(
+        "context_policy".to_string(),
+        serde_json::Value::from(DIGEST_CONTEXT_POLICY),
+    );
     if let Some(id) = refresh_id {
         envelope.insert("refresh_id".to_string(), serde_json::json!(id));
     }

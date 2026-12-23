@@ -601,19 +601,30 @@ async fn load_previous_compared(
 
 /// 比较对象快照构造（解析 + change 判定；契约 §5.1）。**OwnerScope 归属约束
 /// 与列表/详情同一 choke point**（P1）：现取 GoalChat OwnerScope 构造
-/// [`DomainObjectScope`]，所有 ref 经 scope-aware resolve——跨 Project/未链接
-/// Product 的对象在比较快照中只有 ref 身份 + unavailable + not-found 原因，
-/// 任何权威字段（标题/状态/版本/时间）不进入本快照，故也不进入 LLM payload。
+/// [`DomainObjectScope`]，所有 ref 经 scope-aware resolve——跨 Project、未关联
+/// Product 或调用者未授权的 Project 对象，在比较快照中只有 ref 身份与
+/// unavailable/not-found 原因；任何权威字段（标题/状态/版本/时间）不进入本
+/// 快照，故也不进入 LLM payload。
+///
+/// P1-01：worker 无 acting principal——以刷新单创建者身份提供调用者授权
+/// 上下文（`created_by` 由请求路径强制写入；与编排层受控发现
+/// `run_authorized_discovery` 同款「请求时 principal」口径）。关联 Project 的
+/// 对象读取前独立执行该创建者的服务端 Project 授权。
 async fn build_compared_objects(
     pool: &PgPool,
     tenant_id: Uuid,
     goal_chat_id: Uuid,
     subject_id: Uuid,
+    creator: super::domain_object::ProductScopeCaller,
     registry: &ResolverRegistry,
 ) -> Result<serde_json::Value, GoalChatError> {
-    let scope =
-        super::domain_object::DomainObjectScope::load_for_goal_chat(pool, tenant_id, goal_chat_id)
-            .await?;
+    let scope = super::domain_object::DomainObjectScope::load_for_goal_chat(
+        pool,
+        tenant_id,
+        goal_chat_id,
+        Some(creator),
+    )
+    .await?;
     let refs: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT authority, object_type, object_id \
            FROM goal_chat.subject_domain_object_activation \
@@ -693,6 +704,33 @@ async fn build_compared_objects(
     Ok(serde_json::Value::Array(items))
 }
 
+/// 读取刷新单创建者（P1-01 worker 路径调用者身份）。created_by 由
+/// `request_cognition_refresh` 强制写入；缺失 = 持久化完整性故障，fail-closed。
+async fn load_refresh_creator(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    refresh_id: Uuid,
+) -> Result<super::domain_object::ProductScopeCaller, GoalChatError> {
+    let creator: Option<Uuid> = sqlx::query_scalar(
+        "SELECT created_by FROM goal_chat.cognition_refresh \
+          WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(refresh_id)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    creator
+        .map(|principal_id| super::domain_object::ProductScopeCaller {
+            principal_id,
+            // 刷新创建者经请求路径核验为 active human 且 Product scope 仅开放
+            // 交互人类通道；worker 代行授权沿用可信交互人类口径（与受控发现
+            // run_authorized_discovery 一致）。
+            caller_scope: crate::authz::CallerScope::TrustedHuman,
+        })
+        .ok_or(GoalChatError::NotFound("refresh_creator_missing"))
+}
+
 /// 执行一次已领取的刷新（worker 入口）。
 pub async fn run_cognition_refresh(
     pool: &PgPool,
@@ -701,6 +739,24 @@ pub async fn run_cognition_refresh(
     model: &dyn TeamReplyModel,
     registry: &ResolverRegistry,
 ) -> Result<RefreshOutcome, GoalChatError> {
+    // ⓪ P1-01：以刷新单创建者身份执行比较路径的独立 Project 授权。
+    //    创建者缺失（完整性故障）→ 终态 failed，不执行任何模型调用。
+    let creator = match load_refresh_creator(pool, claimed.tenant_id, claimed.refresh_id).await {
+        Ok(creator) => creator,
+        Err(_) => {
+            finish_refresh(
+                pool,
+                claimed,
+                false,
+                None,
+                None,
+                None,
+                Some("refresh_creator_missing"),
+            )
+            .await?;
+            return Ok(RefreshOutcome::Failed);
+        }
+    };
     // ① 当前认知内容（版本已在领取时定格；内容在此事务外读取仅作 LLM 输入，
     // 写回时的 CAS 才是正确性保证）。
     let cognition = load_subject_cognition(
@@ -710,14 +766,15 @@ pub async fn run_cognition_refresh(
         claimed.subject_id,
     )
     .await?;
-    // 比较快照（scope-aware，P1）。前置 Err（GoalChat 行缺失/OwnerScope 不变量
-    // 破坏——FK/CHECK 下不可达）必须收敛为终态 failed，不得让 running 单孤儿化
-    // （租约到期重领循环）。
+    // 比较快照（scope-aware + 调用者独立 Project 授权，P1-01）。前置 Err
+    //（GoalChat 行缺失/OwnerScope 不变量破坏——FK/CHECK 下不可达）必须收敛为
+    // 终态 failed，不得让 running 单孤儿化（租约到期重领循环）。
     let compared = match build_compared_objects(
         pool,
         claimed.tenant_id,
         claimed.goal_chat_id,
         claimed.subject_id,
+        creator,
         registry,
     )
     .await
@@ -734,13 +791,43 @@ pub async fn run_cognition_refresh(
         }
     };
 
-    // ② LLM 比较（fenced heartbeat 看护，execution 同款）。
-    let payload = serde_json::json!({
+    // P1-02：legacy digest 隔离（fail-closed）。旧版本（本修复前）写入的
+    //    digest 无 [`super::cognition::DIGEST_CONTEXT_POLICY`] 信任标记，无法
+    //    证明其内容均来源于授权读取（可能包含历史越权读取时期写入的跨 Project
+    //    内容）——**不得作为 current_digest 进入 LLM payload**。
+    //    处理策略（不静默清数据）：
+    //    - 隔离：payload 中 current_digest 置 null + 显式 quarantine 状态标注，
+    //      并指示模型仅依据权威读取结果重建；
+    //    - 保留：原 digest 原样留在库中（本流程不删除/不覆写原值）；
+    //    - 重建：本次刷新成功即以当前授权 scope 数据重写 digest（chat_finalize
+    //      路径同理全量重写并携带信任标记）——重建成功后隔离自然解除；
+    //    - 失败：刷新终态 failed，原 digest 保留不变（验收 11/14）。
+    let digest_quarantined = cognition
+        .raw
+        .as_ref()
+        .map(|raw| !super::cognition::is_digest_trusted(raw))
+        .unwrap_or(false);
+    let current_digest = if digest_quarantined {
+        serde_json::Value::Null
+    } else {
+        cognition.raw.clone().unwrap_or(serde_json::Value::Null)
+    };
+    let mut payload = serde_json::json!({
         "subject_id": claimed.subject_id,
-        "current_digest": cognition.raw,
+        "current_digest": current_digest,
         "compared_objects": compared,
         "digest_version_before": claimed.digest_version_before,
     });
+    let quarantine_note = if digest_quarantined {
+        payload["current_digest_status"] = serde_json::json!({
+            "quarantined": true,
+            "reason": "legacy_digest_unverified",
+        });
+        "\n\n当前工作认知因来源不可验证已被隔离（不可用）：请仅依据权威读取结果重建工作认知内容，不要引用、复述或保留任何被隔离的旧认知内容。"
+    } else {
+        ""
+    };
+    // ② LLM 比较（fenced heartbeat 看护，execution 同款）。
     let turns = vec![
         super::orchestration::ModelTurn {
             role: "system".to_string(),
@@ -749,7 +836,7 @@ pub async fn run_cognition_refresh(
         super::orchestration::ModelTurn {
             role: "user".to_string(),
             content: format!(
-                "权威读取结果与当前工作认知如下（JSON）：\n\n{payload}\n\n请按系统提示输出 JSON。"
+                "权威读取结果与当前工作认知如下（JSON）：\n\n{payload}\n\n请按系统提示输出 JSON。{quarantine_note}"
             ),
         },
     ];

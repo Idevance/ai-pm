@@ -11,7 +11,8 @@
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::goal_chat::activation::{activate_domain_object, ActivateDomainObjectRequest};
 use pm_application::goal_chat::cognition::{
-    load_subject_cognition, read_digest_view, write_digest_bump_tx,
+    is_digest_trusted, load_subject_cognition, read_digest_view, write_digest_bump_tx,
+    DIGEST_CONTEXT_POLICY,
 };
 use pm_application::goal_chat::domain_object::ResolverRegistry;
 use pm_application::goal_chat::orchestration::{ModelMeta, TeamReplyModel};
@@ -1630,4 +1631,586 @@ async fn stale_leaked_previous_version_is_never_propagated(pool: PgPool) {
         !payload.to_string().contains("\"42\""),
         "LLM payload 不得含遗留越权版本值"
     );
+}
+
+// ───────────────────── P1-01（R3）：worker 比较路径的独立 Project 授权
+
+/// 测试（P1-01/R3）：Product-scoped GoalChat 的刷新 worker 路径以刷新单创建者
+/// 身份对每个关联 Project 独立执行服务端授权。Product member=true、link=true、
+/// Project authorization=false → 比较快照与 LLM payload 均不含该 Project 的
+/// 任何权威字段/版本；独立授权成立的 Project 正常比较（正向断言同在此）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn product_scope_refresh_comparison_requires_project_authorization(pool: PgPool) {
+    // Project A：FIXTURE_TEAM（创建者是成员 → 独立授权成立）；Project B：独立
+    // Team（创建者不是成员 → Project authorization=false）。
+    let boot_a = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "GC-R3-CR-A".to_string(),
+            project_name: "gc-r3-cr-a".to_string(),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    let team_b: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'gc-r3-cr-team-b') RETURNING id",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let boot_b = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "GC-R3-CR-B".to_string(),
+            project_name: "gc-r3-cr-b".to_string(),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: team_b,
+        },
+    )
+    .await
+    .unwrap();
+
+    let principal = Uuid::new_v4();
+    sqlx::query("INSERT INTO core.principal (id, kind, display_name, is_active) VALUES ($1, 'human', 'r3-refresh-test', true)")
+        .bind(principal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) VALUES ($1, $2, $3, 'member')")
+        .bind(pm_domain::FIXTURE_TEAM)
+        .bind(principal)
+        .bind(pm_domain::SYSTEM_TENANT)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let acting = ActingPrincipal {
+        tenant_id: pm_domain::SYSTEM_TENANT,
+        principal_id: principal,
+        auth_mode: "interactive",
+    };
+    // Product + membership + 双 link（关系事实；授权在解析器）。
+    let product_id = Uuid::new_v4();
+    let product_key = product_id.simple().to_string()[..12].to_uppercase();
+    sqlx::query(
+        "INSERT INTO core.product (id, team_id, tenant_id, name, key, status) \
+         VALUES ($1, $2, $3, 'r3-refresh-fixture', $4, 'normal')",
+    )
+    .bind(product_id)
+    .bind(pm_domain::FIXTURE_TEAM)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(product_key)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.product_member (product_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(product_id)
+    .bind(principal)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for project_id in [boot_a.project_id, boot_b.project_id] {
+        sqlx::query(
+            "INSERT INTO core.product_project_link (product_id, project_id, tenant_id) \
+             VALUES ($1, $2, $3)",
+        )
+        .bind(product_id)
+        .bind(project_id)
+        .bind(pm_domain::SYSTEM_TENANT)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let gc_view = create_goal_chat(
+        &pool,
+        &acting,
+        CreateGoalChatRequest {
+            owner_scope: OwnerScope::Product(product_id),
+        },
+    )
+    .await
+    .unwrap();
+    let gc = gc_view.id;
+    let subject = gc_view.current_subject_id;
+    seed_digest(&pool, acting.tenant_id, gc, subject, "base").await;
+
+    let req_a = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.requirement (id, tenant_id, project_id, code, title, row_revision) \
+         VALUES ($1, $2, $3, $4, 'Project A 需求标题', 7)",
+    )
+    .bind(req_a)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(boot_a.project_id)
+    .bind(format!("REQ-{}", req_a.simple()))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let req_b = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.requirement (id, tenant_id, project_id, code, title, row_revision) \
+         VALUES ($1, $2, $3, $4, 'Project B 需求标题', 42)",
+    )
+    .bind(req_b)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(boot_b.project_id)
+    .bind(format!("REQ-{}", req_b.simple()))
+    .execute(&pool)
+    .await
+    .unwrap();
+    for oid in [req_a.to_string(), req_b.to_string()] {
+        activate_domain_object(
+            &pool,
+            &acting,
+            gc,
+            subject,
+            ActivateDomainObjectRequest {
+                authority: "delivery".to_string(),
+                object_type: "requirement".to_string(),
+                object_id: oid,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let model = CapturingModel {
+        inner: StubRefreshModel {
+            response: Some(refresh_payload(&["base"], serde_json::json!([]))),
+            failure: None,
+        },
+        captured: captured.clone(),
+    };
+    let outcome = drive_refresh(&pool, &acting, gc, subject, &model)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        pm_application::goal_chat::refresh::RefreshOutcome::Completed
+    );
+
+    // 比较快照：A（独立授权成立）正常 first_observation + 真实版本；B（link=true
+    // 但 Project authorization=false）= not-found 等价，无任何权威字段/版本。
+    let (_, _, compared) = refresh_record(&pool, acting.tenant_id, gc, subject).await;
+    let items = compared.as_ref().unwrap().as_array().unwrap();
+    let a_entry = items
+        .iter()
+        .find(|i| i["ref"]["object_id"] == req_a.to_string())
+        .unwrap();
+    assert_eq!(a_entry["availability"], "available");
+    assert_eq!(a_entry["authority_version"], "7");
+    assert_eq!(a_entry["change"], "first_observation");
+    let b_entry = items
+        .iter()
+        .find(|i| i["ref"]["object_id"] == req_b.to_string())
+        .unwrap();
+    assert_eq!(b_entry["availability"], "unavailable");
+    assert_eq!(b_entry["authority_version"], serde_json::Value::Null);
+    assert_eq!(
+        b_entry["previous_authority_version"],
+        serde_json::Value::Null
+    );
+    assert_eq!(b_entry["unavailable_reason"], "domain_object_not_found");
+    let compared_json = compared.unwrap().to_string();
+    assert!(
+        !compared_json.contains("Project B 需求标题"),
+        "比较快照泄露 B 标题: {compared_json}"
+    );
+
+    // LLM payload（捕获型 stub 记录的全部 turns，结构化解析）：B 条目无任何
+    // 权威字段/版本；标题子串检查（受控字符串）；版本走结构化断言。
+    let turns = captured.lock().unwrap().join("\n");
+    assert!(
+        !turns.contains("Project B 需求标题"),
+        "B 标题进入 LLM payload"
+    );
+    let marker = "权威读取结果与当前工作认知如下（JSON）：";
+    let payload_text = turns
+        .split(marker)
+        .nth(1)
+        .expect("刷新 user turn 未包含 payload 标记");
+    let payload_text = payload_text
+        .strip_prefix("\n\n")
+        .and_then(|rest| rest.split("\n\n请按系统提示输出 JSON。").next())
+        .expect("payload 边界不完整");
+    let payload: serde_json::Value =
+        serde_json::from_str(payload_text.trim()).expect("payload JSON 可解析");
+    let payload_items = payload["compared_objects"].as_array().unwrap();
+    let payload_b = payload_items
+        .iter()
+        .find(|i| i["ref"]["object_id"] == req_b.to_string())
+        .expect("payload 缺少 B 引用条目");
+    assert_eq!(payload_b["availability"], "unavailable");
+    assert_eq!(payload_b["authority_version"], serde_json::Value::Null);
+    assert_eq!(
+        payload_b["previous_authority_version"],
+        serde_json::Value::Null
+    );
+    assert_eq!(payload_b["unavailable_reason"], "domain_object_not_found");
+    let payload_a = payload_items
+        .iter()
+        .find(|i| i["ref"]["object_id"] == req_a.to_string())
+        .expect("payload 缺少 A 引用条目");
+    assert_eq!(payload_a["authority_version"], "7");
+}
+
+// ───────────────────── P1-02（R3）：legacy contaminated digest 隔离与重建
+
+/// 以直接 SQL 种一份 **legacy（无信任标记）** 污染 digest：模拟旧版本在越权
+/// 读取时期写入的持久化认知（含 Project B 的标题/详情/版本三类独特标记）。
+async fn seed_legacy_contaminated_digest(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    gc: Uuid,
+    subject: Uuid,
+) -> (i64, serde_json::Value) {
+    let legacy = serde_json::json!({
+        "authority": "non_authoritative_working_cognition",
+        "source": "cognition_refresh",
+        "updated_at": "2026-12-01T00:00:00Z",
+        "version": 1,
+        "objects": [
+            {
+                "domain": "t",
+                "key": "b-secret",
+                "title": "PROJECT_B_SECRET_TITLE_MARKER",
+                "summary": "PROJECT_B_SECRET_SUMMARY_MARKER",
+                "detail": "PROJECT_B_SECRET_DETAIL_MARKER",
+                "authoritative": null
+            }
+        ],
+        "notes": "PROJECT_B_SECRET_VERSION_MARKER rev=42"
+    });
+    sqlx::query(
+        "UPDATE goal_chat.subject \
+            SET cognition_digest = $4, cognition_digest_version = cognition_digest_version + 1, \
+                updated_at = now() \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+    )
+    .bind(tenant_id)
+    .bind(gc)
+    .bind(subject)
+    .bind(&legacy)
+    .execute(pool)
+    .await
+    .unwrap();
+    let version: i64 = sqlx::query_scalar(
+        "SELECT cognition_digest_version FROM goal_chat.subject \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+    )
+    .bind(tenant_id)
+    .bind(gc)
+    .bind(subject)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (version, legacy)
+}
+
+/// 解析捕获 turns 中刷新 user turn 的完整 payload JSON（与实现侧 payload 形状
+/// 耦合的标记字符串；P1-02 全量 payload 断言共用）。
+fn extract_refresh_payload(turns: &str) -> serde_json::Value {
+    let marker = "权威读取结果与当前工作认知如下（JSON）：";
+    let payload_text = turns
+        .split(marker)
+        .nth(1)
+        .expect("刷新 user turn 未包含 payload 标记");
+    let payload_text = payload_text
+        .strip_prefix("\n\n")
+        .and_then(|rest| rest.split("\n\n请按系统提示输出 JSON。").next())
+        .expect("payload 边界不完整");
+    serde_json::from_str(payload_text.trim()).expect("payload JSON 可解析")
+}
+
+/// 测试（P1-01/R3）：legacy digest 隔离 fail-closed——历史持久化 digest 中的
+/// Project B 三类独特标记（标题/详情/版本）不得出现在完整 LLM payload（捕获型
+/// stub 记录的全部 turns）的任何位置；当前调用者无法访问 Project B（link 与
+/// 绑定存在、独立授权失败），其权威字段也不进入比较快照；当前授权 scope 的
+/// 正常内容照常比较；刷新成功后以授权 scope 数据重建 digest（携带信任标记）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn legacy_contaminated_digest_never_reaches_llm_payload(pool: PgPool) {
+    // Project A（FIXTURE_TEAM，调用者成员）挂 GoalChat；Project B（独立 team，
+    // 调用者无权）含被历史污染引用的 requirement。
+    let boot_a = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "GC-R3-LG-A".to_string(),
+            project_name: "gc-r3-lg-a".to_string(),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    let team_b: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'gc-r3-lg-team-b') RETURNING id",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let boot_b = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "GC-R3-LG-B".to_string(),
+            project_name: "gc-r3-lg-b".to_string(),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: team_b,
+        },
+    )
+    .await
+    .unwrap();
+    let principal = Uuid::new_v4();
+    sqlx::query("INSERT INTO core.principal (id, kind, display_name, is_active) VALUES ($1, 'human', 'r3-legacy-test', true)")
+        .bind(principal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) VALUES ($1, $2, $3, 'member')")
+        .bind(pm_domain::FIXTURE_TEAM)
+        .bind(principal)
+        .bind(pm_domain::SYSTEM_TENANT)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let acting = ActingPrincipal {
+        tenant_id: pm_domain::SYSTEM_TENANT,
+        principal_id: principal,
+        auth_mode: "interactive",
+    };
+    let gc_view = create_goal_chat(
+        &pool,
+        &acting,
+        CreateGoalChatRequest {
+            owner_scope: OwnerScope::Project(boot_a.project_id),
+        },
+    )
+    .await
+    .unwrap();
+    let gc = gc_view.id;
+    let subject = gc_view.current_subject_id;
+
+    // 当前授权 scope 的正常权威对象（A，rev=7）+ 当前调用者无法访问的 B 对象
+    //（绑定存在 → 真实经过解析器拒绝路径）。
+    let req_a = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.requirement (id, tenant_id, project_id, code, title, row_revision) \
+         VALUES ($1, $2, $3, $4, 'Project A 需求标题', 7)",
+    )
+    .bind(req_a)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(boot_a.project_id)
+    .bind(format!("REQ-{}", req_a.simple()))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let req_b = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.requirement (id, tenant_id, project_id, code, title, row_revision) \
+         VALUES ($1, $2, $3, $4, 'Project B 需求标题', 42)",
+    )
+    .bind(req_b)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(boot_b.project_id)
+    .bind(format!("REQ-{}", req_b.simple()))
+    .execute(&pool)
+    .await
+    .unwrap();
+    for oid in [req_a.to_string(), req_b.to_string()] {
+        activate_domain_object(
+            &pool,
+            &acting,
+            gc,
+            subject,
+            ActivateDomainObjectRequest {
+                authority: "delivery".to_string(),
+                object_type: "requirement".to_string(),
+                object_id: oid,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    // 历史污染 digest（legacy：无 context_policy 信任标记）。
+    let (version_before, legacy_raw) =
+        seed_legacy_contaminated_digest(&pool, acting.tenant_id, gc, subject).await;
+    assert!(!is_digest_trusted(&legacy_raw), "夹具本身必须为不可信形状");
+
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let model = CapturingModel {
+        inner: StubRefreshModel {
+            response: Some(refresh_payload(
+                &["rebuilt-from-authorized-scope"],
+                serde_json::json!([]),
+            )),
+            failure: None,
+        },
+        captured: captured.clone(),
+    };
+    let outcome = drive_refresh(&pool, &acting, gc, subject, &model)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        pm_application::goal_chat::refresh::RefreshOutcome::Completed
+    );
+
+    // 全量 LLM payload 断言：三类标记一律不出现（标题/详情/版本），隔离状态
+    // 显式在 payload 中，current_digest 为 null。
+    let turns = captured.lock().unwrap().join("\n");
+    for marker in [
+        "PROJECT_B_SECRET_TITLE_MARKER",
+        "PROJECT_B_SECRET_DETAIL_MARKER",
+        "PROJECT_B_SECRET_VERSION_MARKER",
+        "PROJECT_B_SECRET_SUMMARY_MARKER",
+        "Project B 需求标题",
+    ] {
+        assert!(
+            !turns.contains(marker),
+            "污染标记进入完整 LLM payload: {marker}"
+        );
+    }
+    let payload = extract_refresh_payload(&turns);
+    assert_eq!(
+        payload["current_digest"],
+        serde_json::Value::Null,
+        "legacy digest 不得作为 current_digest 进入 payload"
+    );
+    assert_eq!(payload["current_digest_status"]["quarantined"], true);
+    assert_eq!(
+        payload["current_digest_status"]["reason"],
+        "legacy_digest_unverified"
+    );
+    // 比较快照（payload 内）：A 正常 available；B（无权）not-found 等价。
+    let payload_items = payload["compared_objects"].as_array().unwrap();
+    let payload_a = payload_items
+        .iter()
+        .find(|i| i["ref"]["object_id"] == req_a.to_string())
+        .expect("payload 缺少 A 引用条目");
+    assert_eq!(payload_a["availability"], "available");
+    assert_eq!(payload_a["authority_version"], "7");
+    let payload_b = payload_items
+        .iter()
+        .find(|i| i["ref"]["object_id"] == req_b.to_string())
+        .expect("payload 缺少 B 引用条目");
+    assert_eq!(payload_b["availability"], "unavailable");
+    assert_eq!(payload_b["authority_version"], serde_json::Value::Null);
+    assert_eq!(payload_b["unavailable_reason"], "domain_object_not_found");
+
+    // 重建路径：刷新成功后 digest 以授权 scope 数据重写并携带信任标记；
+    // 重建内容不含任何污染标记。
+    let after = load_subject_cognition(&pool, acting.tenant_id, gc, subject)
+        .await
+        .unwrap();
+    assert_eq!(after.version, version_before + 1);
+    let raw_after = after.raw.as_ref().unwrap();
+    assert!(
+        is_digest_trusted(raw_after),
+        "重建 digest 必须携带上下文策略信任标记"
+    );
+    let raw_after_str = raw_after.to_string();
+    assert_eq!(
+        raw_after.get("context_policy").and_then(|v| v.as_str()),
+        Some(DIGEST_CONTEXT_POLICY),
+        "重建 digest 必须携带上下文策略信任标记"
+    );
+    for marker in [
+        "PROJECT_B_SECRET_TITLE_MARKER",
+        "PROJECT_B_SECRET_DETAIL_MARKER",
+        "PROJECT_B_SECRET_VERSION_MARKER",
+    ] {
+        assert!(
+            !raw_after_str.contains(marker),
+            "重建 digest 不得复述污染标记: {marker}"
+        );
+    }
+    assert_eq!(
+        read_digest_view(&after, true).unwrap().objects[0]["key"],
+        "rebuilt-from-authorized-scope"
+    );
+}
+
+/// 测试（P1-02/R3）：当前授权 scope 的正常 digest（携带信任标记）仍全量进入
+/// LLM payload（正常刷新行为不变；无 quarantine 状态标注）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn trusted_current_scope_digest_still_reaches_llm_payload(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-R3-TRUST").await;
+    // seed_digest 经 chat_finalize 写入路径（携带服务端信任标记）。
+    seed_digest(&pool, acting.tenant_id, gc, subject, "base").await;
+    let current = load_subject_cognition(&pool, acting.tenant_id, gc, subject)
+        .await
+        .unwrap();
+    assert!(is_digest_trusted(current.raw.as_ref().unwrap()));
+
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let model = CapturingModel {
+        inner: StubRefreshModel {
+            response: Some(refresh_payload(&["base"], serde_json::json!([]))),
+            failure: None,
+        },
+        captured: captured.clone(),
+    };
+    let outcome = drive_refresh(&pool, &acting, gc, subject, &model)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        pm_application::goal_chat::refresh::RefreshOutcome::Completed
+    );
+
+    let turns = captured.lock().unwrap().join("\n");
+    let payload = extract_refresh_payload(&turns);
+    // 正常行为：完整历史 digest 仍作为 current_digest 进入 payload。
+    assert_eq!(payload["current_digest"], *current.raw.as_ref().unwrap());
+    assert!(
+        turns.contains("base 备注"),
+        "正常授权 scope 的 digest 内容应完整进入 LLM payload"
+    );
+    assert!(
+        payload.get("current_digest_status").is_none(),
+        "可信 digest 不得携带 quarantine 状态"
+    );
+}
+
+/// 测试（P1-02/R3）：刷新失败（模型失败）时原始持久化 digest 逐字节保留
+///（failure-preserves-original 对 legacy 隔离路径同样成立）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn failed_refresh_preserves_legacy_digest_unchanged(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-R3-FAIL").await;
+    let (version_before, legacy_raw) =
+        seed_legacy_contaminated_digest(&pool, acting.tenant_id, gc, subject).await;
+
+    let model = StubRefreshModel {
+        response: None,
+        failure: Some(pm_application::goal_chat::orchestration::ModelFailure::Timeout),
+    };
+    let outcome = drive_refresh(&pool, &acting, gc, subject, &model)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        pm_application::goal_chat::refresh::RefreshOutcome::Failed
+    );
+    let (status, failure, _) = refresh_record(&pool, acting.tenant_id, gc, subject).await;
+    assert_eq!(status, "failed");
+    assert_eq!(failure.as_deref(), Some("model_unavailable"));
+
+    // 原始持久化 digest 逐字节保留（内容 + 版本）。
+    let after = load_subject_cognition(&pool, acting.tenant_id, gc, subject)
+        .await
+        .unwrap();
+    assert_eq!(after.version, version_before);
+    assert_eq!(
+        after.raw.as_ref().unwrap(),
+        &legacy_raw,
+        "刷新失败不得破坏原始持久化 digest"
+    );
+    assert!(!is_digest_trusted(after.raw.as_ref().unwrap()));
 }

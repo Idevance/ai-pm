@@ -545,6 +545,224 @@ async fn product_scope_resolves_only_formally_linked_projects(pool: PgPool) {
     assert!(b_entry.title.is_empty());
 }
 
+/// 测试六（P1-01/R3）：Product membership 不是 Project ACL——Product member +
+/// 正式 link + **Project authorization=false** 时，list 与 detail 一律 fail-closed
+/// （not-found 等价，不泄露对象字段/内容/版本）；调用者对 link Project 具有
+/// **独立授权**时正常读取不受影响（正向断言同在此）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn product_membership_without_project_authorization_fails_closed(pool: PgPool) {
+    // Project A：FIXTURE_TEAM（调用者是成员 → 独立授权成立）。
+    let boot_a = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "GC-R3-PA".to_string(),
+            project_name: "gc-r3-pa".to_string(),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    // Project B：独立 Team（调用者不是其归属 Team 成员 → Project authorization=false）。
+    let team_b: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'gc-r3-team-b') RETURNING id",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let boot_b = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "GC-R3-PB".to_string(),
+            project_name: "gc-r3-pb".to_string(),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: team_b,
+        },
+    )
+    .await
+    .unwrap();
+    let principal = Uuid::new_v4();
+    sqlx::query("INSERT INTO core.principal (id, kind, display_name, is_active) VALUES ($1, 'human', 'r3-prod-test', true)")
+        .bind(principal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // 调用者仅是 FIXTURE_TEAM 成员（对 Project A 独立授权）；不是 team_b 成员。
+    sqlx::query("INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) VALUES ($1, $2, $3, 'member')")
+        .bind(pm_domain::FIXTURE_TEAM)
+        .bind(principal)
+        .bind(pm_domain::SYSTEM_TENANT)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let acting = ActingPrincipal {
+        tenant_id: pm_domain::SYSTEM_TENANT,
+        principal_id: principal,
+        auth_mode: "interactive",
+    };
+    // Product + membership（product member）。
+    let product_id = Uuid::new_v4();
+    let product_key = product_id.simple().to_string()[..12].to_uppercase();
+    sqlx::query(
+        "INSERT INTO core.product (id, team_id, tenant_id, name, key, status) \
+         VALUES ($1, $2, $3, 'r3-prod-fixture', $4, 'normal')",
+    )
+    .bind(product_id)
+    .bind(pm_domain::FIXTURE_TEAM)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(product_key)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.product_member (product_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(product_id)
+    .bind(principal)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // 正式 link 同时指向 A 与 B（link 是关系事实，不是授权）。
+    for project_id in [boot_a.project_id, boot_b.project_id] {
+        sqlx::query(
+            "INSERT INTO core.product_project_link (product_id, project_id, tenant_id) \
+             VALUES ($1, $2, $3)",
+        )
+        .bind(product_id)
+        .bind(project_id)
+        .bind(pm_domain::SYSTEM_TENANT)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let gc = create_goal_chat(
+        &pool,
+        &acting,
+        CreateGoalChatRequest {
+            owner_scope: OwnerScope::Product(product_id),
+        },
+    )
+    .await
+    .unwrap();
+    let registry = ResolverRegistry::alpha_default();
+
+    let requirement_a = seed_requirement_titled(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        boot_a.project_id,
+        "Project A 需求标题",
+        7,
+    )
+    .await;
+    let requirement_b = seed_requirement_titled(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        boot_b.project_id,
+        "Project B 需求标题",
+        42,
+    )
+    .await;
+    let work_package_b = seed_work_package_titled(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        boot_b.project_id,
+        "WP-R3-PROJECT-B-CODE",
+    )
+    .await;
+    for (authority, object_type, object_id) in [
+        ("delivery", "requirement", requirement_a.to_string()),
+        ("delivery", "requirement", requirement_b.to_string()),
+        ("delivery", "work_package", work_package_b.to_string()),
+    ] {
+        activate_ref(
+            &pool,
+            &acting,
+            gc.id,
+            gc.current_subject_id,
+            &ref_of(authority, object_type, &object_id),
+        )
+        .await;
+    }
+
+    // list：Product member=true、link=true、Project authorization=false →
+    // B 对象 fail-closed；A（独立授权成立）正常解析。
+    let view = list_domain_objects(&pool, &acting, gc.id, gc.current_subject_id, &registry)
+        .await
+        .unwrap();
+    let a_entry = view
+        .objects
+        .iter()
+        .find(|o| o.r#ref.object_id == requirement_a.to_string())
+        .unwrap();
+    assert_eq!(
+        a_entry.availability,
+        pm_application::goal_chat::domain_object::Availability::Available,
+        "独立 Project 授权成立时正向读取不受影响"
+    );
+    assert_eq!(a_entry.title, "Project A 需求标题");
+    assert_eq!(a_entry.authority_version.as_deref(), Some("7"));
+    for oid in [&requirement_b.to_string(), &work_package_b.to_string()] {
+        let entry = view
+            .objects
+            .iter()
+            .find(|o| &o.r#ref.object_id == oid)
+            .unwrap();
+        assert_eq!(
+            entry.availability,
+            pm_application::goal_chat::domain_object::Availability::Unavailable,
+            "link 存在但无独立 Project 授权 → fail-closed"
+        );
+        assert_eq!(entry.unavailable_reason, Some("domain_object_not_found"));
+        assert!(entry.title.is_empty(), "不泄露对象标题");
+        assert!(entry.authority_version.is_none(), "不泄露对象版本");
+        assert!(entry.last_updated_at.is_none());
+        assert!(entry.lifecycle_status.is_none());
+    }
+    let json = json_of(&view);
+    assert!(!json.contains("Project B 需求标题"), "B 标题泄露: {json}");
+    assert!(
+        !json.contains("WP-R3-PROJECT-B-CODE"),
+        "B code 泄露: {json}"
+    );
+
+    // detail：与 list 同一边界。
+    let b_detail = get_domain_object(
+        &pool,
+        &acting,
+        gc.id,
+        gc.current_subject_id,
+        ref_of("delivery", "requirement", &requirement_b.to_string()),
+        &registry,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        b_detail.availability,
+        pm_application::goal_chat::domain_object::Availability::Unavailable
+    );
+    assert_eq!(b_detail.unavailable_reason, Some("domain_object_not_found"));
+    assert!(b_detail.title.is_empty());
+    assert!(b_detail.authority_version.is_none());
+    let b_json = json_of(&b_detail);
+    assert!(!b_json.contains("Project B 需求标题"));
+    assert!(!b_json.contains("\"42\""), "B 版本泄露: {b_json}");
+    let a_detail = get_domain_object(
+        &pool,
+        &acting,
+        gc.id,
+        gc.current_subject_id,
+        ref_of("delivery", "requirement", &requirement_a.to_string()),
+        &registry,
+    )
+    .await
+    .unwrap();
+    assert_eq!(a_detail.title, "Project A 需求标题");
+    assert_eq!(a_detail.authority_version.as_deref(), Some("7"));
+}
+
 // ───────────────────────────── 解析器注册表（验收 1/2）
 
 #[sqlx::test(migrations = "../../migrations")]
