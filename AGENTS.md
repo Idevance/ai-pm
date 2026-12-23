@@ -108,3 +108,12 @@
 - The provider owns the semantics of its API, event, resource or command. Consumers must not silently redefine them. A protocol record being present does not mean it is Approved or Active.
 - Keep local schemas, generated clients and conformance tests in the owning implementation repository, linked to the central Protocol ID. Do not create an unlinked competing contract copy.
 - Do not implement against Draft/Proposed protocols unless a Task explicitly authorizes a bounded prototype and labels it non-production.
+
+
+10. **Product membership grants access to every Project under that Product.**
+    - A user who is a member of Product P is authorized to access all Projects associated with Product P; do not require a separate Project membership/ACL check for access performed through that Product scope.
+    - `core.product_project_link` defines which Projects belong to a Product for this authorization rule. Product membership + the Product–Project association is sufficient authorization for the member to access the associated Project's resources in that Product context.
+    - This is an intentional Product-level authorization model, not an exception or temporary bypass. Do not reintroduce a second Project authorization gate for Product-scoped Goal-chat, domain-object resolution, delivery reads, refresh comparisons, workers, or equivalent paths.
+    - Keep tenant isolation, resource existence/non-disclosure behavior where applicable, and server-side verification that the caller is a member of the owning Product. A Product member's authority does not extend to Projects that are not associated with that Product.
+    - Project-scoped access outside a Product context continues to follow the Project access rules defined by its owning contract. If a Project is associated with multiple Products, membership in a Product authorizes access through that Product association.
+    - When implementation, tests, task briefs, or reviews conflict with this rule, follow this rule and update the conflicting material; do not treat the former “Product membership is not Project ACL” rule as authoritative.
