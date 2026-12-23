@@ -255,6 +255,31 @@ pub async fn require_project_member(
     project_id: Uuid,
     scope: CallerScope,
 ) -> Result<(), AuthzError> {
+    require_project_member_on(
+        pool,
+        caller_principal_id,
+        caller_tenant_id,
+        project_id,
+        scope,
+    )
+    .await
+}
+
+/// [`require_project_member`] 的执行器泛型变体：同一谓词实现，可在给定连接/
+/// 事务上执行。供需要在**单事务内**与对象读取共用锁序/语句序的调用方使用
+/// （DEV-TASK-125-R1：Goal-chat Product-scope 解析以事务 + FOR SHARE 关闭
+/// locate→authorize→read 的 TOCTOU；授权必须与定位/读取同事务，不得另起
+/// 连接池执行）。语义与 [`require_project_member`] 完全一致，不是第二套口径。
+pub async fn require_project_member_on<'e, E>(
+    executor: E,
+    caller_principal_id: Uuid,
+    caller_tenant_id: Uuid,
+    project_id: Uuid,
+    scope: CallerScope,
+) -> Result<(), AuthzError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     let predicate = project_visibility_predicate(scope, "p.id", "$2");
     let sql = format!(
         "SELECT EXISTS ( \
@@ -266,7 +291,7 @@ pub async fn require_project_member(
         .bind(project_id)
         .bind(caller_principal_id)
         .bind(caller_tenant_id)
-        .fetch_one(pool)
+        .fetch_one(executor)
         .await
         .map_err(|e| AuthzError::Db(e.to_string()))?;
     if ok.unwrap_or(false) {

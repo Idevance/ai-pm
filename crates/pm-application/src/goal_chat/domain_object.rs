@@ -17,6 +17,16 @@
 //!   与 Project 入口同一权威口径）；授权失败与不存在共用 not-found 等价响应，
 //!   不返回任何对象字段/内容/版本。覆盖 list、detail、refresh comparison 与
 //!   worker（刷新创建者身份）全部路径。
+//! - **R1（DEV-TASK-125-R1）：locate→authorize→read 三条独立语句的 TOCTOU 关闭。**
+//!   三条语句各自隐式事务、各自快照，对象归属在语句间变化时授权检查与最终
+//!   读取不一致（check-use 竞态）。修复：Product scope 解析合并为**单事务**，
+//!   ① `FOR SHARE` 锁定对象行定位当前归属 Project（锁持有至事务结束，并发
+//!   改归属的 UPDATE 被阻塞）；② 同事务对该（已锁定、全程不可变）Project 执行
+//!   `authz::require_project_member_on`（与 [`crate::authz::require_project_member`]
+//!   同一谓词实现）；③ 最终读取同时绑定 tenant + object + **已授权 Project**，
+//!   并在同一语句内原子复断 Product link。并发语义证明见
+//!   [`DeliveryResolver::resolve_product_scoped`] 文档；确定性交错测试
+//!   （pg_stat_activity 屏障）见 goal_chat_domain_context 测试套件。
 //! - **TB-006 披露**：alpha 解析全部进程内完成，不发起任何跨仓库调用；congition
 //!   读侧接入须待协议定案（目录预留位 IVP-KB/PC/PROJC-SERVICE-001）。
 
@@ -230,15 +240,13 @@ pub trait DomainObjectResolver: Send + Sync {
 ///
 /// 归属谓词（P1 修复；统一不泄露——归属失败与不存在共用
 /// [`REASON_OBJECT_NOT_FOUND`]，不返回任何对象字段）：
-/// - Project scope：`project_id = <scope project>`；
-/// - Product scope（P1-01/R3 两步，fail-closed）：① 对象所属 Project 必须与
-///   scope Product 存在 `core.product_project_link`（0038，UNIQUE pair + 同租户
-///   FK）正式关联——delivery 模型本身无 Product 归属列，该链接表是 schema 中
-///   唯一正式 Product↔Project **关系**；② 以 [`ProductScopeCaller`] 对该 Project
-///   独立执行 `authz::require_project_member`（权威 Project 授权）——**link 不是
-///   ACL**，Product membership 不构成任何关联 Project 的读授权。①②任一失败 =
-///   not-found 等价（不泄露对象字段/内容/版本）；授权判定 DB 故障 = 通道故障
-///   （列表降级 partial）。
+/// - Project scope：`project_id = <scope project>`（单条绑定语句，原子）；
+/// - Product scope（P1-01/R1 事务化三步，fail-closed）：见
+///   [`DeliveryResolver::resolve_product_scoped`]——① FOR SHARE 锁行定位归属；
+///   ② 同事务独立执行调用者 Project 授权（**link 不是 ACL**，Product
+///   membership 不构成任何关联 Project 的读授权）；③ 绑定已授权 Project +
+///   link 原子复断的最终读取。任一失败 = not-found 等价（不泄露对象字段/
+///   内容/版本）；授权判定 DB 故障 = 通道故障（列表降级 partial）。
 struct DeliveryResolver;
 
 #[async_trait::async_trait]
@@ -269,52 +277,77 @@ impl DomainObjectResolver for DeliveryResolver {
 }
 
 impl DeliveryResolver {
-    /// P1-01 第一步：定位对象所属 Project（必须与 Product 存在正式 link）。
-    /// 未关联或对象不存在 → None（上层统一 not-found 等价）。
-    async fn locate_linked_project(
+    /// Product scope 原子解析驱动（P1-01 + R1，DEV-TASK-125-R1）。
+    ///
+    /// 把「定位归属 → 独立授权 → 读取字段」从三条独立隐式事务语句合并为
+    /// **单事务**，以对象行 `FOR SHARE` 锁关闭 check-use 竞态。并发语义证明：
+    ///
+    /// 1. **锁窗口**：① 语句 `FOR SHARE` 锁定对象行并持有至事务结束——任何并发
+    ///    `UPDATE <表> SET project_id`（改归属）在本事务 commit/rollback 前被
+    ///    阻塞；②③ 因此看到的 `project_id` 与 ① 锁定的恒等，不存在
+    ///    「定位 Project A → 授权 A → 读取时已改属 B」的窗口。
+    /// 2. **先提交的改属**：改归属事务先于 ① 提交 → ① 按最新已提交行版本求值
+    ///    （READ COMMITTED；FOR SHARE 锁等待唤醒后重估谓词），授权即针对
+    ///    **新归属 Project** 执行——调用者未授权 → fail-closed not-found。
+    /// 3. **授权口径**：② 与 ① 同事务，经 [`crate::authz::require_project_member_on`]
+    ///    执行（与 [`crate::authz::require_project_member`] 同一谓词实现，无第二套
+    ///    口径）；授权对象 = ① 锁定的 Project，最终读取绑定该已授权 Project。
+    /// 4. **最终读取**：③ 同事务单语句同时约束 tenant + object + **已授权
+    ///    Project**，并在同一语句内原子复断 `core.product_project_link`
+    ///    （link 在锁窗口内被删除 → 读取失败 = not-found，fail-closed）。
+    /// 5. **fail-closed**：对象不存在 / 未授权 / link 失效统一 not-found 等价
+    ///    （零字段零版本）；无捕获降级、无 fallback。事务只读（FOR SHARE +
+    ///    SELECT），无写锁升级；SHARE 锁相容，并发解析同一对象互不阻塞。
+    async fn resolve_product_scoped(
         &self,
         pool: &PgPool,
         tenant_id: Uuid,
-        product_id: Uuid,
-        sql: &str,
+        product: &ProductScope,
         object_id: Uuid,
-    ) -> Result<Option<Uuid>, ResolverError> {
-        let row: Option<Uuid> = sqlx::query_scalar(sql)
+        locate_sql: &str,
+        read_sql: &str,
+    ) -> Result<Option<(String, String, i64, DateTime<Utc>)>, ResolverError> {
+        let mut tx = pool.begin().await?;
+        // ① 定位并锁定对象当前行（project_id 在本事务内不可变）。
+        let project_id: Option<Uuid> = sqlx::query_scalar(locate_sql)
             .bind(tenant_id)
             .bind(object_id)
-            .bind(product_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
-        Ok(row)
-    }
-
-    /// P1-01 第二步：以调用者上下文对目标 Project 独立执行服务端授权。
-    /// 不可见 → not-found 等价（不泄露存在性/任何对象字段）；判定 DB 故障 →
-    /// 通道故障（列表降级 partial，不伪装成不存在）。
-    async fn ensure_caller_project_authorization(
-        &self,
-        pool: &PgPool,
-        tenant_id: Uuid,
-        caller: &ProductScopeCaller,
-        project_id: Uuid,
-    ) -> Result<(), ResolverError> {
-        match crate::authz::require_project_member(
-            pool,
-            caller.principal_id,
+        let Some(project_id) = project_id else {
+            // 对象不存在（tx 回滚释放行锁；与归属失败统一 not-found 等价）。
+            return Ok(None);
+        };
+        // ② 同事务对该已锁定 Project 独立执行授权（require_project_member 同口径）。
+        match crate::authz::require_project_member_on(
+            &mut *tx,
+            product.caller.principal_id,
             tenant_id,
             project_id,
-            caller.caller_scope,
+            product.caller.caller_scope,
         )
         .await
         {
-            Ok(()) => Ok(()),
+            Ok(()) => {}
             Err(
                 crate::authz::AuthzError::NotMember | crate::authz::AuthzError::ExecutorMissing,
-            ) => Err(ResolverError::Unavailable(REASON_OBJECT_NOT_FOUND)),
-            Err(crate::authz::AuthzError::Db(e)) => {
-                Err(ResolverError::Db(sqlx::Error::Protocol(e)))
+            ) => {
+                return Ok(None);
+            }
+            Err(crate::authz::AuthzError::Db(msg)) => {
+                return Err(ResolverError::Db(sqlx::Error::Protocol(msg)));
             }
         }
+        // ③ 最终读取：tenant + object + 已授权 Project 三重绑定 + link 原子复断。
+        let row: Option<(String, String, i64, DateTime<Utc>)> = sqlx::query_as(read_sql)
+            .bind(tenant_id)
+            .bind(object_id)
+            .bind(project_id)
+            .bind(product.product_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(row)
     }
 
     async fn resolve_requirement(
@@ -342,49 +375,25 @@ impl DeliveryResolver {
                 .await?
             }
             DomainObjectScope::Product(product) => {
-                // P1-01：link 只定位关系（不构成授权），独立 Project 授权通过后
-                // 才读取对象字段；任一失败统一 not-found 等价。
-                let Some(project_id) = self
-                    .locate_linked_project(
-                        pool,
-                        tenant_id,
-                        product.product_id,
-                        "SELECT r.project_id FROM delivery.requirement r \
-                          WHERE r.tenant_id = $1 AND r.id = $2 \
-                            AND EXISTS (SELECT 1 FROM core.product_project_link l \
-                                         WHERE l.tenant_id = r.tenant_id \
-                                           AND l.product_id = $3 \
-                                           AND l.project_id = r.project_id)",
-                        object_id,
-                    )
-                    .await?
-                else {
-                    return Ok(unavailable(r#ref.clone(), REASON_OBJECT_NOT_FOUND));
-                };
-                match self
-                    .ensure_caller_project_authorization(
-                        pool,
-                        tenant_id,
-                        &product.caller,
-                        project_id,
-                    )
-                    .await
-                {
-                    Ok(()) => {}
-                    Err(ResolverError::Unavailable(reason)) => {
-                        return Ok(unavailable(r#ref.clone(), reason));
-                    }
-                    Err(e) => return Err(e),
-                }
-                sqlx::query_as(
-                    "SELECT title, lifecycle_status, row_revision, updated_at \
-                   FROM delivery.requirement \
-                  WHERE tenant_id = $1 AND id = $2 AND project_id = $3",
+                // P1-01/R1（DEV-TASK-125-R1）：单事务 + FOR SHARE 关闭
+                // locate→authorize→read 的 TOCTOU；授权与最终读取绑定同一
+                // （已锁定）Project，link 并入最终读取原子复断（并发语义见
+                // resolve_product_scoped 文档）。
+                self.resolve_product_scoped(
+                    pool,
+                    tenant_id,
+                    product,
+                    object_id,
+                    "SELECT project_id FROM delivery.requirement \
+                      WHERE tenant_id = $1 AND id = $2 FOR SHARE",
+                    "SELECT r.title, r.lifecycle_status, r.row_revision, r.updated_at \
+                   FROM delivery.requirement r \
+                  WHERE r.tenant_id = $1 AND r.id = $2 AND r.project_id = $3 \
+                    AND EXISTS (SELECT 1 FROM core.product_project_link l \
+                                 WHERE l.tenant_id = r.tenant_id \
+                                   AND l.product_id = $4 \
+                                   AND l.project_id = r.project_id)",
                 )
-                .bind(tenant_id)
-                .bind(object_id)
-                .bind(project_id)
-                .fetch_optional(pool)
                 .await?
             }
         };
@@ -433,48 +442,23 @@ impl DeliveryResolver {
                 .await?
             }
             DomainObjectScope::Product(product) => {
-                // P1-01：与 requirement 同款两步（link 关系定位 + 独立授权）。
-                let Some(project_id) = self
-                    .locate_linked_project(
-                        pool,
-                        tenant_id,
-                        product.product_id,
-                        "SELECT w.project_id FROM delivery.work_package w \
-                          WHERE w.tenant_id = $1 AND w.id = $2 \
-                            AND EXISTS (SELECT 1 FROM core.product_project_link l \
-                                         WHERE l.tenant_id = w.tenant_id \
-                                           AND l.product_id = $3 \
-                                           AND l.project_id = w.project_id)",
-                        object_id,
-                    )
-                    .await?
-                else {
-                    return Ok(unavailable(r#ref.clone(), REASON_OBJECT_NOT_FOUND));
-                };
-                match self
-                    .ensure_caller_project_authorization(
-                        pool,
-                        tenant_id,
-                        &product.caller,
-                        project_id,
-                    )
-                    .await
-                {
-                    Ok(()) => {}
-                    Err(ResolverError::Unavailable(reason)) => {
-                        return Ok(unavailable(r#ref.clone(), reason));
-                    }
-                    Err(e) => return Err(e),
-                }
-                sqlx::query_as(
-                    "SELECT code, status, revision, updated_at \
-                   FROM delivery.work_package \
-                  WHERE tenant_id = $1 AND id = $2 AND project_id = $3",
+                // P1-01/R1：与 requirement 同款事务化驱动（单事务 + FOR SHARE +
+                // 授权绑定 + link 原子复断，见 resolve_product_scoped）。
+                self.resolve_product_scoped(
+                    pool,
+                    tenant_id,
+                    product,
+                    object_id,
+                    "SELECT project_id FROM delivery.work_package \
+                      WHERE tenant_id = $1 AND id = $2 FOR SHARE",
+                    "SELECT r.code, r.status, r.revision, r.updated_at \
+                   FROM delivery.work_package r \
+                  WHERE r.tenant_id = $1 AND r.id = $2 AND r.project_id = $3 \
+                    AND EXISTS (SELECT 1 FROM core.product_project_link l \
+                                 WHERE l.tenant_id = r.tenant_id \
+                                   AND l.product_id = $4 \
+                                   AND l.project_id = r.project_id)",
                 )
-                .bind(tenant_id)
-                .bind(object_id)
-                .bind(project_id)
-                .fetch_optional(pool)
                 .await?
             }
         };

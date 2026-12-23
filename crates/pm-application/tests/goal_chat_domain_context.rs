@@ -19,7 +19,8 @@ use pm_application::goal_chat::cognition::{
     write_digest_cas_tx,
 };
 use pm_application::goal_chat::domain_object::{
-    get_domain_object, list_domain_objects, DomainObjectRef, DomainObjectScope, ResolverRegistry,
+    get_domain_object, list_domain_objects, Availability, DomainObjectRef, DomainObjectScope,
+    ResolverRegistry,
 };
 use pm_application::goal_chat::{
     create_goal_chat, ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
@@ -761,6 +762,508 @@ async fn product_membership_without_project_authorization_fails_closed(pool: PgP
     .unwrap();
     assert_eq!(a_detail.title, "Project A 需求标题");
     assert_eq!(a_detail.authority_version.as_deref(), Some("7"));
+}
+
+// ────────────────────── R1（DEV-TASK-125-R1）：并发归属变化竞态（TOCTOU 关闭）
+//
+// R3 交付（af8145f5）的 Product scope 解析为三条独立隐式事务语句
+// （locate→authorize→read），对象归属在语句间变化时授权检查与最终读取不一致。
+// R1 修复合并为单事务 + 对象行 FOR SHARE（并发语义见 resolve_product_scoped
+// 文档）。以下测试以 pg_stat_activity 内核上报做确定性交错屏障（机制同
+// cognition_refresh D-1：专用 application_name 身份 + Lock 等待 +
+// pg_blocking_pids 锚定阻塞者 + 语句文本二次取证），证明：
+// - 未提交改属 Project B → 解析阻塞在 FOR SHARE 定位行锁上；T1 提交后解析
+//   按最新行版本读到 B，授权即针对 B 执行（调用者无授权）→ fail-closed 零字段；
+// - T1 回滚 → 解析按原行版本读到 Project A，授权针对 A 执行 → 正常返回 A 字段
+//   （锁窗口不产生假失败，授权与读取绑定同一行版本）；
+// - 解析前已提交改属 B → 两个 resolver 均 fail-closed（「已经归属 Project B
+//   不会被读取」），授权 A 的对象照常解析。
+
+/// R1 竞态夹具：Product-scope GoalChat（Product 隶属 FIXTURE_TEAM，调用者是
+/// product member）；Project A = FIXTURE_TEAM（调用者独立授权成立）、
+/// Project B = 独立 team（调用者无授权）；link 同时指向 A 与 B（link 是关系
+/// 事实不是授权）。A 内种一条可辨识 requirement（标题/版本 7）与一条可辨识
+/// work_package（code 即 title），供两个 resolver 的竞态覆盖共用。
+struct ReassignFixture {
+    goal_chat_id: Uuid,
+    subject_id: Uuid,
+    acting: ActingPrincipal<'static>,
+    project_b: Uuid,
+    requirement_a: Uuid,
+    work_package_a: Uuid,
+}
+
+async fn reassign_fixture(pool: &PgPool, code: &str) -> ReassignFixture {
+    let boot_a = bootstrap_project(
+        pool,
+        BootstrapRequest {
+            project_code: format!("{code}-A"),
+            project_name: format!("{code}-a"),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    let team_b: Uuid =
+        sqlx::query_scalar("INSERT INTO core.team (tenant_id, name) VALUES ($1, $2) RETURNING id")
+            .bind(pm_domain::SYSTEM_TENANT)
+            .bind(format!("{code}-team-b"))
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let boot_b = bootstrap_project(
+        pool,
+        BootstrapRequest {
+            project_code: format!("{code}-B"),
+            project_name: format!("{code}-b"),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: team_b,
+        },
+    )
+    .await
+    .unwrap();
+    let principal = Uuid::new_v4();
+    sqlx::query("INSERT INTO core.principal (id, kind, display_name, is_active) VALUES ($1, 'human', 'reassign-test', true)")
+        .bind(principal)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) VALUES ($1, $2, $3, 'member')")
+        .bind(pm_domain::FIXTURE_TEAM)
+        .bind(principal)
+        .bind(pm_domain::SYSTEM_TENANT)
+        .execute(pool)
+        .await
+        .unwrap();
+    let acting = ActingPrincipal {
+        tenant_id: pm_domain::SYSTEM_TENANT,
+        principal_id: principal,
+        auth_mode: "interactive",
+    };
+    let product_id = Uuid::new_v4();
+    let product_key = product_id.simple().to_string()[..12].to_uppercase();
+    sqlx::query(
+        "INSERT INTO core.product (id, team_id, tenant_id, name, key, status) \
+         VALUES ($1, $2, $3, $4, $5, 'normal')",
+    )
+    .bind(product_id)
+    .bind(pm_domain::FIXTURE_TEAM)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(format!("{code}-prod"))
+    .bind(product_key)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.product_member (product_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(product_id)
+    .bind(principal)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .execute(pool)
+    .await
+    .unwrap();
+    for project_id in [boot_a.project_id, boot_b.project_id] {
+        sqlx::query(
+            "INSERT INTO core.product_project_link (product_id, project_id, tenant_id) \
+             VALUES ($1, $2, $3)",
+        )
+        .bind(product_id)
+        .bind(project_id)
+        .bind(pm_domain::SYSTEM_TENANT)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    let gc = create_goal_chat(
+        pool,
+        &acting,
+        CreateGoalChatRequest {
+            owner_scope: OwnerScope::Product(product_id),
+        },
+    )
+    .await
+    .unwrap();
+    let requirement_a = seed_requirement_titled(
+        pool,
+        pm_domain::SYSTEM_TENANT,
+        boot_a.project_id,
+        "Project A 竞态标题",
+        7,
+    )
+    .await;
+    let work_package_a = seed_work_package_titled(
+        pool,
+        pm_domain::SYSTEM_TENANT,
+        boot_a.project_id,
+        "WP-RACE-A-CODE",
+    )
+    .await;
+    ReassignFixture {
+        goal_chat_id: gc.id,
+        subject_id: gc.current_subject_id,
+        acting,
+        project_b: boot_b.project_id,
+        requirement_a,
+        work_package_a,
+    }
+}
+
+/// 把对象行改属未授权 Project B 的事务（未提交；行 X 锁保持至调用方收尾）。
+/// `pool.begin()` 返回分离的 `Transaction<'static>`（连接随事务持有）。
+async fn begin_reassignment_tx(
+    pool: &PgPool,
+    table: &str,
+    object_id: Uuid,
+    project_b: Uuid,
+) -> (sqlx::Transaction<'static, sqlx::Postgres>, i32) {
+    let mut tx = pool.begin().await.unwrap();
+    let t1_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let sql =
+        format!("UPDATE delivery.{table} SET project_id = $3 WHERE tenant_id = $1 AND id = $2");
+    let result = sqlx::query(&sql)
+        .bind(pm_domain::SYSTEM_TENANT)
+        .bind(object_id)
+        .bind(project_b)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        result.rows_affected(),
+        1,
+        "改属 UPDATE 必须命中恰好 1 行（表 {table}，对象 {object_id}）——行锁未建立则竞态前提不成立"
+    );
+    (tx, t1_pid)
+}
+
+/// 专用连接池（独占 application_name 身份，测试私有；随 close 关闭不回
+/// 共享池——身份不外泄，机制同 cognition_refresh D-1）。**max=2**：入口
+/// `ensure_scope_access` 在持有 principal 门连接的同时以 `fetch_one(pool)`
+/// 执行 Product member 查询（并发需 2 连接）；单连接池会使其 acquire 等待
+/// 30s 超时，解析永远到不了 FOR SHARE 锁等待。
+async fn resolve_pool_with_identity(pool: &PgPool, app_name: &str) -> sqlx::PgPool {
+    let opts = pool
+        .connect_options()
+        .as_ref()
+        .clone()
+        .application_name(app_name);
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(opts)
+        .await
+        .unwrap()
+}
+
+/// 确定性锁等待屏障：等待 T2 会话（application_name 唯一身份）处于 active
+/// Lock 等待且阻塞者为 T1 backend，并二次取证被阻塞语句确为对象行
+/// `FOR SHARE` 定位（排除「解析在别处等锁」的误配）。500×20ms 有界；超时
+/// 即测试失败，绝不降级为直接收尾 T1。
+async fn wait_locked_by(pool: &PgPool, t1_pid: i32, t2_app_name: &str, table: &str) {
+    let mut t2_pid: Option<i32> = None;
+    for _ in 0..500 {
+        let hit: Option<i32> = sqlx::query_scalar(
+            "SELECT pid FROM pg_stat_activity \
+              WHERE datname = current_database() \
+                AND application_name = $2 \
+                AND state = 'active' \
+                AND wait_event_type = 'Lock' \
+                AND $1 = ANY(pg_blocking_pids(pid))",
+        )
+        .bind(t1_pid)
+        .bind(t2_app_name)
+        .fetch_optional(pool)
+        .await
+        .unwrap();
+        if let Some(pid) = hit {
+            t2_pid = Some(pid);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let Some(t2_pid) = t2_pid else {
+        let diag: Vec<(Option<i32>, Option<String>, String)> = sqlx::query_as(
+            "SELECT pid, state, query \
+               FROM pg_stat_activity \
+              WHERE datname = current_database() AND application_name = $1",
+        )
+        .bind(t2_app_name)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        let all: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT application_name, state, \
+                    coalesce(wait_event_type, '-') || '/' || coalesce(wait_event, '-') \
+               FROM pg_stat_activity \
+              WHERE datname = current_database() AND pid <> pg_backend_pid()",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        panic!(
+            "解析会话未被观测到阻塞在 T1 行锁上（application_name={t2_app_name}）——交错证明失败（提交时机未被同步条件约束）；T2 会话状态: {diag:?}; 全部会话: {all:?}"
+        );
+    };
+    let t2_query: String = sqlx::query_scalar("SELECT query FROM pg_stat_activity WHERE pid = $1")
+        .bind(t2_pid)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert!(
+        t2_query.contains(table) && t2_query.contains("FOR SHARE"),
+        "T2 被阻塞语句与预期不符（应为 {table} FOR SHARE 定位）：{t2_query}"
+    );
+}
+
+/// R1 竞态一（requirement，T1 提交路径）：改属事务 T1 持 requirement 行锁未
+/// 提交时，解析阻塞在 FOR SHARE 定位行锁上；T1 提交后解析恢复——定位按最新
+/// 行版本读到 Project B，授权即针对 B 执行（调用者非 B 归属 Team 成员）→
+/// fail-closed not-found，零标题/零版本/零生命周期字段。
+#[sqlx::test(migrations = "../../migrations")]
+async fn interleaved_requirement_reassignment_commit_fails_closed(pool: PgPool) {
+    let fx = reassign_fixture(&pool, "GC-R4-RC").await;
+    let registry = ResolverRegistry::alpha_default();
+    let (tx1, t1_pid) =
+        begin_reassignment_tx(&pool, "requirement", fx.requirement_a, fx.project_b).await;
+
+    let acting = fx.acting;
+    let gc = fx.goal_chat_id;
+    let subject = fx.subject_id;
+    let req = fx.requirement_a;
+    const T2_APP: &str = "dev-task-125-r1-race-req-commit";
+    let t2_pool = resolve_pool_with_identity(&pool, T2_APP).await;
+    let resolve_pool = t2_pool.clone();
+    let resolve_task = tokio::spawn(async move {
+        get_domain_object(
+            &resolve_pool,
+            &acting,
+            gc,
+            subject,
+            ref_of("delivery", "requirement", &req.to_string()),
+            &registry,
+        )
+        .await
+    });
+    wait_locked_by(&pool, t1_pid, T2_APP, "delivery.requirement").await;
+    tx1.commit().await.unwrap();
+
+    let detail = match resolve_task.await.unwrap() {
+        Ok(d) => d,
+        Err(e) => panic!("resolve 任务失败（未到达锁等待？）: {e}"),
+    };
+    assert_eq!(
+        detail.availability,
+        Availability::Unavailable,
+        "改属未授权 Project B → fail-closed"
+    );
+    assert_eq!(detail.unavailable_reason, Some("domain_object_not_found"));
+    assert!(detail.title.is_empty(), "不泄露对象标题");
+    assert!(detail.authority_version.is_none(), "不泄露对象版本");
+    assert!(detail.last_updated_at.is_none());
+    assert!(detail.lifecycle_status.is_none());
+    let json = json_of(&detail);
+    assert!(!json.contains("Project A 竞态标题"), "标题泄露: {json}");
+    assert!(!json.contains("\"7\""), "版本泄露: {json}");
+    t2_pool.close().await;
+}
+
+/// R1 竞态二（requirement，T1 回滚路径）：T1 未提交改属后解析阻塞；T1 回滚 →
+/// 解析恢复，定位按原行版本读到 Project A，授权即针对 A 执行（调用者是 A
+/// 归属 Team 成员）→ 正常返回 A 字段。证明锁窗口内授权与读取绑定同一行
+/// 版本：改属未落地不产生假失败，授权针对 Project A 的正向语义保持。
+#[sqlx::test(migrations = "../../migrations")]
+async fn interleaved_requirement_reassignment_rollback_keeps_authorized_read(pool: PgPool) {
+    let fx = reassign_fixture(&pool, "GC-R4-RB").await;
+    let registry = ResolverRegistry::alpha_default();
+    let (tx1, t1_pid) =
+        begin_reassignment_tx(&pool, "requirement", fx.requirement_a, fx.project_b).await;
+
+    let acting = fx.acting;
+    let gc = fx.goal_chat_id;
+    let subject = fx.subject_id;
+    let req = fx.requirement_a;
+    const T2_APP: &str = "dev-task-125-r1-race-req-rollback";
+    let t2_pool = resolve_pool_with_identity(&pool, T2_APP).await;
+    let resolve_pool = t2_pool.clone();
+    let resolve_task = tokio::spawn(async move {
+        get_domain_object(
+            &resolve_pool,
+            &acting,
+            gc,
+            subject,
+            ref_of("delivery", "requirement", &req.to_string()),
+            &registry,
+        )
+        .await
+    });
+    wait_locked_by(&pool, t1_pid, T2_APP, "delivery.requirement").await;
+    tx1.rollback().await.unwrap();
+
+    let detail = resolve_task.await.unwrap().unwrap();
+    assert_eq!(
+        detail.availability,
+        Availability::Available,
+        "改属未落地（回滚）→ 授权针对 Project A 成立，正常解析"
+    );
+    assert_eq!(detail.title, "Project A 竞态标题");
+    assert_eq!(detail.authority_version.as_deref(), Some("7"));
+    assert!(detail.lifecycle_status.is_some());
+    t2_pool.close().await;
+}
+
+/// R1 竞态三（work_package，T1 提交路径）：与竞态一同构，覆盖 work_package
+/// resolver——T1 提交改属 Project B 后，授权针对 B 执行 → fail-closed，
+/// 不返回 code（title）/status/revision。
+#[sqlx::test(migrations = "../../migrations")]
+async fn interleaved_work_package_reassignment_commit_fails_closed(pool: PgPool) {
+    let fx = reassign_fixture(&pool, "GC-R4-WC").await;
+    let registry = ResolverRegistry::alpha_default();
+    let (tx1, t1_pid) =
+        begin_reassignment_tx(&pool, "work_package", fx.work_package_a, fx.project_b).await;
+
+    let acting = fx.acting;
+    let gc = fx.goal_chat_id;
+    let subject = fx.subject_id;
+    let wp = fx.work_package_a;
+    const T2_APP: &str = "dev-task-125-r1-race-wp-commit";
+    let t2_pool = resolve_pool_with_identity(&pool, T2_APP).await;
+    let resolve_pool = t2_pool.clone();
+    let resolve_task = tokio::spawn(async move {
+        get_domain_object(
+            &resolve_pool,
+            &acting,
+            gc,
+            subject,
+            ref_of("delivery", "work_package", &wp.to_string()),
+            &registry,
+        )
+        .await
+    });
+    wait_locked_by(&pool, t1_pid, T2_APP, "delivery.work_package").await;
+    tx1.commit().await.unwrap();
+
+    let detail = resolve_task.await.unwrap().unwrap();
+    assert_eq!(
+        detail.availability,
+        Availability::Unavailable,
+        "改属未授权 Project B → fail-closed"
+    );
+    assert_eq!(detail.unavailable_reason, Some("domain_object_not_found"));
+    assert!(detail.title.is_empty(), "不泄露对象 code（title）");
+    assert!(detail.authority_version.is_none(), "不泄露对象版本");
+    assert!(detail.last_updated_at.is_none());
+    assert!(detail.lifecycle_status.is_none());
+    let json = json_of(&detail);
+    assert!(!json.contains("WP-RACE-A-CODE"), "code 泄露: {json}");
+    t2_pool.close().await;
+}
+
+/// R1 竞态四（work_package，T1 回滚路径）：与竞态二同构——T1 回滚后授权
+/// 针对 Project A 成立，正常返回 code/status/revision。
+#[sqlx::test(migrations = "../../migrations")]
+async fn interleaved_work_package_reassignment_rollback_keeps_authorized_read(pool: PgPool) {
+    let fx = reassign_fixture(&pool, "GC-R4-WB").await;
+    let registry = ResolverRegistry::alpha_default();
+    let (tx1, t1_pid) =
+        begin_reassignment_tx(&pool, "work_package", fx.work_package_a, fx.project_b).await;
+
+    let acting = fx.acting;
+    let gc = fx.goal_chat_id;
+    let subject = fx.subject_id;
+    let wp = fx.work_package_a;
+    const T2_APP: &str = "dev-task-125-r1-race-wp-rollback";
+    let t2_pool = resolve_pool_with_identity(&pool, T2_APP).await;
+    let resolve_pool = t2_pool.clone();
+    let resolve_task = tokio::spawn(async move {
+        get_domain_object(
+            &resolve_pool,
+            &acting,
+            gc,
+            subject,
+            ref_of("delivery", "work_package", &wp.to_string()),
+            &registry,
+        )
+        .await
+    });
+    wait_locked_by(&pool, t1_pid, T2_APP, "delivery.work_package").await;
+    tx1.rollback().await.unwrap();
+
+    let detail = resolve_task.await.unwrap().unwrap();
+    assert_eq!(
+        detail.availability,
+        Availability::Available,
+        "改属未落地（回滚）→ 授权针对 Project A 成立，正常解析"
+    );
+    assert_eq!(detail.title, "WP-RACE-A-CODE");
+    assert!(detail.authority_version.is_some());
+    assert!(detail.lifecycle_status.is_some());
+    t2_pool.close().await;
+}
+
+/// R1 竞态五（预提交改属，无屏障）：对象在解析前已归属未授权 Project B
+/// （已提交）→ requirement resolver fail-closed（定位即读到 B，授权 B 失败，
+/// 「最终对象如果已经归属 Project B，不会被读取」）；仍在授权 Project A 的
+/// work_package 照常解析（独立 Project 授权正向语义保持）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn product_scope_object_moved_to_unauthorized_project_not_read(pool: PgPool) {
+    let fx = reassign_fixture(&pool, "GC-R4-MOVE").await;
+    let registry = ResolverRegistry::alpha_default();
+    sqlx::query("UPDATE delivery.requirement SET project_id = $3 WHERE tenant_id = $1 AND id = $2")
+        .bind(pm_domain::SYSTEM_TENANT)
+        .bind(fx.requirement_a)
+        .bind(fx.project_b)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let req_detail = get_domain_object(
+        &pool,
+        &fx.acting,
+        fx.goal_chat_id,
+        fx.subject_id,
+        ref_of("delivery", "requirement", &fx.requirement_a.to_string()),
+        &registry,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        req_detail.availability,
+        Availability::Unavailable,
+        "已归属未授权 Project B → fail-closed"
+    );
+    assert_eq!(
+        req_detail.unavailable_reason,
+        Some("domain_object_not_found")
+    );
+    assert!(req_detail.title.is_empty());
+    assert!(req_detail.authority_version.is_none());
+    let req_json = json_of(&req_detail);
+    assert!(
+        !req_json.contains("Project A 竞态标题"),
+        "标题泄露: {req_json}"
+    );
+    assert!(!req_json.contains("\"7\""), "版本泄露: {req_json}");
+
+    let wp_detail = get_domain_object(
+        &pool,
+        &fx.acting,
+        fx.goal_chat_id,
+        fx.subject_id,
+        ref_of("delivery", "work_package", &fx.work_package_a.to_string()),
+        &registry,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        wp_detail.availability,
+        Availability::Available,
+        "授权 Project A 的对象照常解析"
+    );
+    assert_eq!(wp_detail.title, "WP-RACE-A-CODE");
 }
 
 // ───────────────────────────── 解析器注册表（验收 1/2）
