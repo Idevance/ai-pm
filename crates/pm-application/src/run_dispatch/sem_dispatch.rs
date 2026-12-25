@@ -90,6 +90,9 @@ pub async fn dispatch_round(
 
 /// 单 Run 的「锁定复核 → 门禁 → 持久化幂等键 → 凭据签发 → 提交 → 受理落账」。
 /// 返回是否受理成功（门禁跳过 / 凭据签发失败 / 提交失败均为 `false`）。
+#[allow(clippy::too_many_arguments)] // 0.3 迁移显式参数面：四 id（run/project/task/tenant）
+                                     // + port/cfg/载荷配置各司其职；收拢 struct 反增间接层
+                                     // （pm_write::lock_revision_row 同款先例）
 async fn prepare_and_submit(
     pool: &PgPool,
     port: &dyn crate::sem_execution::SemExecutionPort,

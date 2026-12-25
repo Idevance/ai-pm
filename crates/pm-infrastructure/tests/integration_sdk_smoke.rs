@@ -116,8 +116,7 @@ async fn sem_adapter_rejects_unpaired_bootstrap() {
     let err = adapter
         .submit_execution(request)
         .await
-        .err()
-        .expect("must fail");
+        .expect_err("must fail");
     assert!(matches!(err, SemPortError::Config(_)), "got: {err:?}");
     assert!(format!("{err:?}").contains("paired"));
 }
@@ -158,8 +157,7 @@ async fn sem_adapter_rejects_unpaired_credential() {
     let err = adapter
         .submit_execution(request)
         .await
-        .err()
-        .expect("must fail");
+        .expect_err("must fail");
     assert!(matches!(err, SemPortError::Config(_)), "got: {err:?}");
 }
 
@@ -204,14 +202,12 @@ async fn sem_adapter_rejects_unknown_credential_vocabulary() {
     let err = adapter
         .submit_execution(credential("api_key_v2", "http"))
         .await
-        .err()
-        .expect("unknown kind must fail");
+        .expect_err("unknown kind must fail");
     assert!(matches!(err, SemPortError::Config(_)), "got: {err:?}");
     let err = adapter
         .submit_execution(credential("cpk_api_key", "ws"))
         .await
-        .err()
-        .expect("unknown transport must fail");
+        .expect_err("unknown transport must fail");
     assert!(matches!(err, SemPortError::Config(_)), "got: {err:?}");
 }
 
