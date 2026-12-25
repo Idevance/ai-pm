@@ -651,7 +651,7 @@ async fn require_legacy_project_access(
     if caller.auth_mode == "off" {
         return Ok(());
     }
-    match require_project_visible(pool, project_id, &caller).await {
+    match require_project_visible(pool, project_id, caller).await {
         Ok(()) => Ok(()),
         Err(_) => Err((
             StatusCode::NOT_FOUND,
@@ -691,12 +691,10 @@ async fn submit_event_handler(
 ) -> Response {
     // SEC-P0-1（DEC-SEC-P0-01）：project 归属校验 + actor 只来自认证主体
     // （不再信任 body 声明）。
-    if let Err(resp) =
-        require_legacy_project_access(&state.pool, req.project_id.into(), &caller).await
-    {
+    if let Err(resp) = require_legacy_project_access(&state.pool, req.project_id, &caller).await {
         return resp;
     }
-    req.actor_id = caller.principal_id.into();
+    req.actor_id = caller.principal_id;
     match submit_event(&state.pool, req).await {
         Ok(SubmitOutcome::Accepted { event_id }) => (
             StatusCode::ACCEPTED,
@@ -743,9 +741,7 @@ async fn veto_handler(
     // SEC-P0-3（DEC-SEC-P0-01）：caller 必须是该 project 成员；服务层的
     // `WHERE id AND project_id` 配对保证 proposal 确属该 project，二者合取
     // 即"caller 是 proposal 所属 project 的成员"（A-03）。actor 只来自认证主体。
-    if let Err(resp) =
-        require_legacy_project_access(&state.pool, req.project_id.into(), &caller).await
-    {
+    if let Err(resp) = require_legacy_project_access(&state.pool, req.project_id, &caller).await {
         return resp;
     }
     // DEV-TASK-038-SECURITY-04 / F-1：否决是监督三权力的「人类干预」面——
@@ -753,7 +749,7 @@ async fn veto_handler(
     if let Err(err) = require_human_decision_context(&state.pool, &caller).await {
         return err.into_response();
     }
-    req.actor_id = caller.principal_id.into();
+    req.actor_id = caller.principal_id;
     req.actor = Some(caller.audit_actor());
     match veto(&state.pool, &state.executor, req).await {
         Ok(VetoOutcome::RolledBack { new_audit_id }) => (
@@ -837,7 +833,7 @@ async fn decide_handler(
     if let Err(err) = require_human_decision_context(&state.pool, &caller).await {
         return err.into_response();
     }
-    req.actor_id = caller.principal_id.into();
+    req.actor_id = caller.principal_id;
     req.actor = Some(caller.audit_actor());
     match decide_approval(&state.pool, &state.executor, req).await {
         Ok(DecisionOutcome::Executed { receipt }) => (

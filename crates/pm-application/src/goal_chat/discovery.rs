@@ -111,7 +111,6 @@ pub async fn discover_outputs(
 
 /// discovery 入口前的 principal 门（AUTH-03）：active human 才能触发发现。
 /// 资源无关拒绝 → 403；与 ensure_scope_access 的 principal 门同口径。
-
 fn pm_application_authz_scope(auth_mode: &str) -> crate::authz::CallerScope {
     crate::authz::CallerScope::from_auth_mode(auth_mode)
 }

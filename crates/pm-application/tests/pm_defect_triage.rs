@@ -7,7 +7,6 @@ use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::defect_triage;
 use pm_application::issue_risk;
 use pm_application::knowledge::KnowledgeRoot;
-use pm_application::pm_write::PmWriteError;
 use pm_application::requirement::{self, ConfirmRevisionRequest};
 use pm_domain::SYSTEM_TENANT;
 use sqlx::PgPool;

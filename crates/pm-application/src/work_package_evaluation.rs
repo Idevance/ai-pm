@@ -122,7 +122,7 @@ pub async fn record_evidence(
     }
 
     let mut tx = pool.begin().await.map_err(PmWriteError::Db)?;
-    let revision_id: Uuid = sqlx::query_scalar(
+    let _revision_id: Uuid = sqlx::query_scalar(
         "SELECT work_package_revision_id FROM delivery.work_package_outcome_criterion \
          WHERE tenant_id = $1 AND id = $2",
     )

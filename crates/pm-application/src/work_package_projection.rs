@@ -72,6 +72,7 @@ pub struct WpRevisionPinned {
 /// `expected_aggregate_revision` 用于游标更新时的 CAS（0 冲突即 409）。
 /// 写锁/账本按 WP 根行的 `product_id` 走 Product 维度；传入 `product_id` 必须
 /// 与根行一致（不一致按未知包拒绝，跨 Product 挂靠即身份错误）。
+#[allow(clippy::too_many_arguments)] // 钉修订创建面字段齐写（072 契约），打包结构反增映射层
 pub async fn create_revision_git_pinned(
     pool: &PgPool,
     root: &KnowledgeRoot,

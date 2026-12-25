@@ -63,7 +63,7 @@ async fn round_failure_persists_and_success_clears(pool: sqlx::PgPool) {
     // （provider 名称有唯一约束：改 endpoint 指向 mock，而非再种一行。）
     let server = wiremock::MockServer::start().await;
     sqlx::query("UPDATE ai.team_llm_provider SET endpoint = $1 WHERE tenant_id = $2")
-        .bind(&server.uri())
+        .bind(server.uri())
         .bind(SYSTEM_TENANT)
         .execute(&pool)
         .await

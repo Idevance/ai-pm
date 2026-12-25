@@ -1157,7 +1157,7 @@ async fn impact_closure_reaches_ac_through_example(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn tr2_first_submission_blocking_via_plan_pointers(pool: PgPool) {
     let fx = fixture(&pool, "PP-A").await;
-    let (_req_id, rev_id, _key) = approved_requirement(&pool, &fx, "PP-1").await;
+    let (_req_id, _rev_id, _key) = approved_requirement(&pool, &fx, "PP-1").await;
 
     // WP 两条必需结果标准。
     let wp = work_package::create_work_package(
@@ -1555,7 +1555,7 @@ async fn milestone_acceptance_baseline_propose_and_approve(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn plan_level_tr3_and_supportive_materialization(pool: PgPool) {
     let fx = fixture(&pool, "PT-A").await;
-    let (_req_id, rev_id, _key) = approved_requirement(&pool, &fx, "PT-1").await;
+    let (_req_id, _rev_id, _key) = approved_requirement(&pool, &fx, "PT-1").await;
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,

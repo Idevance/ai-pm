@@ -69,7 +69,7 @@ pub async fn register_defect_ref(
     match req.ref_kind.as_str() {
         // 判据编号引用：编号必须活在钉住修订的 content.items 中（未删除）。
         "ac" | "rule" | "example" => {
-            let (Some(req_id), Some(rev_id)) = (req.requirement_id, req.requirement_revision_id)
+            let (Some(_req_id), Some(rev_id)) = (req.requirement_id, req.requirement_revision_id)
             else {
                 return Err(PmWriteError::ValidationMsg(
                     "ac/rule/example references must pin requirement and requirement_revision"

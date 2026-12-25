@@ -243,7 +243,7 @@ fn build_revision_content(tasks: &[PlanTaskDraft]) -> Value {
 pub(crate) async fn validate_plan_deliveries(
     conn: &mut sqlx::PgConnection,
     tenant_id: Uuid,
-    project_id: Uuid,
+    _project_id: Uuid,
     tasks: &[PlanTaskDraft],
 ) -> Result<(Vec<Uuid>, Vec<Uuid>), PmWriteError> {
     let mut named = std::collections::BTreeSet::new();

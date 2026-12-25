@@ -258,7 +258,7 @@ pub async fn create_product(
     let product_id = Uuid::new_v4();
     let mut base = derive_product_key_base(name);
     if base.chars().count() < 2 {
-        base = format!("P-{}", &product_id.to_string()[..8].to_uppercase());
+        base = format!("P-{}", product_id.to_string()[..8].to_uppercase());
     }
     let product_key = allocate_product_key(&mut tx, &base).await?;
 
@@ -871,6 +871,8 @@ pub async fn set_product_lifecycle(
     };
     let mut tx = pool.begin().await?;
 
+    #[allow(clippy::type_complexity)]
+    // sqlx 行解构元组（Product 锁定投影），type alias 反增一处间接
     let locked: Option<(
         Uuid,
         String,

@@ -642,6 +642,7 @@ const SSE_PATH: &str = "/v1/pm/events/stream";
 /// - `lmms`（人类已激活 JWT）：JWT 不再携带 `PM_MCP_*`，本门对 lmms 通道
 ///   不做权限码校验，L2 授权由外层 `resolve_principal` + `require_active` 与
 ///   工具层 `ensure_member` 承担。
+///
 /// Only POSTs are parsed — GET is the SSE transport.
 const MCP_READ_PERMISSION: &str = "PM_MCP_READ";
 const MCP_BODY_LIMIT: usize = 256 * 1024;

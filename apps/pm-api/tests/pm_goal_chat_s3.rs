@@ -5,7 +5,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use pm_api::routes::router_with_feed_and_knowledge;
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
-use pm_application::goal_chat::execution::{self, ClaimedExecution};
+use pm_application::goal_chat::execution;
 use pm_application::goal_chat::orchestration::{
     parse_envelope, run_execution, ModelFailure, ModelMeta, ModelTurn, RunOutcome, TeamReplyModel,
 };

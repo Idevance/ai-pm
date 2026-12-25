@@ -348,6 +348,7 @@ fn snapshot_read(
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+#[allow(clippy::await_holding_lock)] // 误报：guard 在断言块尾 drop(releases) 后才进 await（clippy 不识别显式 drop）
 async fn sync_round_advances_status_and_release_sweep_releases_cancelled_run(pool: PgPool) {
     let (_project_id, _task_id, run_id) = seed_eligible_run(&pool, "SEM-SYNC").await;
     let submit_port = MockSemPort::new(vec![acceptance(run_id)]);

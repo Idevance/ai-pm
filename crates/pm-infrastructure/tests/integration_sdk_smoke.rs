@@ -79,8 +79,7 @@ async fn sem_adapter_rejects_unknown_supervision_mode() {
     let err = adapter
         .submit_execution(request)
         .await
-        .err()
-        .expect("must fail");
+        .expect_err("must fail");
     assert!(matches!(err, SemPortError::Config(_)), "got: {err:?}");
 }
 

@@ -429,7 +429,7 @@ async fn owned_bootstrap_and_lifecycle_require_trusted_human(pool: PgPool) {
             tenant_id: pm_domain::SYSTEM_TENANT,
             team_id: pm_domain::FIXTURE_TEAM,
         },
-        owner.into(),
+        owner,
         EXPLICIT,
     )
     .await
@@ -453,7 +453,7 @@ async fn owned_bootstrap_and_lifecycle_require_trusted_human(pool: PgPool) {
             tenant_id: pm_domain::SYSTEM_TENANT,
             team_id: pm_domain::FIXTURE_TEAM,
         },
-        owner.into(),
+        owner,
         TRUSTED,
     )
     .await

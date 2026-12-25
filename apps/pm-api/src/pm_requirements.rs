@@ -42,7 +42,7 @@ async fn require_requirement_visible(
         .requirement_project_id(principal.tenant_id, requirement_id)
         .await?
         .ok_or(ApiError::NotFound("requirement not found"))?;
-    require_project_visible(&state.pool, project_id, &principal).await?;
+    require_project_visible(&state.pool, project_id, principal).await?;
     Ok(project_id)
 }
 

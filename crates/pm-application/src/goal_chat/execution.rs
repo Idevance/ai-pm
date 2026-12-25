@@ -264,6 +264,7 @@ pub async fn heartbeat(
 /// 受 fence 保护的 Context Manifest 追加（每次实际 provider 调用一条；不可变，
 /// 重试产生新 call_no，不覆盖既有行）。返回 (id, call_no, created_at)。
 /// fencing 谓词挂在 Execution 行上：终态/过期/换手后零行插入。
+#[allow(clippy::too_many_arguments)] // manifest 写入面字段齐写（S0 §5 契约），打包结构反增映射层
 pub async fn append_context_manifest(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -492,6 +493,7 @@ pub enum FailureDisposition {
 /// Worker 失败路径（fenced）：按失败分类回退或终态化（V0.2 §5.4）。
 /// `retryable` = Pre-call transient / Provider transient / Post-provider uncertain；
 /// `terminal` = Provider definitive rejection / 预算耗尽。
+#[allow(clippy::too_many_arguments)] // 失败分类面字段齐写（V0.2 §5.4 契约），打包结构反增映射层
 pub async fn fail_execution(
     pool: &PgPool,
     tenant_id: Uuid,

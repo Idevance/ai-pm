@@ -600,7 +600,7 @@ pub async fn attach_items(
     for req in items {
         validate_item_request(req)?;
         let (object_code, task_row_version) =
-            validate_object_reference(&pool, tenant_id, project_id, req).await?;
+            validate_object_reference(pool, tenant_id, project_id, req).await?;
 
         let lifecycle = req.initial_lifecycle.as_deref().unwrap_or(LIFECYCLE_ACTIVE);
         if lifecycle != LIFECYCLE_ACTIVE && lifecycle != LIFECYCLE_PENDING {
@@ -719,6 +719,7 @@ fn validate_item_request(req: &AttachItemRequest) -> Result<(), ContextItemError
 /// | detached → 任意 | **不允许**（须重新附加并重新校验，Conflict） |
 ///
 /// `read_only` 不在本 PATCH 的职责内（可写性属性，按来源对象权限另行计算）。
+#[allow(clippy::too_many_arguments)] // 命令签名（pool+身份+对象+版本+审计面），打包结构反增映射层
 pub async fn patch_lifecycle(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -1349,6 +1350,7 @@ pub struct ContextCandidateView {
 /// - `conversation_id` 给出时逐项计算 `attached` 标识
 ///   （attachment='attached'；detached 的历史条目不算已附加，可再次附加）；
 /// - 只列**可候选**的行（各域活跃状态，见 SQL 内过滤）。
+#[allow(clippy::too_many_arguments)] // 查询签名（pool+身份+对象+过滤+分页面），打包结构反增映射层
 pub async fn list_candidates(
     pool: &PgPool,
     tenant_id: Uuid,

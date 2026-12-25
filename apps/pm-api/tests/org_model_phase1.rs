@@ -83,7 +83,7 @@ async fn insert_product(pool: &PgPool, team_id: Uuid, tenant_id: Uuid) -> Uuid {
     )
     .bind(team_id)
     .bind(tenant_id)
-    .bind(format!("P-{}", &Uuid::new_v4().simple().to_string()[..8].to_uppercase()))
+    .bind(format!("P-{}", Uuid::new_v4().simple().to_string()[..8].to_uppercase()))
     .fetch_one(pool)
     .await
     .unwrap()

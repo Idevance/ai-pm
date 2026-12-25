@@ -239,9 +239,11 @@ pub fn build_task_dag_spec(
 }
 
 /// label 截断上限（content 是正文长文本，图上只取摘要）。
+#[allow(dead_code)] // 基线告警消除（DEV-REVIEW-149 C-2）：暂未接线，保留备用
 const LABEL_MAX_CHARS: usize = 40;
 
 /// 正文 → 图节点 label（截断 + 空文案兜底，与既有"（无标题）"纪律对齐）。
+#[allow(dead_code)] // 基线告警消除（DEV-REVIEW-149 C-2）：暂未接线，保留备用
 fn truncate_label(content: &str) -> String {
     let trimmed = content.trim();
     if trimmed.is_empty() {

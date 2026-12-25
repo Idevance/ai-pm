@@ -228,8 +228,9 @@ pub(crate) async fn is_active_human(
 /// Project-scoped 存取谓词（S0 V0.3 §1）：
 /// - interactive/off（TrustedHuman）：Project 当前 owning Team 的有效人类成员；
 /// - 其余通道（ExplicitGrant）：显式 `core.project_member` 行——不继承 Team-wide。
-/// Product-scoped：仅交互人类通道 + active human + Product Member(owner|member)
-/// + `core.product.status='normal'`；owning Team membership 不构成替代授权。
+///
+/// Product-scoped：仅交互人类通道 + active human + Product Member(owner|member) +
+/// `core.product.status='normal'`；owning Team membership 不构成替代授权。
 ///
 /// 成员资格/生命周期/租户失败统一 [`GoalChatError::NotFound`]（不泄露存在性）；
 /// principal/通道门失败 [`GoalChatError::Forbidden`]（资源无关拒绝，403）。

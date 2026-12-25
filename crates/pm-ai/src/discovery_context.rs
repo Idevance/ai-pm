@@ -811,6 +811,7 @@ impl PgInterviewContextBuilder {
     }
 }
 
+#[allow(dead_code)] // 基线告警消除（DEV-REVIEW-149 C-2）：排序辅助暂未接线，保留备用
 fn object_type_priority(object_type: &str) -> u8 {
     match object_type {
         "tech_stack" => 0,
@@ -1501,6 +1502,7 @@ mod tests {
             .unwrap();
         assert_eq!(call_rows, 0, "DK-C must not record model calls");
     }
+    #[allow(dead_code)] // 休眠测试：缺 #[sqlx::test] 属性未接线，激活属行为面变更、须 Owner 决策（DEV-REVIEW-149 C-2 登记）
     async fn d1_injection_excludes_provider_credentials(pool: sqlx::PgPool) {
         let seed = seed_project(&pool).await;
         // 项目内挂一个 enabled provider，凭据值必须是注入面绝对不可见的。

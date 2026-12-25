@@ -167,7 +167,7 @@ async fn discover_handler(
         &state.pool,
         project_id,
         &actor,
-        body.map(|Json(body)| body.repository_id).flatten(),
+        body.and_then(|Json(body)| body.repository_id),
     )
     .await
     {

@@ -222,6 +222,7 @@ enum CredentialAction {
 ///   显式资源级授权）或 TrustedHuman 租户 admin；
 /// - 团队归属设备：该 Team 的有效人类 Owner（TrustedHuman 通道，按团队限定的
 ///   Owner 原语）；`Revoke` 另允许可信人类的租户 Owner 兜底（OD-03）。
+///
 /// 租户内其他 Team 的 Owner 与（非兜底场景的）租户管理员不因此获得管理权。
 /// 其余一律 404，不泄露存在性。返回归属信息供签发响应带出 `owner_team_id`。
 async fn ensure_credential_manager(

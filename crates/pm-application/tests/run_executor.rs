@@ -13,6 +13,7 @@ use uuid::Uuid;
 // ------------------------------------------------------------------ fixtures
 
 struct Fx {
+    #[allow(dead_code)] // 夹具记账字段，断言不读
     task_id: Uuid,
     run_id: Uuid,
 }

@@ -2,10 +2,10 @@
 //!
 //! 路由（挂 `/v1/pm/projects/{project_id}/conversations/{conversation_id}/context-items`）：
 //! - `GET`    列条目（`?include_detached=true` 供 History；**404 同形**——
-//!            跨属主 / 跨项目不泄露存在性）；
+//!   跨属主 / 跨项目不泄露存在性）；
 //! - `POST`   批量附加（逐项校验存在性 / 权限 / 项目归属 / 版本引用）；
 //! - `PATCH`  `/{item_id}/lifecycle` 生命周期流转（**状态机白名单**；
-//!            pending → active 需真人主体）；
+//!   pending → active 需真人主体）；
 //! - `DELETE` `/{item_id}` 软移除（detached，保留审计）。
 //!
 //! 错误映射：ContextItemError::NotFound → 404（同形）· Validation → 400 ·

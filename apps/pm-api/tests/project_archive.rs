@@ -634,29 +634,26 @@ async fn delete_project_soft_delete_terminal_state(pool: PgPool) {
         !codes.contains(&"DEL-1"),
         "deleted project must not be listed"
     );
-    assert_eq!(
-        pm_api::support::project_visible(
-            &pool,
-            project_id,
-            &pm_api::auth::AuthedPrincipal {
-                principal_id: pm_api::auth::DEV_OFF_PRINCIPAL,
-                identity_id: None,
-                display_name: "dev-off".into(),
-                is_active: true,
-                tenant_id: SYSTEM_TENANT,
-                team_role: pm_domain::TeamRole::Owner,
-                is_admin: true,
-                auth_mode: "off".into(),
-                provider: "dev-off".into(),
-                claims_tenant_key: "-".into(),
-                subject: "dev-off".into(),
-                client: None,
-            },
-        )
-        .await
-        .unwrap(),
-        false
-    );
+    assert!(!pm_api::support::project_visible(
+        &pool,
+        project_id,
+        &pm_api::auth::AuthedPrincipal {
+            principal_id: pm_api::auth::DEV_OFF_PRINCIPAL,
+            identity_id: None,
+            display_name: "dev-off".into(),
+            is_active: true,
+            tenant_id: SYSTEM_TENANT,
+            team_role: pm_domain::TeamRole::Owner,
+            is_admin: true,
+            auth_mode: "off".into(),
+            provider: "dev-off".into(),
+            claims_tenant_key: "-".into(),
+            subject: "dev-off".into(),
+            client: None,
+        },
+    )
+    .await
+    .unwrap());
 
     // 终态：重复删除 409 ALREADY_DELETED；closed 守卫拒收已删项目；reopen 409。
     let terminal_cases = [

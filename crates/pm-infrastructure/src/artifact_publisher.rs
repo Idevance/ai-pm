@@ -86,9 +86,7 @@ impl DelegatingArtifactPublisher {
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         };
-        let Some(base_url) = env("ARTIFACT_SERVICE_BASE_URL") else {
-            return None;
-        };
+        let base_url = env("ARTIFACT_SERVICE_BASE_URL")?;
         let missing = |name: &str| {
             tracing::warn!("ARTIFACT_SERVICE_BASE_URL 已配置但缺 {name}，artifact 服务通道停用");
             None

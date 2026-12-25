@@ -67,6 +67,7 @@ impl From<PmWriteError> for ConsultationError {
 
 /// 建咨询项（pending）。挂 task_id 时同事务写 needs_decision 等待行——
 /// 决策未完成期间该任务的领取被现有 claim 门禁阻塞（§10.2）。
+#[allow(clippy::too_many_arguments)] // 领域命令签名（pool+身份+对象+问题面+审计），打包结构反增映射层
 pub async fn create_consultation(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -232,7 +233,7 @@ pub async fn cancel_consultation(
           WHERE id = $1",
     )
     .bind(consultation_id)
-    .bind(&reason)
+    .bind(reason)
     .bind(project_id)
     .execute(&mut *tx)
     .await?;

@@ -159,9 +159,9 @@ async fn require_consultation_visible(
     .bind(principal.tenant_id)
     .fetch_optional(&state.pool)
     .await
-    .map_err(|err| ApiError::Internal(err))?;
+    .map_err(ApiError::Internal)?;
     let project_id = project_id.ok_or(ApiError::NotFound("consultation_not_found"))?;
-    require_project_visible(&state.pool, project_id, &principal).await?;
+    require_project_visible(&state.pool, project_id, principal).await?;
     Ok(project_id)
 }
 

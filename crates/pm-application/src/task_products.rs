@@ -81,6 +81,8 @@ pub async fn list_task_products(
     if exists.is_none() {
         return Err(TaskProductError::TaskNotFound);
     }
+    #[allow(clippy::type_complexity)]
+    // sqlx 行解构元组（Task-Product 关联投影），type alias 反增一处间接
     let rows: Vec<(
         Uuid,
         String,

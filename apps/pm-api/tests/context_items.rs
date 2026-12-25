@@ -592,6 +592,7 @@ async fn cross_owner_access_is_404_same_shape(pool: PgPool) {
 
 /// TEAM-COLLAB 夹具：为新租户铺 dev-off 主体 + fixture-team + Owner 成员行，
 /// 供 bootstrap（真实调用者路径要求 owning Team 有效人类成员资格）使用。
+#[allow(dead_code)] // 夹具备用路径，本文件用例暂未接线
 async fn ensure_fixture_team(pool: &sqlx::PgPool, tenant_id: Uuid) -> Uuid {
     sqlx::query(
         "INSERT INTO core.principal (id, kind, display_name, is_active) \

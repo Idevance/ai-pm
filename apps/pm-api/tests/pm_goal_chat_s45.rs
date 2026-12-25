@@ -10,7 +10,7 @@ use pm_application::goal_chat::orchestration::{
     run_execution, ModelMeta, ModelTurn, RunOutcome, TeamReplyModel,
 };
 use sqlx::PgPool;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -440,7 +440,7 @@ async fn cancel_preserves_history_and_outputs(pool: PgPool) {
     assert_eq!(status, StatusCode::CONFLICT);
 
     // ③ Cancelled 不触发交接（HCI-18）。
-    let (status, body) = send(
+    let (status, _body) = send(
         &pool,
         post_json(
             &format!("/v1/pm/goal-chats/{gc}/handoffs"),
@@ -508,7 +508,7 @@ async fn discovery_authorization_and_minimal_disclosure(pool: PgPool) {
     let _ = gc2;
 
     // OUT-01：未保留 Output 不可发现。
-    let (status, body) = send(
+    let (status, _body) = send(
         &pool,
         post_json(
             &format!("/v1/pm/goal-chats/{gc1}/outputs"),

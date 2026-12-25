@@ -255,6 +255,7 @@ pub struct RiskRow {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
+#[allow(clippy::too_many_arguments)] // 领域命令签名（pool+身份+对象+风险面+审计），打包结构反增映射层
 pub async fn create_risk(
     pool: &PgPool,
     tenant_id: Uuid,

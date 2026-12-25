@@ -240,9 +240,9 @@ pub async fn revalidate_candidate(
             .fetch_one(pool)
             .await
         }
-        other => Err(sqlx::Error::Protocol(
-            format!("unknown workspace reclamation resource kind: {other}").into(),
-        )),
+        other => Err(sqlx::Error::Protocol(format!(
+            "unknown workspace reclamation resource kind: {other}"
+        ))),
     }
 }
 

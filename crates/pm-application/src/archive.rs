@@ -249,7 +249,7 @@ async fn cancel_queued_runs_tx(
     // S05 监控事件面（0013）：归档批量取消逐 Run 落账（同一事务）。
     for run_id in &cancelled_run_ids {
         crate::run_events::record_run_event(
-            &mut **tx,
+            tx,
             *run_id,
             crate::run_events::RunEvent {
                 event_type: crate::run_events::event_type::RUN_FINISHED,

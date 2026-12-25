@@ -13,7 +13,8 @@
 //!   - 团队凭据主体：走 [`pm_application::authz::require_project_member_for_team`]
 //!     （项目归属 Team == 凭据所属团队；仅 `/mcp` 工具层生效，不动 `CallerScope`
 //!     与 REST 谓词）。执行主体解析与审计归属不变。
-//!   找不到执行主体即报错，**不回退真人**。
+//!
+//! 找不到执行主体即报错，**不回退真人**。
 //! - 非成员/不可见 → `ToolError::NotFound`（与 T-022「不可见即不存在」一致，防 ID 探测）。
 
 use pm_application::actor::AuditActor;

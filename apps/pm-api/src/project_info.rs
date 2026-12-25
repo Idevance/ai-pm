@@ -51,7 +51,7 @@ async fn visibility_guard(
     caller: &AuthedPrincipal,
     project_id: Uuid,
 ) -> Result<(), Response> {
-    match crate::support::project_visible(&state.pool, project_id, &caller).await {
+    match crate::support::project_visible(&state.pool, project_id, caller).await {
         Ok(true) => Ok(()),
         Ok(false) => Err((
             StatusCode::NOT_FOUND,

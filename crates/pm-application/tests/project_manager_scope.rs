@@ -27,6 +27,7 @@ fn actor(pid: Uuid) -> AuditActor {
 /// 同租户两个 Team + 各自 Owner + 归属 Team B 的项目。
 struct TwoTeamWorld {
     tenant_id: Uuid,
+    #[allow(dead_code)] // Team A 仅作镜像对照，断言落在 Team B 侧
     team_a: Uuid,
     team_b: Uuid,
     owner_a: Uuid,

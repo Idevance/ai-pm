@@ -343,7 +343,8 @@ async fn c3_1_owner_registers_team_device_and_issues(pool: PgPool) {
     let app = app(pool.clone());
     let token = interactive_token("owner-a");
 
-    let (device_id, plaintext) = seed_team_credential(&app, &pool, &token, team, "harness-1").await;
+    let (device_id, _plaintext) =
+        seed_team_credential(&app, &pool, &token, team, "harness-1").await;
     // 明文形状（前缀 + 长度）已在 seed_team_credential 联合断言（F-05）。
     assert_team_default_permissions(&pool, device_id).await;
 

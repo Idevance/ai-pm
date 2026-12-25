@@ -555,7 +555,7 @@ async fn revisions_list_orders_by_version_desc(pool: PgPool) {
 /// 建 Product（归属该任务租户的新 Team，status 参数化）+ 有效 Task-Product 归属。
 async fn seed_task_product(
     pool: &PgPool,
-    project_id: uuid::Uuid,
+    _project_id: uuid::Uuid,
     task_id: uuid::Uuid,
     name: &str,
     status: &str,
@@ -590,7 +590,7 @@ async fn seed_task_product(
 /// 直插依赖边（required_condition 可参数化）。
 async fn seed_dependency_edge(
     pool: &PgPool,
-    project_id: uuid::Uuid,
+    _project_id: uuid::Uuid,
     task_id: uuid::Uuid,
     depends_on: uuid::Uuid,
     created_by: uuid::Uuid,

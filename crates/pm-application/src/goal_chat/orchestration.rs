@@ -13,7 +13,7 @@
 //!   （用户在对话中明确表达保留意图）经 lineage 校验后在 finalize 事务落库。
 //! - **租约看护**：模型调用期间由 fenced heartbeat task 续租；租约失效后
 //!   本模块不得再写库（V0.2 §5.3）。provider timeout 由调用方给定
-//!  （S0 §5：从实际解析到的 Provider 配置读取，不另造默认值）。
+//!   （S0 §5：从实际解析到的 Provider 配置读取，不另造默认值）。
 //! - **失败分类**（V0.2 §5.4）：Timeout/Transient → 可退避重试（attempt 预算
 //!   由 attempt_count 承载）；确定性拒绝/配置错误 → terminal failed。
 
@@ -22,7 +22,7 @@ use super::execution::{
     FencingError, FinalReply, HEARTBEAT_SECS,
 };
 use super::{ActingPrincipal, GoalChatError, MessageView};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::sync::Arc;

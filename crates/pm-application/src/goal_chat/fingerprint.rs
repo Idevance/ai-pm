@@ -128,6 +128,7 @@ mod tests {
     use serde_json::json;
     use std::str::FromStr;
 
+    #[allow(clippy::too_many_arguments)] // 测试断言辅助（指纹全字段直写），打包结构反增映射层
     fn fp(
         tenant: &str,
         gc: &str,

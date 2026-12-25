@@ -96,7 +96,7 @@ async fn require_read_access(
     principal: &AuthedPrincipal,
 ) -> ApiResult<()> {
     require_project_tenant(state, project_id, principal).await?;
-    require_project_visible(&state.pool, project_id, &principal).await
+    require_project_visible(&state.pool, project_id, principal).await
 }
 
 /// 写守卫（DEV-TASK-049 语义）：项目租户边界 404 → 可信交互人类 403 →

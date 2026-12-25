@@ -829,6 +829,7 @@ pub struct DocumentViewer {
 /// 项目/无项目文档的组合可见性 EXISTS 片段（嵌入外层 WHERE）：
 /// - 项目文档：调用者在文档 project 的授权集内；
 /// - 无项目文档（D-01 平台级）：仅上传者本人。
+///
 /// `principal_bind` 为调用者 principal 的绑定占位（同一值同时用于授权谓词与
 /// 上传者比对）。
 fn document_viewer_predicate(scope: crate::authz::CallerScope, principal_bind: &str) -> String {

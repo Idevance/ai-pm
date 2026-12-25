@@ -61,6 +61,7 @@ const CODE_WHITELIST: &[&str] = &[
 ///   增补 Product scope（owner_product_id 列 + scope 互斥 CHECK + FK；
 ///   DEV-TASK-140 V0.15 §4「Product 文档投影」，规划 blob 7b9d0067 §5.4，
 ///   迁移 0078 头部声明基线出处）。仅容器规则扩展，不读写容器行数据。
+///
 /// 其余新迁移（0002+）命中两表名即违规（容器冻结）。
 const MIGRATION_WHITELIST: &[&str] = &[
     "0001_baseline.sql",

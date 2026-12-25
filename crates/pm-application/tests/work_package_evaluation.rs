@@ -10,16 +10,18 @@
 use pm_application::actor::AuditActor;
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::knowledge::KnowledgeRoot;
-use pm_application::work_package::{self, CreateWorkPackageRequest, OutcomeCriterionInput};
+use pm_application::work_package::{self, CreateWorkPackageRequest};
 use pm_application::work_package_evaluation::{self, RecordEvidenceRequest};
 use pm_domain::SYSTEM_TENANT;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 struct Fx {
+    #[allow(dead_code)] // 0077 换 Product 锚后断言改读 product_id，字段留作上下文
     project_id: Uuid,
     // DEV-TASK-140: WP 聚合 0077 换 Product 锚（根表无 project_id）。
     product_id: Uuid,
+    #[allow(dead_code)] // 经 human_id 间接使用，断言不直读
     human: AuditActor,
     human_id: Uuid,
     root: KnowledgeRoot,

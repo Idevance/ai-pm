@@ -629,6 +629,7 @@ pub async fn run_import_job(
     set_stage(pool, import_id, "cloning", "克隆仓库", 10).await?;
 
     // 只处理导入创建时固化的仓库集合（I6-B-03）。
+    #[allow(clippy::type_complexity)] // sqlx 行解构元组（仓库集合投影），type alias 反增一处间接
     let repos: Vec<(Uuid, String, Option<String>, i32, Option<Uuid>)> = sqlx::query_as(
         "SELECT s.repository_id, r.url, r.default_branch, \
                 COALESCE(s.current_attempt_no, 1), r.ssh_key_id \

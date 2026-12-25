@@ -57,7 +57,7 @@ async fn require_run_project(
         .run_project_id(principal.tenant_id, run_id)
         .await?
         .ok_or(ApiError::NotFound("run_not_found"))?;
-    require_project_visible(&state.pool, project_id, &principal).await?;
+    require_project_visible(&state.pool, project_id, principal).await?;
     Ok(project_id)
 }
 

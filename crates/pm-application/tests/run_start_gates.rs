@@ -4,11 +4,8 @@
 //! 门禁快照；suspended/archived 关联 Product 阻塞领取（release_reason 记录）；
 //! Product 暂停与领取的并发竞争由行锁串行化（不存在交错通过）。
 
-use std::sync::Arc;
-
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::run_dispatch::{claim_once, ClaimKind, DispatchMode, RunDispatchConfig};
-use pm_application::PolicyEngine;
 use pm_domain::SYSTEM_TENANT;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -159,7 +156,7 @@ async fn seed_completed_predecessor(
 }
 
 /// 直建 Product（归属该任务租户的新 Team）+ 有效 Task-Product 归属。
-async fn seed_task_product(pool: &PgPool, project_id: Uuid, task_id: Uuid, status: &str) -> Uuid {
+async fn seed_task_product(pool: &PgPool, _project_id: Uuid, task_id: Uuid, status: &str) -> Uuid {
     let product_id: Uuid = sqlx::query_scalar(
         "WITH t AS ( \
              INSERT INTO core.team (tenant_id, name) \

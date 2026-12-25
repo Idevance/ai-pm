@@ -505,6 +505,8 @@ async fn well_known_jwks_is_public_and_outputs_svg_proxies_bytes(pool: PgPool) {
 /// 驱动 `from_env` 的 replace 路径。
 #[sqlx::test(migrations = "../../migrations")]
 async fn production_entry_wires_artifact_publisher_from_env(pool: PgPool) {
+    #[allow(clippy::no_effect_replace)]
+    // 有意保留：直书 replace 调用驱动 from_env 的 replace 路径（见上方 doc）；改写注入形态属行为面变更
     let pem = PRIVATE_PEM.replace('\n', "\n");
     std::env::set_var("ARTIFACT_SERVICE_BASE_URL", "http://artifact-api:8110");
     std::env::set_var("ARTIFACT_SERVICE_ISSUER", "ai-pm");

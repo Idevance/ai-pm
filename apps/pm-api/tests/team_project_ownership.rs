@@ -101,7 +101,7 @@ async fn bootstrap_requires_existing_team_in_tenant(pool: PgPool) {
             tenant_id: SYSTEM_TENANT,
             team_id: pm_domain::FIXTURE_TEAM,
         },
-        caller.into(),
+        caller,
         pm_application::authz::CallerScope::TrustedHuman,
     )
     .await
@@ -125,7 +125,7 @@ async fn bootstrap_rejects_cross_tenant_team(pool: PgPool) {
             tenant_id: SYSTEM_TENANT,
             team_id: other_team,
         },
-        pm_api::auth::DEV_OFF_PRINCIPAL.into(),
+        pm_api::auth::DEV_OFF_PRINCIPAL,
         pm_application::authz::CallerScope::TrustedHuman,
     )
     .await
@@ -649,7 +649,7 @@ async fn owned_bootstrap_requires_caller_team_membership(pool: PgPool) {
             tenant_id: SYSTEM_TENANT,
             team_id: FIXTURE_TEAM,
         },
-        caller.into(),
+        caller,
         pm_application::authz::CallerScope::TrustedHuman,
     )
     .await
@@ -677,7 +677,7 @@ async fn owned_bootstrap_requires_caller_team_membership(pool: PgPool) {
             tenant_id: SYSTEM_TENANT,
             team_id: FIXTURE_TEAM,
         },
-        caller.into(),
+        caller,
         pm_application::authz::CallerScope::TrustedHuman,
     )
     .await

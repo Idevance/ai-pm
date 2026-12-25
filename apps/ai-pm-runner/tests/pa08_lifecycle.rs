@@ -508,7 +508,7 @@ async fn failed_heartbeat_keeps_renewal_due() {
         last_lease_attempt: None,
     };
 
-    let result = tick(&cfg, &client, &mut run).await;
+    let _ = tick(&cfg, &client, &mut run).await;
 
     assert!(
         run.last_heartbeat.elapsed() >= Duration::from_secs(cfg.heartbeat_secs),

@@ -228,6 +228,7 @@ pub fn customer_filter(params: &HashMap<String, String>) -> Option<Uuid> {
 /// - 其余通道（`api_key` / `client_credential` / `service` / `unknown`）：仅显式
 ///   `core.project_member` 行——Agent、Runner、Service 与凭据通道不继承人类
 ///   Team-wide 可见性。
+///
 /// 同租户约束全程保持；跨租户与「他 Team 显式通道」一律按不存在处理。
 /// 已删除项目（`status='deleted'` 软删终态）对所有人不可见——包括原成员。
 pub async fn project_visible(

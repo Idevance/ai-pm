@@ -31,7 +31,7 @@ async fn seed_world(pool: &PgPool) -> (Uuid, Uuid, Uuid) {
     let customer_id = Uuid::new_v4();
     sqlx::query("INSERT INTO core.customer (id, tenant_id, name) VALUES ($1, $2, 'Acme')")
         .bind(customer_id)
-        .bind(&tenant_id)
+        .bind(tenant_id)
         .execute(pool)
         .await
         .unwrap();
@@ -849,7 +849,7 @@ async fn work_item_detail_relations_and_execution_logs(pool: PgPool) {
     assert_eq!(relations.len(), 1);
     assert_eq!(relations[0].direction, "outgoing");
     assert_eq!(relations[0].other_title, "Related task");
-    assert!(activities.len() >= 1);
+    assert!(!activities.is_empty());
 
     // Execution logs：task_run_event 种子 → 按 task 查询。
     sqlx::query(

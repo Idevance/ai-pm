@@ -142,7 +142,7 @@ pub async fn create_task(
         "task",
         task_id,
         Some(project_id),
-        &title,
+        title,
         crate::work_item::task_status_semantic("draft"),
         Some(actor.principal_id),
     )
@@ -295,7 +295,7 @@ pub async fn create_product_task(
         "task",
         task_id,
         req.execution_project_id,
-        &title,
+        title,
         crate::work_item::task_status_semantic("draft"),
         Some(actor.principal_id),
     )
@@ -631,7 +631,7 @@ pub async fn update_task(
         // ready 受控转换点不论路径（唯一状态直写入口 = 本函数）。
         if new_status == TaskStatus::Ready {
             if let Some(violations) =
-                crate::work_package_traceability::tr3_ready_gate(&mut *tx, task_id)
+                crate::work_package_traceability::tr3_ready_gate(&mut tx, task_id)
                     .await
                     .map_err(PmWriteError::Db)?
             {

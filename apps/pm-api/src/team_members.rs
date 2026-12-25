@@ -374,7 +374,7 @@ fn authorize(snap: ChangeSnapshot, op: &MemberOp, actor_id: Uuid) -> DecisionRes
         }
 
         MemberOp::SetRole { principal_id, role } => {
-            let Some(role) = TeamRole::parse(&role) else {
+            let Some(role) = TeamRole::parse(role) else {
                 return Err((
                     "ROLE_MUST_BE_MEMBER".to_string(),
                     "team role must be owner or member".to_string(),

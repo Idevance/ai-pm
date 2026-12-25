@@ -54,6 +54,7 @@ async fn seed(pool: &PgPool, code: &str) -> (Uuid, Uuid, Uuid) {
 }
 
 /// 直插一条 context item（绕过 API，聚焦投影逻辑）。
+#[allow(clippy::too_many_arguments)] // 测试夹具直插面字段齐写，打包结构反增映射层
 async fn insert_item(
     pool: &PgPool,
     tenant_id: Uuid,

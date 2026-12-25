@@ -32,6 +32,7 @@ fn get(uri: &str) -> Request<Body> {
         .unwrap()
 }
 
+#[allow(dead_code)] // 夹具备用路径，本文件用例暂未接线
 async fn body_json(response: axum::response::Response) -> (StatusCode, serde_json::Value) {
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();

@@ -554,12 +554,11 @@ async fn lifecycle_terminalize_supersedes_worker(pool: PgPool) {
         .await
         .unwrap()
         .is_empty());
-    let (status): (String,) =
-        sqlx::query_as("SELECT status FROM goal_chat.execution WHERE id = $1")
-            .bind(exec)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let status: (String,) = sqlx::query_as("SELECT status FROM goal_chat.execution WHERE id = $1")
+        .bind(exec)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(status.0, "cancelled");
 }
 
@@ -682,12 +681,11 @@ async fn claim_skips_inactive_goal_chat(pool: PgPool) {
         .await
         .unwrap()
         .is_empty());
-    let (status): (String,) =
-        sqlx::query_as("SELECT status FROM goal_chat.execution WHERE id = $1")
-            .bind(exec)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let status: (String,) = sqlx::query_as("SELECT status FROM goal_chat.execution WHERE id = $1")
+        .bind(exec)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(status.0, "queued", "预扫描不改变候选状态");
 }
 

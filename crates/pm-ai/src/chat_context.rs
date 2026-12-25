@@ -248,10 +248,7 @@ pub async fn build_chat_context_with_objects(
             let room = remaining.saturating_sub(body_chars);
             if room > 0 {
                 let taken: String = text.chars().take(room).collect();
-                body.push_str(
-                    "
-",
-                );
+                body.push('\n');
                 body.push_str(&taken);
                 body_chars += taken.chars().count() + 1;
             }

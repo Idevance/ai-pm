@@ -3,12 +3,13 @@ use super::*;
 /// 项目下可并存多把 key；仓库可经 `project_repository.ssh_key_id` 绑定一把，
 /// 未绑定的仓库回退「项目默认 key」（`is_default`）→ 最新 active。
 /// 迁移 0022：PK=(id)、UNIQUE (project_id, label)（同名导入 = 替换该把）。
-
+///
 /// 列出项目所有密钥（含已吊销），默认把排最前，其余按创建时间倒序。
 pub async fn list_ssh_keys(
     pool: &PgPool,
     project_id: Uuid,
 ) -> Result<Vec<SshKeyView>, RepositoryError> {
+    #[allow(clippy::type_complexity)] // sqlx 行解构元组（SSH key 行投影），type alias 反增一处间接
     let rows: Vec<(Uuid, String, String, String, String, bool, DateTime<Utc>)> = sqlx::query_as(
         "SELECT id, label, public_key, fingerprint, status, is_default, created_at \
          FROM integration.project_ssh_key WHERE project_id = $1 \
@@ -39,6 +40,7 @@ async fn default_key_view(
     pool: &PgPool,
     project_id: Uuid,
 ) -> Result<Option<SshKeyView>, RepositoryError> {
+    #[allow(clippy::type_complexity)] // sqlx 行解构元组（SSH key 行投影），type alias 反增一处间接
     let row: Option<(Uuid, String, String, String, String, bool, DateTime<Utc>)> = sqlx::query_as(
         "SELECT id, label, public_key, fingerprint, status, is_default, created_at \
          FROM integration.project_ssh_key \
@@ -283,6 +285,8 @@ pub async fn rename_ssh_key(
         MAX_KEY_LABEL_LEN,
     )?;
     let mut tx = pool.begin().await?;
+    #[allow(clippy::type_complexity)]
+    // sqlx 行解构元组（SSH key 改名回读投影），type alias 反增一处间接
     let row: Option<(Uuid, String, String, String, bool, String, DateTime<Utc>)> = sqlx::query_as(
         "UPDATE integration.project_ssh_key SET label = $3, updated_at = now() \
              WHERE id = $1 AND project_id = $2 \

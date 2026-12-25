@@ -125,7 +125,7 @@ async fn triage_materials(
 }
 
 pub(crate) fn router() -> axum::Router<AppState> {
-    use axum::routing::{get, post};
+    use axum::routing::get;
     axum::Router::new()
         .route(
             "/v1/pm/issues/{issue_id}/defect-refs",

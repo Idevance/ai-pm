@@ -258,7 +258,7 @@ async fn reopen_reaccept_lifecycle_preserves_history(pool: PgPool) {
     );
 
     // ⑥ 对非 accepted 里程碑 reopen → 拒绝。
-    let err = ma::reopen_milestone(
+    let _err = ma::reopen_milestone(
         &pool,
         pm_domain::SYSTEM_TENANT,
         fx.project_id,

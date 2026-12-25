@@ -115,6 +115,8 @@ async fn prepare_and_submit(
         };
 
         // ③ 锁 Task 行 + 复核 ready（派发语义的「waiting」前置）。
+        #[allow(clippy::type_complexity)]
+        // sqlx 行解构元组（Task 派发投影），type alias 反增一处间接
         let task: Option<(String, bool, Option<String>, String, Option<String>)> = sqlx::query_as(
             "SELECT status, retry_exhausted, task_type, title, description \
                    FROM delivery.task WHERE id = $1 AND project_id = $2 FOR UPDATE",
@@ -213,7 +215,7 @@ async fn prepare_and_submit(
 
         let mut prompt = format!("# {}\n", title);
         if let Some(description) = description {
-            prompt.push_str("\n");
+            prompt.push('\n');
             prompt.push_str(&description);
         }
         (prompt, request_id)

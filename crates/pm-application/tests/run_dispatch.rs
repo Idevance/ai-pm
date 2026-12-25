@@ -1350,7 +1350,7 @@ async fn seed_second_ready_run(pool: &PgPool, project_id: Uuid) -> Uuid {
 }
 
 /// 种一台 runner 设备并返回 device_id（owner 须先入 tenant_member）。
-async fn seed_runner_device(pool: &PgPool, project_id: Uuid, owner: Uuid, name: &str) -> Uuid {
+async fn seed_runner_device(pool: &PgPool, _project_id: Uuid, owner: Uuid, name: &str) -> Uuid {
     sqlx::query(
         "INSERT INTO core.tenant_member (tenant_id, principal_id, role) \
          VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING",

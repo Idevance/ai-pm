@@ -63,7 +63,7 @@ async fn require_read_access(
     if tenant_id != principal.tenant_id {
         return Err(ApiError::NotFound("project not found"));
     }
-    require_project_visible(&state.pool, project_id, &principal).await?;
+    require_project_visible(&state.pool, project_id, principal).await?;
     Ok(tenant_id)
 }
 

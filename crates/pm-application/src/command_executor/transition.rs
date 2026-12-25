@@ -144,10 +144,9 @@ pub(crate) async fn apply_task_transition(
     // 命令通道（E5 整批确认）、调度解锁（D7/D8）、领取路径全部经本入口。
     // 只报告违规并阻止该迁移，不改写任何指向。
     if to == TaskStatus::Ready {
-        if let Some(violations) =
-            crate::work_package_traceability::tr3_ready_gate(&mut **tx, task_id)
-                .await
-                .map_err(db_err)?
+        if let Some(violations) = crate::work_package_traceability::tr3_ready_gate(tx, task_id)
+            .await
+            .map_err(db_err)?
         {
             return Err(CommandError::Validation(format!(
                 "TR3 task contract incomplete: {}",
@@ -160,7 +159,7 @@ pub(crate) async fn apply_task_transition(
     // Product 不阻塞（历史保留）。这是单点执法：review complete_task / D2
     // 命令通道 / MCP 全部 completed 迁移都经过本入口。
     if to == TaskStatus::Completed {
-        crate::task_products::acceptance_gate(&mut **tx, task_id)
+        crate::task_products::acceptance_gate(tx, task_id)
             .await
             .map_err(db_err)?
             .map_err(|unsatisfied| {

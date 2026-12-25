@@ -129,6 +129,7 @@ pub struct Page {
 }
 
 #[async_trait]
+#[allow(clippy::too_many_arguments)] // 授权上下文查询签名（租户+主体+对象+分页面），打包结构反增映射层
 pub trait RunRepo: Send + Sync {
     /// ACP-07 守卫①：run 存在于调用者租户 + 调用者租户角色。
     async fn run_authorization_ctx(

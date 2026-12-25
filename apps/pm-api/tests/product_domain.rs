@@ -105,7 +105,7 @@ async fn team_world(pool: PgPool) -> (axum::Router, Uuid, Uuid, Uuid) {
 /// provision + 激活 + 入 Team 名册（两步 helper 的 Pool 版）。
 async fn seed_member(
     app: &axum::Router,
-    pool: &PgPool,
+    _pool: &PgPool,
     team_id: Uuid,
     owner_token: &str,
     sub: &str,
@@ -142,6 +142,7 @@ struct ProductWorld {
     /// Product Owner（= Team Owner 兼任首位 Owner）。
     product_id: Uuid,
     /// Product Member（普通成员）。
+    #[allow(dead_code)] // 夹具记账字段，断言经 token 角色间接覆盖
     member_id: Uuid,
     /// Team Member 但**不是** Product Member（DR-PA-01 关键断言用）。
     outsider_id: Uuid,
@@ -202,7 +203,7 @@ fn members_uri(product_id: Uuid) -> String {
 #[sqlx::test(migrations = "../../migrations")]
 async fn create_requires_team_membership(pool: PgPool) {
     let (app, _t, team_id, owner_token) = {
-        let (app, _t, team_id, owner) = team_world(pool.clone()).await;
+        let (app, _t, team_id, _owner) = team_world(pool.clone()).await;
         (app, _t, team_id, token_for("usr-owner", 1))
     };
     // Team Member（owner 授予 member 行）→ 201，且创建者落 Owner 行。

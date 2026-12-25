@@ -57,6 +57,7 @@ impl Drop for EnvGuard {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+#[allow(clippy::await_holding_lock)] // 有意为之：ENV_LOCK 串行化进程级 env 改写，锁故意贯穿整个测试体
 async fn runner_manifest_and_binary_downloads_work_without_auth(pool: PgPool) {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("aipm-runner-dist-{}", uuid::Uuid::new_v4()));
@@ -206,6 +207,7 @@ async fn runner_manifest_and_binary_downloads_work_without_auth(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+#[allow(clippy::await_holding_lock)] // 有意为之：ENV_LOCK 串行化进程级 env 改写，锁故意贯穿整个测试体
 async fn runner_manifest_handles_missing_dist_dir_gracefully(pool: PgPool) {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let missing =

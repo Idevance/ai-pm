@@ -5,8 +5,6 @@
 //! task_waiting('needs_decision') 阻塞领取且 decide 后解除、**未回应不得视为
 //! 同意**（无任何自动 decided 路径——pending 长存且 claim 保持拒绝）。
 
-use std::sync::Arc;
-
 use pm_application::actor::AuditActor;
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::human_consultation::{
@@ -14,7 +12,6 @@ use pm_application::human_consultation::{
     start_consultation, supersede_consultation, ConsultationError,
 };
 use pm_application::run_dispatch::{claim_once, ClaimKind, DispatchMode, RunDispatchConfig};
-use pm_application::PolicyEngine;
 use pm_domain::SYSTEM_TENANT;
 use sqlx::PgPool;
 use uuid::Uuid;

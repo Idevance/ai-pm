@@ -42,7 +42,7 @@ async fn require_design_visible(
         .design_project_id(principal.tenant_id, design_id)
         .await?
         .ok_or(ApiError::NotFound("design not found"))?;
-    require_project_visible(&state.pool, project_id, &principal).await?;
+    require_project_visible(&state.pool, project_id, principal).await?;
     Ok(project_id)
 }
 
@@ -55,7 +55,7 @@ async fn require_adr_visible(
         .adr_project_id(principal.tenant_id, adr_id)
         .await?
         .ok_or(ApiError::NotFound("adr not found"))?;
-    require_project_visible(&state.pool, project_id, &principal).await?;
+    require_project_visible(&state.pool, project_id, principal).await?;
     Ok(project_id)
 }
 

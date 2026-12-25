@@ -39,7 +39,7 @@ async fn require_plan_visible(
         .plan_project_id(principal.tenant_id, plan_id)
         .await?
         .ok_or(ApiError::NotFound("task plan not found"))?;
-    require_project_visible(&state.pool, project_id, &principal).await?;
+    require_project_visible(&state.pool, project_id, principal).await?;
     Ok(project_id)
 }
 

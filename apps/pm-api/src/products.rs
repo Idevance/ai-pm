@@ -102,7 +102,7 @@ fn api_err(err: ProductError) -> Response {
         ProductError::Conflict(m) => {
             (StatusCode::CONFLICT, Json(json!({ "message": m }))).into_response()
         }
-        ProductError::Forbidden(m) => err_forbidden(&m),
+        ProductError::Forbidden(m) => err_forbidden(m),
         ProductError::RuleRejected(code, message) => match code.as_str() {
             "team_member_required"
             | "not_a_product_member"
