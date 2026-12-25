@@ -11,8 +11,76 @@
 //!   基础设施事实，不是业务完成凭证；
 //! - 重试与重试标识由业务侧（Outbox dispatch loop）决策，SDK 不做持久重试。
 
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 use uuid::Uuid;
+
+/// `credential.kind` v1 词表单值（135 凭据族；PLATFORM-001 0.3 §3.1 / D27-10）。
+pub const CREDENTIAL_KIND_CPK_API_KEY: &str = "cpk_api_key";
+
+/// `mcp_registration.transport` v1 词表：HTTP（closed vocabulary，SEM 400 拒绝越值）。
+pub const MCP_TRANSPORT_HTTP: &str = "http";
+/// `mcp_registration.transport` v1 词表：SSE。
+pub const MCP_TRANSPORT_SSE: &str = "sse";
+
+/// bootstrap 对象（PLATFORM-001 0.3 §3.1；closed set，SEM 逐层
+/// `deny_unknown_fields`）。`bootstrap_reference` v1 = execution_id 同值
+/// （D27-2）；`instruction_profile` v1 词表单值 `opencode-cli-bootstrap-v1`
+/// （D27-3，模板权威单源落 Runner 仓库）；`launch_metadata` v1 = 空对象
+/// `{}`（allowlist 为空，新字段须协议修订逐字段进入）。
+///
+/// 成对纪律（WP-B 跨工包口径）：`bootstrap` 与 `credential` 必须**成对在场或
+/// 成对缺席**——任一单边 SEM 受理 400。派发装配侧恒成对填充（凭据签发失败
+/// fail-closed 跳过派发）；adapter 层另有防御校验。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemExecutionBootstrap {
+    /// 不透明引导引用。v1 = `execution_id` 的 UUID 字符串形态（D27-2）。
+    pub bootstrap_reference: String,
+    /// Runner 侧固定引导指令模板标识（v1 单值，见协议 §3.1 / D27-3）。
+    pub instruction_profile: String,
+    /// 非机密、非业务启动字段。v1 必须为空映射（线形态 `{}`）。
+    pub launch_metadata: BTreeMap<String, String>,
+}
+
+/// MCP 注册回显（135 `McpRegistration` 同形先例）。四字段来自派发配置
+/// （env/常量配置面）；`url` = harness 实际连接的 MCP 面（D27-10 双 URL
+/// 约定：redeem 基址是 SEM 协议固定端点，二者不得假设同基）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemExecutionMcpRegistration {
+    pub server_name: String,
+    pub url: String,
+    pub header_name: String,
+    /// `http` | `sse`（closed vocabulary）。
+    pub transport: String,
+}
+
+/// harness 设备凭据（D27-10；135 setup_ticket 先例的最小适配）。
+///
+/// **TB-013**：`value` 明文只在签发瞬间经手并进 wire 载荷，日志/审计/测试
+/// 断言零明文（本类型的 [`Debug`] 手工实现按 `***` 脱敏）。SEM 受理时
+/// AES-256-GCM vault 封存，claim 时签发一次性 `(runner, execution)` 票。
+#[derive(Clone, PartialEq, Eq)]
+pub struct SemExecutionCredential {
+    /// v1 词表单值 `cpk_api_key`（[`CREDENTIAL_KIND_CPK_API_KEY`]）。
+    pub kind: String,
+    /// 凭据明文（≤ 8 KiB；仅签发瞬间经手，TB-013）。
+    pub value: String,
+    /// 凭据标识（SEM 记账/指纹关联用；来自派发配置）。
+    pub key_id: String,
+    pub mcp_registration: SemExecutionMcpRegistration,
+}
+
+impl std::fmt::Debug for SemExecutionCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SemExecutionCredential")
+            .field("kind", &self.kind)
+            .field("value", &"***") // TB-013：明文永不进日志/调试输出
+            .field("key_id", &self.key_id)
+            .field("mcp_registration", &self.mcp_registration)
+            .finish()
+    }
+}
 
 /// 提交执行请求（Platform → SEM）。
 #[derive(Debug, Clone)]
@@ -25,8 +93,11 @@ pub struct SemExecutionRequest {
     /// 不透明 prompt 的 content type（SEM 不解释内容）。
     pub prompt_content_type: String,
     /// 不透明 prompt 内容（SEM 按 opaque bytes 传输）。
+    ///
+    /// 0.3 §3.2 / D27-4 迁移后：固定非业务占位文本；业务内容（title/
+    /// description/指令/验收标准）**禁止**进入本字段（TB-007）。
     pub prompt_body: String,
-    /// Harness 配置档标识（由 Runner 侧解释）。
+    /// Harness 配置档标识（由 Runner 侧解释；选型语义归 ai-pm 映射配置，D27-5）。
     pub harness_profile: String,
     /// Runner 能力要求（如 `["linux", "docker"]`）。
     pub runner_capabilities: Vec<String>,
@@ -34,6 +105,11 @@ pub struct SemExecutionRequest {
     pub supervision_mode: String,
     /// 业务关联 id（Task/Run 维度的可追溯锚点，可选）。
     pub correlation_id: Option<Uuid>,
+    /// bootstrap 对象（与 `credential` 成对在场/缺席；见
+    /// [`SemExecutionBootstrap`]）。
+    pub bootstrap: Option<SemExecutionBootstrap>,
+    /// harness 设备凭据（与 `bootstrap` 成对；见 [`SemExecutionCredential`]）。
+    pub credential: Option<SemExecutionCredential>,
 }
 
 /// 提交受理结果（202：SEM 持久化受理，非 Runner 绑定凭证）。

@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use idevance_sem_protocol::{
-    BoundReleaseRequest, ExecutionReleaseRequest, ExecutionRequest, ExpectedBindingBound,
+    BoundReleaseRequest, ExecutionCredential, ExecutionCredentialKind, ExecutionMcpRegistration,
+    ExecutionMcpTransport, ExecutionReleaseRequest, ExecutionRequest, ExpectedBindingBound,
     ExpectedBindingUnbound, Prompt, ReleaseDisposition, RunnerRequirements, StopPolicy,
     StopPolicyMode, SupervisionMode, UnboundReleaseRequest,
 };
@@ -24,9 +25,9 @@ use idevance_sem_sdk::{
 use uuid::Uuid;
 
 use pm_application::sem_execution::{
-    SemExecutionAcceptance, SemExecutionPort, SemExecutionRead as PortExecutionRead,
-    SemExecutionRequest, SemExecutionSnapshot, SemPortError, SemReleaseAcceptance,
-    SemReleaseRequest,
+    SemExecutionAcceptance, SemExecutionBootstrap, SemExecutionCredential, SemExecutionPort,
+    SemExecutionRead as PortExecutionRead, SemExecutionRequest, SemExecutionSnapshot, SemPortError,
+    SemReleaseAcceptance, SemReleaseRequest,
 };
 
 /// bound release 的默认优雅停止窗口（秒）。
@@ -139,6 +140,53 @@ fn disposition_str(d: ReleaseDisposition) -> &'static str {
     }
 }
 
+/// port bootstrap DTO → 协议 wire DTO（0.3 §3.1；closed set，
+/// `deny_unknown_fields` 由协议 crate 保证）。
+fn execution_bootstrap(
+    bootstrap: SemExecutionBootstrap,
+) -> idevance_sem_protocol::ExecutionBootstrap {
+    idevance_sem_protocol::ExecutionBootstrap {
+        bootstrap_reference: bootstrap.bootstrap_reference,
+        instruction_profile: bootstrap.instruction_profile,
+        launch_metadata: bootstrap.launch_metadata,
+    }
+}
+
+/// port credential DTO → 协议 wire DTO（D27-10）。kind/transport 词表越值
+/// → `Config`（fail-closed，未触网先拒）。
+fn execution_credential(
+    credential: SemExecutionCredential,
+) -> Result<ExecutionCredential, SemPortError> {
+    let kind = match credential.kind.as_str() {
+        "cpk_api_key" => ExecutionCredentialKind::CpkApiKey,
+        other => {
+            return Err(SemPortError::Config(format!(
+                "unknown credential kind: {other}"
+            )))
+        }
+    };
+    let transport = match credential.mcp_registration.transport.as_str() {
+        "http" => ExecutionMcpTransport::Http,
+        "sse" => ExecutionMcpTransport::Sse,
+        other => {
+            return Err(SemPortError::Config(format!(
+                "unknown MCP transport: {other}"
+            )))
+        }
+    };
+    Ok(ExecutionCredential {
+        kind,
+        value: credential.value,
+        key_id: credential.key_id,
+        mcp_registration: ExecutionMcpRegistration {
+            server_name: credential.mcp_registration.server_name,
+            url: credential.mcp_registration.url,
+            header_name: credential.mcp_registration.header_name,
+            transport,
+        },
+    })
+}
+
 #[async_trait]
 impl SemExecutionPort for SemSdkAdapter {
     async fn submit_execution(
@@ -146,6 +194,18 @@ impl SemExecutionPort for SemSdkAdapter {
         request: SemExecutionRequest,
     ) -> Result<SemExecutionAcceptance, SemPortError> {
         let supervision = supervision_mode(&request.supervision_mode)?;
+        // 成对纪律（WP-B 跨工包口径；0.3 §3.1）：bootstrap 与 credential 成对
+        // 在场或成对缺席，任一单边 SEM 受理 400——这里未触网先拒（fail-closed）。
+        let (bootstrap, credential) = match (request.bootstrap, request.credential) {
+            (None, None) => (None, None),
+            (Some(b), Some(c)) => (Some(execution_bootstrap(b)), Some(execution_credential(c)?)),
+            _ => {
+                return Err(SemPortError::Config(
+                    "bootstrap and credential must be paired (both present or both absent; PLATFORM-001 0.3 §3.1)"
+                        .to_string(),
+                ))
+            }
+        };
         let sdk_request = SubmitExecutionRequest {
             request_id: request.request_id,
             message_id: Uuid::new_v4(),
@@ -161,6 +221,8 @@ impl SemExecutionPort for SemSdkAdapter {
                     capabilities: request.runner_capabilities,
                     supervision_mode: supervision,
                 },
+                bootstrap,
+                credential,
             },
         };
         let envelope = self
