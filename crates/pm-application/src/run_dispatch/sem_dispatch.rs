@@ -21,7 +21,13 @@
 //!   `instruction_profile` = `opencode-cli-bootstrap-v1`、`launch_metadata` =
 //!   `{}`）与 `credential`（harness 设备凭据，D27-10）**成对**填充；
 //! - 凭据签发失败 → 整个派发跳过（fail-closed，同 env 缺失先例），绝不发
-//!   无凭据 bootstrap 派发。
+//!   无凭据 bootstrap 派发；
+//! - **歧义结局 reconcile（C-1 / §1A-4 / §3）**：凭据每轮轮换（hash-only 明文
+//!   不可复现）使同键重试的 canonical payload 必然变化 → SEM 对同键不同载荷
+//!   确定性 409。409 不可盲目重试——以 execution_id 读回对账：快照在场 =
+//!   此前已被受理（响应丢失的歧义结局）→ 按 ⑦ 落账交 sync_round 驱动；仅
+//!   GET 404（SEM 从未受理）才允许下一轮轮换凭据重提；GET 其他失败 → 本轮
+//!   跳过、下一轮重试 reconcile。
 //!
 //! 装配方（worker）负责 port 与载荷配置的有无：任一 SEM/凭据配置缺失 →
 //! 不调用本模块（fail-closed，派发步直接跳过）。
@@ -44,6 +50,7 @@ const PROMPT_PLACEHOLDER_BODY: &str = "Task context is delivered via the idevanc
 /// bootstrap 引导指令模板 v1 词表单值（D27-3）——常量定义在
 /// [`super::sem_credential`]（协议 crate 常量的本地锚）。
 use super::sem_credential::INSTRUCTION_PROFILE_V1;
+use crate::sem_execution::{SemExecutionRead, SemPortError};
 
 /// 监管模式（Runner 默认 unattended）。
 const SUPERVISION_MODE: &str = "unattended";
@@ -300,10 +307,69 @@ async fn prepare_and_submit(
         bootstrap: Some(bootstrap),
         credential: Some(credential),
     };
-    let acceptance = match port.submit_execution(request).await {
-        Ok(acceptance) => acceptance,
+    // ⑥.5 歧义结局纪律（PLATFORM-001 0.3 §3「Timeout/lost response is an unknown
+    // outcome. AI-PM reconciles or retries with the same key」/ §1A-4）：凭据每轮
+    // 轮换（明文 hash-only 不可复现）使同键重试的 canonical payload 必然变化——
+    // SEM 对「同键不同载荷」确定性 409（幂等哈希覆盖含凭据全量载荷，WP-B 评审
+    // §9 观察 1）。因此 409 不可盲目重试：以 execution_id 读回对账（reconcile）——
+    // 快照在场 = 此前提交已被 SEM 持久受理（响应丢失/超时的歧义结局）→ 按 ⑦ 同款
+    // 落账，交 sync_round 驱动；**仅 GET 404（SEM 从未受理）才允许下一轮轮换凭据
+    // 重提**；GET 其他失败 → 本轮跳过，下一轮重试 reconcile，不做轮换决断。
+    let (acceptance, reconciled) = match port.submit_execution(request).await {
+        Ok(acceptance) => (acceptance, false),
+        Err(SemPortError::IdempotencyConflict) => match port.get_execution(run_id, None).await {
+            Ok(SemExecutionRead::Modified { snapshot, .. }) => {
+                tracing::info!(
+                    run = %run_id,
+                    request_id = %request_id,
+                    "SEM 409 with rotated credential: execution already accepted (ambiguous outcome); reconciling acceptance locally"
+                );
+                (
+                    crate::sem_execution::SemExecutionAcceptance {
+                        execution_id: run_id,
+                        accepted_at: snapshot.observed_at.clone(),
+                    },
+                    true,
+                )
+            }
+            Ok(SemExecutionRead::NotModified { etag }) => {
+                // 防御分支：无条件读（condition=None）经 adapter 不会产生 304；
+                // 若出现，资源在场即视为已受理（时刻未知，审计如实留空）。
+                tracing::info!(
+                    run = %run_id,
+                    request_id = %request_id,
+                    etag = %etag,
+                    "SEM 409 + conditional read unchanged: execution exists; reconciling acceptance locally"
+                );
+                (
+                    crate::sem_execution::SemExecutionAcceptance {
+                        execution_id: run_id,
+                        accepted_at: String::new(),
+                    },
+                    true,
+                )
+            }
+            Err(SemPortError::NotFound) => {
+                tracing::info!(
+                    run = %run_id,
+                    request_id = %request_id,
+                    "SEM 409 but execution unknown to SEM (never accepted); rotating credential and resubmitting next round"
+                );
+                return Ok(false);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    run = %run_id,
+                    request_id = %request_id,
+                    error = %error,
+                    "SEM 409 reconcile read failed; skipping round (no rotation decision without reconcile)"
+                );
+                return Ok(false);
+            }
+        },
         Err(error) => {
-            // 幂等键已持久化：下一轮对同一 Run 复用同一 request_id 重试。
+            // 其余失败（传输/拒绝等）：幂等键已持久化，下一轮对同一 Run 复用同一
+            // request_id 重试；若此前已被受理，将在 409 reconcile 路径闭环。
             tracing::warn!(
                 run = %run_id,
                 request_id = %request_id,
@@ -338,6 +404,7 @@ async fn prepare_and_submit(
                 "execution_id": run_id,
                 "request_id": request_id,
                 "accepted_at": acceptance.accepted_at,
+                "reconciled": reconciled,
                 "harness_device_id": issued.device_id,
                 "channel": "sem",
             }),

@@ -24,9 +24,13 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 /// 脚本化 mock：submit 按 script 依次出栈；每次调用记录完整请求（迁移断言用）。
+/// `reads` 预置 get_execution 脚本（409 reconcile 场景）；未预置而调用 = panic
+/// （既有用例据此断言「派发步不得读执行」）。
 struct MockSemPort {
     calls: Mutex<Vec<SemExecutionRequest>>,
     script: Mutex<VecDeque<Result<SemExecutionAcceptance, SemPortError>>>,
+    reads: Mutex<VecDeque<Result<SemExecutionRead, SemPortError>>>,
+    read_calls: Mutex<Vec<Uuid>>,
 }
 
 impl MockSemPort {
@@ -34,11 +38,23 @@ impl MockSemPort {
         Self {
             calls: Mutex::new(Vec::new()),
             script: Mutex::new(script.into()),
+            reads: Mutex::new(VecDeque::new()),
+            read_calls: Mutex::new(Vec::new()),
         }
+    }
+
+    /// 409 reconcile 场景：预置 get_execution 脚本（按调用次序出栈）。
+    fn with_reads(self, reads: Vec<Result<SemExecutionRead, SemPortError>>) -> Self {
+        *self.reads.lock().unwrap() = reads.into();
+        self
     }
 
     fn calls(&self) -> Vec<SemExecutionRequest> {
         self.calls.lock().unwrap().clone()
+    }
+
+    fn read_calls(&self) -> Vec<Uuid> {
+        self.read_calls.lock().unwrap().clone()
     }
 }
 
@@ -58,10 +74,16 @@ impl SemExecutionPort for MockSemPort {
 
     async fn get_execution(
         &self,
-        _execution_id: Uuid,
+        execution_id: Uuid,
         _condition: Option<String>,
     ) -> Result<SemExecutionRead, SemPortError> {
-        panic!("dispatch_round must not read executions")
+        // reconcile 场景（409 后读回）必须以 execution_id 对账。
+        self.read_calls.lock().unwrap().push(execution_id);
+        self.reads
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("read script exhausted (unexpected get_execution)")
     }
 
     async fn request_release(
@@ -69,6 +91,21 @@ impl SemExecutionPort for MockSemPort {
         _request: SemReleaseRequest,
     ) -> Result<SemReleaseAcceptance, SemPortError> {
         panic!("dispatch_round must not release executions")
+    }
+}
+
+/// reconcile 快照（observed_at 供受理落账 accepted_at 复用）。
+fn reconcile_snapshot_read(execution_id: Uuid) -> SemExecutionRead {
+    SemExecutionRead::Modified {
+        etag: Some("\"v1\"".to_string()),
+        snapshot: SemExecutionSnapshot {
+            execution_id,
+            infrastructure_state: "Bound".to_string(),
+            binding_epoch: Some(1),
+            runner_id: Some(Uuid::new_v4()),
+            observed_at: "2026-01-01T00:00:01Z".to_string(),
+            version: 1,
+        },
     }
 }
 
@@ -475,6 +512,183 @@ async fn dispatch_round_skips_when_credential_issuance_fails(pool: PgPool) {
         1
     );
     assert_eq!(port.calls().len(), 1);
+}
+
+/// C-1（歧义结局）：同键 + 轮换凭据 → SEM 409（幂等哈希覆盖含凭据全量载荷）
+/// → reconcile 快照在场 = 此前提交已被受理（响应丢失/超时）→ 按 ⑦ 落账
+/// （executor_kind='sem' + reconciled 审计标记），**不再轮换空转**；已受理 Run
+/// 退出派发候选。
+#[sqlx::test(migrations = "../../migrations")]
+async fn dispatch_round_reconciles_409_to_accepted_execution(pool: PgPool) {
+    let (_project_id, _task_id, run_id) = seed_eligible_run(&pool, "SEM-REC1").await;
+    let port = MockSemPort::new(vec![Err(SemPortError::IdempotencyConflict)])
+        .with_reads(vec![Ok(reconcile_snapshot_read(run_id))]);
+
+    let submitted = dispatch_round(&pool, &port, &cfg(), &payload_cfg())
+        .await
+        .unwrap();
+    assert_eq!(
+        submitted, 1,
+        "409 + reconcile found must record the acceptance"
+    );
+
+    // reconcile 恰好一次，且以 execution_id 对账（§3「AI-PM reconciles」）。
+    assert_eq!(port.read_calls(), vec![run_id]);
+    // 本轮仅一次提交尝试：409 后不再轮换重提。
+    assert_eq!(port.calls().len(), 1);
+
+    // 落账：executor_kind='sem'（交 sync_round 驱动）。
+    let (executor_kind, sem_request_id): (Option<String>, Option<Uuid>) =
+        sqlx::query_as("SELECT executor_kind, sem_request_id FROM delivery.task_run WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(executor_kind.as_deref(), Some("sem"));
+    assert!(sem_request_id.is_some());
+
+    // 受理审计：reconciled 标记 + 快照时刻复用为 accepted_at。
+    let after: serde_json::Value = sqlx::query_scalar(
+        "SELECT after_data FROM governance.audit_log \
+          WHERE action = 'sem_dispatch_submitted' AND target_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after["reconciled"], serde_json::json!(true));
+    assert_eq!(
+        after["accepted_at"],
+        serde_json::json!("2026-01-01T00:00:01Z")
+    );
+
+    // 已受理 Run 不再进入派发候选（下一轮零提交、零轮换）。
+    let again = dispatch_round(&pool, &port, &cfg(), &payload_cfg())
+        .await
+        .unwrap();
+    assert_eq!(again, 0);
+    assert_eq!(port.calls().len(), 1);
+}
+
+/// C-1（真未受理）：409 后 reconcile GET 404 = SEM 从未受理 → 本轮跳过；
+/// 下一轮**轮换凭据**（value 必变）+ 同键重提成功——404 后轮换重提为契约
+/// 允许路径（键从未被受理，任意载荷安全）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn dispatch_round_rotates_and_resubmits_after_409_reconcile_404(pool: PgPool) {
+    let (_project_id, _task_id, run_id) = seed_eligible_run(&pool, "SEM-REC2").await;
+    let port = MockSemPort::new(vec![
+        Err(SemPortError::IdempotencyConflict),
+        acceptance(run_id),
+    ])
+    .with_reads(vec![Err(SemPortError::NotFound)]);
+
+    let first = dispatch_round(&pool, &port, &cfg(), &payload_cfg())
+        .await
+        .unwrap();
+    assert_eq!(first, 0, "409 + reconcile 404 must skip the round");
+    assert_eq!(port.read_calls(), vec![run_id]);
+
+    // 本轮零落账：Run 保持 queued、executor_kind 仍空。
+    let (executor_kind, status): (Option<String>, String) =
+        sqlx::query_as("SELECT executor_kind, status FROM delivery.task_run WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(executor_kind, None);
+    assert_eq!(status, "queued");
+
+    // 下一轮：轮换凭据重提（同键、value 必变）→ 成功。
+    let second = dispatch_round(&pool, &port, &cfg(), &payload_cfg())
+        .await
+        .unwrap();
+    assert_eq!(second, 1, "404 reconcile must allow rotated resubmission");
+    let calls = port.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].request_id, calls[1].request_id,
+        "retries reuse the same idempotency key"
+    );
+    assert_ne!(
+        calls[0].credential.as_ref().map(|c| c.value.clone()),
+        calls[1].credential.as_ref().map(|c| c.value.clone()),
+        "the 404-only path rotates the credential for resubmission"
+    );
+
+    // 正常受理落账（reconciled=false）。
+    let after: serde_json::Value = sqlx::query_scalar(
+        "SELECT after_data FROM governance.audit_log \
+          WHERE action = 'sem_dispatch_submitted' AND target_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after["reconciled"], serde_json::json!(false));
+}
+
+/// C-1（reconcile 不可达）：409 后 GET 传输失败 → 本轮跳过（无凭据轮换决断）；
+/// Run 保持 queued、零受理审计，下一轮重试 reconcile。
+#[sqlx::test(migrations = "../../migrations")]
+async fn dispatch_round_skips_when_409_reconcile_read_fails(pool: PgPool) {
+    let (_project_id, _task_id, run_id) = seed_eligible_run(&pool, "SEM-REC3").await;
+    let port = MockSemPort::new(vec![Err(SemPortError::IdempotencyConflict)])
+        .with_reads(vec![Err(SemPortError::Transport("reconcile boom".into()))]);
+
+    let submitted = dispatch_round(&pool, &port, &cfg(), &payload_cfg())
+        .await
+        .unwrap();
+    assert_eq!(submitted, 0, "reconcile read failure must skip the round");
+    assert_eq!(port.read_calls(), vec![run_id]);
+
+    let (executor_kind, status): (Option<String>, String) =
+        sqlx::query_as("SELECT executor_kind, status FROM delivery.task_run WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(executor_kind, None);
+    assert_eq!(status, "queued");
+
+    let audit: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance.audit_log \
+          WHERE action = 'sem_dispatch_submitted' AND target_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit, 0, "no acceptance must be recorded without reconcile");
+}
+
+/// 真未受理（提交直接 404，无 409 前提）：本轮跳过且**不触发读回**；
+/// 下一轮轮换同键重提成功。
+#[sqlx::test(migrations = "../../migrations")]
+async fn dispatch_round_rotates_after_direct_not_found(pool: PgPool) {
+    let (_project_id, _task_id, run_id) = seed_eligible_run(&pool, "SEM-REC4").await;
+    let port = MockSemPort::new(vec![Err(SemPortError::NotFound), acceptance(run_id)]);
+
+    let first = dispatch_round(&pool, &port, &cfg(), &payload_cfg())
+        .await
+        .unwrap();
+    assert_eq!(first, 0, "direct 404 must skip the round");
+    assert!(
+        port.read_calls().is_empty(),
+        "direct 404 must not trigger a reconcile read"
+    );
+
+    let second = dispatch_round(&pool, &port, &cfg(), &payload_cfg())
+        .await
+        .unwrap();
+    assert_eq!(second, 1);
+    let calls = port.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].request_id, calls[1].request_id);
+    assert_ne!(
+        calls[0].credential.as_ref().map(|c| c.value.clone()),
+        calls[1].credential.as_ref().map(|c| c.value.clone()),
+        "rotated credential on resubmission after true non-acceptance"
+    );
 }
 
 struct SyncReleaseMockPort {
