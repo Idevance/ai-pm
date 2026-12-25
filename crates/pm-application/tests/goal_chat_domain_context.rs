@@ -123,21 +123,41 @@ async fn seed_requirement_titled(
     id
 }
 
+/// DEV-TASK-140（0077）：WP 归属 Product——为种子建一次性 Team+Product。
+async fn seed_product_for_wp(pool: &PgPool, tenant_id: Uuid, suffix: &str) -> Uuid {
+    sqlx::query_scalar(
+        "WITH t AS ( \
+             INSERT INTO core.team (tenant_id, name) VALUES ($1, 'wp-team-' || $2) RETURNING id \
+         ), p AS ( \
+             INSERT INTO core.product (team_id, tenant_id, key, name, status) \
+             SELECT id, tenant_id, 'P-' || upper($2), 'wp-' || $2, 'normal' FROM t \
+             RETURNING id \
+         ) SELECT id FROM p",
+    )
+    .bind(tenant_id)
+    .bind(suffix)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 /// 带可辨识 code 的 work_package 种子。
 async fn seed_work_package_titled(
     pool: &PgPool,
     tenant_id: Uuid,
-    project_id: Uuid,
+    _project_id: Uuid,
     code: &str,
 ) -> Uuid {
     let id = Uuid::new_v4();
+    let product_id =
+        seed_product_for_wp(pool, tenant_id, &format!("{}{}", code, id.simple())).await;
     sqlx::query(
-        "INSERT INTO delivery.work_package (id, tenant_id, project_id, code, doc_key) \
+        "INSERT INTO delivery.work_package (id, tenant_id, product_id, code, doc_key) \
          VALUES ($1, $2, $3, $4, 'docs/wp.md')",
     )
     .bind(id)
     .bind(tenant_id)
-    .bind(project_id)
+    .bind(product_id)
     .bind(code)
     .execute(pool)
     .await
@@ -585,13 +605,14 @@ async fn registry_resolves_delivery_and_reports_unavailable_cognition(pool: PgPo
 
     // delivery.work_package：真实解析（title=code，摘要不虚构）。
     let wp_id = Uuid::new_v4();
+    let wp_product = seed_product_for_wp(&pool, acting.tenant_id, &wp_id.simple().to_string()).await;
     sqlx::query(
-        "INSERT INTO delivery.work_package (id, tenant_id, project_id, code, doc_key) \
+        "INSERT INTO delivery.work_package (id, tenant_id, product_id, code, doc_key) \
          VALUES ($1, $2, $3, 'WP-TEST', 'docs/wp.md')",
     )
     .bind(wp_id)
     .bind(acting.tenant_id)
-    .bind(project_id)
+    .bind(wp_product)
     .execute(&pool)
     .await
     .unwrap();

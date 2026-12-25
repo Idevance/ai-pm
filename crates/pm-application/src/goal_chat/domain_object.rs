@@ -285,11 +285,20 @@ impl DeliveryResolver {
             return Ok(unavailable(r#ref.clone(), REASON_OBJECT_NOT_FOUND));
         };
         let row: Option<(String, String, i64, DateTime<Utc>)> = match scope {
+            // DEV-TASK-140（0077）：WP 无 project 列（Product-owned）。Project
+            // 侧视图 = 经 active Product–Project link 关联到本 Project 的 WP；
+            // Product 侧 = owner Product 直接谓词（V0.15 §2.2/§3：link 语义、
+            // Product 上下文聚合读不要求 Project ACL）。
             DomainObjectScope::Project(project_id) => {
                 sqlx::query_as(
-                    "SELECT code, status, revision, updated_at \
-                   FROM delivery.work_package \
-                  WHERE tenant_id = $1 AND id = $2 AND project_id = $3",
+                    "SELECT w.code, w.status, w.revision, w.updated_at \
+                   FROM delivery.work_package w \
+                  WHERE w.tenant_id = $1 AND w.id = $2 \
+                    AND EXISTS (SELECT 1 FROM core.product_project_link l \
+                                 WHERE l.tenant_id = w.tenant_id \
+                                   AND l.project_id = $3 \
+                                   AND l.product_id = w.product_id \
+                                   AND l.withdrawn_at IS NULL)",
                 )
                 .bind(tenant_id)
                 .bind(object_id)
@@ -302,10 +311,7 @@ impl DeliveryResolver {
                     "SELECT w.code, w.status, w.revision, w.updated_at \
                    FROM delivery.work_package w \
                   WHERE w.tenant_id = $1 AND w.id = $2 \
-                    AND EXISTS (SELECT 1 FROM core.product_project_link l \
-                                 WHERE l.tenant_id = w.tenant_id \
-                                   AND l.product_id = $3 \
-                                   AND l.project_id = w.project_id)",
+                    AND w.product_id = $3",
                 )
                 .bind(tenant_id)
                 .bind(object_id)

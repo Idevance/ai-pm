@@ -198,8 +198,8 @@ async fn link(pool: &PgPool, tenant: Uuid, product: Uuid, project: Uuid) {
 
 async fn task(pool: &PgPool, tenant: Uuid, project: Uuid, title: &str) -> Uuid {
     sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, tenant_id) \
-         VALUES ($1, $2, 'awaiting_decision', $3) RETURNING id",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, tenant_id) \
+         VALUES ($1, $1, $2, 'awaiting_decision', $3) RETURNING id",
     )
     .bind(project)
     .bind(title)
