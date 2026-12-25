@@ -36,8 +36,8 @@ async fn seed_task(
 ) -> uuid::Uuid {
     let id = uuid::Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, priority, created_at, updated_at, tenant_id) \
-         VALUES ($1, $2, $3, 'draft', 'normal', now() - make_interval(secs => $4), now() - make_interval(secs => $4), \
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, priority, created_at, updated_at, tenant_id) \
+         VALUES ($1, $2, $2, $3, 'draft', 'normal', now() - make_interval(secs => $4), now() - make_interval(secs => $4), \
                  (SELECT tenant_id FROM core.project WHERE id = $2))",
     )
     .bind(id)
@@ -287,8 +287,8 @@ async fn milestones_list_scopes_orders_and_carries_task_link(pool: PgPool) {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, milestone_id, title, status, priority, tenant_id) \
-         VALUES ($1, $2, $3, 'linked', 'running', 'normal', \
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, milestone_id, title, status, priority, tenant_id) \
+         VALUES ($1, $2, $2, $3, 'linked', 'running', 'normal', \
                  (SELECT tenant_id FROM core.project WHERE id = $2))",
     )
     .bind(uuid::Uuid::new_v4())

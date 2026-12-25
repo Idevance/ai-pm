@@ -66,8 +66,8 @@ async fn policy_scope_accepts_all_levels_and_rejects_unknown(pool: PgPool) {
 async fn task_type_column_exists_and_is_nullable(pool: PgPool) {
     let (p, _a) = seed_project_actor(&pool, "MIG13B").await;
     sqlx::query(
-        "INSERT INTO delivery.task (project_id, title, status, revision, task_type, tenant_id) \
-         VALUES ($1, 't', 'ready', 1, 'refactor', \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, task_type, tenant_id) \
+         VALUES ($1, $1, 't', 'ready', 1, 'refactor', \
                  (SELECT tenant_id FROM core.project WHERE id = $1))",
     )
     .bind(p)

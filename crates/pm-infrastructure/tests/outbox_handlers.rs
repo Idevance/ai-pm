@@ -43,7 +43,7 @@ async fn seed_task(pool: &PgPool, code: &str, status: &str, assigned: bool) -> S
     // PA07-IMP-002：Run 建链要求 current_task_revision_id 非 NULL（fail-closed）
     // ——seed 三步：task → revision → 指针回写。
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, assignee_id, tenant_id)          VALUES ($1, 'seeded', $2, 1, $3,                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, assignee_id, tenant_id)          VALUES ($1, $1, 'seeded', $2, 1, $3,                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(project_id)
     .bind(status.to_string())
@@ -381,7 +381,7 @@ async fn role_version_id(pool: &PgPool, project_id: Uuid, role_key: &str) -> Uui
 async fn seed_ready_task_with_role(pool: &PgPool, project_id: Uuid, version_id: Uuid) -> Seeded {
     // PA07-IMP-002：Run 建链要求 current_task_revision_id 非 NULL（同 seed_task）。
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task            (project_id, title, status, revision, assignee_id, ai_role_version_id, tenant_id)          VALUES ($1, 'd2a', 'ready', 1, NULL, $2,                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
+        "INSERT INTO delivery.task            (project_id, owner_project_id, title, status, revision, assignee_id, ai_role_version_id, tenant_id)          VALUES ($1, $1, 'd2a', 'ready', 1, NULL, $2,                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(project_id)
     .bind(version_id)

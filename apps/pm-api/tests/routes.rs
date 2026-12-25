@@ -110,8 +110,8 @@ async fn post_events_accepts_then_replays_as_duplicate(pool: PgPool) {
 async fn seed_executed_proposal(pool: &PgPool, project_id: Uuid, actor_id: Uuid) -> Uuid {
     let task_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, revision, tenant_id) \
-         VALUES ($1, $2, 'SUP-TASK revert me', 'completed', 4, \
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $2, $2, 'SUP-TASK revert me', 'completed', 4, \
                  (SELECT tenant_id FROM core.project WHERE id = $2))",
     )
     .bind(task_id)

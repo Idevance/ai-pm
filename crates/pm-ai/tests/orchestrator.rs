@@ -132,8 +132,8 @@ async fn seed_world(pool: &sqlx::PgPool) -> Seed {
     .unwrap();
     sqlx::query(
         "INSERT INTO delivery.task \
-         (id, project_id, milestone_id, title, status, revision, tenant_id) \
-         VALUES ($1, $2, $3, 'TASK-102 implement cache layer', 'running', 7, \
+         (id, project_id, owner_project_id, milestone_id, title, status, revision, tenant_id) \
+         VALUES ($1, $2, $2, $3, 'TASK-102 implement cache layer', 'running', 7, \
                   (SELECT tenant_id FROM core.project WHERE id = $2))",
     )
     .bind(task_102_id())

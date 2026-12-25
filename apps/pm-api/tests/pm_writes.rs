@@ -34,8 +34,8 @@ async fn body_json(response: axum::response::Response) -> Value {
 async fn seed_pending_approval(pool: &PgPool, project_id: Uuid, actor_id: Uuid) -> Uuid {
     let task_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, revision, tenant_id) \
-         VALUES ($1, $2, 'DECIDE-TASK', 'running', 2, \
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $2, $2, 'DECIDE-TASK', 'running', 2, \
                  (SELECT tenant_id FROM core.project WHERE id = $2))",
     )
     .bind(task_id)
@@ -918,8 +918,8 @@ async fn seed_f2_world(
     .await
     .unwrap();
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (id, project_id, title, status, revision, tenant_id) \
-         VALUES ($1, $2, 'F2 task', 'draft', 1, $3) RETURNING id",
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $2, $2, 'F2 task', 'draft', 1, $3) RETURNING id",
     )
     .bind(Uuid::new_v4())
     .bind(project_id)

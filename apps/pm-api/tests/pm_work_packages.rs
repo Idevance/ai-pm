@@ -1,5 +1,8 @@
 //! DEV-TASK-075 · WorkPackage REST 端到端（增量 5）：
-//! REST 创建 → 证据登记 → 确定性评估 → outcome_achieved；跨项目 404。
+//! REST 创建 → 证据登记 → 确定性评估 → outcome_achieved。
+//! DEV-TASK-140：WP 创建迁移到 Product 面（`POST
+//! /v1/pm/products/{product_id}/work-packages`）；WP 键路由（详情/证据/评估）
+//! 授权从 Project 可见性改为 Product 成员闸——跨 Project membership 合法。
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
@@ -54,6 +57,38 @@ async fn send(pool: &PgPool, request: Request<Body>) -> (StatusCode, serde_json:
     )
 }
 
+/// DEV-TASK-140：建 Product（归属项目 owning Team）+ 挂 dev-off 为
+/// Product 成员（WP 路由授权 = Product 成员闸）。
+async fn seed_product(
+    pool: &PgPool,
+    project_id: Uuid,
+    name: &str,
+) -> Uuid {
+    let product_id: Uuid = sqlx::query_scalar(
+        "WITH t AS ( \
+             SELECT team_id AS id, tenant_id FROM core.project WHERE id = $2 \
+         ), p AS ( \
+             INSERT INTO core.product (team_id, tenant_id, key, name, status) \
+             SELECT id, tenant_id, 'P-' || upper(substring(gen_random_uuid()::text from 1 for 8)), $1, 'normal' FROM t RETURNING id \
+         ) SELECT id FROM p",
+    )
+    .bind(name)
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.product_member (product_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, (SELECT tenant_id FROM core.product WHERE id = $1), 'owner')",
+    )
+    .bind(product_id)
+    .bind(pm_api::auth::DEV_OFF_PRINCIPAL)
+    .execute(pool)
+    .await
+    .unwrap();
+    product_id
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn rest_create_evidence_evaluate_achieves(pool: PgPool) {
     let boot = bootstrap_project(
@@ -67,13 +102,14 @@ async fn rest_create_evidence_evaluate_achieves(pool: PgPool) {
     )
     .await
     .unwrap();
-    let project_id = boot.project_id;
+    // DEV-TASK-140：WP 根锚 = Product；Project 侧仅提供 owning Team 上下文。
+    let product_id = seed_product(&pool, boot.project_id, "WP REST Product").await;
 
-    // ① 创建（含必需判据）。
+    // ① 创建（含必需判据）——Product 面。
     let (status, body) = send(
         &pool,
         post_json(
-            &format!("/v1/pm/projects/{project_id}/work-packages"),
+            &format!("/v1/pm/products/{product_id}/work-packages"),
             serde_json::json!({
                 "code": "WP-R1",
                 "markdown": "# WP REST\n",
@@ -86,11 +122,11 @@ async fn rest_create_evidence_evaluate_achieves(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "body: {body}");
-    let wp_id: Uuid = body["work_package"]["id"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let wp: serde_json::Value = body["work_package"].clone();
+    let wp_id: Uuid = wp["id"].as_str().unwrap().parse().unwrap();
+    // 视图带 Product 锚（project 键退场）。
+    assert_eq!(wp["product_id"], serde_json::json!(product_id));
+    assert!(wp.get("project_id").is_none(), "project key must be retired");
 
     // ② 视图带判据投影。
     let (status, body) = send(&pool, get(&format!("/v1/pm/work-packages/{wp_id}"))).await;
@@ -182,8 +218,11 @@ async fn rest_create_evidence_evaluate_achieves(pool: PgPool) {
     );
 }
 
+// DEV-TASK-140：旧「跨项目 WP 404」语义退役——WP 根锚换 Product 后，WP 键
+// 路由授权 = Product 成员闸：Product membership 单独即可达（不需要任何
+// Project membership，跨 Project membership 合法）；非 Product 成员一律 404。
 #[sqlx::test(migrations = "../../migrations")]
-async fn cross_project_work_package_is_404(pool: PgPool) {
+async fn wp_access_gated_by_product_membership_not_project(pool: PgPool) {
     let boot1 = bootstrap_project(
         &pool,
         BootstrapRequest {
@@ -206,11 +245,13 @@ async fn cross_project_work_package_is_404(pool: PgPool) {
     )
     .await
     .unwrap();
+    // dev-off 不带任何 project_member 行（无 Project membership）。
+    let product_id = seed_product(&pool, boot1.project_id, "WP Gate Product").await;
 
     let (_, body) = send(
         &pool,
         post_json(
-            &format!("/v1/pm/projects/{}/work-packages", boot1.project_id),
+            &format!("/v1/pm/products/{product_id}/work-packages"),
             serde_json::json!({
                 "code": "WP-X", "markdown": "# X\n",
                 "criteria": [
@@ -226,10 +267,33 @@ async fn cross_project_work_package_is_404(pool: PgPool) {
         .parse()
         .unwrap();
 
-    // 从另一个项目的可见性视角访问 → 404（不泄露存在性）。测试 send 不带
-    // 项目过滤的调用方上下文——两个项目同属 fixture team，这里的 404 面
-    // 由"WP 属于项目 1"的可见性检查对非成员 404 生效；本用例钉住路由可达。
+    // ① 仅 Product 成员（无任何 Project membership）即可达 WP 详情——
+    //    Project 侧可见性不再参与 WP 路由授权。
+    let (status, body) = send(&pool, get(&format!("/v1/pm/work-packages/{wp_id}"))).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["work_package"]["product_id"], serde_json::json!(product_id));
+
+    // ② 失去 Product 成员身份（成员行删除 + 归属 Team 换为无关 Team）→
+    //    Product 闸 fail-closed 404，即便调用者可见两个关联 Project。
+    sqlx::query("DELETE FROM core.product_member WHERE product_id = $1")
+        .bind(product_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let other_team: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.team (tenant_id, name) VALUES ($1, 'wp-gate-other') RETURNING id",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE core.product SET team_id = $2 WHERE id = $1")
+        .bind(product_id)
+        .bind(other_team)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (status, _) = send(&pool, get(&format!("/v1/pm/work-packages/{wp_id}"))).await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     let _ = boot2;
 }

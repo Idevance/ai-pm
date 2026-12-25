@@ -604,8 +604,8 @@ pub async fn start_cognition_items(app: &Router, token: &str, project_id: Uuid) 
 /// 造一条任务（V2-T07 批量 / V1-T12 MCP 成员校验收用）。
 pub async fn seed_task(pool: &PgPool, project_id: Uuid, title: &str, status: &str) -> Uuid {
     sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, tenant_id) \
-         VALUES ($1, $2, $3, 1, (SELECT tenant_id FROM core.project WHERE id = $1)) \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $1, $2, $3, 1, (SELECT tenant_id FROM core.project WHERE id = $1)) \
          RETURNING id",
     )
     .bind(project_id)

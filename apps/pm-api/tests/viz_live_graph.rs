@@ -116,7 +116,7 @@ async fn seed_scene(pool: &PgPool, seq: i64) -> (Uuid, Uuid, Uuid) {
 /// 造任务（delivery.task 无 created_by 列）。
 async fn seed_task(pool: &PgPool, tenant: Uuid, project: Uuid, title: &str, status: &str) -> Uuid {
     sqlx::query_scalar(
-        "INSERT INTO delivery.task (tenant_id, project_id, title, status) VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO delivery.task (tenant_id, project_id, owner_project_id, title, status) VALUES ($1, $2, $2, $3, $4) RETURNING id",
     )
     .bind(tenant)
     .bind(project)

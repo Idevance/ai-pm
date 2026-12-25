@@ -366,8 +366,8 @@ async fn candidates_cover_multiple_domains(pool: PgPool) {
     let (a, pool, project, _conversation) = seed(&pool, "B4-C2").await;
 
     sqlx::query(
-        "INSERT INTO delivery.task (project_id, title, goal, tenant_id) \
-         VALUES ($1, 'fixture task', 'B4 goal', (SELECT tenant_id FROM core.project WHERE id = $1))",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, goal, tenant_id) \
+         VALUES ($1, $1, 'fixture task', 'B4 goal', (SELECT tenant_id FROM core.project WHERE id = $1))",
     )
     .bind(project)
     .execute(&pool)

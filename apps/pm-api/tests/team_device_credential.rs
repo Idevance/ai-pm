@@ -796,8 +796,8 @@ async fn c5_5_cross_team_write_paths_are_not_found(pool: PgPool) {
     let other_project = seed_project(&pool, tenant, team_b, "C5-5-B").await;
     // 团队 B 项目里的真实就绪任务 + 可领取 Run（证明拒绝来自可见性而非不存在）。
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, tenant_id) \
-         VALUES ($1, 'cross-team', 'ready', 1, $2) RETURNING id",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $1, 'cross-team', 'ready', 1, $2) RETURNING id",
     )
     .bind(other_project)
     .bind(tenant)
@@ -1275,8 +1275,8 @@ async fn c3_6_revoked_credential_closes_in_flight_lease(pool: PgPool) {
     .unwrap();
     // 就绪任务 + 可写仓库 + 可领取 Run。
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, tenant_id, assignee_id) \
-         VALUES ($1, 'c3-6', 'ready', 1, $2, $3) RETURNING id",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, tenant_id, assignee_id) \
+         VALUES ($1, $1, 'c3-6', 'ready', 1, $2, $3) RETURNING id",
     )
     .bind(project)
     .bind(tenant)

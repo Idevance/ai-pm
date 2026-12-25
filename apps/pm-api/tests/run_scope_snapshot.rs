@@ -52,8 +52,8 @@ async fn seed(pool: &PgPool, code: &str) -> (Uuid, Uuid, Uuid, Uuid) {
     .unwrap();
     // 可调度的 queued Run。
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, tenant_id) \
-         VALUES ($1, 'snap', 'ready', (SELECT tenant_id FROM core.project WHERE id = $1)) \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, tenant_id) \
+         VALUES ($1, $1, 'snap', 'ready', (SELECT tenant_id FROM core.project WHERE id = $1)) \
          RETURNING id",
     )
     .bind(boot.project_id)

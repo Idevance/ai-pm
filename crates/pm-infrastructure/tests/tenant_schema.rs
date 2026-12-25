@@ -259,8 +259,8 @@ async fn xt4_fk_and_executor_columns_are_enforced_by_the_database(pool: PgPool) 
 
     // FK-1：task 的 tenant_id 与 project 所属租户不一致 → 组合外键拒绝。
     let cross_task = sqlx::query(
-        "INSERT INTO delivery.task (tenant_id, project_id, title, status) \
-         VALUES ($1, $2, 'cross', 'draft')",
+        "INSERT INTO delivery.task (tenant_id, project_id, owner_project_id, title, status) \
+         VALUES ($1, $2, $2, 'cross', 'draft')",
     )
     .bind(tenant_b)
     .bind(projects[0])
@@ -275,8 +275,8 @@ async fn xt4_fk_and_executor_columns_are_enforced_by_the_database(pool: PgPool) 
     // 一个 task 只能有一个 active run（uq_task_run_active），故每次用新 task。
     for executor in [None, Some(uuid::Uuid::new_v4())] {
         let task: uuid::Uuid = sqlx::query_scalar(
-            "INSERT INTO delivery.task (tenant_id, project_id, title, status) \
-             VALUES ($1, $2, 'ok', 'draft') RETURNING id",
+            "INSERT INTO delivery.task (tenant_id, project_id, owner_project_id, title, status) \
+             VALUES ($1, $2, $2, 'ok', 'draft') RETURNING id",
         )
         .bind(tenant_a)
         .bind(projects[0])

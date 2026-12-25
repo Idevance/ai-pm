@@ -31,8 +31,8 @@ async fn seed_project(pool: &PgPool, code: &str) -> Uuid {
 
 async fn seed_task(pool: &PgPool, project_id: Uuid) -> Uuid {
     sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, tenant_id) \
-         VALUES ($1, 'task', (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, tenant_id) \
+         VALUES ($1, $1, 'task', (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(project_id)
     .fetch_one(pool)
@@ -292,8 +292,8 @@ async fn constraint_accepts_all_thirteen_values_and_rejects_legacy_ones(pool: Pg
         "superseded",
     ] {
         sqlx::query(
-            "INSERT INTO delivery.task (project_id, title, status, tenant_id) \
-             VALUES ($1, $2, $3, (SELECT tenant_id FROM core.project WHERE id = $1))",
+            "INSERT INTO delivery.task (project_id, owner_project_id, title, status, tenant_id) \
+             VALUES ($1, $1, $2, $3, (SELECT tenant_id FROM core.project WHERE id = $1))",
         )
         .bind(project_id)
         .bind(format!("ok {status}"))
@@ -305,8 +305,8 @@ async fn constraint_accepts_all_thirteen_values_and_rejects_legacy_ones(pool: Pg
 
     for legacy in ["backlog", "in_progress", "in_review", "done", "needs_info"] {
         let err = sqlx::query(
-            "INSERT INTO delivery.task (project_id, title, status, tenant_id) \
-             VALUES ($1, $2, $3, (SELECT tenant_id FROM core.project WHERE id = $1))",
+            "INSERT INTO delivery.task (project_id, owner_project_id, title, status, tenant_id) \
+             VALUES ($1, $1, $2, $3, (SELECT tenant_id FROM core.project WHERE id = $1))",
         )
         .bind(project_id)
         .bind(format!("legacy {legacy}"))
@@ -320,8 +320,8 @@ async fn constraint_accepts_all_thirteen_values_and_rejects_legacy_ones(pool: Pg
     }
 
     let default_status: String = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, tenant_id) \
-         VALUES ($1, 'default', (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING status",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, tenant_id) \
+         VALUES ($1, $1, 'default', (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING status",
     )
     .bind(project_id)
     .fetch_one(&pool)
@@ -334,8 +334,8 @@ async fn constraint_accepts_all_thirteen_values_and_rejects_legacy_ones(pool: Pg
 async fn failure_category_constraint_accepts_seven_values(pool: PgPool) {
     let project_id = seed_project(&pool, "M9-8").await;
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, tenant_id) \
-         VALUES ($1, 'cat', 'failed', (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, tenant_id) \
+         VALUES ($1, $1, 'cat', 'failed', (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(project_id)
     .fetch_one(&pool)

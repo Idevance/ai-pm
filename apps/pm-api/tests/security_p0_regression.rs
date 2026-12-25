@@ -30,8 +30,8 @@ async fn seed_proposal_chain(
 ) -> (Uuid, Option<Uuid>) {
     let task_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, revision, tenant_id) \
-         VALUES ($1, $2, 'G1-TASK', 'completed', 4, \
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $2, $2, 'G1-TASK', 'completed', 4, \
                  (SELECT tenant_id FROM core.project WHERE id = $2))",
     )
     .bind(task_id)

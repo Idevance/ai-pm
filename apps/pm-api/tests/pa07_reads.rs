@@ -32,8 +32,8 @@ async fn body_json(response: axum::response::Response) -> Value {
 
 async fn seed_task(pool: &PgPool, project_id: uuid::Uuid, title: &str) -> uuid::Uuid {
     sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, tenant_id) \
-         VALUES ($1, $2, 'draft', 1, (SELECT tenant_id FROM core.project WHERE id = $1)) \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $1, $2, 'draft', 1, (SELECT tenant_id FROM core.project WHERE id = $1)) \
          RETURNING id",
     )
     .bind(project_id)
@@ -265,9 +265,13 @@ async fn project_products_invisible_project_404s(pool: PgPool) {
 }
 
 // ─────────────────────────────────────── product tasks（E 页 Tasks tab）
+//
+// DEV-TASK-140：`GET /v1/pm/products/{product_id}/tasks` 语义退役旧
+// `task_product` 受益反查，改为 owner 维度列表（owner_product_id 拥有的
+// Product-owned Task，行形状 ProductTaskRow：code=PT-*、project_id 可空）。
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn product_tasks_lists_linked_tasks_with_code_and_deps(pool: PgPool) {
+async fn product_tasks_lists_owned_tasks_with_product_code(pool: PgPool) {
     let boot = bootstrap_project(
         &pool,
         BootstrapRequest {
@@ -280,33 +284,35 @@ async fn product_tasks_lists_linked_tasks_with_code_and_deps(pool: PgPool) {
     .await
     .unwrap();
     join_dev(&pool, boot.project_id).await;
-    let task_id = seed_task(&pool, boot.project_id, "implement api").await;
     let product_id = seed_product(&pool, boot.project_id, "Billing API", "suspended", true).await;
-    sqlx::query(
-        "INSERT INTO delivery.task_product (tenant_id, project_id, task_id, product_id) \
-         SELECT tenant_id, project_id, $1, $2 FROM delivery.task WHERE id = $1",
-    )
-    .bind(task_id)
-    .bind(product_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    // 一条未满足依赖边（deps 原料随行）。
-    let pred = seed_task(&pool, boot.project_id, "pred").await;
-    sqlx::query(
-        "INSERT INTO delivery.task_dependency \
-         (tenant_id, project_id, task_id, depends_on_task_id, created_by, required_condition) \
-         SELECT tenant_id, project_id, $1, $2, $3, 'completed' FROM delivery.task WHERE id = $1",
-    )
-    .bind(task_id)
-    .bind(pred)
-    .bind(boot.human_id)
-    .execute(&pool)
-    .await
-    .unwrap();
 
     let app = router(pool.clone());
+    // DEV-TASK-140：Product-owned Task 经 Product 面创建（draft 态、unbound）。
     let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/pm/products/{product_id}/tasks"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "title": "implement api", "goal": "ship billing" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let created = body_json(response).await;
+    let code = created["code"].as_str().unwrap().to_string();
+    assert!(code.starts_with("PT-"), "code must be PT-NNN, got {code}");
+    assert_eq!(created["owner_product_id"], json!(product_id));
+    assert!(created["project_id"].is_null(), "unbound creation");
+    assert_eq!(created["status"], json!("draft"));
+
+    // owner 维度列表：只含 owner_product_id 拥有的任务。
+    let response = app
+        .clone()
         .oneshot(get(format!("/v1/pm/products/{product_id}/tasks")))
         .await
         .unwrap();
@@ -315,11 +321,36 @@ async fn product_tasks_lists_linked_tasks_with_code_and_deps(pool: PgPool) {
     let items = body["items"].as_array().unwrap();
     assert_eq!(items.len(), 1);
     let row = &items[0];
+    assert_eq!(row["id"], created["id"]);
     assert_eq!(row["title"], json!("implement api"));
-    let code = row["code"].as_str().unwrap();
-    assert!(code.starts_with("PM-"), "code must be PM-NNN, got {code}");
-    assert_eq!(row["deps_total"], json!(1));
-    assert_eq!(row["deps_met"], json!(0));
+    assert_eq!(row["code"], created["code"]);
+    assert_eq!(row["owner_product_id"], json!(product_id));
+    assert!(row["project_id"].is_null());
+    assert_eq!(row["revision"], json!(1));
+
+    // 旧 `task_product` 受益反查语义退役：Project-owned 任务即使挂了
+    // beneficiary 关联行，也不得出现在 Product owner 列表。
+    let beneficiary_task = seed_task(&pool, boot.project_id, "project owned").await;
+    sqlx::query(
+        "INSERT INTO delivery.task_product (tenant_id, project_id, task_id, product_id) \
+         SELECT tenant_id, project_id, $1, $2 FROM delivery.task WHERE id = $1",
+    )
+    .bind(beneficiary_task)
+    .bind(product_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let response = app
+        .oneshot(get(format!("/v1/pm/products/{product_id}/tasks")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "beneficiary link must not leak into owner list");
+    assert_eq!(items[0]["id"], created["id"]);
+
+    assert_eq!(items[0]["id"], created["id"]);
 }
 
 #[sqlx::test(migrations = "../../migrations")]

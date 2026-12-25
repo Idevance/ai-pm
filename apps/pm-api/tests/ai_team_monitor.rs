@@ -155,8 +155,8 @@ async fn seed_project(pool: &PgPool, tenant_id: Uuid, code: &str) -> Uuid {
 
 async fn seed_task(pool: &PgPool, project_id: Uuid, tenant_id: Uuid, title: &str) -> Uuid {
     sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, tenant_id) \
-         VALUES ($1, $2, 'ready', $3) RETURNING id",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, tenant_id) \
+         VALUES ($1, $1, $2, 'ready', $3) RETURNING id",
     )
     .bind(project_id)
     .bind(title)

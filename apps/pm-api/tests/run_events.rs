@@ -77,8 +77,8 @@ async fn seed_run(pool: &PgPool, project_id: Uuid, attempt_no: i32, status: &str
 /// 任务种子（run 外键需要）。
 async fn seed_task(pool: &PgPool, project_id: Uuid, title: &str) -> Uuid {
     sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, tenant_id) \
-         VALUES ($1, $2, 'ready', (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, tenant_id) \
+         VALUES ($1, $1, $2, 'ready', (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(project_id)
     .bind(title)

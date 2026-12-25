@@ -131,10 +131,23 @@ async fn rest_defect_triage_flow(pool: PgPool) {
     )
     .await
     .unwrap();
+    // DEV-TASK-140：WP 族服务签名 project→product（WP 根 Product 锚）。
+    let product_id: Uuid = sqlx::query_scalar(
+        "WITH t AS ( \
+             SELECT team_id AS id, tenant_id FROM core.project WHERE id = $1 \
+         ), p AS ( \
+             INSERT INTO core.product (team_id, tenant_id, key, name, status) \
+             SELECT id, tenant_id, 'P-' || upper(substring(gen_random_uuid()::text from 1 for 8)), 'DTR Product', 'normal' FROM t RETURNING id \
+         ) SELECT id FROM p",
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let wp = work_package::create_work_package(
         &pool,
         pm_domain::SYSTEM_TENANT,
-        project_id,
+        product_id,
         serde_json::from_value(serde_json::json!({
             "code": "DTR-W1", "markdown": "# WP\n",
             "criteria": [
@@ -160,7 +173,7 @@ async fn rest_defect_triage_flow(pool: PgPool) {
     work_package::pin_realizes(
         &pool,
         pm_domain::SYSTEM_TENANT,
-        project_id,
+        product_id,
         wp.id,
         &work_package::RealizesPin {
             requirement_id: entry.id,
@@ -173,7 +186,7 @@ async fn rest_defect_triage_flow(pool: PgPool) {
     work_package_traceability::save_upstream_ref(
         &pool,
         pm_domain::SYSTEM_TENANT,
-        project_id,
+        product_id,
         cid,
         entry.id,
         rev1,
@@ -185,8 +198,8 @@ async fn rest_defect_triage_flow(pool: PgPool) {
     .unwrap();
     let task_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, tenant_id) \
-         SELECT $1, $2, 't', 'draft', tenant_id FROM core.project WHERE id = $2",
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, tenant_id) \
+         SELECT $1, $2, $2, 't', 'draft', tenant_id FROM core.project WHERE id = $2",
     )
     .bind(task_id)
     .bind(project_id)
@@ -196,7 +209,7 @@ async fn rest_defect_triage_flow(pool: PgPool) {
     work_package::assign_primary_task(
         &pool,
         pm_domain::SYSTEM_TENANT,
-        project_id,
+        product_id,
         task_id,
         wp.id,
         None,

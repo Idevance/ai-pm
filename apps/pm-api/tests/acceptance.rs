@@ -57,8 +57,8 @@ async fn seed_task(
     created_minutes_ago: i32,
 ) -> Uuid {
     sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, tenant_id, created_at) \
-         VALUES ($1, $2, $3, (SELECT tenant_id FROM core.project WHERE id = $1), \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, tenant_id, created_at) \
+         VALUES ($1, $1, $2, $3, (SELECT tenant_id FROM core.project WHERE id = $1), \
                  now() - make_interval(mins => $4::int)) RETURNING id",
     )
     .bind(project_id)

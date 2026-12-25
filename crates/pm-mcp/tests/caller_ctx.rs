@@ -109,7 +109,7 @@ async fn seed_claimable_task(pool: &PgPool, project_id: Uuid) -> Uuid {
     .await
     .unwrap();
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, assignee_id, tenant_id)          VALUES ($1, 't', 'ready', 1, $2, (SELECT tenant_id FROM core.project WHERE id = $1))          RETURNING id",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, assignee_id, tenant_id)          VALUES ($1, $1, 't', 'ready', 1, $2, (SELECT tenant_id FROM core.project WHERE id = $1))          RETURNING id",
     )
     .bind(project_id)
     .bind(agent_id)
@@ -621,7 +621,7 @@ async fn t082_list_tasks_three_states_and_limit(pool: PgPool) {
 
     // 造 ready 任务：a 项目已有 1 个（seed_claimable_task），再加 1 个优先级更低的
     let low: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, priority, tenant_id)          VALUES ($1, 'low-task', 'ready', 1, 'low',                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, priority, tenant_id)          VALUES ($1, $1, 'low-task', 'ready', 1, 'low',                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(fx.project_a)
     .fetch_one(&pool)

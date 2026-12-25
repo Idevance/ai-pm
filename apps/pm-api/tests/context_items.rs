@@ -232,8 +232,8 @@ async fn attach_requirement_and_list(pool: PgPool) {
 async fn task_items_reject_content_version_fields(pool: PgPool) {
     let (a, project, conversation) = seed(&pool, "CI-2").await;
     let task: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, tenant_id) \
-         VALUES ($1, 'fixture task', (SELECT tenant_id FROM core.project WHERE id = $1)) \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, tenant_id) \
+         VALUES ($1, $1, 'fixture task', (SELECT tenant_id FROM core.project WHERE id = $1)) \
          RETURNING id",
     )
     .bind(project)

@@ -156,8 +156,8 @@ async fn initialization_progress_collapses_and_expands_again(pool: PgPool) {
 
     // 出现新的必需待办（人工处理有待办）→ 重新展开。
     sqlx::query(
-        "INSERT INTO delivery.task (project_id, title, status, tenant_id) \
-         VALUES ($1, '待验收', 'submitted', (SELECT tenant_id FROM core.project WHERE id = $1))",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, tenant_id) \
+         VALUES ($1, $1, '待验收', 'submitted', (SELECT tenant_id FROM core.project WHERE id = $1))",
     )
     .bind(project_id)
     .execute(&pool)
@@ -424,8 +424,8 @@ async fn multi_domain_backlog_keeps_each_domain_state(pool: PgPool) {
 
     // 领域三：待验收交付（Task 原始状态 submitted）。
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, tenant_id) \
-         VALUES ($1, '交付任务', 'submitted', \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, tenant_id) \
+         VALUES ($1, $1, '交付任务', 'submitted', \
                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(project_id)

@@ -106,8 +106,8 @@ async fn seed_event(pool: &sqlx::PgPool, seed: &Seed, event_type: &str, payload:
 async fn seed_task(pool: &sqlx::PgPool, project_id: Uuid) -> Uuid {
     let task_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, tenant_id) \
-         VALUES ($1, $2, 'Foreign task', (SELECT tenant_id FROM core.project WHERE id = $2))",
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, tenant_id) \
+         VALUES ($1, $2, $2, 'Foreign task', (SELECT tenant_id FROM core.project WHERE id = $2))",
     )
     .bind(task_id)
     .bind(project_id)
@@ -139,8 +139,8 @@ async fn seed_delivery_rows(pool: &sqlx::PgPool, seed: &Seed) -> (Uuid, Uuid, Uu
 
     sqlx::query(
         "INSERT INTO delivery.task \
-         (id, project_id, milestone_id, title, description, status, priority, revision, tenant_id) \
-         VALUES ($1, $2, $3, 'Write API spec', 'OpenAPI 3.1 first pass', 'running', 'high', 7, \
+         (id, project_id, owner_project_id, milestone_id, title, description, status, priority, revision, tenant_id) \
+         VALUES ($1, $2, $2, $3, 'Write API spec', 'OpenAPI 3.1 first pass', 'running', 'high', 7, \
                   (SELECT tenant_id FROM core.project WHERE id = $2))",
     )
     .bind(task_id)

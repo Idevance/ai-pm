@@ -134,10 +134,34 @@ async fn rest_traceability_refs_reads_and_impact(pool: PgPool) {
     confirm_revision(&pool, &human, &root, entry.id, rev1).await;
 
     // ① REST 创建 WorkPackage（含必需判据 OC-1）。
+    // DEV-TASK-140：WP 创建迁移到 Product 面（Product 成员闸授权）；
+    // WP criteria upstream-refs 键路由同受 Product 闸（Project membership
+    // 不再参与 WP 域授权）。
+    let product_id: Uuid = sqlx::query_scalar(
+        "WITH t AS ( \
+             SELECT team_id AS id, tenant_id FROM core.project WHERE id = $1 \
+         ), p AS ( \
+             INSERT INTO core.product (team_id, tenant_id, key, name, status) \
+             SELECT id, tenant_id, 'P-' || upper(substring(gen_random_uuid()::text from 1 for 8)), 'TR Product', 'normal' FROM t RETURNING id \
+         ) SELECT id FROM p",
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.product_member (product_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, (SELECT tenant_id FROM core.product WHERE id = $1), 'owner')",
+    )
+    .bind(product_id)
+    .bind(pm_api::auth::DEV_OFF_PRINCIPAL)
+    .execute(&pool)
+    .await
+    .unwrap();
     let (status, body) = send(
         &pool,
         post_json(
-            &format!("/v1/pm/projects/{project_id}/work-packages"),
+            &format!("/v1/pm/products/{product_id}/work-packages"),
             serde_json::json!({
                 "code": "TRR-W1",
                 "markdown": "# WP TRR\n",
@@ -199,18 +223,20 @@ async fn rest_traceability_refs_reads_and_impact(pool: PgPool) {
     // ④ Task + 验收标准（SQL 种子）→ REST 交付指向 + 支撑性标记。
     let task_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, tenant_id) \
-         SELECT $1, $2, 'tr-rest task', 'draft', tenant_id FROM core.project WHERE id = $2",
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, tenant_id) \
+         SELECT $1, $2, $2, 'tr-rest task', 'draft', tenant_id FROM core.project WHERE id = $2",
     )
     .bind(task_id)
     .bind(project_id)
     .execute(&pool)
     .await
     .unwrap();
+    // DEV-TASK-140（0077）：work_package_task 去 project 列——每 Task 全局
+    // 恰一主 WP，锚 (tenant_id, task_id)。
     sqlx::query(
         "INSERT INTO delivery.work_package_task \
-         (tenant_id, project_id, work_package_id, task_id, assigned_by) \
-         SELECT tenant_id, project_id, $2, $3, $4 FROM delivery.work_package WHERE id = $2",
+         (tenant_id, work_package_id, task_id, assigned_by) \
+         SELECT tenant_id, $2, $3, $4 FROM delivery.work_package WHERE id = $2",
     )
     .bind(wp_id)
     .bind(wp_id)
