@@ -15,11 +15,15 @@
 //! 不在本模块（后续切片）：Worker claim/fencing/finalize（S2）、Goal/Output/
 //! Workspace（S3）、discovery（S4）、complete/cancel/handoff（S5）。
 
+pub mod activation;
+pub mod cognition;
 pub mod discovery;
+pub mod domain_object;
 pub mod execution;
 pub mod fingerprint;
 pub mod lifecycle;
 pub mod orchestration;
+pub mod refresh;
 pub mod workspace;
 
 use crate::authz::{self, CallerScope};

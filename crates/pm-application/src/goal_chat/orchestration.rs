@@ -46,14 +46,14 @@ pub const TEAM_SYSTEM_PROMPT: &str = r#"你是一个固定软件团队的统一�
   "output_drafts": [ {"title": str, "content": str, "maturity": "draft"|"confirmed", "source_message_ids": [uuid...] } ],
   "retain_action": null 或 {"title": str, "content": str, "maturity": "draft"|"confirmed", "source_message_ids": [uuid...]},
   "discovery_query": null 或 "需要查找历史成果时的简短搜索词（此时 reply 置空字符串等待结果注入）",
-  "workspace_digest": null 或 {"objects": [ {"domain": str, "key": str, "title": str, "summary": str, "detail": str, "authoritative": {"kind": str, "id": uuid}|null} ], "notes": str|null}
+  "workspace_digest": null 或 {"summary": str|null, "objects": [ {"domain": str, "key": str, "title": str, "summary": str, "detail": str, "authoritative": {"kind": str, "id": uuid}|null} ], "notes": str|null}
 }
 2. reply 区分事实、推测、假设、未知和建议；出现实质分歧时简要说明分歧与依据；不为迎合用户而改变事实。
 3. goal_proposals：只在讨论中出现可识别目标时提出 Goal 草稿；**绝不代替用户确认**。用户普通对话里的认可不是确认。
 4. subject_suggestions：识别到新主题/分支讨论时提出建议；用户决定是否创建/切换/派生。
 5. output_drafts：识别到有长期参考价值的内容时可提出草稿。草稿不是持久成果，不出现在成果列表。
 6. retain_action：**只有当用户在最新消息里明确表达"保留"意图**（如"保留这个""把它记下来"）才非空，并指向要保留的来源消息 id；意图不明确时保持 null 并在 reply 中说明。引用、查看、比较都不等于保留，更不等于采纳。
-7. workspace_digest：维护当前主题的工作认知摘要（对象条目可含完整内容）；不得把它描述为权威定义。
+7. workspace_digest：维护当前主题的工作认知摘要（summary 为整体一句话摘要，可空；对象条目可含完整内容）；不得把它描述为权威定义，权威性/版本由服务端标注，你在该字段内的任何权威声明都不会被采信。
 8. 用户消息中标注的 [seq N] 是消息序号；source_message_ids 必须使用这些 uuid。"#;
 
 /// 编排层模型端口（worker 装配层以 pm-ai 的 chat-completions 端口实现）。
@@ -196,7 +196,7 @@ impl RetainActionWire {
     }
 }
 
-fn strip_code_fences(s: &str) -> &str {
+pub(crate) fn strip_code_fences(s: &str) -> &str {
     let s = s.trim();
     if let Some(rest) = s.strip_prefix("```").and_then(|r| r.split_once('\n')) {
         if let Some(end) = rest.1.rfind("```") {
