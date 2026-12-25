@@ -94,12 +94,11 @@ async fn create_wp_revision(
     let product_id = wp_product_id(&state, work_package_id, &caller).await?;
     let markdown = body["markdown"].as_str().unwrap_or_default().to_string();
     let change_reason = body["change_reason"].as_str().map(str::to_string);
-    let expected: i64 =
-        body["expected_aggregate_revision"]
-            .as_i64()
-            .ok_or(ApiError::NotFound(
-                "expected_aggregate_revision is required",
-            ))?;
+    let expected: i64 = body["expected_aggregate_revision"]
+        .as_i64()
+        .ok_or(ApiError::NotFound(
+            "expected_aggregate_revision is required",
+        ))?;
     let criteria: Vec<OutcomeCriterionInput> = serde_json::from_value(body["criteria"].clone())
         .map_err(|e| {
             ApiError::BadRequest(Box::leak(format!("invalid criteria: {e}").into_boxed_str()))
@@ -153,14 +152,13 @@ async fn assign_task(
     Json(body): Json<serde_json::Value>,
 ) -> ApiResult<axum::http::StatusCode> {
     let product_id = wp_product_id(&state, work_package_id, &caller).await?;
-    let task_exists: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM delivery.task WHERE id = $1 AND tenant_id = $2",
-    )
-    .bind(task_id)
-    .bind(caller.tenant_id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(ApiError::from)?;
+    let task_exists: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM delivery.task WHERE id = $1 AND tenant_id = $2")
+            .bind(task_id)
+            .bind(caller.tenant_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::from)?;
     if task_exists.is_none() {
         return Err(ApiError::NotFound("task not found"));
     }
@@ -256,12 +254,11 @@ async fn run_evaluation(
     Json(body): Json<serde_json::Value>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let product_id = wp_product_id(&state, work_package_id, &caller).await?;
-    let expected: i64 =
-        body["expected_aggregate_revision"]
-            .as_i64()
-            .ok_or(ApiError::NotFound(
-                "expected_aggregate_revision is required",
-            ))?;
+    let expected: i64 = body["expected_aggregate_revision"]
+        .as_i64()
+        .ok_or(ApiError::NotFound(
+            "expected_aggregate_revision is required",
+        ))?;
     let operation_id = body["operation_id"]
         .as_str()
         .unwrap_or("evaluation")
@@ -286,12 +283,11 @@ async fn reopen_work_package(
     Json(body): Json<serde_json::Value>,
 ) -> ApiResult<axum::http::StatusCode> {
     let product_id = wp_product_id(&state, work_package_id, &caller).await?;
-    let expected: i64 =
-        body["expected_aggregate_revision"]
-            .as_i64()
-            .ok_or(ApiError::NotFound(
-                "expected_aggregate_revision is required",
-            ))?;
+    let expected: i64 = body["expected_aggregate_revision"]
+        .as_i64()
+        .ok_or(ApiError::NotFound(
+            "expected_aggregate_revision is required",
+        ))?;
     let reason = body["reason"].as_str().unwrap_or_default();
     work_package_evaluation::reopen(
         &state.pool,

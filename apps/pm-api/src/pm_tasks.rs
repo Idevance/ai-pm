@@ -69,8 +69,8 @@ pub(crate) async fn require_task_visible(
         }
         None => {
             // Project-owned：0076 约束保证 project_id 非空（防御性兜底 404）。
-            let project_id = project_id
-                .ok_or(crate::support::ApiError::NotFound("task_not_found"))?;
+            let project_id =
+                project_id.ok_or(crate::support::ApiError::NotFound("task_not_found"))?;
             require_project_visible(&state.pool, project_id, caller).await?;
             Ok(None)
         }

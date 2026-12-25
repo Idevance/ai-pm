@@ -16,7 +16,9 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::repos::guard_query_repo;
-use crate::support::{require_human_decision_context, require_project_visible, ApiError, ApiResult};
+use crate::support::{
+    require_human_decision_context, require_project_visible, ApiError, ApiResult,
+};
 use pm_application::pm_write::{self, CreateTaskRequest, MarkTasksReadyRequest, UpdateTaskRequest};
 use pm_application::repo::GuardQueryRepo;
 use pm_application::supervision::{DecideRequest, Decision, SupervisionError};
@@ -230,9 +232,12 @@ pub(crate) async fn update_task_handler(
     if let Some(product_id) = owner_product {
         // Product-owned：全字段管理编辑（无 status——生命周期迁移只存在于
         // Project 执行面；`title` 必填的契约差异由请求结构本身表达）。
-        let req: pm_write::UpdateProductTaskRequest = serde_json::from_value(body).map_err(|e| {
-            ApiError::BadRequest(Box::leak(format!("invalid product task patch: {e}").into_boxed_str()))
-        })?;
+        let req: pm_write::UpdateProductTaskRequest =
+            serde_json::from_value(body).map_err(|e| {
+                ApiError::BadRequest(Box::leak(
+                    format!("invalid product task patch: {e}").into_boxed_str(),
+                ))
+            })?;
         let task = pm_write::update_product_task(
             &state.pool,
             principal.tenant_id,
@@ -245,7 +250,9 @@ pub(crate) async fn update_task_handler(
         return Ok((StatusCode::OK, Json(serialize_row(task)?)).into_response());
     }
     let req: UpdateTaskRequest = serde_json::from_value(body).map_err(|e| {
-        ApiError::BadRequest(Box::leak(format!("invalid task patch: {e}").into_boxed_str()))
+        ApiError::BadRequest(Box::leak(
+            format!("invalid task patch: {e}").into_boxed_str(),
+        ))
     })?;
     let task = pm_write::update_task(&state.pool, task_id, req, &actor).await?;
     Ok((StatusCode::OK, Json(serialize_row(task)?)).into_response())

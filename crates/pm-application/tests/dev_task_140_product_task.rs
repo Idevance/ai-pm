@@ -7,9 +7,7 @@
 
 use pm_application::authz::{require_project_member, AuthzError, CallerScope};
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
-use pm_application::task_execution_binding::{
-    bind_product_task_to_project, ExecutionBindingError,
-};
+use pm_application::task_execution_binding::{bind_product_task_to_project, ExecutionBindingError};
 use pm_application::task_products::{
     add_task_product, record_product_acceptance, ProductAcceptanceInput,
 };
@@ -138,7 +136,10 @@ async fn tc01_xor_rejects_zero_and_dual_owner(pool: sqlx::PgPool) {
     .bind(SYSTEM_TENANT)
     .execute(&pool)
     .await;
-    assert!(err.is_err(), "zero-owner insert must violate ck_task_owner_xor");
+    assert!(
+        err.is_err(),
+        "zero-owner insert must violate ck_task_owner_xor"
+    );
     // 双 owner 插入 → check_violation。
     let err = sqlx::query(
         "INSERT INTO delivery.task (id, project_id, title, tenant_id, owner_project_id, owner_product_id) \
@@ -149,7 +150,10 @@ async fn tc01_xor_rejects_zero_and_dual_owner(pool: sqlx::PgPool) {
     .bind(product)
     .execute(&pool)
     .await;
-    assert!(err.is_err(), "dual-owner insert must violate ck_task_owner_xor");
+    assert!(
+        err.is_err(),
+        "dual-owner insert must violate ck_task_owner_xor"
+    );
     // Project-owned 直插（owner_project_id = project_id）成功且 code = PM 段。
     let code: String = sqlx::query_scalar(
         "INSERT INTO delivery.task (id, project_id, owner_project_id, title, tenant_id) \
@@ -210,7 +214,11 @@ async fn tc02_create_unbound_product_task_freezes_revision_and_pt_code(pool: sql
     assert_eq!(row.owner_product_id, product);
     assert_eq!(row.project_id, None, "unbound = NULL execution context");
     assert_eq!(row.status, "draft");
-    assert!(row.code.starts_with("PT-"), "product code namespace: {}", row.code);
+    assert!(
+        row.code.starts_with("PT-"),
+        "product code namespace: {}",
+        row.code
+    );
     let rev = current_revision(&pool, row.id).await;
     assert!(rev.is_some(), "creation freezes initial revision");
     // 第二个任务连号 PT-002。
@@ -252,11 +260,12 @@ async fn tc02_create_unbound_product_task_freezes_revision_and_pt_code(pool: sql
     )
     .await
     .unwrap();
-    let owner: Uuid = sqlx::query_scalar("SELECT owner_project_id FROM delivery.task WHERE id = $1")
-        .bind(t.id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let owner: Uuid =
+        sqlx::query_scalar("SELECT owner_project_id FROM delivery.task WHERE id = $1")
+            .bind(t.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(owner, f.project_id);
 }
 
@@ -302,12 +311,11 @@ async fn tc03_unbound_task_cannot_transition(pool: sqlx::PgPool) {
         other => panic!("expected Validation rejection, got: {other:?}"),
     }
     // 状态保持 draft。
-    let status: String =
-        sqlx::query_scalar("SELECT status FROM delivery.task WHERE id = $1")
-            .bind(row.id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM delivery.task WHERE id = $1")
+        .bind(row.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(status, "draft");
 }
 
@@ -335,7 +343,12 @@ async fn tc04_binding_requires_active_link_and_is_idempotent(pool: sqlx::PgPool)
     .unwrap();
     // 无 link → 拒绝。
     let err = bind_product_task_to_project(
-        &pool, SYSTEM_TENANT, product, row.id, f.project_id, &actor(&f),
+        &pool,
+        SYSTEM_TENANT,
+        product,
+        row.id,
+        f.project_id,
+        &actor(&f),
     )
     .await
     .unwrap_err();
@@ -343,37 +356,56 @@ async fn tc04_binding_requires_active_link_and_is_idempotent(pool: sqlx::PgPool)
     // 建 link → 绑定成功，Owner 不变。
     seed_link(&pool, product, f.project_id).await;
     let bound = bind_product_task_to_project(
-        &pool, SYSTEM_TENANT, product, row.id, f.project_id, &actor(&f),
+        &pool,
+        SYSTEM_TENANT,
+        product,
+        row.id,
+        f.project_id,
+        &actor(&f),
     )
     .await
     .unwrap();
     assert_eq!(bound, f.project_id);
-    let (owner, project): (Uuid, Uuid) = sqlx::query_as(
-        "SELECT owner_product_id, project_id FROM delivery.task WHERE id = $1",
-    )
-    .bind(row.id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let (owner, project): (Uuid, Uuid) =
+        sqlx::query_as("SELECT owner_product_id, project_id FROM delivery.task WHERE id = $1")
+            .bind(row.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(owner, product);
     assert_eq!(project, f.project_id);
     // 幂等：重复绑定同 Project 成功。
     let again = bind_product_task_to_project(
-        &pool, SYSTEM_TENANT, product, row.id, f.project_id, &actor(&f),
+        &pool,
+        SYSTEM_TENANT,
+        product,
+        row.id,
+        f.project_id,
+        &actor(&f),
     )
     .await
     .unwrap();
     assert_eq!(again, f.project_id);
     // 绑定到另一 Project（无 link）→ LinkNotActive；建 link 后 → AlreadyBound。
     let err = bind_product_task_to_project(
-        &pool, SYSTEM_TENANT, product, row.id, other.project_id, &actor(&f),
+        &pool,
+        SYSTEM_TENANT,
+        product,
+        row.id,
+        other.project_id,
+        &actor(&f),
     )
     .await
     .unwrap_err();
     assert!(matches!(err, ExecutionBindingError::LinkNotActive));
     seed_link(&pool, product, other.project_id).await;
     let err = bind_product_task_to_project(
-        &pool, SYSTEM_TENANT, product, row.id, other.project_id, &actor(&f),
+        &pool,
+        SYSTEM_TENANT,
+        product,
+        row.id,
+        other.project_id,
+        &actor(&f),
     )
     .await
     .unwrap_err();
@@ -430,7 +462,12 @@ async fn tc05_link_withdrawal_four_behaviors(pool: sqlx::PgPool) {
     .await
     .unwrap();
     let err = bind_product_task_to_project(
-        &pool, SYSTEM_TENANT, product, fresh.id, f.project_id, &actor(&f),
+        &pool,
+        SYSTEM_TENANT,
+        product,
+        fresh.id,
+        f.project_id,
+        &actor(&f),
     )
     .await
     .unwrap_err();
@@ -444,12 +481,11 @@ async fn tc05_link_withdrawal_four_behaviors(pool: sqlx::PgPool) {
             .unwrap();
     assert_eq!(project, Some(f.project_id));
     // 行为 3：撤回不自动解绑/暂停（状态与绑定不变）。
-    let status_after: String =
-        sqlx::query_scalar("SELECT status FROM delivery.task WHERE id = $1")
-            .bind(bound_task.id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let status_after: String = sqlx::query_scalar("SELECT status FROM delivery.task WHERE id = $1")
+        .bind(bound_task.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(status_before, status_after);
     // 行为 4：后续 Project 操作独立执行 Project 授权——Product Member（裸人类，
     // 非 owning Team 成员）不获得该 Project 授权（谓词层 fail）。
@@ -500,13 +536,12 @@ async fn tc07_owner_is_not_assignee(pool: sqlx::PgPool) {
     )
     .await
     .unwrap();
-    let (owner, assign): (Uuid, Option<Uuid>) = sqlx::query_as(
-        "SELECT owner_product_id, assignee_id FROM delivery.task WHERE id = $1",
-    )
-    .bind(row.id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let (owner, assign): (Uuid, Option<Uuid>) =
+        sqlx::query_as("SELECT owner_product_id, assignee_id FROM delivery.task WHERE id = $1")
+            .bind(row.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(owner, product);
     assert_eq!(assign, Some(assignee.actor_id));
 }
@@ -544,10 +579,19 @@ async fn tc08_acceptance_binds_exact_current_revision(pool: sqlx::PgPool) {
         note: None,
     };
     // 缺 Revision → StaleRevision。
-    let err = record_product_acceptance(&pool, SYSTEM_TENANT, row.id, input_for(None, "approved"), &actor(&f))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, pm_application::task_products::TaskProductError::StaleRevision(_)));
+    let err = record_product_acceptance(
+        &pool,
+        SYSTEM_TENANT,
+        row.id,
+        input_for(None, "approved"),
+        &actor(&f),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        pm_application::task_products::TaskProductError::StaleRevision(_)
+    ));
     // 旧/伪造 Revision → StaleRevision。
     let err = record_product_acceptance(
         &pool,
@@ -558,16 +602,34 @@ async fn tc08_acceptance_binds_exact_current_revision(pool: sqlx::PgPool) {
     )
     .await
     .unwrap_err();
-    assert!(matches!(err, pm_application::task_products::TaskProductError::StaleRevision(_)));
+    assert!(matches!(
+        err,
+        pm_application::task_products::TaskProductError::StaleRevision(_)
+    ));
     // owner Product 直接可验收（无 beneficiary link 也合法，intrinsic）。
-    let ok = record_product_acceptance(&pool, SYSTEM_TENANT, row.id, input_for(Some(rev), "approved"), &actor(&f))
-        .await;
+    let ok = record_product_acceptance(
+        &pool,
+        SYSTEM_TENANT,
+        row.id,
+        input_for(Some(rev), "approved"),
+        &actor(&f),
+    )
+    .await;
     assert!(ok.is_ok(), "owner product acceptance: {:?}", ok.err());
     // 同 Revision 二次表态 → Duplicate（一票一 Revision）。
-    let err = record_product_acceptance(&pool, SYSTEM_TENANT, row.id, input_for(Some(rev), "approved"), &actor(&f))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, pm_application::task_products::TaskProductError::Duplicate));
+    let err = record_product_acceptance(
+        &pool,
+        SYSTEM_TENANT,
+        row.id,
+        input_for(Some(rev), "approved"),
+        &actor(&f),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        pm_application::task_products::TaskProductError::Duplicate
+    ));
     // unbound beneficiary 登记（provenance NULL）后其成员可验收。
     let beneficiary = seed_product(&pool, &f, "p2").await;
     let ben_member = fx(&pool, "tc08c").await;
@@ -665,7 +727,10 @@ async fn tc08b_non_member_human_rejected(pool: sqlx::PgPool) {
     )
     .await
     .unwrap_err();
-    assert!(matches!(err, pm_application::task_products::TaskProductError::Forbidden(_)));
+    assert!(matches!(
+        err,
+        pm_application::task_products::TaskProductError::Forbidden(_)
+    ));
 }
 
 /// TC-02 补充：创建即绑定（execution_project_id）走同一 active-link 校验。
@@ -691,7 +756,10 @@ async fn tc04b_create_with_execution_project_validates_link(pool: sqlx::PgPool) 
     )
     .await
     .unwrap_err();
-    assert!(matches!(err, pm_application::pm_write::PmWriteError::NotFound("unknown product")));
+    assert!(matches!(
+        err,
+        pm_application::pm_write::PmWriteError::NotFound("unknown product")
+    ));
     // 建 link → 成功且已绑定。
     seed_link(&pool, product, f.project_id).await;
     let row = pm_application::pm_write::create_product_task(

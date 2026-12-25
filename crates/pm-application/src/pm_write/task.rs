@@ -77,11 +77,10 @@ pub async fn create_task(
     }
 
     let mut tx = pool.begin().await?;
-    let work_tenant: Uuid =
-        sqlx::query_scalar("SELECT tenant_id FROM core.project WHERE id = $1")
-            .bind(project_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let work_tenant: Uuid = sqlx::query_scalar("SELECT tenant_id FROM core.project WHERE id = $1")
+        .bind(project_id)
+        .fetch_one(&mut *tx)
+        .await?;
     // B05-01：交付物创建即落（规范化与 update 契约同口径：path 去重非空）。
     let deliverables_json: Option<serde_json::Value> = match req.deliverables {
         Some(items) => {
@@ -264,8 +263,14 @@ pub async fn create_product_task(
     .execute(&mut *tx)
     .await?;
     if let Some(criteria) = req.acceptance_criteria {
-        replace_acceptance_criteria(&mut tx, req.execution_project_id, tenant_id, task_id, criteria)
-            .await?;
+        replace_acceptance_criteria(
+            &mut tx,
+            req.execution_project_id,
+            tenant_id,
+            task_id,
+            criteria,
+        )
+        .await?;
     }
     // 创建即冻结初始 Revision（与 project-owned 同语义；unbound 亦不例外）。
     super::task_revision::snapshot_and_insert(
@@ -360,7 +365,9 @@ pub async fn update_product_task(
     }
     if let Some(constraints) = &req.constraints {
         if !constraints.is_object() {
-            return Err(PmWriteError::Validation("constraints must be a JSON object"));
+            return Err(PmWriteError::Validation(
+                "constraints must be a JSON object",
+            ));
         }
     }
     let mut tx = pool.begin().await?;
@@ -579,8 +586,7 @@ pub async fn update_task(
     .ok_or(PmWriteError::NotFound("not found"))?;
     let (project_opt, tenant_id, current_revision, current_status) = row;
     // DEV-TASK-140：unbound Product-owned Task 拒绝 Project 域直写（404）。
-    let project_id =
-        project_opt.ok_or(PmWriteError::NotFound("task not found"))?;
+    let project_id = project_opt.ok_or(PmWriteError::NotFound("task not found"))?;
     // mock 契约：revision 缺省/不匹配都是 409 revision conflict。
     if req.revision.unwrap_or(current_revision + 1) != current_revision {
         return Err(PmWriteError::Conflict("revision conflict"));
@@ -685,8 +691,9 @@ pub async fn update_task(
         substantive.push("deliverables");
     }
     if let Some(criteria) = req.acceptance_criteria {
-        let count = replace_acceptance_criteria(&mut tx, Some(project_id), tenant_id, task_id, criteria)
-            .await?;
+        let count =
+            replace_acceptance_criteria(&mut tx, Some(project_id), tenant_id, task_id, criteria)
+                .await?;
         contract_audit.insert("acceptance_criteria".into(), json!(count));
         substantive.push("acceptance_criteria");
     }

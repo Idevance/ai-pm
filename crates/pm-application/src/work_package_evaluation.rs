@@ -468,7 +468,12 @@ pub async fn run_evaluation(
         .bind(verdict)
         .bind(&c.verification_kind)
         .bind(EVALUATOR_CONTRACT_VERSION)
-        .bind(hex_sha256(c.criterion_definition_hash.as_deref().unwrap_or("").as_bytes()))
+        .bind(hex_sha256(
+            c.criterion_definition_hash
+                .as_deref()
+                .unwrap_or("")
+                .as_bytes(),
+        ))
         .fetch_one(&mut *tx)
         .await
         .map_err(PmWriteError::Db)?;

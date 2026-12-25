@@ -347,7 +347,11 @@ async fn product_tasks_lists_owned_tasks_with_product_code(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_json(response).await;
     let items = body["items"].as_array().unwrap();
-    assert_eq!(items.len(), 1, "beneficiary link must not leak into owner list");
+    assert_eq!(
+        items.len(),
+        1,
+        "beneficiary link must not leak into owner list"
+    );
     assert_eq!(items[0]["id"], created["id"]);
 
     assert_eq!(items[0]["id"], created["id"]);

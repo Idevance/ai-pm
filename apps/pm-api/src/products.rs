@@ -31,9 +31,7 @@ use pm_application::work_package::{self, CreateWorkPackageRequest, WorkPackageVi
 
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
-use crate::support::{
-    paging, require_product_member, ApiError, ApiResult, Paging,
-};
+use crate::support::{paging, require_product_member, ApiError, ApiResult, Paging};
 use crate::team_llm_guard::{err_not_found, guard_team};
 
 pub(crate) fn router() -> Router<AppState> {
@@ -308,13 +306,8 @@ async fn create_product_task_handler(
 ) -> ApiResult<(StatusCode, Json<ProductTaskRow>)> {
     require_product_member(&state.pool, product_id, &caller).await?;
     let actor = caller.audit_actor();
-    let row = pm_application::pm_write::create_product_task(
-        &state.pool,
-        product_id,
-        body,
-        &actor,
-    )
-    .await?;
+    let row = pm_application::pm_write::create_product_task(&state.pool, product_id, body, &actor)
+        .await?;
     Ok((StatusCode::CREATED, Json(row)))
 }
 
@@ -325,7 +318,9 @@ struct ExecutionBindingBody {
 
 /// ExecutionBindingError → HTTP（DEV-TASK-140：Task/Project/link 缺失统一
 /// 404 不泄露存在性；重复绑定/非 Product-owned 语义拒绝 409）。
-fn map_binding_error(err: pm_application::task_execution_binding::ExecutionBindingError) -> ApiError {
+fn map_binding_error(
+    err: pm_application::task_execution_binding::ExecutionBindingError,
+) -> ApiError {
     use pm_application::task_execution_binding::ExecutionBindingError as E;
     match err {
         E::TaskNotFound => ApiError::NotFound("task not found"),
@@ -406,10 +401,7 @@ async fn create_work_package_handler(
         caller.principal_id,
     )
     .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({ "work_package": view })),
-    ))
+    Ok((StatusCode::CREATED, Json(json!({ "work_package": view }))))
 }
 
 /// `GET /v1/pm/products/{product_id}/work-packages`：WorkPackage 列表

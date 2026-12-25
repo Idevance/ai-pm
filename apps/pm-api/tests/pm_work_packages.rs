@@ -59,11 +59,7 @@ async fn send(pool: &PgPool, request: Request<Body>) -> (StatusCode, serde_json:
 
 /// DEV-TASK-140：建 Product（归属项目 owning Team）+ 挂 dev-off 为
 /// Product 成员（WP 路由授权 = Product 成员闸）。
-async fn seed_product(
-    pool: &PgPool,
-    project_id: Uuid,
-    name: &str,
-) -> Uuid {
+async fn seed_product(pool: &PgPool, project_id: Uuid, name: &str) -> Uuid {
     let product_id: Uuid = sqlx::query_scalar(
         "WITH t AS ( \
              SELECT team_id AS id, tenant_id FROM core.project WHERE id = $2 \
@@ -126,7 +122,10 @@ async fn rest_create_evidence_evaluate_achieves(pool: PgPool) {
     let wp_id: Uuid = wp["id"].as_str().unwrap().parse().unwrap();
     // 视图带 Product 锚（project 键退场）。
     assert_eq!(wp["product_id"], serde_json::json!(product_id));
-    assert!(wp.get("project_id").is_none(), "project key must be retired");
+    assert!(
+        wp.get("project_id").is_none(),
+        "project key must be retired"
+    );
 
     // ② 视图带判据投影。
     let (status, body) = send(&pool, get(&format!("/v1/pm/work-packages/{wp_id}"))).await;
@@ -271,7 +270,10 @@ async fn wp_access_gated_by_product_membership_not_project(pool: PgPool) {
     //    Project 侧可见性不再参与 WP 路由授权。
     let (status, body) = send(&pool, get(&format!("/v1/pm/work-packages/{wp_id}"))).await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert_eq!(body["work_package"]["product_id"], serde_json::json!(product_id));
+    assert_eq!(
+        body["work_package"]["product_id"],
+        serde_json::json!(product_id)
+    );
 
     // ② 失去 Product 成员身份（成员行删除 + 归属 Team 换为无关 Team）→
     //    Product 闸 fail-closed 404，即便调用者可见两个关联 Project。
