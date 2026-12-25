@@ -77,7 +77,7 @@ pub async fn create_task(
     }
 
     let mut tx = pool.begin().await?;
-    let (work_tenant,): (Uuid,) =
+    let work_tenant: Uuid =
         sqlx::query_scalar("SELECT tenant_id FROM core.project WHERE id = $1")
             .bind(project_id)
             .fetch_one(&mut *tx)
