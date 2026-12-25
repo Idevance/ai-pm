@@ -450,13 +450,18 @@ fn is_self_service_path(path: &str) -> bool {
     // Team Onboarding（0044）：建团认领与邀请接受/预览也是未激活 principal 的
     // 合法动作（产品裁决 Q1：首登必须建团或入团）；全部精确匹配，仍在
     // bearer 层之内（拒绝匿名），不扩大公开面。
+    // DEV-TASK-156：申请-审批制同族——提交/自查/撤回申请是未激活申请人的
+    // 合法动作（approve/reject/list 仍走 require_active：Owner 恒已激活）。
     path == "/health"
         || path == "/v1/pm/me"
         || path == "/v1/pm/teams"
+        || path == "/v1/pm/teams/apply"
         || path == "/v1/pm/invitations/preview"
         || path == "/v1/pm/invitations/accept"
         || path == "/v1/pm/invitation-links/preview"
         || path == "/v1/pm/invitation-links/accept"
+        || path == "/v1/pm/applications/mine"
+        || (path.starts_with("/v1/pm/applications/") && path.ends_with("/withdraw"))
 }
 
 /// off 模式允许的非生产环境名（DEV-TASK-038-SECURITY-04-R1 / R-04-04 严格

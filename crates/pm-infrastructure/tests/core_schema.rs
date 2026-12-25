@@ -18,5 +18,6 @@ async fn core_schema_ready(pool: sqlx::PgPool) {
     // + work_item / work_item_relation / work_item_activity /
     //   work_item_read_state（0051，PA-05 统一事项注册表；此前漏更计数=存量红）
     // − approver_grant（0064，TEAM-COLLAB 删表：Approver 显式授权面废止）
-    assert_eq!(n, 21);
+    // + team_application（0082，DEV-TASK-156 申请-审批制入队）
+    assert_eq!(n, 22);
 }

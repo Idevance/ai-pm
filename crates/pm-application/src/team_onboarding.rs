@@ -71,6 +71,12 @@ pub enum TeamOnboardingError {
     Exhausted,
     #[error("invitation_not_found")]
     InvitationNotFound,
+    /// 申请域：租户无团队可申请（V1 一租户一团；前端引导建队路径）。
+    #[error("no_team_to_apply")]
+    NoTeamToApply,
+    /// 申请域：目标申请不存在 / 不属于该团队 / 非本人申请（统一 404 不泄露）。
+    #[error("application_not_found")]
+    ApplicationNotFound,
     #[error(transparent)]
     Db(#[from] sqlx::Error),
 }
@@ -1346,4 +1352,474 @@ pub async fn accept_invitation_link(
 
     tx.commit().await?;
     Ok(outcome)
+}
+
+// ─────────────────────────────────────────────────────── 申请-审批制（DEV-TASK-156）
+
+/// 申请留言长度上限（契约 §2「可选长度限」；trim 后空串按无留言落 NULL）。
+pub const MAX_APPLICATION_MESSAGE: usize = 500;
+
+/// 申请单投影（Owner 列表 / 申请人 mine 双面共用）。
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct ApplicationRow {
+    pub id: Uuid,
+    pub team_id: Uuid,
+    pub team_name: String,
+    pub principal_id: Uuid,
+    pub applicant_name: String,
+    pub status: String,
+    pub message: Option<String>,
+    pub decided_by: Option<Uuid>,
+    pub decided_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ApplyRequest {
+    /// 申请留言（可选；≤500 字符）。
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// 批准结果：镜像邀请 accept 的幂等语义——批准时申请人已因其他路径（如
+/// 邀请）成为 active 成员，则不重复建关系（outcome="already_member"），
+/// 申请单仍终结为 approved。
+#[derive(Debug, Clone, Serialize)]
+pub struct DecisionOutcome {
+    pub outcome: &'static str, // "joined" | "already_member"
+    pub application_id: Uuid,
+    pub team_id: Uuid,
+    pub principal_id: Uuid,
+    pub team_name: String,
+    pub role: &'static str,
+}
+
+/// 申请单行读取（GET 投影 SQL 单源；Owner 列表与 mine 共用列清单）。
+const APPLICATION_SELECT: &str = "SELECT a.id, a.team_id, t.name AS team_name, a.principal_id, \
+       p.display_name AS applicant_name, a.status, a.message, a.decided_by, a.decided_at, a.created_at \
+       FROM core.team_application a \
+       JOIN core.team t ON t.id = a.team_id \
+       JOIN core.principal p ON p.id = a.principal_id";
+
+/// 提交申请（V1 一租户一团：服务端解析 caller 租户的团队，无 team 发现问题）。
+///
+/// 守卫：仅可信交互人类（身份绑定的自助动作，DEV-TASK-046 同族）。
+/// 错误分型：租户无团队 → `no_team_to_apply`（404 诚实「无可申请团队」）；
+/// 已是 active 成员 → 409 `already_member`；重复 pending → 409
+/// `application_already_pending`（应用层预检 + 部分唯一索引双闸，
+/// `uq_team_application_pending` 冲突映射，map_pending_conflict 同族）。
+pub async fn submit_application(
+    pool: &PgPool,
+    actor: &AuditActor,
+    principal_id: Uuid,
+    tenant_id: Uuid,
+    req: ApplyRequest,
+    scope: CallerScope,
+) -> Result<ApplicationRow, TeamOnboardingError> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamOnboardingError::Forbidden(
+            "team application requires an interactive human session",
+        ));
+    }
+    let mut tx = pool.begin().await?;
+
+    // V1 一租户一团：目标团队无歧义；无团队行 = 无可申请团队（404 引导建队）。
+    let team_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM core.team WHERE tenant_id = $1 ORDER BY created_at, id LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(TeamOnboardingError::NoTeamToApply)?;
+
+    // 租户休眠不可入队（accept 同款 team_suspended 口径）。
+    let tenant_active: Option<bool> =
+        sqlx::query_scalar("SELECT is_active FROM core.tenant WHERE id = $1")
+            .bind(tenant_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if tenant_active != Some(true) {
+        return Err(TeamOnboardingError::Forbidden("team_suspended"));
+    }
+
+    // 已是 active 成员无需申请（accept 幂等分支同谓词）。
+    let membership: Option<(String,)> = sqlx::query_as(
+        "SELECT tm.role FROM core.team_member tm \
+          JOIN core.principal p ON p.id = tm.principal_id \
+          WHERE tm.team_id = $1 AND tm.principal_id = $2 AND p.is_active",
+    )
+    .bind(team_id)
+    .bind(principal_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if membership.is_some() {
+        return Err(TeamOnboardingError::Conflict("already_member"));
+    }
+
+    // 留言规范化：trim；空 → NULL；超限 → 400。
+    let message = req
+        .message
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string);
+    if message
+        .as_deref()
+        .is_some_and(|m| m.chars().count() > MAX_APPLICATION_MESSAGE)
+    {
+        return Err(TeamOnboardingError::Validation(
+            "message must be at most 500 chars",
+        ));
+    }
+
+    sqlx::query(
+        "INSERT INTO core.team_application (team_id, principal_id, message) \
+         VALUES ($1, $2, $3)",
+    )
+    .bind(team_id)
+    .bind(principal_id)
+    .bind(&message)
+    // 并发重复 pending 由 uq_team_application_pending 兜底 → 409。
+    .execute(&mut *tx)
+    .await
+    .map_err(map_application_pending_conflict)?;
+
+    let row: ApplicationRow = sqlx::query_as(&format!(
+        "{APPLICATION_SELECT} WHERE a.team_id = $1 AND a.principal_id = $2 \
+         AND a.status = 'pending' ORDER BY a.created_at DESC LIMIT 1"
+    ))
+    .bind(team_id)
+    .bind(principal_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    insert_tenant_audit(
+        &mut tx,
+        tenant_id,
+        actor,
+        "team_application.submitted",
+        "team_application",
+        row.id,
+        None,
+        Some(json!({
+            "team_id": team_id,
+            "principal_id": principal_id,
+            "has_message": message.is_some()
+        })),
+    )
+    .await?;
+
+    tx.commit().await?;
+    Ok(row)
+}
+
+/// 同团队同主体 pending 唯一冲突映射（23505 on `uq_team_application_pending`）。
+fn map_application_pending_conflict(err: sqlx::Error) -> TeamOnboardingError {
+    if let sqlx::Error::Database(db) = &err {
+        if db
+            .constraint()
+            .is_some_and(|c| c.contains("uq_team_application_pending"))
+        {
+            return TeamOnboardingError::Conflict("application_already_pending");
+        }
+    }
+    TeamOnboardingError::Db(err)
+}
+
+/// Owner 列申请单：pending 优先，其余按时间倒序（简单态，截 100 条）。
+pub async fn list_team_applications(
+    pool: &PgPool,
+    team_id: Uuid,
+    scope: CallerScope,
+) -> Result<Vec<ApplicationRow>, TeamOnboardingError> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamOnboardingError::Forbidden(
+            "application review requires an interactive human session",
+        ));
+    }
+    let rows: Vec<ApplicationRow> = sqlx::query_as(&format!(
+        "{APPLICATION_SELECT} WHERE a.team_id = $1 \
+         ORDER BY (a.status = 'pending') DESC, a.created_at DESC LIMIT 100"
+    ))
+    .bind(team_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// Owner 决断（approve/reject 共用锁读；调用方 handler 已做 guard_team +
+/// Owner 闸）。锁序：先锁 team 行（与 team_members::run_change 同锚串行化
+/// 本 Team 的成员变更）→ 再锁申请单行。跨 team 的申请 id 按不存在处理
+/// （404 不泄露；team_id 绑定在 WHERE 里）。
+async fn lock_application(
+    tx: &mut Transaction<'static, Postgres>,
+    team_id: Uuid,
+    application_id: Uuid,
+) -> Result<(Uuid, Uuid, String), TeamOnboardingError> {
+    let (tenant_id, _team_name): (Uuid, String) =
+        sqlx::query_as("SELECT tenant_id, name FROM core.team WHERE id = $1 FOR UPDATE")
+            .bind(team_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or(TeamOnboardingError::NotFound)?;
+    let row: (Uuid, String) = sqlx::query_as(
+        "SELECT principal_id, status FROM core.team_application \
+          WHERE id = $1 AND team_id = $2 FOR UPDATE",
+    )
+    .bind(application_id)
+    .bind(team_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(TeamOnboardingError::ApplicationNotFound)?;
+    Ok((tenant_id, row.0, row.1))
+}
+
+/// Owner 批准 → 单事务：申请单 approved + INSERT team_member(role=member,
+/// granted_by=owner) + principal 激活（镜像邀请 accept 行为，含审计）+ 审计
+/// team_application.approved。新成员恒 member（末位 Owner 规则无涉）。
+pub async fn approve_application(
+    pool: &PgPool,
+    actor: &AuditActor,
+    owner_principal_id: Uuid,
+    team_id: Uuid,
+    application_id: Uuid,
+    scope: CallerScope,
+) -> Result<DecisionOutcome, TeamOnboardingError> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamOnboardingError::Forbidden(
+            "application review requires an interactive human session",
+        ));
+    }
+    let mut tx = pool.begin().await?;
+    let (tenant_id, applicant, status) = lock_application(&mut tx, team_id, application_id).await?;
+    if status != "pending" {
+        return Err(TeamOnboardingError::Conflict("application_already_decided"));
+    }
+    // 租户休眠不可入队（accept 同款）。
+    let tenant_active: Option<bool> =
+        sqlx::query_scalar("SELECT is_active FROM core.tenant WHERE id = $1")
+            .bind(tenant_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if tenant_active != Some(true) {
+        return Err(TeamOnboardingError::Forbidden("team_suspended"));
+    }
+
+    let team_name: String = sqlx::query_scalar("SELECT name FROM core.team WHERE id = $1")
+        .bind(team_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+    // 成员现状：已 active（如期间经邀请加入）→ 幂等终结，不重复建关系。
+    let membership: Option<(String,)> = sqlx::query_as(
+        "SELECT tm.role FROM core.team_member tm \
+          JOIN core.principal p ON p.id = tm.principal_id \
+          WHERE tm.team_id = $1 AND tm.principal_id = $2 AND p.is_active",
+    )
+    .bind(team_id)
+    .bind(applicant)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let outcome = if membership.is_some() {
+        DecisionOutcome {
+            outcome: "already_member",
+            application_id,
+            team_id,
+            principal_id: applicant,
+            team_name,
+            role: "member",
+        }
+    } else {
+        sqlx::query(
+            "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role, granted_by) \
+             VALUES ($1, $2, $3, 'member', $4)",
+        )
+        .bind(team_id)
+        .bind(applicant)
+        .bind(tenant_id)
+        // granted_by = 批准的 Owner（迁移 0038 列语义，镜像邀请 accept）。
+        .bind(owner_principal_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE core.principal SET is_active = true WHERE id = $1")
+            .bind(applicant)
+            .execute(&mut *tx)
+            .await?;
+        insert_tenant_audit(
+            &mut tx,
+            tenant_id,
+            actor,
+            "team_member.activated",
+            "principal",
+            applicant,
+            None,
+            Some(json!({ "role": "member", "via": "application" })),
+        )
+        .await?;
+        DecisionOutcome {
+            outcome: "joined",
+            application_id,
+            team_id,
+            principal_id: applicant,
+            team_name,
+            role: "member",
+        }
+    };
+
+    sqlx::query(
+        "UPDATE core.team_application \
+            SET status = 'approved', decided_by = $2, decided_at = now(), updated_at = now() \
+          WHERE id = $1 AND status = 'pending'",
+    )
+    .bind(application_id)
+    .bind(owner_principal_id)
+    .execute(&mut *tx)
+    .await?;
+
+    insert_tenant_audit(
+        &mut tx,
+        tenant_id,
+        actor,
+        "team_application.approved",
+        "team_application",
+        application_id,
+        None,
+        Some(json!({
+            "principal_id": applicant,
+            "outcome": outcome.outcome,
+            "granted_by": owner_principal_id
+        })),
+    )
+    .await?;
+
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+/// Owner 拒绝 → rejected（decided_by/decided_at 留痕 + 审计）。拒绝后申请人
+/// 可重新提交（旧行已非 pending，部分唯一索引不阻断新行）。
+pub async fn reject_application(
+    pool: &PgPool,
+    actor: &AuditActor,
+    owner_principal_id: Uuid,
+    team_id: Uuid,
+    application_id: Uuid,
+    scope: CallerScope,
+) -> Result<(), TeamOnboardingError> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamOnboardingError::Forbidden(
+            "application review requires an interactive human session",
+        ));
+    }
+    let mut tx = pool.begin().await?;
+    let (tenant_id, applicant, status) = lock_application(&mut tx, team_id, application_id).await?;
+    if status != "pending" {
+        return Err(TeamOnboardingError::Conflict("application_already_decided"));
+    }
+
+    sqlx::query(
+        "UPDATE core.team_application \
+            SET status = 'rejected', decided_by = $2, decided_at = now(), updated_at = now() \
+          WHERE id = $1 AND status = 'pending'",
+    )
+    .bind(application_id)
+    .bind(owner_principal_id)
+    .execute(&mut *tx)
+    .await?;
+
+    insert_tenant_audit(
+        &mut tx,
+        tenant_id,
+        actor,
+        "team_application.rejected",
+        "team_application",
+        application_id,
+        None,
+        Some(json!({ "principal_id": applicant, "decided_by": owner_principal_id })),
+    )
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// 申请人撤回自己的 pending 申请（自助；非本人/不存在 → 404 不泄露；
+/// 非 pending → 409 application_already_decided）。撤回是申请人动作，
+/// 不落 decided_*（decided_* 语义 = Owner 决断）。
+pub async fn withdraw_application(
+    pool: &PgPool,
+    actor: &AuditActor,
+    principal_id: Uuid,
+    application_id: Uuid,
+    scope: CallerScope,
+) -> Result<(), TeamOnboardingError> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamOnboardingError::Forbidden(
+            "application withdrawal requires an interactive human session",
+        ));
+    }
+    let mut tx = pool.begin().await?;
+    let (applicant, status, tenant_id): (Uuid, String, Uuid) = sqlx::query_as(
+        "SELECT a.principal_id, a.status, t.tenant_id \
+           FROM core.team_application a \
+           JOIN core.team t ON t.id = a.team_id \
+          WHERE a.id = $1 FOR UPDATE OF a",
+    )
+    .bind(application_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(TeamOnboardingError::ApplicationNotFound)?;
+    if applicant != principal_id {
+        return Err(TeamOnboardingError::ApplicationNotFound);
+    }
+    if status != "pending" {
+        return Err(TeamOnboardingError::Conflict("application_already_decided"));
+    }
+
+    sqlx::query(
+        "UPDATE core.team_application \
+            SET status = 'withdrawn', updated_at = now() \
+          WHERE id = $1 AND principal_id = $2 AND status = 'pending'",
+    )
+    .bind(application_id)
+    .bind(principal_id)
+    .execute(&mut *tx)
+    .await?;
+
+    insert_tenant_audit(
+        &mut tx,
+        tenant_id,
+        actor,
+        "team_application.withdrawn",
+        "team_application",
+        application_id,
+        None,
+        Some(json!({ "principal_id": principal_id })),
+    )
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// 申请人查自己的申请状态（前端 /join 状态态数据源；时间倒序截 50 条）。
+pub async fn my_applications(
+    pool: &PgPool,
+    principal_id: Uuid,
+    scope: CallerScope,
+) -> Result<Vec<ApplicationRow>, TeamOnboardingError> {
+    if scope != CallerScope::TrustedHuman {
+        return Err(TeamOnboardingError::Forbidden(
+            "application status requires an interactive human session",
+        ));
+    }
+    let rows: Vec<ApplicationRow> = sqlx::query_as(&format!(
+        "{APPLICATION_SELECT} WHERE a.principal_id = $1 \
+         ORDER BY a.created_at DESC LIMIT 50"
+    ))
+    .bind(principal_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
 }
