@@ -605,7 +605,8 @@ async fn registry_resolves_delivery_and_reports_unavailable_cognition(pool: PgPo
 
     // delivery.work_package：真实解析（title=code，摘要不虚构）。
     let wp_id = Uuid::new_v4();
-    let wp_product = seed_product_for_wp(&pool, acting.tenant_id, &wp_id.simple().to_string()).await;
+    let wp_product =
+        seed_product_for_wp(&pool, acting.tenant_id, &wp_id.simple().to_string()).await;
     sqlx::query(
         "INSERT INTO delivery.work_package (id, tenant_id, product_id, code, doc_key) \
          VALUES ($1, $2, $3, 'WP-TEST', 'docs/wp.md')",
