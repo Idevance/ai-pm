@@ -21,6 +21,7 @@ pub mod docproc;
 pub mod documents;
 pub mod feeds;
 pub mod files;
+pub mod human_attention;
 pub mod human_consultations;
 pub mod issue_risk;
 pub mod mcp_hosts;

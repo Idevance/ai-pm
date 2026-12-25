@@ -361,6 +361,7 @@ fn build_router(
         .merge(crate::human_consultations::router())
         .merge(crate::pm_tasks::router())
         .merge(crate::pm_execution::router())
+        .merge(crate::human_attention::router())
         .merge(crate::pm_requirement_read::router())
         .merge(crate::task_repositories::router())
         // 项目 AI Role 目录与启停（V2 D-1=A）：模板合并视图 / 启停 / 版本历史。

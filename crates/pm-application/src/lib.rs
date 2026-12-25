@@ -32,6 +32,7 @@ pub mod docproc_service;
 pub mod execution_read;
 pub mod external_commit;
 pub mod git_access;
+pub mod human_attention;
 pub mod human_consultation;
 pub mod ingestion;
 pub mod interaction;

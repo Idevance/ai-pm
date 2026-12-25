@@ -4,12 +4,14 @@
 //! 三件事，都是服务端强制、不可由客户端自称：
 //!
 //! 1. [`CallerScope`] + [`project_visibility_predicate`]——**项目可见性谓词**按
-//!    请求通道分流（TEAM-COLLAB 目标模型）：
+//!    请求通道分流（TEAM-COLLAB 目标模型 + IV-ACCESS-001 Product 成员支）：
 //!    - `TrustedHuman`（interactive/off 会话）：owning Team 的**有效人类成员**
-//!      即可见（Team-wide 读与普通协作；Product/Project Member 只是责任记录）；
+//!      即可见（Team-wide 读与普通协作）；或 **Product 有效成员 + 有效关联**
+//!      （IV-ACCESS-001，DEV-TASK-141 GAP-2：Membership + 关联 = 充分，
+//!      未关联不授权，无额外 Project ACL）；
 //!    - `ExplicitGrant`（api_key / client_credential / service / unknown）：
 //!      仅显式 `core.project_member` 行——AI、Agent、Runner、Service **不继承**
-//!      人类的 Team-wide 可见性，仍受显式执行范围约束。
+//!      人类的 Team-wide / Product-membership 可见性，仍受显式执行范围约束。
 //! 2. [`ensure_active_human_team_member`] / [`ensure_project_team_owner`]——
 //!    Team 授权原语：普通协作 = owning Team 有效人类成员；受保护操作
 //!    （close/delete/reopen、成员管理等）= owning Team **Owner**。
@@ -32,7 +34,8 @@ use uuid::Uuid;
 ///   与 Agent 同通道口径，杜绝凭据通道借用 Team-wide 面扩大可见性）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallerScope {
-    /// 可信交互人类会话：owning Team 的有效人类成员即可见/可协作（Team-wide）。
+    /// 可信交互人类会话：owning Team 的有效人类成员即可见/可协作（Team-wide）；
+    /// 或 Product 有效成员 + 有效关联（IV-ACCESS-001，见谓词函数文档）。
     TrustedHuman,
     /// 显式授权主体：仅显式 `core.project_member` 行（Agent/Service/设备凭据）。
     ExplicitGrant,
@@ -53,24 +56,51 @@ impl CallerScope {
 /// - `project_ref`：外层查询中 project_id 的表达式（如 `p.id`、`r.project_id`）。
 /// - `principal_bind`：principal_id 绑定占位（如 `$4`）。
 ///
-/// `TrustedHuman` 口径：项目归属 Team 的 `core.team_member` 行 + 主体为
-/// active human（查库核验，不信任 token）+ 项目未软删；`ExplicitGrant` 口径要求
-/// 显式 `core.project_member` 行且项目未软删，避免生命周期终态后残留授权继续生效。
+/// `TrustedHuman` 口径（两支并集，DEV-TASK-141 GAP-2 / IV-ACCESS-001，2026-12-25）：
+/// ① owning Team：项目归属 Team 的 `core.team_member` 行 + 主体为 active human
+/// （查库核验，不信任 token）+ 项目未软删（TEAM-COLLAB Greenfield 现行支）；
+/// ② Product 成员支（IV-ACCESS-001 新增）：调用者是某 Product 的有效人类成员
+/// 且该 Product 与目标项目存在**有效关联**（`product_project_link.withdrawn_at
+/// IS NULL`）。Membership + 有效关联 = 充分授权；**不授权未关联 Project**
+/// （链接断开即失权）；不引入任何额外 `project_member` / Project ACL 检查。
+/// 该支与 ① 同属 TrustedHuman 人类可见性通道，同样做查库 `kind='human'
+/// AND is_active` 核验（与 ① 同款 fail-closed，排除 Agent 主体挂 Product 行）。
+/// `ExplicitGrant` 口径不变：显式 `core.project_member` 行且项目未软删，
+/// 避免生命周期终态后残留授权继续生效；机器/凭据通道**不继承**两支人类
+/// Team-wide / Product-membership 可见性。
+///
+/// 跨租户一律按不存在处理（两支内均带 tenant 配对；DB 层另有 0063 复合外键兜底）。
 pub fn project_visibility_predicate(
     scope: CallerScope,
     project_ref: &str,
     principal_bind: &str,
 ) -> String {
     match scope {
+        // TrustedHuman 两支并集整体加括号：所有调用点都以 `... AND {predicate}`
+        // 形式内嵌，不括号会让 OR 抢走外层 AND 的租户/软删约束（优先级破窗）。
         CallerScope::TrustedHuman => format!(
-            "EXISTS ( \
+            "(EXISTS ( \
                  SELECT 1 FROM core.project p_vis \
                  JOIN core.team_member tm_vis \
                    ON tm_vis.team_id = p_vis.team_id AND tm_vis.tenant_id = p_vis.tenant_id \
                  JOIN core.principal pr_vis ON pr_vis.id = tm_vis.principal_id \
                   AND pr_vis.kind = 'human' AND pr_vis.is_active \
                   WHERE p_vis.id = {project_ref} AND p_vis.status <> 'deleted' \
-                    AND tm_vis.principal_id = {principal_bind})"
+                    AND tm_vis.principal_id = {principal_bind}) \
+             OR EXISTS ( \
+                 SELECT 1 FROM core.product_member pm_vis \
+                 JOIN core.product_project_link l_vis \
+                   ON l_vis.product_id = pm_vis.product_id \
+                  AND l_vis.tenant_id = pm_vis.tenant_id \
+                  AND l_vis.withdrawn_at IS NULL \
+                 JOIN core.project pp_vis \
+                   ON pp_vis.id = l_vis.project_id \
+                  AND pp_vis.tenant_id = l_vis.tenant_id \
+                  AND pp_vis.status <> 'deleted' \
+                 JOIN core.principal pm_pr_vis ON pm_pr_vis.id = pm_vis.principal_id \
+                  AND pm_pr_vis.kind = 'human' AND pm_pr_vis.is_active \
+                  WHERE pp_vis.id = {project_ref} \
+                    AND pm_vis.principal_id = {principal_bind}))"
         ),
         CallerScope::ExplicitGrant => format!(
             "EXISTS ( \
@@ -240,14 +270,16 @@ pub enum AuthzError {
     Db(String),
 }
 
-/// 校验调用者是否可访问目标项目（TEAM-COLLAB 口径：按 [`CallerScope`] 分流）。
+/// 校验调用者是否可访问目标项目（TEAM-COLLAB + IV-ACCESS-001 口径：按
+/// [`CallerScope`] 分流）。
 ///
-/// - `TrustedHuman`：owning Team 有效人类成员即可（无需 project_member 行）；
+/// - `TrustedHuman`：owning Team 有效人类成员，**或** Product 有效成员 + 该
+///   Product 与项目的有效关联（GAP-2 / IV-ACCESS-001，均无需 project_member 行）；
 /// - `ExplicitGrant`：显式 `core.project_member` 行（Agent/Service/设备凭据通道）。
 ///
 /// 不可见 → `NotMember`（上层映射 **404**，与 T-022「不可见即不存在」一致，
 /// 防项目/任务 ID 探测）。**不要传 Agent/Service principal 走 TrustedHuman**——
-/// 谓词内 `kind='human'` 恒假，天然 fail-closed。
+/// 谓词两支内 `kind='human'` 恒假，天然 fail-closed。
 pub async fn require_project_member(
     pool: &PgPool,
     caller_principal_id: Uuid,
