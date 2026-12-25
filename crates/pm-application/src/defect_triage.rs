@@ -111,14 +111,14 @@ pub async fn register_defect_ref(
                         .to_string(),
                 ));
             };
+            // DEV-TASK-140（0077）：criterion 表无 project 列；锚 = (tenant, wp, rev, key)。
             let exists: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM delivery.work_package_outcome_criterion \
-                  WHERE tenant_id = $1 AND project_id = $2 \
-                    AND work_package_id = $3 AND work_package_revision_id = $4 \
-                    AND criterion_key = $5)",
+                  WHERE tenant_id = $1 \
+                    AND work_package_id = $2 AND work_package_revision_id = $3 \
+                    AND criterion_key = $4)",
             )
             .bind(tenant_id)
-            .bind(project_id)
             .bind(wp_id)
             .bind(wp_rev)
             .bind(&req.item_key)
@@ -641,14 +641,14 @@ pub async fn triage_materials_for_ref(
                     "outcome_criterion ref lost its pinned revision".to_string(),
                 ));
             };
+            // DEV-TASK-140（0077）：criterion 表无 project 列；锚 = (tenant, wp, rev, key)。
             let criterion: Option<(Uuid,)> = sqlx::query_as(
                 "SELECT oc.id FROM delivery.work_package_outcome_criterion oc \
-                 WHERE oc.tenant_id = $1 AND oc.project_id = $2 \
-                   AND oc.work_package_id = $3 AND oc.work_package_revision_id = $4 \
-                   AND oc.criterion_key = $5",
+                 WHERE oc.tenant_id = $1 \
+                   AND oc.work_package_id = $2 AND oc.work_package_revision_id = $3 \
+                   AND oc.criterion_key = $4",
             )
             .bind(tenant_id)
-            .bind(project_id)
             .bind(wp)
             .bind(rev)
             .bind(&item_key)
@@ -762,16 +762,16 @@ pub async fn triage_materials_for_ref(
                     "outcome_criterion ref lost its pinned revision".to_string(),
                 ));
             };
+            // DEV-TASK-140（0077）：criterion 表无 project 列；锚 = (tenant, wp, rev, key)。
             let row: Option<(bool, String, String)> = sqlx::query_as(
                 "SELECT required, verification_kind, \
                         COALESCE(criterion_definition_hash, '') \
                  FROM delivery.work_package_outcome_criterion \
-                 WHERE tenant_id = $1 AND project_id = $2 \
-                   AND work_package_id = $3 AND work_package_revision_id = $4 \
-                   AND criterion_key = $5",
+                 WHERE tenant_id = $1 \
+                   AND work_package_id = $2 AND work_package_revision_id = $3 \
+                   AND criterion_key = $4",
             )
             .bind(tenant_id)
-            .bind(project_id)
             .bind(wp)
             .bind(rev)
             .bind(&item_key)
@@ -797,7 +797,7 @@ pub async fn triage_materials_for_ref(
                         COALESCE(oc.criterion_definition_hash, '') \
                  FROM delivery.task_criterion_delivery_ref d \
                  JOIN delivery.work_package_outcome_criterion oc \
-                   ON oc.tenant_id = d.tenant_id AND oc.project_id = d.project_id \
+                   ON oc.tenant_id = d.tenant_id \
                   AND oc.id = d.outcome_criterion_id \
                  WHERE d.tenant_id = $1 AND d.project_id = $2 \
                    AND d.task_criterion_id = $3 \

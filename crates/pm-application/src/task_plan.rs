@@ -256,17 +256,18 @@ pub(crate) async fn validate_plan_deliveries(
                     t.key, d.criterion_index, t.acceptance_criteria.len()
                 )));
             }
+            // DEV-TASK-140（0077）：WP/revision/criterion 已去 project 列；
+            // revision id 全局唯一 + tenant 配对界定范围。
             let wp: Option<Uuid> = sqlx::query_scalar(
                 "SELECT wr.work_package_id \
                  FROM delivery.work_package_revision wr \
                  JOIN delivery.work_package_outcome_criterion oc \
-                   ON oc.tenant_id = wr.tenant_id AND oc.project_id = wr.project_id \
+                   ON oc.tenant_id = wr.tenant_id \
                   AND oc.work_package_revision_id = wr.id \
-                 WHERE wr.tenant_id = $1 AND wr.project_id = $2 \
-                   AND wr.id = $3 AND oc.id = $4",
+                 WHERE wr.tenant_id = $1 \
+                   AND wr.id = $2 AND oc.id = $3",
             )
             .bind(tenant_id)
-            .bind(project_id)
             .bind(d.work_package_revision_id)
             .bind(d.outcome_criterion_id)
             .fetch_optional(&mut *conn)
