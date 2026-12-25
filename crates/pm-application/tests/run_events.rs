@@ -54,8 +54,8 @@ async fn seed(pool: &PgPool, code: &str) -> Fx {
     .await
     .unwrap();
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, assignee_id, task_type, tenant_id) \
-         VALUES ($1, '事件面种子任务', 'ready', 1, $2, 'architecture', \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, assignee_id, task_type, tenant_id) \
+         VALUES ($1, $1, '事件面种子任务', 'ready', 1, $2, 'architecture', \
                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(outcome.project_id)
@@ -351,8 +351,8 @@ async fn cancel_run_emits_finished_event(pool: PgPool) {
     .await
     .unwrap();
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, tenant_id) \
-         VALUES ($1, '取消终态种子', 'running', \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, tenant_id) \
+         VALUES ($1, $1, '取消终态种子', 'running', \
                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(outcome.project_id)

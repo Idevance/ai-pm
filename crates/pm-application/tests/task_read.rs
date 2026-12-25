@@ -47,9 +47,9 @@ async fn seed_task(
     with_content: bool,
 ) -> Uuid {
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, priority, revision, tenant_id, \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, priority, revision, tenant_id, \
                 goal, description, deliverables) \
-         VALUES ($1, $2, $3, 'normal', 1, (SELECT tenant_id FROM core.project WHERE id = $1), \
+         VALUES ($1, $1, $2, $3, 'normal', 1, (SELECT tenant_id FROM core.project WHERE id = $1), \
                 $4, $5, $6) RETURNING id",
     )
     .bind(project_id)

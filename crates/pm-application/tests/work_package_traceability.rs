@@ -17,6 +17,8 @@ use uuid::Uuid;
 
 struct Fx {
     project_id: Uuid,
+    // DEV-TASK-140: WP 聚合 0077 换 Product 锚（根表无 project_id）。
+    product_id: Uuid,
     human: AuditActor,
     human_id: Uuid,
     root: KnowledgeRoot,
@@ -44,8 +46,22 @@ async fn fixture(pool: &PgPool, code: &str) -> Fx {
     .execute(pool)
     .await
     .unwrap();
+    // DEV-TASK-140: 夹具先建 Product（归属项目 owning Team，复用既有 team 夹具
+    // 的 tenant），WP create/pin/assign/upstream/decomposition/tr2 服务传
+    // product_id；Task·Requirement·milestone 侧服务保留 project 语义。
+    let product_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.product (team_id, tenant_id, key, name, status) \
+         SELECT team_id, tenant_id, 'P-' || upper(substring(gen_random_uuid()::text from 1 for 8)), $2, 'normal' \
+           FROM core.project WHERE id = $1 RETURNING id",
+    )
+    .bind(boot.project_id)
+    .bind(code)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     Fx {
         project_id: boot.project_id,
+        product_id,
         human: AuditActor::principal(boot.human_id),
         human_id: boot.human_id,
         root: KnowledgeRoot::new(
@@ -122,7 +138,7 @@ async fn upstream_ref_save_and_reject_unapproved(pool: PgPool) {
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp_create("UP-W1"),
         &fx.root,
         fx.human_id,
@@ -154,7 +170,7 @@ async fn upstream_ref_save_and_reject_unapproved(pool: PgPool) {
     let err = work_package_traceability::save_upstream_ref(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         cid,
         req_id,
         draft_rev,
@@ -173,7 +189,7 @@ async fn upstream_ref_save_and_reject_unapproved(pool: PgPool) {
     let err = work_package_traceability::save_upstream_ref(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         cid,
         req_id,
         rev_id,
@@ -189,7 +205,7 @@ async fn upstream_ref_save_and_reject_unapproved(pool: PgPool) {
     let id = work_package_traceability::save_upstream_ref(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         cid,
         req_id,
         rev_id,
@@ -218,7 +234,7 @@ async fn delivery_status_three_states(pool: PgPool) {
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp_create("DS-W1"),
         &fx.root,
         fx.human_id,
@@ -250,7 +266,7 @@ async fn delivery_status_three_states(pool: PgPool) {
     work_package_traceability::save_upstream_ref(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         cid,
         req_id,
         _rev,
@@ -275,8 +291,8 @@ async fn delivery_status_three_states(pool: PgPool) {
     //    （§4.3：delivered = 有交付指向且证据未失效；只登记指向不计交付）。
     let task_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, tenant_id) \
-         SELECT $1, $2, 't', 'draft', tenant_id FROM core.project WHERE id = $2",
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, tenant_id) \
+         SELECT $1, $2, $2, 't', 'draft', tenant_id FROM core.project WHERE id = $2",
     )
     .bind(task_id)
     .bind(fx.project_id)
@@ -286,7 +302,7 @@ async fn delivery_status_three_states(pool: PgPool) {
     work_package::assign_primary_task(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         task_id,
         wp.id,
         None,
@@ -333,7 +349,7 @@ async fn tr1_tr2_reports(pool: PgPool) {
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp_create("TR-W1"),
         &fx.root,
         fx.human_id,
@@ -344,7 +360,7 @@ async fn tr1_tr2_reports(pool: PgPool) {
     work_package::pin_realizes(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp.id,
         &work_package::RealizesPin {
             requirement_id: req_id,
@@ -363,7 +379,8 @@ async fn tr1_tr2_reports(pool: PgPool) {
     assert!(tr1.iter().any(|r| r.kind == "ac_uncovered"));
 
     // TR2：必需判据无交付方。
-    let tr2 = work_package_traceability::tr2_report(&pool, SYSTEM_TENANT, fx.project_id, wp.id)
+    // DEV-TASK-140: tr2_report 报告换 WP 侧 product 锚（判据 project_id 已删，0077）。
+    let tr2 = work_package_traceability::tr2_report(&pool, SYSTEM_TENANT, fx.product_id, wp.id)
         .await
         .unwrap();
     assert_eq!(tr2.len(), 1, "OC-1 required with no deliverer");
@@ -376,7 +393,7 @@ async fn decomposition_ref_requires_live_edge(pool: PgPool) {
     let parent = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp_create("DC-P"),
         &fx.root,
         fx.human_id,
@@ -386,7 +403,7 @@ async fn decomposition_ref_requires_live_edge(pool: PgPool) {
     let child = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp_create("DC-C"),
         &fx.root,
         fx.human_id,
@@ -416,7 +433,7 @@ async fn decomposition_ref_requires_live_edge(pool: PgPool) {
     let err = work_package_traceability::save_decomposition_ref(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         cc,
         pc,
         None,
@@ -428,9 +445,10 @@ async fn decomposition_ref_requires_live_edge(pool: PgPool) {
 
     // 建边后 → 通过。
     sqlx::query(
+        // DEV-TASK-140: work_package_decomposition 0077 已删 project_id（Product 锚化）。
         "INSERT INTO delivery.work_package_decomposition \
-         (tenant_id, project_id, parent_work_package_id, child_work_package_id, recorded_by) \
-         SELECT tenant_id, project_id, $1, $2, $3 FROM delivery.work_package WHERE id = $1",
+         (tenant_id, parent_work_package_id, child_work_package_id, recorded_by) \
+         SELECT tenant_id, $1, $2, $3 FROM delivery.work_package WHERE id = $1",
     )
     .bind(parent.id)
     .bind(child.id)
@@ -441,7 +459,7 @@ async fn decomposition_ref_requires_live_edge(pool: PgPool) {
     work_package_traceability::save_decomposition_ref(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         cc,
         pc,
         None,
@@ -461,8 +479,8 @@ async fn task_with_criteria(
 ) -> (Uuid, Vec<Uuid>) {
     let task_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, tenant_id) \
-         SELECT $1, $2, $3, 'draft', tenant_id FROM core.project WHERE id = $2",
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, tenant_id) \
+         SELECT $1, $2, $2, $3, 'draft', tenant_id FROM core.project WHERE id = $2",
     )
     .bind(task_id)
     .bind(fx.project_id)
@@ -473,7 +491,7 @@ async fn task_with_criteria(
     work_package::assign_primary_task(
         pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         task_id,
         wp_id,
         None,
@@ -519,7 +537,7 @@ async fn tr3_ready_gate_and_supportive_marking(pool: PgPool) {
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp_create("T3-W1"),
         &fx.root,
         fx.human_id,
@@ -623,8 +641,8 @@ async fn tr3_ready_gate_and_supportive_marking(pool: PgPool) {
     // ⑤ 无主 WorkPackage 的 Task 不在交付链上 → 不受 TR3 约束。
     let bare = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, tenant_id) \
-         SELECT $1, $2, 'bare', 'draft', tenant_id FROM core.project WHERE id = $2",
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, tenant_id) \
+         SELECT $1, $2, $2, 'bare', 'draft', tenant_id FROM core.project WHERE id = $2",
     )
     .bind(bare)
     .bind(fx.project_id)
@@ -651,7 +669,7 @@ async fn tr2_blocks_plan_submit_and_tr1_audited(pool: PgPool) {
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp_create("T2-W1"),
         &fx.root,
         fx.human_id,
@@ -662,7 +680,7 @@ async fn tr2_blocks_plan_submit_and_tr1_audited(pool: PgPool) {
     work_package::pin_realizes(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp.id,
         &work_package::RealizesPin {
             requirement_id: req_id,
@@ -729,7 +747,7 @@ async fn tr2_blocks_plan_submit_and_tr1_audited(pool: PgPool) {
     work_package::assign_primary_task(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         task_id,
         wp.id,
         None,
@@ -864,7 +882,7 @@ async fn impact_list_and_lookup(pool: PgPool) {
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp_create("IM-W1"),
         &fx.root,
         fx.human_id,
@@ -875,7 +893,7 @@ async fn impact_list_and_lookup(pool: PgPool) {
     work_package::pin_realizes(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp.id,
         &work_package::RealizesPin {
             requirement_id: req_id,
@@ -888,7 +906,7 @@ async fn impact_list_and_lookup(pool: PgPool) {
     work_package_traceability::save_upstream_ref(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         cid,
         req_id,
         rev1,
@@ -1050,7 +1068,7 @@ async fn impact_closure_reaches_ac_through_example(pool: PgPool) {
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp_create("IM-W2"),
         &fx.root,
         fx.human_id,
@@ -1061,7 +1079,7 @@ async fn impact_closure_reaches_ac_through_example(pool: PgPool) {
     work_package::pin_realizes(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp.id,
         &work_package::RealizesPin {
             requirement_id: entry.id,
@@ -1074,7 +1092,7 @@ async fn impact_closure_reaches_ac_through_example(pool: PgPool) {
     work_package_traceability::save_upstream_ref(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         cid,
         entry.id,
         rev1,
@@ -1145,7 +1163,7 @@ async fn tr2_first_submission_blocking_via_plan_pointers(pool: PgPool) {
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         serde_json::from_value(serde_json::json!({
             "code": "PP-W1", "markdown": "# WP\n",
             "criteria": [
@@ -1541,7 +1559,7 @@ async fn plan_level_tr3_and_supportive_materialization(pool: PgPool) {
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         serde_json::from_value(serde_json::json!({
             "code": "PT-W1", "markdown": "# WP\n",
             "criteria": [

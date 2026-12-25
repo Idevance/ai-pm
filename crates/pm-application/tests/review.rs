@@ -145,8 +145,8 @@ async fn seed_delivered(
     .await
     .unwrap();
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, assignee_id, tenant_id) \
-         VALUES ($1, 'review me', 'ready', 1, $2, \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, assignee_id, tenant_id) \
+         VALUES ($1, $1, 'review me', 'ready', 1, $2, \
                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(outcome.project_id)

@@ -52,8 +52,8 @@ async fn seed(pool: &PgPool, code: &str, assigned: bool) -> Fx {
     .unwrap();
     let assignee: Option<Uuid> = if assigned { Some(agent) } else { None };
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, assignee_id, tenant_id) \
-         VALUES ($1, 't', 'ready', 1, $2, \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, assignee_id, tenant_id) \
+         VALUES ($1, $1, 't', 'ready', 1, $2, \
                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(outcome.project_id)
@@ -597,8 +597,8 @@ async fn off_mode_does_not_claim_but_still_reclaims(pool: PgPool) {
         .unwrap();
     // 再放一条 queued（另一任务），off 下不得领取。
     let task2: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, assignee_id, tenant_id) \
-         VALUES ($1, 't2', 'ready', 1, (SELECT assignee_id FROM delivery.task WHERE id = $2), \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, assignee_id, tenant_id) \
+         VALUES ($1, $1, 't2', 'ready', 1, (SELECT assignee_id FROM delivery.task WHERE id = $2), \
                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(fx.project_id)
@@ -1296,8 +1296,8 @@ async fn seed_second_ready_run(pool: &PgPool, project_id: Uuid) -> Uuid {
     .await
     .unwrap();
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, assignee_id, tenant_id) \
-         VALUES ($1, 't2', 'ready', 1, $2, \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, assignee_id, tenant_id) \
+         VALUES ($1, $1, 't2', 'ready', 1, $2, \
                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(project_id)

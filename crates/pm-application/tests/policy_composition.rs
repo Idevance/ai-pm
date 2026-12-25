@@ -73,8 +73,8 @@ async fn add_ready_task(
     task_type: Option<&str>,
 ) -> (Uuid, Uuid) {
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, assignee_id, task_type, tenant_id) \
-         VALUES ($1, $2, 'ready', 1, $3, $4, \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, assignee_id, task_type, tenant_id) \
+         VALUES ($1, $1, $2, 'ready', 1, $3, $4, \
                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(project.project_id)

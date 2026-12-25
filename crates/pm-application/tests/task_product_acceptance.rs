@@ -91,32 +91,60 @@ async fn seed_task_product(pool: &PgPool, fx: &Fx, task_id: Uuid, name: &str) ->
 
 async fn seed_reviewing_task(pool: &PgPool, fx: &Fx, code: &str) -> Uuid {
     let _ = code;
-    sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, tenant_id) \
-         VALUES ($1, 't', 'reviewing', 1, (SELECT tenant_id FROM core.project WHERE id = $1)) \
+    // DEV-TASK-140: delivery.task 强制 Owner XOR——Project-owned 种子必须带
+    // owner_project_id（= project_id）。
+    let task_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $1, 't', 'reviewing', 1, (SELECT tenant_id FROM core.project WHERE id = $1)) \
          RETURNING id",
     )
     .bind(fx.project_id)
     .fetch_one(pool)
     .await
-    .unwrap()
+    .unwrap();
+    // DEV-TASK-140: 验收与 Completed 门禁都锚定任务当前 Revision——种子同步建
+    // Revision 1 并置为 current_task_revision_id。
+    let rev_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task_revision (tenant_id, project_id, task_id, revision_no, change_reason) \
+         SELECT tenant_id, project_id, $1, 1, 'initial' FROM delivery.task WHERE id = $1 RETURNING id",
+    )
+    .bind(task_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE delivery.task SET current_task_revision_id = $2 WHERE id = $1")
+        .bind(task_id)
+        .bind(rev_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    task_id
+}
+
+/// 任务当前 Revision（DEV-TASK-140：验收必须精确绑定 current Revision）。
+async fn current_revision(pool: &PgPool, task_id: Uuid) -> Uuid {
+    sqlx::query_scalar("SELECT current_task_revision_id FROM delivery.task WHERE id = $1")
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 async fn record(pool: &PgPool, f: &Fx, task_id: Uuid, product_id: Uuid, result: &str) {
+    let rev = current_revision(pool, task_id).await;
     record_product_acceptance(
         pool,
         SYSTEM_TENANT,
         task_id,
         ProductAcceptanceInput {
             product_id,
-            task_revision_id: None,
+            task_revision_id: Some(rev),
             result: result.to_string(),
             condition_scope: "product_specific".to_string(),
             evidence_ref: None,
             source: "human".to_string(),
             note: None,
         },
-        Some(f.actor_id),
         &actor(f),
     )
     .await
@@ -187,7 +215,12 @@ async fn completed_requires_every_active_product_approved(pool: PgPool) {
     assert_eq!(task_status(&pool, task).await, "completed");
 }
 
-/// 最新一条生效：B rejected → 拒；B 再 approved → 放行（追加式历史不覆盖）。
+/// 最新一条生效：B rejected → 拒；B 在新 Revision 上再 approved → 放行
+/// （追加式历史不覆盖）。
+///
+/// DEV-TASK-140: 一票一 Revision——同 (tenant,task,product,revision) 二次表态
+/// 是 `Duplicate`，rejected→approved 翻转必须经过 Revision 推进（0050/0078
+/// 语义）；门禁取 current Revision 内最新 decision。
 #[sqlx::test(migrations = "../../migrations")]
 async fn latest_acceptance_record_decides(pool: PgPool) {
     let f = fx(&pool, "AC-L1").await;
@@ -196,6 +229,47 @@ async fn latest_acceptance_record_decides(pool: PgPool) {
     record(&pool, &f, task, b, "rejected").await;
     assert!(try_complete(&pool, &f, task).await.is_err());
 
+    // 同 Revision 二次表态 → Duplicate（一票一 Revision）。
+    let dup = record_product_acceptance(
+        &pool,
+        SYSTEM_TENANT,
+        task,
+        ProductAcceptanceInput {
+            product_id: b,
+            task_revision_id: Some(current_revision(&pool, task).await),
+            result: "approved".to_string(),
+            condition_scope: "product_specific".to_string(),
+            evidence_ref: None,
+            source: "human".to_string(),
+            note: None,
+        },
+        &actor(&f),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            dup,
+            pm_application::task_products::TaskProductError::Duplicate
+        ),
+        "got {dup:?}"
+    );
+
+    // 推进 Revision 后再 approved → 翻转放行。
+    let rev2: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task_revision (tenant_id, project_id, task_id, revision_no, change_reason) \
+         SELECT tenant_id, project_id, $1, 2, 'rework' FROM delivery.task WHERE id = $1 RETURNING id",
+    )
+    .bind(task)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE delivery.task SET current_task_revision_id = $2 WHERE id = $1")
+        .bind(task)
+        .bind(rev2)
+        .execute(&pool)
+        .await
+        .unwrap();
     record(&pool, &f, task, b, "approved").await;
     try_complete(&pool, &f, task).await.unwrap();
 
@@ -261,30 +335,33 @@ async fn acceptance_requires_active_link(pool: PgPool) {
     .await
     .unwrap();
 
+    // DEV-TASK-140: 验收必须携带任务当前 Revision（None → StaleRevision）。
+    let rev = current_revision(&pool, task).await;
     let err = record_product_acceptance(
         &pool,
         SYSTEM_TENANT,
         task,
         ProductAcceptanceInput {
             product_id: stranger,
-            task_revision_id: None,
+            task_revision_id: Some(rev),
             result: "approved".to_string(),
             condition_scope: "product_specific".to_string(),
             evidence_ref: None,
             source: "human".to_string(),
             note: None,
         },
-        Some(f.actor_id),
         &actor(&f),
     )
     .await
     .unwrap_err();
-    // PA06-IMP-001 A1：授权（Product Membership）先于资源语义——非成员在
-    // 关联存在性检查之前即被拒（不向非成员泄露关联状态）。
+    // DEV-TASK-140: 录入资格检查顺序改为「Task 参与（owner ∪ active
+    // beneficiary）」先于「Product Membership」——非 owner 且非 beneficiary
+    // 的 Product 一律 LinkNotFound（总表语义 1）；原「Membership 先于关联
+    // 存在性」的 Forbidden 断言随旧检查顺序退役。
     assert!(
         matches!(
             err,
-            pm_application::task_products::TaskProductError::Forbidden(_)
+            pm_application::task_products::TaskProductError::LinkNotFound
         ),
         "got {err:?}"
     );
@@ -316,20 +393,21 @@ async fn acceptance_requires_target_product_membership(pool: PgPool) {
         auth_mode: None,
         claimed_device_id: None,
     };
+    // DEV-TASK-140: 验收必须携带任务当前 Revision（None → StaleRevision）。
+    let rev = current_revision(&pool, task).await;
     let err = record_product_acceptance(
         &pool,
         SYSTEM_TENANT,
         task,
         ProductAcceptanceInput {
             product_id: product,
-            task_revision_id: None,
+            task_revision_id: Some(rev),
             result: "approved".to_string(),
             condition_scope: "product_specific".to_string(),
             evidence_ref: None,
             source: "human".to_string(),
             note: None,
         },
-        Some(outsider),
         &outsider_actor,
     )
     .await
@@ -373,14 +451,13 @@ async fn acceptance_requires_target_product_membership(pool: PgPool) {
         task,
         ProductAcceptanceInput {
             product_id: product,
-            task_revision_id: None,
+            task_revision_id: Some(rev),
             result: "approved".to_string(),
             condition_scope: "product_specific".to_string(),
             evidence_ref: None,
             source: "human".to_string(),
             note: None,
         },
-        Some(agent),
         &agent_actor,
     )
     .await

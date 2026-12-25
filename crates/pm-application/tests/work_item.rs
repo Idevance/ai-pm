@@ -182,8 +182,8 @@ async fn transition_records_activity_only_on_semantic_change(pool: PgPool) {
     let (tenant_id, project_id, principal_id) = seed_world(&pool).await;
     let target_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, revision, tenant_id) \
-         VALUES ($1, $2, 'Wire me', 'ready', 1, \
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $2, $2, 'Wire me', 'ready', 1, \
                  (SELECT tenant_id FROM core.project WHERE id = $2))",
     )
     .bind(target_id)
@@ -312,8 +312,8 @@ async fn list_activity_supports_item_and_project_dimensions(pool: PgPool) {
     let target_b = Uuid::new_v4();
     for target in [target_a, target_b] {
         sqlx::query(
-            "INSERT INTO delivery.task (id, project_id, title, status, revision, tenant_id) \
-             VALUES ($1, $2, 'Feed task', 'draft', 1, \
+            "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, revision, tenant_id) \
+             VALUES ($1, $2, $2, 'Feed task', 'draft', 1, \
                      (SELECT tenant_id FROM core.project WHERE id = $2))",
         )
         .bind(target)
@@ -378,8 +378,8 @@ async fn relation_validation_and_removal(pool: PgPool) {
     let target_b = Uuid::new_v4();
     for target in [target_a, target_b] {
         sqlx::query(
-            "INSERT INTO delivery.task (id, project_id, title, status, revision, tenant_id) \
-             VALUES ($1, $2, 'Rel', 'draft', 1, \
+            "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, revision, tenant_id) \
+             VALUES ($1, $2, $2, 'Rel', 'draft', 1, \
                      (SELECT tenant_id FROM core.project WHERE id = $2))",
         )
         .bind(target)
@@ -483,8 +483,8 @@ async fn seed_task_with_activity(
 ) -> Uuid {
     let target_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, revision, tenant_id) \
-         VALUES ($1, $2, $3, 'draft', 1, \
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $2, $2, $3, 'draft', 1, \
                  (SELECT tenant_id FROM core.project WHERE id = $2))",
     )
     .bind(target_id)
@@ -801,8 +801,8 @@ async fn work_item_detail_relations_and_execution_logs(pool: PgPool) {
         .expect("create task");
     let other_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, revision, tenant_id) \
-         VALUES ($1, $2, 'Related task', 'draft', 1, \
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $2, $2, 'Related task', 'draft', 1, \
                  (SELECT tenant_id FROM core.project WHERE id = $2))",
     )
     .bind(other_id)

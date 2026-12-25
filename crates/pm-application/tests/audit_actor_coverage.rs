@@ -26,7 +26,9 @@ const REQUIRED_COLUMNS: [&str; 4] = [
 /// 生产审计写入点清单（相对工作区根；`(路径, 期望该文件内审计 INSERT 条数)`）。
 /// 与设计稿 §6.1 A1~A12 一一对应（A2 与 A1 同文件，故 pm_write/audit.rs 计 2）。
 const PRODUCTION_SITES: &[(&str, usize)] = &[
-    ("crates/pm-application/src/pm_write/audit.rs", 2), // A1, A2
+    // DEV-TASK-140: append_audit_product / append_audit_product_with_after
+    // 两个 Product 面 NULL-project 变体入库（四身份列写齐），A1/A2 同文件计 4。
+    ("crates/pm-application/src/pm_write/audit.rs", 4), // A1, A2 + product 两变体
     ("crates/pm-application/src/repository/support.rs", 1), // A3
     // A4（tenant_audit_log；批 B 域5 迁仓储后落点 pm-infrastructure）
     ("crates/pm-infrastructure/src/repo_team_members.rs", 1),
@@ -53,6 +55,9 @@ const PRODUCTION_SITES: &[(&str, usize)] = &[
     ("crates/pm-application/src/product.rs", 1),
     // P1 Project Settings General：项目基本信息更新审计（四身份列显式写入）
     ("crates/pm-application/src/project_info.rs", 1),
+    // DEV-TASK-140 T-07：WP membership DELETE 路由直写审计（unbound Product-owned
+    // 任务事件以 NULL project_id + 显式 tenant 落 governance.audit_log，四身份列写齐）
+    ("apps/pm-api/src/pm_work_packages.rs", 1),
 ];
 
 fn workspace_root() -> PathBuf {

@@ -15,6 +15,8 @@ use uuid::Uuid;
 
 struct Fx {
     project_id: Uuid,
+    // DEV-TASK-140: WP 聚合 0077 换 Product 锚（根表无 project_id）。
+    product_id: Uuid,
     human: AuditActor,
     human_id: Uuid,
 }
@@ -41,8 +43,22 @@ async fn fixture(pool: &PgPool, code: &str) -> Fx {
     .execute(pool)
     .await
     .unwrap();
+    // DEV-TASK-140: 夹具先建 Product（归属项目 owning Team，复用既有 team 夹具
+    // 的 tenant），WP create/pin/assign/upstream 服务传 product_id；defect 引用
+    // 与材料聚合保留 project 语义。
+    let product_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.product (team_id, tenant_id, key, name, status) \
+         SELECT team_id, tenant_id, 'P-' || upper(substring(gen_random_uuid()::text from 1 for 8)), $2, 'normal' \
+           FROM core.project WHERE id = $1 RETURNING id",
+    )
+    .bind(boot.project_id)
+    .bind(code)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     Fx {
         project_id: boot.project_id,
+        product_id,
         human: AuditActor::principal(boot.human_id),
         human_id: boot.human_id,
     }
@@ -240,7 +256,7 @@ async fn outcome_and_task_criterion_refs(pool: PgPool) {
     let wp = pm_application::work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         serde_json::from_value(serde_json::json!({
             "code": "DR-W1", "markdown": "# WP\n",
             "criteria": [
@@ -293,8 +309,8 @@ async fn outcome_and_task_criterion_refs(pool: PgPool) {
     // ② task_criterion：判据行存在 → 通过；缺行 id → 拒绝。
     let task_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, tenant_id) \
-         SELECT $1, $2, 't', 'draft', tenant_id FROM core.project WHERE id = $2",
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, tenant_id) \
+         SELECT $1, $2, $2, 't', 'draft', tenant_id FROM core.project WHERE id = $2",
     )
     .bind(task_id)
     .bind(fx.project_id)
@@ -552,7 +568,7 @@ async fn triage_materials_three_way(pool: PgPool) {
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         serde_json::from_value(serde_json::json!({
             "code": "DR-W2", "markdown": "# WP\n",
             "criteria": [
@@ -583,7 +599,7 @@ async fn triage_materials_three_way(pool: PgPool) {
     work_package::pin_realizes(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp.id,
         &work_package::RealizesPin {
             requirement_id: req_id,
@@ -596,7 +612,7 @@ async fn triage_materials_three_way(pool: PgPool) {
     work_package_traceability::save_upstream_ref(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         cid,
         req_id,
         rev_id,
@@ -608,8 +624,8 @@ async fn triage_materials_three_way(pool: PgPool) {
     .unwrap();
     let task_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, tenant_id) \
-         SELECT $1, $2, 't', 'draft', tenant_id FROM core.project WHERE id = $2",
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, tenant_id) \
+         SELECT $1, $2, $2, 't', 'draft', tenant_id FROM core.project WHERE id = $2",
     )
     .bind(task_id)
     .bind(fx.project_id)
@@ -619,7 +635,7 @@ async fn triage_materials_three_way(pool: PgPool) {
     work_package::assign_primary_task(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         task_id,
         wp.id,
         None,
@@ -814,7 +830,7 @@ async fn rule_ref_materials_via_covering_example(pool: PgPool) {
     let wp = pm_application::work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         serde_json::from_value(serde_json::json!({
             "code": "DR-W3", "markdown": "# WP\n",
             "criteria": [
@@ -840,7 +856,7 @@ async fn rule_ref_materials_via_covering_example(pool: PgPool) {
     pm_application::work_package::pin_realizes(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp.id,
         &pm_application::work_package::RealizesPin {
             requirement_id: entry.id,
@@ -853,7 +869,7 @@ async fn rule_ref_materials_via_covering_example(pool: PgPool) {
     pm_application::work_package_traceability::save_upstream_ref(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         cid,
         entry.id,
         rev1,
@@ -865,8 +881,8 @@ async fn rule_ref_materials_via_covering_example(pool: PgPool) {
     .unwrap();
     let task_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, tenant_id) \
-         SELECT $1, $2, 't', 'draft', tenant_id FROM core.project WHERE id = $2",
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, tenant_id) \
+         SELECT $1, $2, $2, 't', 'draft', tenant_id FROM core.project WHERE id = $2",
     )
     .bind(task_id)
     .bind(fx.project_id)
@@ -876,7 +892,7 @@ async fn rule_ref_materials_via_covering_example(pool: PgPool) {
     pm_application::work_package::assign_primary_task(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         task_id,
         wp.id,
         None,

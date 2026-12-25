@@ -233,8 +233,8 @@ async fn requirement_impact_reports_design_and_task_bindings(pool: PgPool) {
 
     // 任务绑定同一修订。
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, priority, revision, tenant_id) \
-         VALUES ($1, '任务甲', 'draft', 'normal', 1, $2) RETURNING id",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, priority, revision, tenant_id) \
+         VALUES ($1, $1, '任务甲', 'draft', 'normal', 1, $2) RETURNING id",
     )
     .bind(fx.project_id)
     .bind(SYSTEM_TENANT)

@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 struct Fx {
     project_id: Uuid,
+    // DEV-TASK-140: WP 聚合 0077 换 Product 锚（根表无 project_id）。
+    product_id: Uuid,
     human: AuditActor,
     human_id: Uuid,
     root: KnowledgeRoot,
@@ -45,8 +47,21 @@ async fn fixture(pool: &PgPool, code: &str) -> Fx {
     .execute(pool)
     .await
     .unwrap();
+    // DEV-TASK-140: 夹具先建 Product（归属项目 owning Team，复用既有 team 夹具
+    // 的 tenant），WP create/evidence/evaluation/reopen 服务一律传 product_id。
+    let product_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.product (team_id, tenant_id, key, name, status) \
+         SELECT team_id, tenant_id, 'P-' || upper(substring(gen_random_uuid()::text from 1 for 8)), $2, 'normal' \
+           FROM core.project WHERE id = $1 RETURNING id",
+    )
+    .bind(boot.project_id)
+    .bind(code)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     Fx {
         project_id: boot.project_id,
+        product_id,
         human: AuditActor::principal(boot.human_id),
         human_id: boot.human_id,
         root: KnowledgeRoot::new(
@@ -106,7 +121,7 @@ async fn all_required_evidenced_passes_and_achieves(pool: PgPool) {
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         one_required("EVP-A"),
         &fx.root,
         fx.human_id,
@@ -118,7 +133,7 @@ async fn all_required_evidenced_passes_and_achieves(pool: PgPool) {
     work_package_evaluation::record_evidence(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         evidence_req(wp.id, cid, "ci-run-1"),
         fx.human_id,
     )
@@ -128,7 +143,7 @@ async fn all_required_evidenced_passes_and_achieves(pool: PgPool) {
     let view = work_package_evaluation::run_evaluation(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp.id,
         wp.revision,
         "ev-pass-1",
@@ -156,7 +171,7 @@ async fn missing_evidence_fails_without_status_change(pool: PgPool) {
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         one_required("EVP-B"),
         &fx.root,
         fx.human_id,
@@ -167,7 +182,7 @@ async fn missing_evidence_fails_without_status_change(pool: PgPool) {
     let view = work_package_evaluation::run_evaluation(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp.id,
         wp.revision,
         "ev-fail-1",
@@ -198,7 +213,7 @@ async fn invalidation_affects_future_evaluations_only(pool: PgPool) {
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         one_required("EVP-C"),
         &fx.root,
         fx.human_id,
@@ -209,7 +224,7 @@ async fn invalidation_affects_future_evaluations_only(pool: PgPool) {
     let eid = work_package_evaluation::record_evidence(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         evidence_req(wp.id, cid, "ci-run-1"),
         fx.human_id,
     )
@@ -219,7 +234,7 @@ async fn invalidation_affects_future_evaluations_only(pool: PgPool) {
     let v1 = work_package_evaluation::run_evaluation(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp.id,
         wp.revision,
         "ev-inv-1",
@@ -233,7 +248,7 @@ async fn invalidation_affects_future_evaluations_only(pool: PgPool) {
     work_package_evaluation::invalidate_evidence(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         eid,
         "human_invalidated",
         None,
@@ -248,7 +263,7 @@ async fn invalidation_affects_future_evaluations_only(pool: PgPool) {
     let v2 = work_package_evaluation::run_evaluation(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp.id,
         current_revision(&pool, wp.id).await,
         "ev-inv-2",
@@ -275,7 +290,7 @@ async fn reopen_clears_pointer_and_keeps_history(pool: PgPool) {
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         one_required("EVP-D"),
         &fx.root,
         fx.human_id,
@@ -286,7 +301,7 @@ async fn reopen_clears_pointer_and_keeps_history(pool: PgPool) {
     work_package_evaluation::record_evidence(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         evidence_req(wp.id, cid, "ci-run-1"),
         fx.human_id,
     )
@@ -295,7 +310,7 @@ async fn reopen_clears_pointer_and_keeps_history(pool: PgPool) {
     let v = work_package_evaluation::run_evaluation(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp.id,
         wp.revision,
         "ev-ro-1",
@@ -308,7 +323,7 @@ async fn reopen_clears_pointer_and_keeps_history(pool: PgPool) {
     work_package_evaluation::reopen(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp.id,
         "证据失效需返工",
         current_revision(&pool, wp.id).await,
@@ -344,7 +359,7 @@ async fn operation_id_replay_returns_original(pool: PgPool) {
     let wp = work_package::create_work_package(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         one_required("EVP-E"),
         &fx.root,
         fx.human_id,
@@ -355,7 +370,7 @@ async fn operation_id_replay_returns_original(pool: PgPool) {
     work_package_evaluation::record_evidence(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         evidence_req(wp.id, cid, "ci-run-1"),
         fx.human_id,
     )
@@ -364,7 +379,7 @@ async fn operation_id_replay_returns_original(pool: PgPool) {
     let v1 = work_package_evaluation::run_evaluation(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp.id,
         wp.revision,
         "ev-replay",
@@ -375,7 +390,7 @@ async fn operation_id_replay_returns_original(pool: PgPool) {
     let v2 = work_package_evaluation::run_evaluation(
         &pool,
         SYSTEM_TENANT,
-        fx.project_id,
+        fx.product_id,
         wp.id,
         wp.revision,
         "ev-replay",

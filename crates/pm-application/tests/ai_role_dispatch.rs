@@ -88,8 +88,8 @@ async fn add_dev_agent_member(pool: &PgPool, project_id: Uuid, role: &str) -> Uu
 /// 把某个 principal 标记为「忙」：task.assignee_id + 一条活跃 delivery run。
 async fn make_busy(pool: &PgPool, project_id: Uuid, assignee: Uuid, code: &str) {
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, assignee_id, tenant_id) \
-         VALUES ($1, $2, 'ready', 1, $3, \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, assignee_id, tenant_id) \
+         VALUES ($1, $1, $2, 'ready', 1, $3, \
                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(project_id)

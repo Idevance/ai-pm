@@ -240,8 +240,8 @@ async fn task_context_hides_tasks_from_other_projects(pool: PgPool) {
         .unwrap();
 
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, tenant_id) \
-         VALUES ($1, 'b task', (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, tenant_id) \
+         VALUES ($1, $1, 'b task', (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(b.project_id)
     .fetch_one(&pool)
@@ -307,8 +307,8 @@ async fn task_context_returns_requirement_and_milestone_json(pool: PgPool) {
     .await
     .unwrap();
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, milestone_id, title, tenant_id) \
-         VALUES ($1, $2, 'implement login', (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
+        "INSERT INTO delivery.task (project_id, owner_project_id, milestone_id, title, tenant_id) \
+         VALUES ($1, $1, $2, 'implement login', (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(project_id)
     .bind(milestone_id)
@@ -345,8 +345,8 @@ async fn task_context_returns_requirement_and_milestone_json(pool: PgPool) {
 
     // A task without requirement links or milestone → both None.
     let bare_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, tenant_id) \
-         VALUES ($1, 'bare', (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, tenant_id) \
+         VALUES ($1, $1, 'bare', (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(project_id)
     .fetch_one(&pool)

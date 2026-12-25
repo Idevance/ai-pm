@@ -236,8 +236,8 @@ async fn blocker_references_task_and_clears(pool: PgPool) {
     let actor = actor(principal_id);
     let task_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO delivery.task (id, project_id, title, status, revision, tenant_id) \
-         VALUES ($1, $2, 'Blocked task', 'blocked', 1, $3)",
+        "INSERT INTO delivery.task (id, project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $2, $2, 'Blocked task', 'blocked', 1, $3)",
     )
     .bind(task_id)
     .bind(project_id)

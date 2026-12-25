@@ -219,8 +219,8 @@ async fn knowledge_and_task_shapes_and_inactive_filtering(pool: PgPool) {
 
     // task：仅元数据；行版本漂移标注。
     let task: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, tenant_id) \
-         VALUES ($1, 'fixture task', 'ready', 4, (SELECT tenant_id FROM core.project WHERE id = $1)) \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $1, 'fixture task', 'ready', 4, (SELECT tenant_id FROM core.project WHERE id = $1)) \
          RETURNING id",
     )
     .bind(project_id)

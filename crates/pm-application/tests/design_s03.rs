@@ -1439,9 +1439,9 @@ async fn s03_read_surfaces_serve_workspace_pages(pool: PgPool) {
     // 门禁不通过时冻结被拒——这是正确的治理行为；改用未冻结路径验证 tasks 读面。
     if let Ok(baseline) = baseline {
         let task_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO delivery.task (project_id, title, status, priority, tenant_id, \
+            "INSERT INTO delivery.task (project_id, owner_project_id, title, status, priority, tenant_id, \
                     created_by, implementation_baseline_id) \
-             VALUES ($1, '交接任务', 'draft', 'normal', $2, $3, $4) RETURNING id",
+             VALUES ($1, $1, '交接任务', 'draft', 'normal', $2, $3, $4) RETURNING id",
         )
         .bind(fx.project_id)
         .bind(SYSTEM_TENANT)

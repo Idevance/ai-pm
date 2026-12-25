@@ -53,8 +53,8 @@ async fn seed(pool: &PgPool) -> Fixture {
     .await
     .unwrap();
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, description, tenant_id) \
-         VALUES ($1, 'seeded task', 'created by test seed', \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, description, tenant_id) \
+         VALUES ($1, $1, 'seeded task', 'created by test seed', \
                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(project_id)

@@ -73,8 +73,8 @@ async fn seed(pool: &PgPool, code: &str) -> Fx {
     .await
     .unwrap();
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, assignee_id, task_type, tenant_id) \
-         VALUES ($1, '确定地形渲染架构', 'ready', 1, $2, 'architecture', \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, assignee_id, task_type, tenant_id) \
+         VALUES ($1, $1, '确定地形渲染架构', 'ready', 1, $2, 'architecture', \
                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(outcome.project_id)
@@ -290,8 +290,8 @@ async fn c2_c26_claim_preconditions(pool: PgPool) {
 
     // 无 Run：TaskReadyHandler 尚未创建。
     let no_run_task: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, assignee_id, tenant_id) \
-         VALUES ($1, 'no-run', 'ready', $2, \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, assignee_id, tenant_id) \
+         VALUES ($1, $1, 'no-run', 'ready', $2, \
                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(fx.project_id)
@@ -981,8 +981,8 @@ async fn c13_project_without_human_members_claims_and_audits_as_service(pool: Pg
     .await
     .unwrap();
     let task_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, assignee_id, tenant_id) \
-         VALUES ($1, 'no-human', 'ready', $2, \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, assignee_id, tenant_id) \
+         VALUES ($1, $1, 'no-human', 'ready', $2, \
                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(project_id)

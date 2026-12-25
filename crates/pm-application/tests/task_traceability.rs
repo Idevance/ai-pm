@@ -63,8 +63,8 @@ fn actor(fx: &Fx) -> AuditActor {
 
 async fn seed_task(pool: &PgPool, f: &Fx) -> Uuid {
     sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, tenant_id) \
-         VALUES ($1, 't', 'ready', 1, (SELECT tenant_id FROM core.project WHERE id = $1)) \
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $1, 't', 'ready', 1, (SELECT tenant_id FROM core.project WHERE id = $1)) \
          RETURNING id",
     )
     .bind(f.project_id)
@@ -165,20 +165,21 @@ async fn traceability_aggregates_all_six_segments(pool: PgPool) {
 
     // ④ Product 归属 + ⑤ 验收 + ⑥ 咨询。
     let product = seed_task_product(&pool, &f, task, "trace-prod").await;
+    // DEV-TASK-140: 正式验收必须携带任务当前 Revision（None/旧 Revision 一律
+    // StaleRevision），accepted_by ≡ actor（调用方传名通道已删除，5 参签名）。
     record_product_acceptance(
         &pool,
         SYSTEM_TENANT,
         task,
         ProductAcceptanceInput {
             product_id: product,
-            task_revision_id: None,
+            task_revision_id: Some(rev1),
             result: "approved".to_string(),
             condition_scope: "product_specific".to_string(),
             evidence_ref: None,
             source: "human".to_string(),
             note: None,
         },
-        Some(f.actor_id),
         &actor(&f),
     )
     .await

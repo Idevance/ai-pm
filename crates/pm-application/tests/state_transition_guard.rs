@@ -28,8 +28,8 @@ async fn seed(pool: &PgPool, code: &str, status: &str) -> (Uuid, Uuid, Uuid) {
     .await
     .unwrap();
     let task: Uuid = sqlx::query_scalar(
-        "INSERT INTO delivery.task (project_id, title, status, revision, tenant_id) \
-         VALUES ($1, 't', $2, 1, (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
+        "INSERT INTO delivery.task (project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $1, 't', $2, 1, (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
     )
     .bind(o.project_id)
     .bind(status.to_string())
