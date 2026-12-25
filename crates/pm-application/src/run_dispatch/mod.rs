@@ -72,6 +72,7 @@ mod claim;
 mod lease;
 mod policy;
 mod port;
+mod sem_credential;
 mod sem_dispatch;
 mod transition;
 
@@ -79,6 +80,7 @@ pub use claim::*;
 pub use lease::*;
 pub use policy::*;
 pub use port::*;
+pub use sem_credential::*;
 pub use sem_dispatch::*;
 pub use transition::*;
 

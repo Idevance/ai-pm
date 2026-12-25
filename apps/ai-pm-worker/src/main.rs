@@ -137,12 +137,27 @@ async fn main() {
     // `pm_application::sem_execution::SemExecutionPort`。派发 fail-closed：
     // `SEM_BASE_URL` / `SEM_PLATFORM_SIGNING_KEY_B64` / `SEM_PEER_KEY_B64` /
     // `SEM_PEER_KEY_ID` 任一缺失 → port 为 None → 派发步直接跳过（业务侧
-    // 取消/收尾子步不受影响）。
+    // 取消/收尾子步不受影响）。PLATFORM-001 0.3 迁移（DEV-TASK-154 WP-A）后，
+    // 载荷装配配置（`SEM_DISPATCH_HARNESS_TEAM_ID` / `SEM_DISPATCH_MCP_*`；
+    // 可选 `SEM_DISPATCH_HARNESS_PROFILE` / `SEM_DISPATCH_CREDENTIAL_KEY_ID`）
+    // 任一缺失或非法 → 同款 fail-closed：派发步禁用（凭据链缺席时不发
+    // legacy 形态，也不发无凭据 bootstrap 派发）。
     let dispatch_pool = pool.clone();
     let dispatch_metrics = metrics.clone();
     tokio::spawn(async move {
         let mut stats_ticks = 0u32;
         let cfg = pm_application::run_dispatch::RunDispatchConfig::from_env();
+        let payload_config = match pm_application::run_dispatch::SemDispatchPayloadConfig::from_env(
+        ) {
+            Ok(config) => Some(config),
+            Err(reason) => {
+                tracing::warn!(
+                    %reason,
+                    "SEM dispatch payload config unavailable; run dispatch disabled (fail-closed)"
+                );
+                None
+            }
+        };
         let sem_port: Option<Arc<dyn pm_application::sem_execution::SemExecutionPort>> = {
             let base_url = std::env::var("SEM_BASE_URL").ok();
             let signing_key = std::env::var("SEM_PLATFORM_SIGNING_KEY_B64").ok();
@@ -196,25 +211,29 @@ async fn main() {
         tracing::info!(
             retention_days = reclamation_retention_days,
             sem_dispatch = sem_port.is_some(),
+            payload_config = payload_config.is_some(),
             "run dispatch loop started (SEM channel; staging only)"
         );
         loop {
             if let Some(port) = sem_port.as_ref() {
-                dispatch_metrics.run_dispatch_claim_attempt();
-                match pm_application::run_dispatch::dispatch_round(
-                    &dispatch_pool,
-                    port.as_ref(),
-                    &cfg,
-                )
-                .await
-                {
-                    Ok(0) => {}
-                    Ok(submitted) => {
-                        tracing::info!(submitted, "SEM dispatch round")
-                    }
-                    Err(e) => {
-                        dispatch_metrics.run_dispatch_error();
-                        tracing::warn!(error = %e, "SEM dispatch round failed; backing off");
+                if let Some(payload) = payload_config.as_ref() {
+                    dispatch_metrics.run_dispatch_claim_attempt();
+                    match pm_application::run_dispatch::dispatch_round(
+                        &dispatch_pool,
+                        port.as_ref(),
+                        &cfg,
+                        payload,
+                    )
+                    .await
+                    {
+                        Ok(0) => {}
+                        Ok(submitted) => {
+                            tracing::info!(submitted, "SEM dispatch round")
+                        }
+                        Err(e) => {
+                            dispatch_metrics.run_dispatch_error();
+                            tracing::warn!(error = %e, "SEM dispatch round failed; backing off");
+                        }
                     }
                 }
                 match pm_application::run_dispatch::sync_round(&dispatch_pool, port.as_ref()).await

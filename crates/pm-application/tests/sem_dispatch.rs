@@ -1,6 +1,9 @@
 //! 循环 4 SEM 派发步 probe 测试：mock `SemExecutionPort` 断言 submit 调用、
 //! `sem_request_id` 首提持久化与失败重试复用（迁移 `0060_sem_dispatch.sql` 口径：
 //! SEM execution 标识 = task_run 主键；换键 = SEM 幂等冲突，重试必须复用同一键）。
+//! PLATFORM-001 0.3 迁移（DEV-TASK-154 WP-A）：prompt = 固定非业务占位文本
+//! （D27-4）、harness_profile = 映射配置值（D27-5）、bootstrap/credential 成对
+//! 填充（D27-2/3/10）、凭据签发失败 → 派发跳过（fail-closed）。
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -8,21 +11,21 @@ use std::sync::Mutex;
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::run_dispatch::{
     claim_once, claim_task_run, dispatch_round, release_terminal_round, sync_round, DispatchMode,
-    RunDispatchConfig, RunDispatchError,
+    RunDispatchConfig, RunDispatchError, SemDispatchPayloadConfig,
 };
 use pm_application::run_executor::cancel_run;
 use pm_application::sem_execution::{
     SemExecutionAcceptance, SemExecutionPort, SemExecutionRead, SemExecutionRequest,
     SemExecutionSnapshot, SemPortError, SemReleaseAcceptance, SemReleaseRequest,
 };
-use pm_domain::SYSTEM_TENANT;
+use pm_domain::{FIXTURE_TEAM, SYSTEM_TENANT};
 use sqlx::PgPool;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-/// 脚本化 mock：submit 按 script 依次出栈；每次调用记录 (execution_id, request_id)。
+/// 脚本化 mock：submit 按 script 依次出栈；每次调用记录完整请求（迁移断言用）。
 struct MockSemPort {
-    calls: Mutex<Vec<(Uuid, Uuid)>>,
+    calls: Mutex<Vec<SemExecutionRequest>>,
     script: Mutex<VecDeque<Result<SemExecutionAcceptance, SemPortError>>>,
 }
 
@@ -34,7 +37,7 @@ impl MockSemPort {
         }
     }
 
-    fn calls(&self) -> Vec<(Uuid, Uuid)> {
+    fn calls(&self) -> Vec<SemExecutionRequest> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -45,10 +48,7 @@ impl SemExecutionPort for MockSemPort {
         &self,
         request: SemExecutionRequest,
     ) -> Result<SemExecutionAcceptance, SemPortError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((request.execution_id, request.request_id));
+        self.calls.lock().unwrap().push(request);
         self.script
             .lock()
             .unwrap()
@@ -90,6 +90,32 @@ fn cfg() -> RunDispatchConfig {
         agent_heartbeat_stale_secs: 900,
         progress_stale_secs: 3600,
         exclude_projects: vec![],
+    }
+}
+
+/// 派发载荷装配配置（0.3 迁移面）：缺省 profile（opencode）+ 夹具团队锚。
+fn payload_cfg() -> SemDispatchPayloadConfig {
+    SemDispatchPayloadConfig {
+        harness_profile: pm_application::run_dispatch::parse_harness_profile(None).unwrap(),
+        credential: pm_application::run_dispatch::CredentialChainConfig {
+            harness_team_id: FIXTURE_TEAM,
+            key_id: "ai-pm-dispatch-test".to_string(),
+            mcp_server_name: "idevance".to_string(),
+            mcp_url: "http://10.1.1.20:8092/gw/mcp".to_string(),
+            mcp_header_name: "Authorization".to_string(),
+            mcp_transport: "http".to_string(),
+        },
+    }
+}
+
+/// 凭据链配置指向不存在的团队 → 设备 INSERT FK 拒绝（确定性签发失败）。
+fn payload_cfg_broken_team() -> SemDispatchPayloadConfig {
+    SemDispatchPayloadConfig {
+        harness_profile: payload_cfg().harness_profile,
+        credential: pm_application::run_dispatch::CredentialChainConfig {
+            harness_team_id: Uuid::new_v4(),
+            ..payload_cfg().credential
+        },
     }
 }
 
@@ -163,15 +189,15 @@ async fn dispatch_round_submits_eligible_run_and_marks_sem(pool: PgPool) {
     let (_project_id, task_id, run_id) = seed_eligible_run(&pool, "SEM-D1").await;
     let port = MockSemPort::new(vec![acceptance(run_id)]);
 
-    let submitted = dispatch_round(&pool, &port, &cfg()).await.unwrap();
+    let submitted = dispatch_round(&pool, &port, &cfg(), &payload_cfg())
+        .await
+        .unwrap();
     assert_eq!(submitted, 1, "the single eligible run must be submitted");
 
     let calls = port.calls();
     assert_eq!(calls.len(), 1);
-    let (execution_id, request_id) = calls[0];
     // SEM execution 标识 = task_run 主键。
-    assert_eq!(execution_id, run_id);
-    // prompt 携带任务标题/描述（SEM opaque bytes；此处只断言非空）。
+    assert_eq!(calls[0].execution_id, run_id);
 
     // 幂等键持久化 + sem 标记。
     let (sem_request_id, executor_kind): (Uuid, Option<String>) =
@@ -180,7 +206,10 @@ async fn dispatch_round_submits_eligible_run_and_marks_sem(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(sem_request_id, request_id, "request_id must be persisted");
+    assert_eq!(
+        sem_request_id, calls[0].request_id,
+        "request_id must be persisted"
+    );
     assert_eq!(executor_kind, Some("sem".into()));
 
     // 受理落账（审计 + run 事件）。
@@ -205,6 +234,109 @@ async fn dispatch_round_submits_eligible_run_and_marks_sem(pool: PgPool) {
     let _ = task_id;
 }
 
+/// 0.3 §3.2 / D27-4 迁移定稿：prompt 固定非业务占位文本（title/description
+/// 零进派发路径——TB-007）；profile = 映射值；bootstrap/credential 成对齐备
+/// （D27-2/3/10）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn dispatch_round_sends_placeholder_prompt_bootstrap_and_credential_pair(pool: PgPool) {
+    let (_project_id, _task_id, run_id) = seed_eligible_run(&pool, "SEM-WIRE").await;
+    let port = MockSemPort::new(vec![acceptance(run_id)]);
+
+    assert_eq!(
+        dispatch_round(&pool, &port, &cfg(), &payload_cfg())
+            .await
+            .unwrap(),
+        1
+    );
+    let calls = port.calls();
+    assert_eq!(calls.len(), 1);
+    let request = &calls[0];
+
+    // D27-4：prompt = 固定占位文本；业务内容（种子 title/description）零出现。
+    assert_eq!(
+        request.prompt_body,
+        "Task context is delivered via the idevance MCP. Use your bootstrap reference to retrieve task context and instructions."
+    );
+    assert!(!request.prompt_body.contains("sem probe task"));
+    assert!(!request.prompt_body.contains("do the thing"));
+
+    // D27-5：缺省映射 = opencode（根除 codex 硬编码）。
+    assert_eq!(request.harness_profile, "opencode");
+
+    // D27-2/3 + 0.3 §3.1 字面：bootstrap 三字段齐备。
+    let bootstrap = request
+        .bootstrap
+        .as_ref()
+        .expect("bootstrap must be present");
+    assert_eq!(bootstrap.bootstrap_reference, run_id.to_string());
+    assert_eq!(bootstrap.instruction_profile, "opencode-cli-bootstrap-v1");
+    assert!(
+        bootstrap.launch_metadata.is_empty(),
+        "v1 launch_metadata = {{}}"
+    );
+
+    // D27-10：credential 成对在场；四字段来自派发配置；明文形态 = cpk_ + 64 hex。
+    let credential = request
+        .credential
+        .as_ref()
+        .expect("credential must be present");
+    assert_eq!(credential.kind, "cpk_api_key");
+    assert_eq!(credential.key_id, "ai-pm-dispatch-test");
+    assert_eq!(credential.mcp_registration.server_name, "idevance");
+    assert_eq!(
+        credential.mcp_registration.url,
+        "http://10.1.1.20:8092/gw/mcp"
+    );
+    assert_eq!(credential.mcp_registration.header_name, "Authorization");
+    assert_eq!(credential.mcp_registration.transport, "http");
+    assert!(credential.value.starts_with("cpk_"));
+    assert_eq!(credential.value.len(), 68, "cpk_ + 64 hex (M2 precedent)");
+
+    // 凭据已落库（hash 形态；明文零落库）+ 承载设备为每执行团队 harness 设备。
+    let (device_id, _name, owner_kind, team_id, perms, key_hash): (
+        Uuid,
+        String,
+        String,
+        Uuid,
+        Vec<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT id, name, owner_kind, owner_team_id, granted_permissions, credential_key_hash \
+           FROM devenv.device WHERE name = $1",
+    )
+    .bind(format!("sem-exec-{run_id}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(owner_kind, "team");
+    assert_eq!(team_id, FIXTURE_TEAM);
+    assert_eq!(
+        perms,
+        vec![
+            "PM_MCP_READ".to_string(),
+            "PM_MCP_AGENT_REPORT".to_string(),
+            "PM_MCP_DOCUMENT_WRITE".to_string()
+        ]
+    );
+    let hash = key_hash.expect("credential hash must be stored");
+    assert_eq!(hash.len(), 64, "sha256 hex; plaintext never stored");
+    // 明文与落库 hash 同源（sha256 小写 hex；测试即签发瞬间经手方，TB-013 约束
+    // 的是日志/断言泄露形态，不禁止签发双方在进程内核对同源性）。
+    let expected = {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(credential.value.as_bytes());
+        format!("{:x}", hasher.finalize())
+    };
+    assert_eq!(hash, expected);
+    let _ = device_id;
+
+    // Debug 脱敏（TB-013）：请求的 Debug 形态零明文。
+    let debug = format!("{:?}", request);
+    assert!(!debug.contains(&credential.value));
+    assert!(debug.contains("***"));
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn dispatch_round_reuses_request_id_after_submit_failure(pool: PgPool) {
     let (_project_id, _task_id, run_id) = seed_eligible_run(&pool, "SEM-D2").await;
@@ -214,7 +346,9 @@ async fn dispatch_round_reuses_request_id_after_submit_failure(pool: PgPool) {
         acceptance(run_id),
     ]);
 
-    let first = dispatch_round(&pool, &port, &cfg()).await.unwrap();
+    let first = dispatch_round(&pool, &port, &cfg(), &payload_cfg())
+        .await
+        .unwrap();
     assert_eq!(first, 0, "transport failure must not count as submitted");
     let (sem_request_id, executor_kind): (Option<Uuid>, Option<String>) =
         sqlx::query_as("SELECT sem_request_id, executor_kind FROM delivery.task_run WHERE id = $1")
@@ -246,18 +380,34 @@ async fn dispatch_round_reuses_request_id_after_submit_failure(pool: PgPool) {
         Err(RunDispatchError::RunAlreadyClaimed)
     ));
 
-    let second = dispatch_round(&pool, &port, &cfg()).await.unwrap();
+    let second = dispatch_round(&pool, &port, &cfg(), &payload_cfg())
+        .await
+        .unwrap();
     assert_eq!(second, 1, "retry succeeds with the same request_id");
 
     let calls = port.calls();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].0, run_id);
-    assert_eq!(calls[1].0, run_id);
+    assert_eq!(calls[0].execution_id, run_id);
+    assert_eq!(calls[1].execution_id, run_id);
     assert_eq!(
-        calls[0].1, calls[1].1,
+        calls[0].request_id, calls[1].request_id,
         "retries must reuse the same idempotency key (request_id)"
     );
-    assert_eq!(calls[1].1, request_id);
+    assert_eq!(calls[1].request_id, request_id);
+
+    // 凭据轮换（uq_device_tenant_active_name）：同执行重试复用其专属设备，
+    // 每轮提交携带当轮新凭据（旧凭据先撤销；进程内对比，零日志落盘）。
+    assert_ne!(
+        calls[0].credential.as_ref().map(|c| c.value.clone()),
+        calls[1].credential.as_ref().map(|c| c.value.clone()),
+        "retry must rotate the credential value"
+    );
+    let devices: i64 = sqlx::query_scalar("SELECT count(*) FROM devenv.device WHERE name = $1")
+        .bind(format!("sem-exec-{run_id}"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(devices, 1, "retry must reuse the execution-scoped device");
 
     let (_, executor_kind): (Option<Uuid>, Option<String>) =
         sqlx::query_as("SELECT sem_request_id, executor_kind FROM delivery.task_run WHERE id = $1")
@@ -268,9 +418,63 @@ async fn dispatch_round_reuses_request_id_after_submit_failure(pool: PgPool) {
     assert_eq!(executor_kind, Some("sem".into()));
 
     // 已提交（executor_kind='sem'）的 Run 不再被派发步看到。
-    let third = dispatch_round(&pool, &port, &cfg()).await.unwrap();
+    let third = dispatch_round(&pool, &port, &cfg(), &payload_cfg())
+        .await
+        .unwrap();
     assert_eq!(third, 0, "sem-submitted runs must not be re-dispatched");
     assert_eq!(port.calls().len(), 2);
+}
+
+/// D27-10 成对纪律：凭据签发失败 → 整个派发跳过（fail-closed），绝无
+/// 无凭据/单边 bootstrap 派发；Run 保持 queued（request_id 已持久化，
+/// 下一轮同键重试）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn dispatch_round_skips_when_credential_issuance_fails(pool: PgPool) {
+    let (_project_id, _task_id, run_id) = seed_eligible_run(&pool, "SEM-CRED").await;
+    let port = MockSemPort::new(vec![acceptance(run_id)]);
+
+    // 归属团队不存在 → 设备 INSERT FK 拒绝 → 签发失败。
+    let submitted = dispatch_round(&pool, &port, &cfg(), &payload_cfg_broken_team())
+        .await
+        .unwrap();
+    assert_eq!(submitted, 0, "issuance failure must skip the dispatch");
+
+    // SEM 零调用（绝不发无凭据 bootstrap 派发）。
+    assert!(port.calls().is_empty());
+
+    // Run 未被认领/未标记；幂等键已持久化（与提交失败同款重试语义）。
+    let (executor_kind, status, request_id): (Option<String>, String, Option<Uuid>) =
+        sqlx::query_as(
+            "SELECT executor_kind, status, sem_request_id \
+               FROM delivery.task_run WHERE id = $1",
+        )
+        .bind(run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(executor_kind, None);
+    assert_eq!(status, "queued");
+    assert!(request_id.is_some(), "request_id stays persisted for retry");
+
+    // 未产生受理审计/事件。
+    let audit: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance.audit_log \
+          WHERE action = 'sem_dispatch_submitted' AND target_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit, 0);
+
+    // 配置修复（真实团队锚）后下一轮成功——fail-closed 是「跳过」而非「毒丸」。
+    assert_eq!(
+        dispatch_round(&pool, &port, &cfg(), &payload_cfg())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(port.calls().len(), 1);
 }
 
 struct SyncReleaseMockPort {
@@ -353,7 +557,9 @@ async fn sync_round_advances_status_and_release_sweep_releases_cancelled_run(poo
     let (_project_id, _task_id, run_id) = seed_eligible_run(&pool, "SEM-SYNC").await;
     let submit_port = MockSemPort::new(vec![acceptance(run_id)]);
     assert_eq!(
-        dispatch_round(&pool, &submit_port, &cfg()).await.unwrap(),
+        dispatch_round(&pool, &submit_port, &cfg(), &payload_cfg())
+            .await
+            .unwrap(),
         1
     );
 
@@ -400,7 +606,9 @@ async fn cancel_run_cancels_queued_sem_run_and_sweep_sends_unbound_release(pool:
     let (_project_id, _task_id, run_id) = seed_eligible_run(&pool, "SEM-QCAN").await;
     let submit_port = MockSemPort::new(vec![acceptance(run_id)]);
     assert_eq!(
-        dispatch_round(&pool, &submit_port, &cfg()).await.unwrap(),
+        dispatch_round(&pool, &submit_port, &cfg(), &payload_cfg())
+            .await
+            .unwrap(),
         1
     );
 
@@ -489,7 +697,9 @@ async fn assert_claim_blocked_during_sem_submit(pool: PgPool, model_b: bool) {
     let port = BlockingSemPort::new(started_tx, release_rx);
 
     let dispatch_pool = pool.clone();
-    let dispatch = tokio::spawn(async move { dispatch_round(&dispatch_pool, &port, &cfg()).await });
+    let payload = payload_cfg();
+    let dispatch =
+        tokio::spawn(async move { dispatch_round(&dispatch_pool, &port, &cfg(), &payload).await });
 
     // This signal occurs only after sem_request_id is committed and the external
     // submit call has started. The race window is held open without sleeps.

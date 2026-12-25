@@ -12,8 +12,21 @@
 //!   退避回队路径，不判失败；候选发现不加锁，提交前在 `project → run → task`
 //!   统一锁序内复核（§5.2 规则 1）。
 //!
-//! 装配方（worker）负责 port 的有无：任一 SEM 配置缺失 → 不调用本模块
-//! （fail-closed，派发步直接跳过）。
+//! **PLATFORM-001 0.3 迁移（DEV-TASK-154 WP-A；D27-2/3/4/5/10）**：
+//! - `prompt_body` = 固定非业务占位文本（§3.2 / D27-4；title/description
+//!   不再进入派发路径——查询列已移除，TB-007 业务内容零进命令字段）；
+//! - `harness_profile` = 映射配置值（D27-5，缺省 `opencode`，见
+//!   [`super::sem_credential`]）；
+//! - 新增 `bootstrap`（`bootstrap_reference` = execution_id、
+//!   `instruction_profile` = `opencode-cli-bootstrap-v1`、`launch_metadata` =
+//!   `{}`）与 `credential`（harness 设备凭据，D27-10）**成对**填充；
+//! - 凭据签发失败 → 整个派发跳过（fail-closed，同 env 缺失先例），绝不发
+//!   无凭据 bootstrap 派发。
+//!
+//! 装配方（worker）负责 port 与载荷配置的有无：任一 SEM/凭据配置缺失 →
+//! 不调用本模块（fail-closed，派发步直接跳过）。
+
+use std::collections::BTreeMap;
 
 use super::*;
 
@@ -23,8 +36,14 @@ const DISPATCH_BATCH_LIMIT: i64 = 16;
 /// 提交 prompt 的 content type（SEM 按 opaque bytes 传输，不解释内容）。
 const PROMPT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
-/// Harness 配置档标识（由 Runner 侧解释）。
-const HARNESS_PROFILE: &str = "codex";
+/// prompt 固定非业务占位文本（PLATFORM-001 0.3 §3.2 / D27-4 迁移定稿）。
+/// 任务上下文只经 idevance MCP 按 bootstrap_reference 自取；title/
+/// description 等业务内容废弃出派发路径（TB-007）。
+const PROMPT_PLACEHOLDER_BODY: &str = "Task context is delivered via the idevance MCP. Use your bootstrap reference to retrieve task context and instructions.";
+
+/// bootstrap 引导指令模板 v1 词表单值（D27-3）——常量定义在
+/// [`super::sem_credential`]（协议 crate 常量的本地锚）。
+use super::sem_credential::INSTRUCTION_PROFILE_V1;
 
 /// 监管模式（Runner 默认 unattended）。
 const SUPERVISION_MODE: &str = "unattended";
@@ -37,9 +56,10 @@ pub async fn dispatch_round(
     pool: &PgPool,
     port: &dyn crate::sem_execution::SemExecutionPort,
     cfg: &RunDispatchConfig,
+    payload: &SemDispatchPayloadConfig,
 ) -> Result<usize, RunDispatchError> {
-    let candidates: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
-        "SELECT r.id, r.project_id, r.task_id \
+    let candidates: Vec<(Uuid, Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT r.id, r.project_id, r.task_id, r.tenant_id \
            FROM delivery.task_run r \
            JOIN delivery.task t ON t.id = r.task_id \
           WHERE r.run_kind = 'delivery' \
@@ -56,25 +76,31 @@ pub async fn dispatch_round(
     .await?;
 
     let mut submitted = 0usize;
-    for (run_id, project_id, task_id) in candidates {
-        if prepare_and_submit(pool, port, cfg, run_id, project_id, task_id).await? {
+    for (run_id, project_id, task_id, tenant_id) in candidates {
+        if prepare_and_submit(
+            pool, port, cfg, payload, run_id, project_id, task_id, tenant_id,
+        )
+        .await?
+        {
             submitted += 1;
         }
     }
     Ok(submitted)
 }
 
-/// 单 Run 的「锁定复核 → 门禁 → 持久化幂等键 → 提交 → 受理落账」。
-/// 返回是否受理成功（门禁跳过 / 提交失败均为 `false`）。
+/// 单 Run 的「锁定复核 → 门禁 → 持久化幂等键 → 凭据签发 → 提交 → 受理落账」。
+/// 返回是否受理成功（门禁跳过 / 凭据签发失败 / 提交失败均为 `false`）。
 async fn prepare_and_submit(
     pool: &PgPool,
     port: &dyn crate::sem_execution::SemExecutionPort,
     cfg: &RunDispatchConfig,
+    payload: &SemDispatchPayloadConfig,
     run_id: Uuid,
     project_id: Uuid,
     task_id: Uuid,
+    tenant_id: Uuid,
 ) -> Result<bool, RunDispatchError> {
-    let (prompt_body, request_id) = {
+    let request_id = {
         let mut tx = pool.begin().await?;
 
         // ① 锁 Project 行（统一锁序第一把锁：project → run → task；与 claim 一致）。
@@ -115,17 +141,17 @@ async fn prepare_and_submit(
         };
 
         // ③ 锁 Task 行 + 复核 ready（派发语义的「waiting」前置）。
-        #[allow(clippy::type_complexity)]
-        // sqlx 行解构元组（Task 派发投影），type alias 反增一处间接
-        let task: Option<(String, bool, Option<String>, String, Option<String>)> = sqlx::query_as(
-            "SELECT status, retry_exhausted, task_type, title, description \
+        // 0.3 §3.2 迁移：title/description 不再读取（业务内容零进派发路径）；
+        // 元组收窄至三元（C-2 期 type_complexity allow 随五元 legacy 投影删除）。
+        let task: Option<(String, bool, Option<String>)> = sqlx::query_as(
+            "SELECT status, retry_exhausted, task_type \
                    FROM delivery.task WHERE id = $1 AND project_id = $2 FOR UPDATE",
         )
         .bind(task_id)
         .bind(project_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((task_status, retry_exhausted, task_type, title, description)) = task else {
+        let Some((task_status, retry_exhausted, task_type)) = task else {
             tx.commit().await?;
             return Ok(false);
         };
@@ -212,13 +238,50 @@ async fn prepare_and_submit(
             .await?;
         }
         tx.commit().await?;
+        request_id
+    };
 
-        let mut prompt = format!("# {}\n", title);
-        if let Some(description) = description {
-            prompt.push('\n');
-            prompt.push_str(&description);
+    // ⑤.5 载荷装配（0.3 §3.1 / D27-2/3/4/5/10）：prompt 占位文本 + profile 映射值
+    // + bootstrap（execution_id 同值 / v1 模板词表 / 空 launch_metadata）+ credential
+    // （harness 设备凭据）。凭据签发失败 → fail-closed 跳过整个派发（同 env 缺失
+    // 先例），绝不发无凭据 bootstrap 派发；`request_id` 已持久化，下一轮同键重试。
+    // （C-2 期的 prompt 业务拼装——含 push('\n') clippy 修——随 D27-4 整体废弃，
+    // 占位文本在 ⑥ 请求构造处使用。）
+    let bootstrap = crate::sem_execution::SemExecutionBootstrap {
+        bootstrap_reference: run_id.to_string(), // D27-2：v1 = execution_id 同值
+        instruction_profile: INSTRUCTION_PROFILE_V1.to_string(), // D27-3
+        launch_metadata: BTreeMap::new(),        // 0.3 §3.1 字面：空对象 {}
+    };
+    let issued = match super::sem_credential::issue_execution_credential(
+        pool,
+        tenant_id,
+        run_id,
+        &payload.credential,
+        &payload.harness_profile,
+    )
+    .await
+    {
+        Ok(issued) => issued,
+        Err(error) => {
+            // 成对纪律：无凭据不发派发。日志只带原因，零明文（TB-013）。
+            tracing::warn!(
+                run = %run_id,
+                error = %error,
+                "harness credential issuance failed; dispatch skipped (fail-closed; retry next round with the same request_id)"
+            );
+            return Ok(false);
         }
-        (prompt, request_id)
+    };
+    let credential = crate::sem_execution::SemExecutionCredential {
+        kind: crate::sem_execution::CREDENTIAL_KIND_CPK_API_KEY.to_string(),
+        value: issued.plaintext,
+        key_id: payload.credential.key_id.clone(),
+        mcp_registration: crate::sem_execution::SemExecutionMcpRegistration {
+            server_name: payload.credential.mcp_server_name.clone(),
+            url: payload.credential.mcp_url.clone(),
+            header_name: payload.credential.mcp_header_name.clone(),
+            transport: payload.credential.mcp_transport.clone(),
+        },
     };
 
     // ⑥ 提交（事务外：网络调用）。SEM execution 标识 = task_run 主键。
@@ -226,11 +289,13 @@ async fn prepare_and_submit(
         execution_id: run_id,
         request_id,
         prompt_content_type: PROMPT_CONTENT_TYPE.to_string(),
-        prompt_body,
-        harness_profile: HARNESS_PROFILE.to_string(),
+        prompt_body: PROMPT_PLACEHOLDER_BODY.to_string(),
+        harness_profile: payload.harness_profile.clone(),
         runner_capabilities: Vec::new(),
         supervision_mode: SUPERVISION_MODE.to_string(),
         correlation_id: Some(task_id),
+        bootstrap: Some(bootstrap),
+        credential: Some(credential),
     };
     let acceptance = match port.submit_execution(request).await {
         Ok(acceptance) => acceptance,
@@ -270,6 +335,7 @@ async fn prepare_and_submit(
                 "execution_id": run_id,
                 "request_id": request_id,
                 "accepted_at": acceptance.accepted_at,
+                "harness_device_id": issued.device_id,
                 "channel": "sem",
             }),
         )
