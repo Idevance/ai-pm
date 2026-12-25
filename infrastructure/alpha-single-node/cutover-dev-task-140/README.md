@@ -13,7 +13,7 @@
 
 - **模式：fresh bootstrap（受控全库重建）。** 选择理由：与受控破坏性 reset 的丢弃
   范围完全相同（全部 ai-pm 业务库），但路径唯一、迁移链重放即验证、`_sqlx_migrations`
-  由链重放自然重建（0001–0075 原样 + 0076+ 追加，不篡改历史）。
+  由链重放自然重建（0001–0075 原样 + 0079+ 追加，不篡改历史）。
 - **丢弃**：ai-pm 应用库全部 schema（`core/delivery/ai/plan/design/governance/…` 全部
   业务表与行）——WorkPackage/Task/Acceptance/beneficiary/Evidence/evaluation/
   projection/operational rows 全部落此（V0.15 §13 分类）。
@@ -64,7 +64,7 @@ PG_CONTAINER=<lmms-postgres-容器名> \
   bash infrastructure/alpha-single-node/cutover-dev-task-140/reset-db.sh
 
 # 4) 部署新镜像（迁移随 pm-api 启动自动执行：main.rs sqlx::migrate!）
-#    —— 更新 compose 的 image tag 后 up -d；启动日志确认 0076/0077/0078 应用
+#    —— 更新 compose 的 image tag 后 up -d；启动日志确认 0079/0080/0081 应用
 
 # 5) 冒烟验证
 PG_CONTAINER=<lmms-postgres-容器名> bash infrastructure/alpha-single-node/cutover-dev-task-140/verify.sh
@@ -90,7 +90,7 @@ PG_CONTAINER=<lmms-postgres-容器名> bash infrastructure/alpha-single-node/cut
 
 ## 7. 测试库与本地演练
 
-- 本包已在本地 `mig_smoke_140`（scratch 库）演练全链 0001–0078 重放 + XOR/PT 发号
+- 本包已在本地 `mig_smoke_140`（scratch 库）演练全链 0001–0081 重放 + XOR/PT 发号
   行为冒烟（DEV-TASK-140 实现记录）；
 - 本地开发/测试库（wp6/aipm-dev 等）**不在本 runbook 范围**；带数据旧库直接应用
-  0076+ 会因「空表前提」约束失败——属预期（部署顺序门禁：先 reset 后部署）。
+  0079+ 会因「空表前提」约束失败——属预期（部署顺序门禁：先 reset 后部署）。

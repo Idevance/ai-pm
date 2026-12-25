@@ -1,4 +1,4 @@
--- 0077_work_package_product_anchors.sql
+-- 0080_work_package_product_anchors.sql
 -- DEV-TASK-140 T-02：WorkPackage 聚合族 Product 锚转换。
 --
 -- 权威基线：V0.15 §2.3（WP belongs to exactly one Product；跨 Project 组织 Task；

@@ -1,4 +1,4 @@
--- 0078_acceptance_revision_evidence_projection.sql
+-- 0081_acceptance_revision_evidence_projection.sql
 -- DEV-TASK-140 T-03：exact-Revision Product Acceptance + beneficiary provenance
 -- + Evidence 最小来源契约 + Product 文档投影扩展。
 --

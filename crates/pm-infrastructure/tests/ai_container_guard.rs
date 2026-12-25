@@ -57,7 +57,7 @@ const CODE_WHITELIST: &[&str] = &[
 /// 出处并只做容器规则扩展，不得读写容器行数据）。当前豁免：
 /// - 0069_wp_doc_type.sql：doc_type CHECK 扩展 `work-package` 值
 ///   （DEV-TASK-075；DEV-决策-010 授权的 WorkPackage 一等使用方）。
-/// - 0078_acceptance_revision_evidence_projection.sql：`ai.project_document`
+/// - 0081_acceptance_revision_evidence_projection.sql：`ai.project_document`
 ///   增补 Product scope（owner_product_id 列 + scope 互斥 CHECK + FK；
 ///   DEV-TASK-140 V0.15 §4「Product 文档投影」，规划 blob 7b9d0067 §5.4，
 ///   迁移 0078 头部声明基线出处）。仅容器规则扩展，不读写容器行数据。
@@ -66,7 +66,7 @@ const MIGRATION_WHITELIST: &[&str] = &[
     "0001_baseline.sql",
     "0069_wp_doc_type.sql", // doc_type CHECK 扩展 work-package（DEV-决策-010）
     // DEV-TASK-140：Product 文档投影（owner_product_id 列/约束扩展，见上）
-    "0078_acceptance_revision_evidence_projection.sql",
+    "0081_acceptance_revision_evidence_projection.sql",
 ];
 
 fn repo_root() -> PathBuf {
