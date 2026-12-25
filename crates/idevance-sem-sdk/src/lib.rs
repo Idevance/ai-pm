@@ -1,10 +1,7 @@
-//! Supported Rust client for AI-PM → SEM (Platform→SEM operations).
+//! Supported Rust client for Idevance Platform → SEM operations.
 //!
-//! Status: supported client implementation. The public API and signing behavior
-//! are defined by the SEM-owned protocol baseline and covered by this crate's
-//! wire-level and cryptographic tests.
-//!
-//! V1 surface (three operations, no more):
+//! The SDK provides the authenticated Rust client for the SEM execution API.
+//! Its public surface is intentionally limited to three operations:
 //! - [`SemClient::submit_execution`] — `POST /internal/sem/v1/executions`
 //! - [`SemClient::get_execution`] — `GET  /internal/sem/v1/executions/{id}`
 //! - [`SemClient::request_release`] — `POST /internal/sem/v1/executions/{id}/release`
@@ -53,7 +50,7 @@ pub use signing_api::{
 };
 
 /// Re-export of the canonical wire models. The SDK never maintains duplicate
-/// wire types; everything on the wire comes from `sem-protocol`.
+/// wire types; everything on the wire comes from `idevance-sem-protocol`.
 pub mod protocol {
     pub use idevance_sem_protocol::*;
 }

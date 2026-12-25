@@ -1303,7 +1303,7 @@ dependencies = [
 [[package]]
 name = "idevance-sem-protocol"
 version = "0.1.0"
-source = "git+https://github.com/Idevance/sem?rev=2708cf7bfc09503f381e795d5b768ddf32cab98d#2708cf7bfc09503f381e795d5b768ddf32cab98d"
+source = "git+https://github.com/Idevance/sem?rev=7f1e5c0d89426f1b503b2c2506ebd2e1c22da69c#7f1e5c0d89426f1b503b2c2506ebd2e1c22da69c"
 dependencies = [
  "chrono",
  "serde",
@@ -3086,7 +3086,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

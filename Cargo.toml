@@ -97,6 +97,8 @@ idevance-sem-sdk = { path = "crates/idevance-sem-sdk" }
 # 协议契约 DTO 保留上游 sem 仓库所有权（未随 SDK 迁移）。crates.io 尚未发行，
 # 暂由文末 [patch.crates-io] 按提交锁定解析，
 # 正式发行后改回纯 registry 依赖并删除对应 patch 项。
+# DEV-TASK-154 WP-A：rev 重钉 sem main 7f1e5c0（WP-B 合并 tip）——bootstrap/
+# credential wire DTO（PLATFORM-001 0.3 §3.1 + D27-10）随该提交进入协议 crate。
 idevance-sem-protocol = { version = "0.1" }
 # Artifact Service 消费 SDK（AI-PM 签发委托、AS 验签；ai-pm-sdk-integration.md）：
 # 源码随本仓迁移（crates/idevance-artifact-client），上游
@@ -105,8 +107,10 @@ idevance-sem-protocol = { version = "0.1" }
 idevance-artifact-client = { path = "crates/idevance-artifact-client", default-features = false, features = ["tls-native"] }
 
 # ⚠️ 临时桥接：仅协议/契约 crate（SDK 本体已在仓内，不在此列）。二者是服务端
-# 拥有的权威上游，未随 SDK 迁入本仓，且尚未发行到 crates.io，按上游 PR #36
-# head 提交锁定解析。正式发行后逐项删除。
+# 拥有的权威上游，未随 SDK 迁入本仓，且尚未发行到 crates.io，按上游提交锁定
+# 解析。正式发行后逐项删除。
+# idevance-sem-protocol：sem main 7f1e5c0（DEV-TASK-154 WP-B 合并 tip）——
+# 含 bootstrap/credential additive DTO（PLATFORM-001 0.3 §3.1 + D27-10）。
 [patch.crates-io]
-idevance-sem-protocol = { git = "https://github.com/Idevance/sem", rev = "2708cf7bfc09503f381e795d5b768ddf32cab98d" }
+idevance-sem-protocol = { git = "https://github.com/Idevance/sem", rev = "7f1e5c0d89426f1b503b2c2506ebd2e1c22da69c" }
 idevance-artifact-contract = { git = "https://github.com/Idevance/artifact-service", rev = "4adc89dab33e5b460d36ba7c3ea416008b4aabd2" }
