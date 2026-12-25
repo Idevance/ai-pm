@@ -10,7 +10,7 @@ use uuid::Uuid;
 use pm_application::repo::{ListPage, PmListRepo};
 use pm_application::rows::{
     ApprovalRow, AuditLogRow, DecisionRow, MilestoneRow, PrincipalRow, ProjectRow,
-    RequirementRevisionRow, RequirementRow, TaskRow,
+    RequirementRevisionRow, RequirementRow, TaskRow, PROJECT_PRODUCT_LINKS_COLUMN,
 };
 
 /// 无状态连接句柄（`PgPool` 内部是 Arc，clone 廉价）。
@@ -83,7 +83,8 @@ impl PmListRepo for PgPmListRepo {
             &format!(
                 "SELECT p.id, p.team_id, p.customer_id, COALESCE(c.name, '') AS customer_name, \
                     COALESCE(c.status, 'active') AS customer_status, \
-                    p.code, p.name, p.description, p.status, p.revision, p.created_at, p.updated_at \
+                    p.code, p.name, p.description, p.status, p.revision, p.created_at, p.updated_at, \
+                    {PROJECT_PRODUCT_LINKS_COLUMN} \
              FROM core.project p JOIN core.customer c ON c.id = p.customer_id \
              WHERE p.tenant_id = $5 \
                AND {predicate} \
@@ -413,13 +414,14 @@ impl PmListRepo for PgPmListRepo {
         tenant_id: Uuid,
         project_id: Uuid,
     ) -> Result<ProjectRow, sqlx::Error> {
-        sqlx::query_as::<_, ProjectRow>(
+        sqlx::query_as::<_, ProjectRow>(&format!(
             "SELECT p.id, p.team_id, p.customer_id, COALESCE(c.name, '') AS customer_name, \
                     COALESCE(c.status, 'active') AS customer_status, \
-                    p.code, p.name, p.description, p.status, p.revision, p.created_at, p.updated_at \
+                    p.code, p.name, p.description, p.status, p.revision, p.created_at, p.updated_at, \
+                    {PROJECT_PRODUCT_LINKS_COLUMN} \
              FROM core.project p JOIN core.customer c ON c.id = p.customer_id \
-             WHERE p.id = $1 AND p.tenant_id = $2",
-        )
+             WHERE p.id = $1 AND p.tenant_id = $2"
+        ))
         .bind(project_id)
         .bind(tenant_id)
         .fetch_one(&self.pool)

@@ -5,11 +5,15 @@
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use pm_api::routes::router;
+use digua_common_jwt::{sign_token, JWKSCache};
+use pm_api::auth::AuthConfig;
+use pm_api::routes::{router, router_with_auth_config};
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_domain::SYSTEM_TENANT;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt;
 
 mod common;
@@ -724,4 +728,437 @@ async fn task_list_exposes_pa07_scheduling_material(pool: PgPool) {
         titles[0], "main",
         "same priority → created_at DESC keeps newest first"
     );
+}
+
+// ─────────────── DEV-TASK-149：项目列表 Product 关联摘要（D25-1/D25-4）
+
+/// 建 Product（归属项目同 Team；key 随机串满足 0049 全局唯一约束）。
+async fn seed_product(pool: &PgPool, project_id: uuid::Uuid, name: &str) -> uuid::Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO core.product (team_id, tenant_id, key, name, status) \
+         SELECT team_id, tenant_id, \
+                'P-' || upper(substring(gen_random_uuid()::text from 1 for 8)), $2, 'normal' \
+         FROM core.project WHERE id = $1 RETURNING id",
+    )
+    .bind(project_id)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// 直插 Product↔Project 关联行（0047 软删口径；withdrawn=true 落 withdrawn_at）。
+async fn seed_project_link(
+    pool: &PgPool,
+    product_id: uuid::Uuid,
+    project_id: uuid::Uuid,
+    withdrawn: bool,
+) {
+    sqlx::query(
+        "INSERT INTO core.product_project_link \
+         (product_id, project_id, tenant_id, withdrawn_at) \
+         SELECT $1, $2, tenant_id, CASE WHEN $3 THEN now() ELSE NULL END \
+         FROM core.project WHERE id = $2",
+    )
+    .bind(product_id)
+    .bind(project_id)
+    .bind(withdrawn)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// 三态摘要：0 / 1 / 多（含一条撤回关联）关联的项目各自带出正确的
+/// `product_links`；列表可见集与分页语义零变更（三行全部照列——D25-1 的
+/// 「0 或 >1 出列」过滤在前端做，后端载荷只为过滤供数）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn project_list_rows_carry_product_link_summary(pool: PgPool) {
+    let boot = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "PLK-0".into(),
+            project_name: "no links".into(),
+            tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    common::join_dev(&pool, boot.project_id).await;
+    let one = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "PLK-1".into(),
+            project_name: "one link".into(),
+            tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    common::join_dev(&pool, one.project_id).await;
+    let multi = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "PLK-2".into(),
+            project_name: "two links".into(),
+            tenant_id: SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    common::join_dev(&pool, multi.project_id).await;
+
+    // 0 关联：boot 不插行。
+    // 1 关联：one ← Alpha。
+    let alpha = seed_product(&pool, one.project_id, "Alpha").await;
+    seed_project_link(&pool, alpha, one.project_id, false).await;
+    // 多关联：multi ← Beta + Gamma，另有一条已撤回的 Delta 关联（不计入摘要）。
+    let beta = seed_product(&pool, multi.project_id, "Beta").await;
+    let gamma = seed_product(&pool, multi.project_id, "Gamma").await;
+    let delta = seed_product(&pool, multi.project_id, "Delta").await;
+    seed_project_link(&pool, beta, multi.project_id, false).await;
+    seed_project_link(&pool, gamma, multi.project_id, false).await;
+    seed_project_link(&pool, delta, multi.project_id, true).await;
+
+    let app = router(pool.clone());
+    let response = app
+        .oneshot(get("/v1/pm/projects?size=200".into()))
+        .await
+        .unwrap();
+    let body = body_json(response).await;
+    // 集合语义不变：三行全部照列（total 不因过滤缩水）。
+    assert_eq!(body["total"], json!(3), "list set semantics unchanged");
+    let items = body["items"].as_array().unwrap();
+
+    let row_of = |code: &str| {
+        items
+            .iter()
+            .find(|row| row["code"] == json!(code))
+            .unwrap_or_else(|| panic!("row {code} must be listed"))
+    };
+
+    let no_links = row_of("PLK-0");
+    assert_eq!(
+        no_links["product_links"],
+        json!([]),
+        "zero-link project summarizes as []"
+    );
+
+    let one_link = row_of("PLK-1");
+    assert_eq!(
+        one_link["product_links"],
+        json!([{ "product_id": alpha.to_string(), "product_name": "Alpha" }]),
+        "single-link project carries its one active link"
+    );
+
+    let multi_links = row_of("PLK-2");
+    let links = multi_links["product_links"].as_array().unwrap();
+    assert_eq!(
+        links.len(),
+        2,
+        "only active links count (withdrawn Delta excluded)"
+    );
+    // jsonb_agg ORDER BY pr.name：Beta < Gamma 稳定序。
+    assert_eq!(links[0]["product_name"], json!("Beta"));
+    assert_eq!(links[1]["product_name"], json!("Gamma"));
+    assert_eq!(links[0]["product_id"], json!(beta.to_string()));
+    assert_eq!(links[1]["product_id"], json!(gamma.to_string()));
+    // 行形状：摘要字段键集齐（id + product_name 双键）。
+    for link in links {
+        assert!(link.get("product_id").is_some());
+        assert!(link.get("product_name").is_some());
+    }
+}
+
+/// 建项响应（find_project_row 路径）同列齐出：新建项目 `product_links = []`。
+#[sqlx::test(migrations = "../../migrations")]
+async fn project_create_response_carries_empty_product_links(pool: PgPool) {
+    let app = router(pool.clone());
+    let response = app
+        .oneshot(post_json(
+            "/v1/pm/projects",
+            &json!({
+                "code": "PLK-NEW",
+                "name": "fresh project",
+                "team_id": pm_domain::FIXTURE_TEAM
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = body_json(response).await;
+    assert_eq!(
+        body["product_links"],
+        json!([]),
+        "fresh project has no product links"
+    );
+}
+
+fn post_json(uri: &str, body: &serde_json::Value) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+// ─────────────── IV-ACCESS-001 通道：非成员经产品可见行的摘要正确性
+
+const PUBLIC_PEM: &str = include_str!("keys/public.pem");
+const PRIVATE_PEM: &str = include_str!("keys/private.pem");
+
+fn sign(claims: serde_json::Value) -> String {
+    sign_token(PRIVATE_PEM, &claims, Duration::from_secs(300)).expect("test token must sign")
+}
+
+fn interactive_token(sub: &str) -> String {
+    sign(json!({
+        "sub": sub, "tid": 1, "username": sub,
+        "roles": [], "permissions": [], "aud": "coder-micro-services",
+    }))
+}
+
+fn authed_app(pool: PgPool) -> axum::Router {
+    router_with_auth_config(
+        pool.clone(),
+        Arc::new(JWKSCache::from_pem(PUBLIC_PEM).unwrap()),
+        AuthConfig {
+            first_admin_tenant: Some("1".to_string()),
+            first_admin_subject: Some("usr-lead".to_string()),
+        },
+    )
+}
+
+async fn authed_json(
+    app: &axum::Router,
+    token: &str,
+    uri: &str,
+) -> (StatusCode, serde_json::Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// tid=1 镜像租户 + 夹具锚 Team（同 human_attention.rs 夹具）。
+async fn tenant_and_team(pool: &PgPool) -> (uuid::Uuid, uuid::Uuid) {
+    let tenant: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO core.tenant (provider, external_key, display_name) \
+         VALUES ('lmms', '1', 'lmms:1') \
+         ON CONFLICT (provider, external_key) DO UPDATE SET display_name = core.tenant.display_name \
+         RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let team: uuid::Uuid = sqlx::query_scalar("SELECT core.fixture_team_id($1)")
+        .bind(tenant)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    (tenant, team)
+}
+
+/// JWT caller：先请求一次触发 provision，再激活并返回 principal id。
+async fn jwt_caller(
+    app: &axum::Router,
+    pool: &PgPool,
+    tenant: uuid::Uuid,
+    sub: &str,
+) -> uuid::Uuid {
+    let _ = authed_json(app, &interactive_token(sub), "/v1/pm/projects").await;
+    sqlx::query(
+        "UPDATE core.principal SET is_active = true \
+         WHERE id = (SELECT principal_id FROM core.principal_identity \
+                      WHERE tenant_id = $1 AND subject = $2)",
+    )
+    .bind(tenant)
+    .bind(sub)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "SELECT principal_id FROM core.principal_identity \
+          WHERE tenant_id = $1 AND subject = $2",
+    )
+    .bind(tenant)
+    .bind(sub)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn join_team(pool: &PgPool, tenant: uuid::Uuid, team: uuid::Uuid, principal: uuid::Uuid) {
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'owner')",
+    )
+    .bind(team)
+    .bind(principal)
+    .bind(tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// 直插项目（owning Team 锚 + placeholder 客户）。
+async fn seed_plain_project(
+    pool: &PgPool,
+    tenant: uuid::Uuid,
+    team: uuid::Uuid,
+    code: &str,
+) -> uuid::Uuid {
+    let customer: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO core.customer (tenant_id, name, status) \
+         VALUES ($1, $2, 'placeholder') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(format!("cust-{code}"))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO core.project (tenant_id, team_id, customer_id, code, name, status) \
+         VALUES ($1, $2, $3, $4, $5, 'planning') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(team)
+    .bind(customer)
+    .bind(code)
+    .bind(format!("Project {code}"))
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// 建 Product（锚定租户/Team；key 随机串满足 0049 唯一约束）。
+async fn seed_tenant_product(
+    pool: &PgPool,
+    tenant: uuid::Uuid,
+    team: uuid::Uuid,
+    name: &str,
+) -> uuid::Uuid {
+    let key = format!(
+        "P-{}",
+        uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase()
+    );
+    sqlx::query_scalar(
+        "INSERT INTO core.product (tenant_id, team_id, key, name, status) \
+         VALUES ($1, $2, $3, $4, 'normal') RETURNING id",
+    )
+    .bind(tenant)
+    .bind(team)
+    .bind(key)
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// IV-ACCESS-001 可见性零变更 + 摘要只描述可见行的关联事实：
+/// - alice 仅是 Apollo 的 Product 成员（无 owning Team 行、无 project_member 行）
+///   ——经谓词 Product 支可见双关联项目 proj_in，不可见 Solo 单关联项目 proj_out；
+/// - 可见行的 `product_links` 摘要**完整**（Apollo + Beta 双条齐出）：摘要描述
+///   行的关联事实供 D25-1 前端过滤计数，不按调用者 Product membership 裁剪
+///   （否则非成员视角 >1 判定失真）；也不创设 proj_out 的可见性；
+/// - owning Team Owner（TrustedHuman 支①）可见集不变：两行全列。
+#[sqlx::test(migrations = "../../migrations")]
+async fn product_only_member_sees_visible_rows_with_link_summary(pool: PgPool) {
+    let app = authed_app(pool.clone());
+    let (tenant, team) = tenant_and_team(&pool).await;
+    let lead = jwt_caller(&app, &pool, tenant, "usr-lead").await;
+    join_team(&pool, tenant, team, lead).await;
+    let alice = jwt_caller(&app, &pool, tenant, "alice").await;
+
+    let proj_in = seed_plain_project(&pool, tenant, team, "PLK-IN").await;
+    let proj_out = seed_plain_project(&pool, tenant, team, "PLK-OUT").await;
+    let apollo = seed_tenant_product(&pool, tenant, team, "Apollo").await;
+    let beta = seed_tenant_product(&pool, tenant, team, "Beta").await;
+    let solo = seed_tenant_product(&pool, tenant, team, "Solo").await;
+    seed_project_link(&pool, apollo, proj_in, false).await;
+    seed_project_link(&pool, beta, proj_in, false).await;
+    seed_project_link(&pool, solo, proj_out, false).await;
+
+    // alice：仅 Apollo 的 Product 成员。
+    sqlx::query(
+        "INSERT INTO core.product_member (product_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(apollo)
+    .bind(alice)
+    .bind(tenant)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 非成员视角：可见集 = 经 Apollo 关联的 proj_in 一行；proj_out 不泄。
+    let (status, body) = authed_json(
+        &app,
+        &interactive_token("alice"),
+        "/v1/pm/projects?size=200",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "product-member visibility unchanged");
+    assert_eq!(items[0]["code"], json!("PLK-IN"));
+    assert_eq!(items[0]["id"], json!(proj_in.to_string()));
+    // 摘要完整（Apollo + Beta），不按调用者 membership 裁剪。
+    let links = items[0]["product_links"].as_array().unwrap();
+    let names: Vec<&str> = links
+        .iter()
+        .map(|l| l["product_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["Apollo", "Beta"],
+        "summary describes the row's link facts in full"
+    );
+
+    // Team Owner 视角：可见集零变化（两行全列），摘要同样正确。
+    let (status, body) = authed_json(
+        &app,
+        &interactive_token("usr-lead"),
+        "/v1/pm/projects?size=200",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "team-wide visibility unchanged");
+    let row_of = |code: &str| {
+        items
+            .iter()
+            .find(|row| row["code"] == json!(code))
+            .unwrap()
+            .clone()
+    };
+    let out_row = row_of("PLK-OUT");
+    assert_eq!(
+        out_row["product_links"],
+        json!([{ "product_id": solo.to_string(), "product_name": "Solo" }])
+    );
+    let in_row = row_of("PLK-IN");
+    let in_names: Vec<&str> = in_row["product_links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["product_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(in_names, vec!["Apollo", "Beta"]);
 }

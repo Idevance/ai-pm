@@ -49,6 +49,11 @@ pub struct ProjectRow {
     pub revision: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// DEV-TASK-149（D25-1/D25-4）：活跃 Product↔Project 关联摘要
+    /// `[{product_id, product_name}]`（withdrawn 不含；无关联为 `[]`）。
+    /// 只描述本行的关联事实供前端全局列表过滤/分组，不改变行可见集
+    /// （IV-ACCESS-001 口径不变）；列表与建项响应共用本行结构，同列齐出。
+    pub product_links: serde_json::Value,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -198,6 +203,27 @@ EXISTS (SELECT 1 FROM delivery.task_product tp \
          JOIN core.product p ON p.id = tp.product_id \
          WHERE tp.task_id = t.id AND tp.withdrawn_at IS NULL \
            AND p.status IN ('suspended', 'archived')) AS product_blocked";
+
+/// DEV-TASK-149（D25-1/D25-4）：项目行的 Product 关联摘要列——活跃
+/// Product↔Project 关联 `[{product_id, product_name}]`（0047 软删口径，
+/// `withdrawn_at IS NULL`；无关联为 `[]`，按产品名稳定排序）。调用方以
+/// `... {PROJECT_PRODUCT_LINKS_COLUMN} FROM core.project p ...` 拼接（外层
+/// 别名必须是 `p` = core.project）。
+///
+/// 可见性零变更（IV-ACCESS-001）：该列只描述**已通过**
+/// `project_visibility_predicate` 的可见行的关联事实，不参与行筛选、不创设
+/// 新可见性；`GET /v1/pm/projects` 集合语义（分页/过滤/排序）不变——D25-1
+/// 的「0 或 >1 出列」过滤在前端 ProjectListView 做，后端载荷只为过滤供数。
+/// 单条 SQL 内关联子查询聚合，一页一次往返，无 N+1（D25-4：per-project
+/// `/products` 逐个查对经产品关联可见的非成员项目会 403，且是 N+1 权限洞）。
+pub const PROJECT_PRODUCT_LINKS_COLUMN: &str = "\
+COALESCE((SELECT jsonb_agg(jsonb_build_object('product_id', pr.id, 'product_name', pr.name) \
+             ORDER BY pr.name, pr.id) \
+          FROM core.product_project_link ppl \
+          JOIN core.product pr ON pr.id = ppl.product_id \
+         WHERE ppl.project_id = p.id AND ppl.tenant_id = p.tenant_id \
+           AND ppl.withdrawn_at IS NULL), \
+         '[]'::jsonb) AS product_links";
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct ApprovalRow {
