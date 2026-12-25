@@ -26,8 +26,10 @@ use crate::actor::AuditActor;
 use crate::team_llm::{decrypt_api_key_bytes, ResolvedProvider, TeamLlmError};
 
 /// 模型策略 Role 词表（任务书 §3 裁决 D-P3-1：设计稿 §10.1 七 Role 的
-/// snake_case；与项目执行职能词表 `ai_role.rs` 正交）。
-pub const ROLE_KEYS: [&str; 7] = [
+/// snake_case；与项目执行职能词表 `ai_role.rs` 正交）。`goal_chat_team_lead`
+/// 为 HCI-01 Goal-chat 的专属编排 role（实现准备设计 V0.2 §5.6：不复用
+/// general、不把既有 analysis role 当团队编排 role）。
+pub const ROLE_KEYS: [&str; 8] = [
     "general",
     "ai_pm_lead",
     "requirement_analysis",
@@ -35,6 +37,7 @@ pub const ROLE_KEYS: [&str; 7] = [
     "risk_analysis",
     "architecture_analysis",
     "knowledge_management",
+    "goal_chat_team_lead",
 ];
 
 /// 模型能力词表（设计稿 §8.2 六能力；未知能力 = 空数组，禁止编造）。
@@ -983,7 +986,7 @@ pub async fn resolve_model_for_role(
     .fetch_optional(pool)
     .await?;
     if let Some(row) = override_row {
-        return validate_and_build_resolved(pool, tenant_id, project_id, row).await;
+        return validate_and_build_resolved(pool, tenant_id, Some(project_id), row).await;
     }
 
     // 第 2 级：Team Role 策略
@@ -999,7 +1002,7 @@ pub async fn resolve_model_for_role(
     .fetch_optional(pool)
     .await?;
     if let Some(row) = policy_row {
-        return validate_and_build_resolved(pool, tenant_id, project_id, row).await;
+        return validate_and_build_resolved(pool, tenant_id, Some(project_id), row).await;
     }
 
     // 第 3 级：Team general（兜底）
@@ -1022,14 +1025,68 @@ pub async fn resolve_model_for_role(
             ),
         });
     };
-    validate_and_build_resolved(pool, tenant_id, project_id, row).await
+    validate_and_build_resolved(pool, tenant_id, Some(project_id), row).await
 }
 
-/// 命中行的严格校验（§6.1）+ 凭证解密 + 项目 Provider 约束（§6.2）。
+/// HCI-01 Goal-chat（实现准备设计 V0.2 §5.6）：**无 Project 上下文**的租户级
+/// 解析——跳过第 1 级项目覆盖，走 Team Role 策略 → Team general 兜底
+///（`ai.team_llm_model_policy` 为租户级表；不伪造 Project ID）。
+/// Product-scoped Goal-chat 与其他无项目上下文的消费方共用此入口。
+pub async fn resolve_model_for_role_tenant_scoped(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    role_key: &str,
+) -> Result<ResolvedProvider, ModelResolutionError> {
+    if !ROLE_KEYS.contains(&role_key) {
+        return Err(ModelResolutionError::Configuration {
+            reason: "general_policy_missing",
+            detail: format!("unknown role_key {role_key:?}"),
+        });
+    }
+    // 第 2 级：Team Role 策略
+    let policy_row: Option<ResolveRowTuple> = sqlx::query_as(&format!(
+        "SELECT m.id, p.id, p.endpoint, m.model_id, p.provider_type, c.api_key_ciphertext, \
+         p.timeout_secs, m.enabled, a.state, p.status \
+         FROM ai.team_llm_model_policy o \
+         {RESOLVE_JOINS} \
+         WHERE o.tenant_id = $1 AND o.role_key = $2"
+    ))
+    .bind(tenant_id)
+    .bind(role_key)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(row) = policy_row {
+        return validate_and_build_resolved(pool, tenant_id, None, row).await;
+    }
+    // 第 3 级：Team general（兜底）
+    let general_row: Option<ResolveRowTuple> = sqlx::query_as(&format!(
+        "SELECT m.id, p.id, p.endpoint, m.model_id, p.provider_type, c.api_key_ciphertext, \
+         p.timeout_secs, m.enabled, a.state, p.status \
+         FROM ai.team_llm_model_policy o \
+         {RESOLVE_JOINS} \
+         WHERE o.tenant_id = $1 AND o.role_key = 'general'"
+    ))
+    .bind(tenant_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = general_row else {
+        return Err(ModelResolutionError::Configuration {
+            reason: "general_policy_missing",
+            detail: format!(
+                "no '{role_key}' policy and no 'general' policy is configured; \
+                 configure one in Team Settings → AI Configuration"
+            ),
+        });
+    };
+    validate_and_build_resolved(pool, tenant_id, None, row).await
+}
+
+/// 命中行的严格校验（§6.1）+ 凭证解密 + 项目 Provider 约束（§6.2；
+/// `project_id = None`（租户级解析）时跳过该约束——无项目上下文即无约束主体）。
 async fn validate_and_build_resolved(
     pool: &PgPool,
     tenant_id: Uuid,
-    project_id: Uuid,
+    project_id: Option<Uuid>,
     row: ResolveRowTuple,
 ) -> Result<ResolvedProvider, ModelResolutionError> {
     let (
@@ -1078,23 +1135,27 @@ async fn validate_and_build_resolved(
         }
     };
     // 项目 Provider 约束（§6.2：现 project_ai_model_policy 单跳降级为候选
-    // 过滤器；约束行存在时解析结果的 Provider 必须一致，显式失败不静默换）
-    let constraint: Option<Uuid> = sqlx::query_scalar(
-        "SELECT provider_id FROM ai.project_ai_model_policy \
-         WHERE tenant_id = $1 AND project_id = $2",
-    )
-    .bind(tenant_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await?;
-    if let Some(constrained) = constraint {
-        if provider_id != constrained {
-            return Err(ModelResolutionError::Configuration {
-                reason: "provider_constraint_violation",
-                detail: format!(
-                    "resolved model {model:?} lives on a different provider than the project constraint"
-                ),
-            });
+    // 过滤器；约束行存在时解析结果的 Provider 必须一致，显式失败不静默换）。
+    // project_id = None（租户级解析，Goal-chat Product scope 等）→ 无约束主体，
+    // 跳过该检查。
+    if let Some(project_id) = project_id {
+        let constraint: Option<Uuid> = sqlx::query_scalar(
+            "SELECT provider_id FROM ai.project_ai_model_policy \
+             WHERE tenant_id = $1 AND project_id = $2",
+        )
+        .bind(tenant_id)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await?;
+        if let Some(constrained) = constraint {
+            if provider_id != constrained {
+                return Err(ModelResolutionError::Configuration {
+                    reason: "provider_constraint_violation",
+                    detail: format!(
+                        "resolved model {model:?} lives on a different provider than the project constraint"
+                    ),
+                });
+            }
         }
     }
     Ok(ResolvedProvider {
