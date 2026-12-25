@@ -308,6 +308,56 @@ pub async fn require_project_member(
     }
 }
 
+/// Product 上下文可见性谓词（DEV-TASK-140，V0.15 §3 第一/二/五边界 + 实现规划
+/// §6.1/§6.2）。
+///
+/// - `TrustedHuman`（interactive/off 交互人类会话）：`core.product_member` 行
+///   **或** owning Team 的有效人类 Team 成员——与 Product 管理面事实源
+///   （`apps/pm-api/src/products.rs`）及 feeds.rs Product 谓词同口径；
+/// - `ExplicitGrant`（api_key/client_credential/service/unknown 机器/委托通道）：
+///   **fail-closed**——Alpha 无机器通道操作 Product Task/WorkPackage 的需求，
+///   不引入 Product-scope 显式授权行模型（feeds.rs 同款决策）。
+///
+/// 不可见 → `NotMember`（上层映射 404，不泄露存在性）；谓词带 tenant 配对。
+/// 读面分层依据（IV-ACCESS-001）：Product 上下文聚合读不要求 Project ACL；
+/// Project 执行面授权不受本谓词影响（各 Project 谓词独立执法）。
+pub async fn require_product_member(
+    pool: &PgPool,
+    caller_principal_id: Uuid,
+    caller_tenant_id: Uuid,
+    product_id: Uuid,
+    scope: CallerScope,
+) -> Result<(), AuthzError> {
+    if scope == CallerScope::ExplicitGrant {
+        return Err(AuthzError::NotMember);
+    }
+    let ok: Option<bool> = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.product p \
+              WHERE p.id = $1 AND p.tenant_id = $3 \
+                AND ( EXISTS (SELECT 1 FROM core.product_member pm \
+                               WHERE pm.product_id = p.id \
+                                 AND pm.principal_id = $2) \
+                   OR EXISTS (SELECT 1 FROM core.team_member tm \
+                               JOIN core.principal pr ON pr.id = tm.principal_id \
+                               WHERE tm.team_id = p.team_id \
+                                 AND tm.tenant_id = p.tenant_id \
+                                 AND tm.principal_id = $2 \
+                                 AND pr.kind = 'human' AND pr.is_active) ) )",
+    )
+    .bind(product_id)
+    .bind(caller_principal_id)
+    .bind(caller_tenant_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| AuthzError::Db(e.to_string()))?;
+    if ok.unwrap_or(false) {
+        Ok(())
+    } else {
+        Err(AuthzError::NotMember)
+    }
+}
+
 /// 项目执行主体的种类（维持各工具现状口径，不统一改口径）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutorKind {

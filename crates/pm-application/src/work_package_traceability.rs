@@ -9,11 +9,19 @@
 //! 键语义：`ac_item_key` = 需求修订 content.items 中 kind=acceptance_criterion
 //! 条目的 `id`（071 §7.3：跨修订稳定、删除留痕）；`criterion_key` = WP 结果
 //! 标准（DEV-决策-010 OD-02，跨修订稳定）。
+//!
+//! DEV-TASK-140（0077 Product 锚）：WP 侧上下文参数为 `product_id`；跨域引用
+//! 表行内 `project_id` 语义收窄为「对端对象（Requirement/Task）的 Project
+//! 来源」——save_upstream_ref 落 Requirement 修订行携带的 project_id；
+//! save_delivery_ref / Task 侧查询保留 Task 的 project_id。WP 域内表
+//! （判据/分解指向/证据/评估）全部 tenant-safe 锚；跨域下游（交付 Task、
+//! 分解子包）不再按 Requirement 的 Project 过滤（跨域合法）。WP 侧动作审计
+//! 走 `append_audit_product`；Task 侧动作保持 project 审计。
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::pm_write::{append_audit, PmWriteError};
+use crate::pm_write::{append_audit, append_audit_product, PmWriteError};
 
 // ─────────────────────────────────────────────── 上游指向
 
@@ -21,7 +29,7 @@ use crate::pm_write::{append_audit, PmWriteError};
 pub async fn save_upstream_ref(
     pool: &PgPool,
     tenant_id: Uuid,
-    project_id: Uuid,
+    product_id: Uuid,
     outcome_criterion_id: Uuid,
     requirement_id: Uuid,
     requirement_revision_id: Uuid,
@@ -30,16 +38,18 @@ pub async fn save_upstream_ref(
     actor_principal_id: Uuid,
 ) -> Result<Uuid, PmWriteError> {
     // TR5a：判据存在且在聚合当前修订上；顺带取聚合租户与当前修订（供平铺插入）。
+    // DEV-TASK-140：criterion project_id 已删（0077），锚 (tenant_id, id)，
+    // product 上下文守护沿 WP 归属（uq_wp_oc_id）。
     let criterion_row: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as(
         "SELECT w.id, w.current_revision_id, w.tenant_id \
          FROM delivery.work_package_outcome_criterion c \
          JOIN delivery.work_package w \
-           ON w.project_id = c.project_id AND w.id = c.work_package_id \
-         WHERE c.tenant_id = $1 AND c.project_id = $2 AND c.id = $3 \
+           ON w.tenant_id = c.tenant_id AND w.id = c.work_package_id \
+         WHERE c.tenant_id = $1 AND c.id = $3 AND w.product_id = $2 \
            AND c.work_package_revision_id = w.current_revision_id",
     )
     .bind(tenant_id)
-    .bind(project_id)
+    .bind(product_id)
     .bind(outcome_criterion_id)
     .fetch_optional(pool)
     .await
@@ -50,9 +60,12 @@ pub async fn save_upstream_ref(
         )
     })?;
 
-    // TR5b：需求修订存在、属于该需求、已确认（approved）。
-    let rev_state: Option<String> = sqlx::query_scalar(
-        "SELECT state FROM delivery.requirement_revision \
+    // TR5b：需求修订存在、属于该需求、已确认（approved）；修订行自带
+    // project_id（= Requirement 的 Project 来源，0077 语义），用于落
+    // `wp_criterion_upstream_ref.project_id`（跨域合法：realizes 不再要求
+    // Requirement 与 WP 同 Project/同 Product）。
+    let rev_row: Option<(String, Uuid)> = sqlx::query_as(
+        "SELECT state, project_id FROM delivery.requirement_revision \
          WHERE id = $1 AND requirement_id = $2",
     )
     .bind(requirement_revision_id)
@@ -60,7 +73,12 @@ pub async fn save_upstream_ref(
     .fetch_optional(pool)
     .await
     .map_err(PmWriteError::Db)?;
-    if rev_state.as_deref() != Some("approved") {
+    let Some((rev_state, requirement_project_id)) = rev_row else {
+        return Err(PmWriteError::ValidationMsg(
+            "upstream ref must pin an approved requirement revision".to_string(),
+        ));
+    };
+    if rev_state != "approved" {
         return Err(PmWriteError::ValidationMsg(
             "upstream ref must pin an approved requirement revision".to_string(),
         ));
@@ -87,19 +105,22 @@ pub async fn save_upstream_ref(
     }
 
     let mut tx = pool.begin().await.map_err(PmWriteError::Db)?;
+    // DEV-TASK-140：上游指向表保留 project_id（= Requirement 的 Project 来源，
+    // 取自修订行）；WP 侧列改 tenant-safe 锚（uq_wpup_target (tenant_id,
+    // outcome_criterion_id, requirement_revision_id, ac_item_key)）。
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO delivery.wp_criterion_upstream_ref \
          (tenant_id, project_id, work_package_id, work_package_revision_id, outcome_criterion_id, \
           requirement_id, requirement_revision_id, ac_item_key, recorded_by, change_reason) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+         VALUES ($1, $6, $2, $3, $4, $5, $7, $8, $9, $10) \
          RETURNING id",
     )
     .bind(row_tenant)
-    .bind(project_id)
     .bind(work_package_id)
     .bind(current_revision_id)
     .bind(outcome_criterion_id)
     .bind(requirement_id)
+    .bind(requirement_project_id)
     .bind(requirement_revision_id)
     .bind(ac_item_key)
     .bind(actor_principal_id)
@@ -107,9 +128,10 @@ pub async fn save_upstream_ref(
     .fetch_one(&mut *tx)
     .await
     .map_err(PmWriteError::Db)?;
-    append_audit(
+    // DEV-TASK-140：WP 侧动作 → Product 审计变体（无 Project 执行上下文）。
+    append_audit_product(
         &mut tx,
-        project_id,
+        row_tenant,
         &crate::actor::AuditActor::principal(actor_principal_id),
         "work_package.upstream_ref_saved",
         "work_package",
@@ -126,34 +148,36 @@ pub async fn save_upstream_ref(
 pub async fn save_decomposition_ref(
     pool: &PgPool,
     tenant_id: Uuid,
-    project_id: Uuid,
+    product_id: Uuid,
     child_criterion_id: Uuid,
     parent_criterion_id: Uuid,
     change_reason: Option<&str>,
     actor_principal_id: Uuid,
 ) -> Result<Uuid, PmWriteError> {
     // TR5：两个判据都在各自聚合的当前修订上，且两包之间有有效分解边（子→父）。
+    // DEV-TASK-140：判据/分解边 project_id 已删（0077），全部换 tenant 锚；
+    // 子判据按 product 归属守护，分解边按 (tenant, child, parent) 定位。
     let ok: Option<(Uuid, Uuid, Uuid, Uuid, Uuid)> = sqlx::query_as(
         "SELECT c.work_package_id, c.work_package_revision_id, \
                 p.work_package_id, p.work_package_revision_id, c.tenant_id \
          FROM delivery.work_package_outcome_criterion c \
          JOIN delivery.work_package cw \
-           ON cw.project_id = c.project_id AND cw.id = c.work_package_id \
+           ON cw.tenant_id = c.tenant_id AND cw.id = c.work_package_id \
          JOIN delivery.work_package_outcome_criterion p \
-           ON p.tenant_id = c.tenant_id AND p.project_id = c.project_id AND p.id = $1 \
+           ON p.tenant_id = c.tenant_id AND p.id = $1 \
          JOIN delivery.work_package pw \
-           ON pw.project_id = p.project_id AND pw.id = p.work_package_id \
+           ON pw.tenant_id = p.tenant_id AND pw.id = p.work_package_id \
          JOIN delivery.work_package_decomposition d \
-           ON d.tenant_id = c.tenant_id AND d.project_id = c.project_id \
+           ON d.tenant_id = c.tenant_id \
           AND d.child_work_package_id = cw.id AND d.parent_work_package_id = pw.id \
           AND d.valid_to IS NULL \
-         WHERE c.tenant_id = $2 AND c.project_id = $3 AND c.id = $4 \
+         WHERE c.tenant_id = $2 AND cw.product_id = $3 AND c.id = $4 \
            AND c.work_package_revision_id = cw.current_revision_id \
            AND p.work_package_revision_id = pw.current_revision_id",
     )
     .bind(parent_criterion_id)
     .bind(tenant_id)
-    .bind(project_id)
+    .bind(product_id)
     .bind(child_criterion_id)
     .fetch_optional(pool)
     .await
@@ -167,15 +191,16 @@ pub async fn save_decomposition_ref(
     })?;
 
     let mut tx = pool.begin().await.map_err(PmWriteError::Db)?;
+    // DEV-TASK-140：分解指向表 project_id 已删（0077）；锚 uq_wpcd_pair
+    // (tenant_id, child_criterion_id, parent_criterion_id)。
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO delivery.wp_criterion_decomposition_ref \
-         (tenant_id, project_id, child_work_package_id, child_revision_id, child_criterion_id, \
+         (tenant_id, child_work_package_id, child_revision_id, child_criterion_id, \
           parent_work_package_id, parent_revision_id, parent_criterion_id, recorded_by, change_reason) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
          RETURNING id",
     )
     .bind(row_tenant)
-    .bind(project_id)
     .bind(child_wp)
     .bind(child_rev)
     .bind(child_criterion_id)
@@ -187,9 +212,10 @@ pub async fn save_decomposition_ref(
     .fetch_one(&mut *tx)
     .await
     .map_err(PmWriteError::Db)?;
-    append_audit(
+    // DEV-TASK-140：WP 侧动作 → Product 审计变体。
+    append_audit_product(
         &mut tx,
-        project_id,
+        row_tenant,
         &crate::actor::AuditActor::principal(actor_principal_id),
         "work_package.decomposition_ref_saved",
         "work_package",
@@ -212,17 +238,20 @@ pub async fn save_delivery_ref(
     actor_principal_id: Uuid,
 ) -> Result<Uuid, PmWriteError> {
     // TR5：任务判据存在；其 Task 的主 WP = 判据所属 WP 且判据在该 WP 当前修订上。
+    // DEV-TASK-140：Task 侧 project_id 保留（task/task_criterion FK 不变）；
+    // work_package_task / work_package / 判据侧换 tenant 锚（0077），不再要求
+    // Task 与 WP 同 Project（跨域 membership 合法）。
     let ok: Option<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT tc.task_id, wp.id \
          FROM delivery.task_acceptance_criterion tc \
          JOIN delivery.task t \
            ON t.project_id = tc.project_id AND t.id = tc.task_id \
          JOIN delivery.work_package_task wpt \
-           ON wpt.project_id = tc.project_id AND wpt.task_id = t.id \
+           ON wpt.tenant_id = tc.tenant_id AND wpt.task_id = t.id \
          JOIN delivery.work_package wp \
-           ON wp.project_id = wpt.project_id AND wp.id = wpt.work_package_id \
+           ON wp.tenant_id = wpt.tenant_id AND wp.id = wpt.work_package_id \
          JOIN delivery.work_package_outcome_criterion oc \
-           ON oc.tenant_id = tc.tenant_id AND oc.project_id = tc.project_id \
+           ON oc.tenant_id = wp.tenant_id \
           AND oc.work_package_revision_id = wp.current_revision_id \
          WHERE tc.tenant_id = $1 AND tc.project_id = $2 AND tc.id = $3 \
            AND oc.id = $4 AND wpt.work_package_id = oc.work_package_id",
@@ -243,6 +272,8 @@ pub async fn save_delivery_ref(
     })?;
 
     let mut tx = pool.begin().await.map_err(PmWriteError::Db)?;
+    // DEV-TASK-140：交付指向表保留 project_id（= Task 的 Project 来源）；判据侧
+    // FK 已换 (tenant_id, outcome_criterion_id)（uq_tcdr_pair 不变）。
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO delivery.task_criterion_delivery_ref \
          (tenant_id, project_id, task_id, task_criterion_id, work_package_id, \
@@ -261,6 +292,8 @@ pub async fn save_delivery_ref(
     .fetch_one(&mut *tx)
     .await
     .map_err(PmWriteError::Db)?;
+    // DEV-TASK-140：Task 侧动作保持既有 project 审计（一致性：跨域引用表
+    // project_id = Task 的 Project 来源）。
     append_audit(
         &mut tx,
         project_id,
@@ -283,20 +316,21 @@ pub async fn reassignment_mismatch_report(
     project_id: Uuid,
     task_id: Uuid,
 ) -> Result<Vec<(Uuid, Uuid)>, PmWriteError> {
+    // DEV-TASK-140：Task 侧 project_id 保留（r.project_id = Task 的 Project
+    // 来源）；work_package_task / 判据侧换 tenant 锚（0077 membership PK
+    // (tenant_id, task_id)，WP 根 (tenant_id, id)）。
     let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT r.task_criterion_id, r.outcome_criterion_id \
          FROM delivery.task_criterion_delivery_ref r \
          LEFT JOIN delivery.work_package_task wpt \
-           ON wpt.tenant_id = r.tenant_id AND wpt.project_id = r.project_id \
-          AND wpt.task_id = r.task_id \
+           ON wpt.tenant_id = r.tenant_id AND wpt.task_id = r.task_id \
          JOIN delivery.work_package_outcome_criterion oc \
-           ON oc.tenant_id = r.tenant_id AND oc.project_id = r.project_id \
-          AND oc.id = r.outcome_criterion_id \
+           ON oc.tenant_id = r.tenant_id AND oc.id = r.outcome_criterion_id \
          WHERE r.tenant_id = $1 AND r.project_id = $2 AND r.task_id = $3 \
            AND (wpt.task_id IS NULL OR wpt.work_package_id <> oc.work_package_id \
                 OR oc.work_package_revision_id <> \
                    (SELECT current_revision_id FROM delivery.work_package \
-                     WHERE project_id = r.project_id AND id = oc.work_package_id))",
+                     WHERE tenant_id = oc.tenant_id AND id = oc.work_package_id))",
     )
     .bind(tenant_id)
     .bind(project_id)
@@ -441,15 +475,17 @@ pub struct Tr2Row {
 pub async fn tr2_report(
     pool: &PgPool,
     tenant_id: Uuid,
-    project_id: Uuid,
+    product_id: Uuid,
     work_package_id: Uuid,
 ) -> Result<Vec<Tr2Row>, PmWriteError> {
+    // DEV-TASK-140：判据 project_id 已删（0077）；WP 侧上下文换 product 归属，
+    // 交付方/分解方检查已按 tenant 锚。
     sqlx::query_as(
         "SELECT c.criterion_key \
          FROM delivery.work_package_outcome_criterion c \
          JOIN delivery.work_package w \
-           ON w.project_id = c.project_id AND w.id = c.work_package_id \
-         WHERE c.tenant_id = $1 AND c.project_id = $2 AND c.work_package_id = $3 \
+           ON w.tenant_id = c.tenant_id AND w.id = c.work_package_id \
+         WHERE c.tenant_id = $1 AND w.product_id = $2 AND c.work_package_id = $3 \
            AND c.work_package_revision_id = w.current_revision_id AND c.required \
            AND NOT EXISTS (SELECT 1 FROM delivery.task_criterion_delivery_ref d \
                             WHERE d.tenant_id = c.tenant_id \
@@ -459,7 +495,7 @@ pub async fn tr2_report(
                               AND cd.parent_criterion_id = c.id)",
     )
     .bind(tenant_id)
-    .bind(project_id)
+    .bind(product_id)
     .bind(work_package_id)
     .fetch_all(pool)
     .await
@@ -483,20 +519,21 @@ pub(crate) async fn tr2_block_for_plan(
     named_work_packages: &[Uuid],
     plan_named_criteria: &[Uuid],
 ) -> Result<Vec<(String, String)>, sqlx::Error> {
+    // DEV-TASK-140：判据表 project_id 已删（0077）——范围由 WP 集合（任务回链 ∪
+    // 指向列命名）界定；任务回链保留 Task 侧 project 过滤，membership 换
+    // (tenant_id, task_id) 锚。
     sqlx::query_as(
         "SELECT w.code, c.criterion_key \
          FROM delivery.work_package_outcome_criterion c \
          JOIN delivery.work_package w \
-           ON w.tenant_id = c.tenant_id AND w.project_id = c.project_id \
-          AND w.id = c.work_package_id \
-         WHERE c.tenant_id = $1 AND c.project_id = $2 \
+           ON w.tenant_id = c.tenant_id AND w.id = c.work_package_id \
+         WHERE c.tenant_id = $1 \
            AND c.work_package_revision_id = w.current_revision_id AND c.required \
            AND (w.id IN ( \
              SELECT DISTINCT wpt.work_package_id \
              FROM delivery.task t \
              JOIN delivery.work_package_task wpt \
-               ON wpt.tenant_id = t.tenant_id AND wpt.project_id = t.project_id \
-              AND wpt.task_id = t.id \
+               ON wpt.tenant_id = t.tenant_id AND wpt.task_id = t.id \
              WHERE t.tenant_id = $1 AND t.project_id = $2 \
                AND t.plan_revision_id IN ( \
                  SELECT id FROM plan.task_plan_revision WHERE plan_id = $3)) \
@@ -529,13 +566,16 @@ pub(crate) async fn tr1_report_for_plan(
     plan_id: Uuid,
     named_work_packages: &[Uuid],
 ) -> Result<Vec<Tr1Row>, sqlx::Error> {
+    // DEV-TASK-140：membership 换 (tenant_id, task_id) 锚；realizes 跨域合法
+    // （0077 后 WP 可 realize 任意 Project 的 Requirement），pinned 集合不再按
+    // 计划的 Project 过滤 work_package_requirement（活跃链接锚
+    // (tenant_id, work_package_id, requirement_id) WHERE valid_to IS NULL）。
     sqlx::query_as(
         "WITH plan_wps AS ( \
            SELECT DISTINCT wpt.work_package_id \
            FROM delivery.task t \
            JOIN delivery.work_package_task wpt \
-             ON wpt.tenant_id = t.tenant_id AND wpt.project_id = t.project_id \
-            AND wpt.task_id = t.id \
+             ON wpt.tenant_id = t.tenant_id AND wpt.task_id = t.id \
            WHERE t.tenant_id = $1 AND t.project_id = $2 \
              AND t.plan_revision_id IN ( \
                SELECT id FROM plan.task_plan_revision WHERE plan_id = $3) \
@@ -545,7 +585,7 @@ pub(crate) async fn tr1_report_for_plan(
            SELECT DISTINCT wpr.requirement_id, wpr.requirement_revision_id \
            FROM delivery.work_package_requirement wpr \
            JOIN plan_wps pw ON pw.work_package_id = wpr.work_package_id \
-           WHERE wpr.tenant_id = $1 AND wpr.project_id = $2 AND wpr.valid_to IS NULL), \
+           WHERE wpr.tenant_id = $1 AND wpr.valid_to IS NULL), \
          acs AS ( \
            SELECT p.requirement_id, p.requirement_revision_id, \
                   item->>'id' AS ac_key \
@@ -592,27 +632,31 @@ pub(crate) async fn tr3_task_contract_violations_conn(
     conn: &mut PgConnection,
     task_id: Uuid,
 ) -> Result<Vec<String>, sqlx::Error> {
-    let tenant_project: Option<(Uuid, Uuid)> =
-        sqlx::query_as("SELECT tenant_id, project_id FROM delivery.task WHERE id = $1")
+    // DEV-TASK-140：Task 侧 tenant 保留；membership 锚改 (tenant_id, task_id)
+    // （0077 PK），不再经 project 中转。
+    let tenant_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT tenant_id FROM delivery.task WHERE id = $1")
             .bind(task_id)
             .fetch_optional(&mut *conn)
             .await?;
-    let Some((tenant_id, project_id)) = tenant_project else {
+    let Some(tenant_id) = tenant_id else {
         return Ok(vec![]);
     };
     // 主归属存在才属交付链。
     let has_primary_wp: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM delivery.work_package_task \
-          WHERE tenant_id = $1 AND project_id = $2 AND task_id = $3)",
+          WHERE tenant_id = $1 AND task_id = $2)",
     )
     .bind(tenant_id)
-    .bind(project_id)
     .bind(task_id)
     .fetch_one(&mut *conn)
     .await?;
     if !has_primary_wp {
         return Ok(vec![]);
     }
+    // DEV-TASK-140：判据行过滤改 task_id + tenant（task_id 全局唯一）——unbound
+    // Task 的判据行 project 为 NULL（0078 放宽），按 (project_id, task_id) 过滤
+    // 会漏 NULL 行；对 Project-owned 任务行为等价。
     let rows: Vec<(i32, String, bool, bool)> = sqlx::query_as(
         "SELECT tc.ordinal, tc.text, \
                 EXISTS (SELECT 1 FROM delivery.task_criterion_delivery_ref d \
@@ -621,11 +665,10 @@ pub(crate) async fn tr3_task_contract_violations_conn(
                 (tc.supportive \
                  AND COALESCE(btrim(tc.supportive_reason, ''), '') <> '') AS supportive_ok \
          FROM delivery.task_acceptance_criterion tc \
-         WHERE tc.tenant_id = $1 AND tc.project_id = $2 AND tc.task_id = $3 \
+         WHERE tc.tenant_id = $1 AND tc.task_id = $2 \
          ORDER BY tc.ordinal",
     )
     .bind(tenant_id)
-    .bind(project_id)
     .bind(task_id)
     .fetch_all(&mut *conn)
     .await?;
@@ -675,14 +718,16 @@ pub async fn mark_criterion_supportive(
         ));
     }
     let mut tx = pool.begin().await.map_err(PmWriteError::Db)?;
+    // DEV-TASK-140：按 (tenant_id, id) 过滤（id 全局唯一）——unbound Task 的
+    // 判据行 project 为 NULL（0078 放宽），按 project 过滤会漏行；Task 侧
+    // project 参数语义保留（审计口径）。
     let updated = sqlx::query(
         "UPDATE delivery.task_acceptance_criterion \
-         SET supportive = $4, \
-             supportive_reason = CASE WHEN $4 THEN $5 ELSE NULL END \
-         WHERE tenant_id = $1 AND project_id = $2 AND id = $3",
+         SET supportive = $3, \
+             supportive_reason = CASE WHEN $3 THEN $4 ELSE NULL END \
+         WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tenant_id)
-    .bind(project_id)
     .bind(task_criterion_id)
     .bind(supportive)
     .bind(trimmed)
@@ -884,16 +929,16 @@ pub async fn impact_of_requirement_revision_change(
     };
 
     // 受影响的上游指向 → 结果标准（钉在旧修订上的指向按 §13.2 不改写）。
+    // DEV-TASK-140：u.project_id = Requirement 的 Project 来源（保留过滤）；
+    // 判据/WP join 换 tenant 锚（0077）。
     let refs: Vec<(String, Uuid, String, Uuid, Uuid, String)> = sqlx::query_as(
         "SELECT u.ac_item_key, c.id, c.criterion_key, c.work_package_revision_id, \
                 w.id, w.code \
          FROM delivery.wp_criterion_upstream_ref u \
          JOIN delivery.work_package_outcome_criterion c \
-           ON c.tenant_id = u.tenant_id AND c.project_id = u.project_id \
-          AND c.id = u.outcome_criterion_id \
+           ON c.tenant_id = u.tenant_id AND c.id = u.outcome_criterion_id \
          JOIN delivery.work_package w \
-           ON w.tenant_id = u.tenant_id AND w.project_id = u.project_id \
-          AND w.id = u.work_package_id \
+           ON w.tenant_id = u.tenant_id AND w.id = u.work_package_id \
          WHERE u.tenant_id = $1 AND u.project_id = $2 \
            AND u.requirement_id = $3 AND u.requirement_revision_id = $4 \
            AND u.ac_item_key = ANY($5) \
@@ -913,18 +958,19 @@ pub async fn impact_of_requirement_revision_change(
     let criterion_ids: Vec<Uuid> = refs.iter().map(|(_, c, _, _, _, _)| *c).collect();
 
     // 批量下行（避免逐判据 N+1）：交付 Task、分解子判据、证据数、最新判定、
-    // Milestone 验收引用（按证据身份元组匹配）。
+    // Milestone 验收引用（按证据身份元组匹配）。DEV-TASK-140：跨域合法后，
+    // 下行交付 Task / 分解子包 / 证据 / 评估不再按 Requirement 的 Project
+    // 过滤（对端各自保留其 Project 来源语义）。
     let tasks: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
         "SELECT d.outcome_criterion_id, t.id, t.status \
          FROM delivery.task_criterion_delivery_ref d \
          JOIN delivery.task t \
            ON t.tenant_id = d.tenant_id AND t.project_id = d.project_id AND t.id = d.task_id \
-         WHERE d.tenant_id = $1 AND d.project_id = $2 \
-           AND d.outcome_criterion_id = ANY($3) \
+         WHERE d.tenant_id = $1 \
+           AND d.outcome_criterion_id = ANY($2) \
          ORDER BY d.outcome_criterion_id, t.created_at",
     )
     .bind(tenant_id)
-    .bind(project_id)
     .bind(&criterion_ids)
     .fetch_all(pool)
     .await
@@ -933,17 +979,14 @@ pub async fn impact_of_requirement_revision_change(
         "SELECT cd.parent_criterion_id, cc.id, cc.criterion_key, cw.id, cw.code \
          FROM delivery.wp_criterion_decomposition_ref cd \
          JOIN delivery.work_package_outcome_criterion cc \
-           ON cc.tenant_id = cd.tenant_id AND cc.project_id = cd.project_id \
-          AND cc.id = cd.child_criterion_id \
+           ON cc.tenant_id = cd.tenant_id AND cc.id = cd.child_criterion_id \
          JOIN delivery.work_package cw \
-           ON cw.tenant_id = cd.tenant_id AND cw.project_id = cd.project_id \
-          AND cw.id = cd.child_work_package_id \
-         WHERE cd.tenant_id = $1 AND cd.project_id = $2 \
-           AND cd.parent_criterion_id = ANY($3) \
+           ON cw.tenant_id = cd.tenant_id AND cw.id = cd.child_work_package_id \
+         WHERE cd.tenant_id = $1 \
+           AND cd.parent_criterion_id = ANY($2) \
          ORDER BY cd.parent_criterion_id, cw.code",
     )
     .bind(tenant_id)
-    .bind(project_id)
     .bind(&criterion_ids)
     .fetch_all(pool)
     .await
@@ -951,12 +994,11 @@ pub async fn impact_of_requirement_revision_change(
     let evidence_counts: Vec<(Uuid, i64)> = sqlx::query_as(
         "SELECT outcome_criterion_id, count(*) \
          FROM delivery.work_package_evidence \
-         WHERE tenant_id = $1 AND project_id = $2 \
-           AND outcome_criterion_id = ANY($3) \
+         WHERE tenant_id = $1 \
+           AND outcome_criterion_id = ANY($2) \
          GROUP BY outcome_criterion_id",
     )
     .bind(tenant_id)
-    .bind(project_id)
     .bind(&criterion_ids)
     .fetch_all(pool)
     .await
@@ -966,35 +1008,34 @@ pub async fn impact_of_requirement_revision_change(
                 ec.outcome_criterion_id, ec.verdict \
          FROM delivery.work_package_outcome_evaluation_criterion ec \
          JOIN delivery.work_package_outcome_evaluation e \
-           ON e.tenant_id = ec.tenant_id AND e.project_id = ec.project_id \
-          AND e.id = ec.evaluation_id \
-         WHERE ec.tenant_id = $1 AND ec.project_id = $2 \
-           AND ec.outcome_criterion_id = ANY($3) \
+           ON e.tenant_id = ec.tenant_id AND e.id = ec.evaluation_id \
+         WHERE ec.tenant_id = $1 \
+           AND ec.outcome_criterion_id = ANY($2) \
          ORDER BY ec.outcome_criterion_id, e.evaluation_no DESC",
     )
     .bind(tenant_id)
-    .bind(project_id)
     .bind(&criterion_ids)
     .fetch_all(pool)
     .await
     .map_err(PmWriteError::Db)?;
+    // DEV-TASK-140：证据表 project_id 已删——身份元组 join 只按 tenant 配对；
+    // milestone_acceptance_evidence（0071 族）保留 project 侧列不动。
     let milestone_refs: Vec<(Uuid, Vec<String>)> = sqlx::query_as(
         "SELECT e.outcome_criterion_id, \
                 array_agg(DISTINCT 'milestone:' || mae.milestone_id::text || \
                           ':acceptance:' || mae.milestone_acceptance_id::text) \
          FROM delivery.milestone_acceptance_evidence mae \
          JOIN delivery.work_package_evidence e \
-           ON e.tenant_id = mae.tenant_id AND e.project_id = mae.project_id \
+           ON e.tenant_id = mae.tenant_id \
           AND e.evidence_domain = mae.evidence_domain \
           AND e.evidence_type = mae.evidence_type \
           AND e.evidence_id = mae.evidence_id \
           AND COALESCE(e.evidence_revision_id, '') = COALESCE(mae.evidence_revision_id, '') \
-         WHERE e.tenant_id = $1 AND e.project_id = $2 \
-           AND e.outcome_criterion_id = ANY($3) \
+         WHERE e.tenant_id = $1 \
+           AND e.outcome_criterion_id = ANY($2) \
          GROUP BY e.outcome_criterion_id",
     )
     .bind(tenant_id)
-    .bind(project_id)
     .bind(&criterion_ids)
     .fetch_all(pool)
     .await
@@ -1092,25 +1133,25 @@ pub async fn lookup_deliverers_by_item_key(
     requirement_id: Uuid,
     ac_item_key: &str,
 ) -> Result<Vec<DeliveryLookupRow>, PmWriteError> {
+    // DEV-TASK-140：u.project_id = Requirement 的 Project 来源（保留过滤）；
+    // 判据/WP/证据 join 换 tenant 锚；交付 Task 跨域合法——不再按 Requirement
+    // 的 Project 过滤 task_criterion_delivery_ref（Task 侧配对保留）。
     sqlx::query_as(
         "SELECT u.requirement_revision_id, u.ac_item_key, \
                 w.id AS work_package_id, w.code AS work_package_code, \
                 c.work_package_revision_id, c.id AS criterion_id, c.criterion_key, \
                 t.id AS task_id, t.status AS task_status, \
                 COALESCE((SELECT array_agg(e.id) FROM delivery.work_package_evidence e \
-                           WHERE e.tenant_id = u.tenant_id AND e.project_id = u.project_id \
+                           WHERE e.tenant_id = u.tenant_id \
                              AND e.outcome_criterion_id = c.id), '{}'::uuid[]) \
                 AS evidence_ids \
          FROM delivery.wp_criterion_upstream_ref u \
          JOIN delivery.work_package_outcome_criterion c \
-           ON c.tenant_id = u.tenant_id AND c.project_id = u.project_id \
-          AND c.id = u.outcome_criterion_id \
+           ON c.tenant_id = u.tenant_id AND c.id = u.outcome_criterion_id \
          JOIN delivery.work_package w \
-           ON w.tenant_id = u.tenant_id AND w.project_id = u.project_id \
-          AND w.id = u.work_package_id \
+           ON w.tenant_id = u.tenant_id AND w.id = u.work_package_id \
          LEFT JOIN delivery.task_criterion_delivery_ref d \
-           ON d.tenant_id = u.tenant_id AND d.project_id = u.project_id \
-          AND d.outcome_criterion_id = c.id \
+           ON d.tenant_id = u.tenant_id AND d.outcome_criterion_id = c.id \
          LEFT JOIN delivery.task t \
            ON t.tenant_id = d.tenant_id AND t.project_id = d.project_id AND t.id = d.task_id \
          WHERE u.tenant_id = $1 AND u.project_id = $2 \

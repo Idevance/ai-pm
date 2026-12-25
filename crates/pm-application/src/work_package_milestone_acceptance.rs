@@ -7,6 +7,15 @@
 //! 以预期 content_hash 做乐观核验，与 `current_acceptance_revision_id` 指针
 //! 更新同一事务（0071：指针更新与 Milestone 乐观 CAS 同事务，应用服务承载）。
 //! 正式验收（SignAcceptance 单事务扩展）在增量 2。
+//!
+//! DEV-TASK-140：Milestone/验收族保持 Project 域（0077/0078 未触及 0071 表族），
+//! 本模块各入口的 `project_id` 均为 Milestone 侧 Project 来源（保留），不涉及
+//! WP 侧 Product 上下文。WP（Product 域）↔ Milestone 跨域关联合法（0077 后
+//! `work_package_milestone` 的 WP 侧 FK 改 (tenant_id, work_package_id)，不再
+//! 要求同 Project）；本模块不含该关联的写入与其同 Project 校验（无此类代码）。
+//! 审计一致性：本模块动作均为 Milestone 域动作，保持既有 project 审计
+//! （append_audit / append_audit_with_after，tenant 由 Milestone 的 project
+//! 行派生），不换 Product 变体。
 
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -34,6 +43,8 @@ pub struct AcceptanceBaselineCriterion {
 }
 
 /// 提议验收基线（人类门）：新修订号 = 当前最大 + 1，draft；判据随修订冻结。
+/// DEV-TASK-140：`project_id` = Milestone 侧 Project 来源（保留；0071 表族
+/// schema 未变，SQL 不动）。
 #[allow(clippy::too_many_arguments)]
 pub async fn propose_acceptance_baseline(
     pool: &PgPool,
