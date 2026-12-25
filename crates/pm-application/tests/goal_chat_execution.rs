@@ -718,6 +718,39 @@ async fn subject_digest(
     .unwrap()
 }
 
+/// 按信封 v2 契约断言 digest 已写入目标 Subject 行：
+/// DEV-TASK-119 起 finalize 存储为服务端包装信封（authority/source 注入、
+/// version 由 UPDATE 原子注入、updated_at 为服务端写入时间），LLM 输入
+/// 不再原样落库；此处对确定性字段逐一比较，归属 Subject 的隔离语义不变。
+async fn assert_envelope_digest(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    gc_id: Uuid,
+    subject_id: Uuid,
+    input: &serde_json::Value,
+) -> serde_json::Value {
+    let stored = subject_digest(pool, tenant_id, gc_id, subject_id)
+        .await
+        .expect("digest 应写入目标 Subject 行");
+    let expected =
+        pm_application::goal_chat::cognition::build_envelope(input, "chat_finalize", None);
+    for (k, v) in expected.as_object().expect("envelope 应为对象") {
+        if k == "updated_at" {
+            continue; // 服务端注入的写入时间不参与比较
+        }
+        assert_eq!(
+            stored.get(k),
+            Some(v),
+            "Subject {subject_id} 的 digest 字段 {k} 不符合信封 v2 契约"
+        );
+    }
+    assert!(
+        stored.get("version").is_some(),
+        "信封 v2 version 应由 UPDATE 原子注入"
+    );
+    stored
+}
+
 /// D：不同 Child 的 cognition_digest / Outputs / 消息互不覆盖、派生不复制成果、
 /// Child 变化不回写 Parent；E：已启动 Execution 绑定 SourceSubjectId，
 /// 用户切换 CurrentSubjectId 不改变其上下文与回复归属。
@@ -845,11 +878,7 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
     assert!(a_msgs.items.iter().any(|msg| msg.content == "A 的回复"));
 
     // D-1：digest 只写源 Subject 行；Parent 与兄弟仍为 NULL。
-    assert_eq!(
-        subject_digest(&pool, acting.tenant_id, gc, child_a).await,
-        Some(digest_a.clone()),
-        "A 的 digest 应写入 A 行"
-    );
+    assert_envelope_digest(&pool, acting.tenant_id, gc, child_a, &digest_a).await;
     assert_eq!(
         subject_digest(&pool, acting.tenant_id, gc, root).await,
         None,
@@ -904,15 +933,9 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
     )
     .await
     .unwrap();
-    assert_eq!(
-        subject_digest(&pool, acting.tenant_id, gc, child_a).await,
-        Some(digest_a),
-        "B 的 digest 不得覆盖 A"
-    );
-    assert_eq!(
-        subject_digest(&pool, acting.tenant_id, gc, child_b).await,
-        Some(digest_b)
-    );
+    // B 的 digest 不得覆盖 A；B 自己的行写入自己的信封。
+    assert_envelope_digest(&pool, acting.tenant_id, gc, child_a, &digest_a).await;
+    assert_envelope_digest(&pool, acting.tenant_id, gc, child_b, &digest_b).await;
     assert_eq!(
         subject_digest(&pool, acting.tenant_id, gc, root).await,
         None
