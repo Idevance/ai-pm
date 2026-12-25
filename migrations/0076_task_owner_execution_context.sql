@@ -114,6 +114,10 @@ $$;
 ALTER TABLE delivery.task_revision
     ADD CONSTRAINT uq_task_revision_tenant_task UNIQUE (tenant_id, task_id, id);
 
+-- unbound Product-owned Task 的 Revision 快照行无执行上下文：project_id 可空
+-- （tenant FK 既有；快照与指针同事务，创建即冻结 revision_no=1）。
+ALTER TABLE delivery.task_revision ALTER COLUMN project_id DROP NOT NULL;
+
 -- ─────────────────────────── unbound 任务事件的可空投影面
 
 -- 审计：unbound 任务（Product-owned 无执行上下文）的事件行 project_id 为 NULL，

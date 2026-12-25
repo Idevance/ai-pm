@@ -27,6 +27,11 @@ use crate::outbox::ClaimedOutboxEvent;
 use crate::outbox_worker::{OutboxHandler, OutboxWorker};
 
 /// `TaskReady` 的消费 handler：为可调度的任务创建一条待执行 Run。
+///
+/// DEV-TASK-140 纵深防御（V0.15 §2.2）：unbound Product-owned Task 不得获得
+/// Run——本 handler 以 `(id, project_id)` 复合寻址取行（`event.project_id` 来自
+/// Project 域事件），NULL-project 行不命中 → 视同过期事件确认消费；结构上
+/// unbound 任务不可能产生 TaskReady 事件（draft→ready 的全部入口拒绝）。
 pub struct TaskReadyHandler {
     pool: PgPool,
 }

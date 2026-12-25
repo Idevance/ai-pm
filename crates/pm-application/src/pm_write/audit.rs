@@ -99,6 +99,69 @@ pub(crate) async fn append_audit_with_after(
     Ok(())
 }
 
+/// Product-owned unbound Task 的审计行（DEV-TASK-140）：无 Project 执行上下文
+/// 时 project_id 落 NULL（0076 已放宽），tenant_id 显式写入。
+pub(crate) async fn append_audit_product(
+    tx: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    actor: &AuditActor,
+    action: &str,
+    target_type: &str,
+    target_id: Option<Uuid>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO governance.audit_log \
+         (id, project_id, actor_id, actor_identity_id, actor_client, actor_auth_mode, claimed_device_id, \
+          action, target_type, target_id, tenant_id) \
+         VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(actor.principal_id)
+    .bind(actor.identity_id)
+    .bind(&actor.client)
+    .bind(&actor.auth_mode)
+    .bind(actor.claimed_device_id)
+    .bind(action)
+    .bind(target_type)
+    .bind(target_id)
+    .bind(tenant_id)
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
+/// [`append_audit_product`] 的 after_data 变体。
+pub(crate) async fn append_audit_product_with_after(
+    tx: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    actor: &AuditActor,
+    action: &str,
+    target_type: &str,
+    target_id: Option<Uuid>,
+    after: serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO governance.audit_log \
+         (id, project_id, actor_id, actor_identity_id, actor_client, actor_auth_mode, claimed_device_id, \
+          action, target_type, target_id, after_data, tenant_id) \
+         VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(actor.principal_id)
+    .bind(actor.identity_id)
+    .bind(&actor.client)
+    .bind(&actor.auth_mode)
+    .bind(actor.claimed_device_id)
+    .bind(action)
+    .bind(target_type)
+    .bind(target_id)
+    .bind(after)
+    .bind(tenant_id)
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
 // ------------------------------------------------------- requirement revisions
 
 /// 审批决策的审计行（action='approval.decide'，approve/reject 都落一条；

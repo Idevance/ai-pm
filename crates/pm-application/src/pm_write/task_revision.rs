@@ -28,7 +28,8 @@ pub(crate) async fn snapshot_and_insert(
 ) -> Result<Uuid, sqlx::Error> {
     #[derive(sqlx::FromRow)]
     struct TaskContractRow {
-        project_id: Uuid,
+        // DEV-TASK-140：unbound Product-owned Task 无执行上下文（NULL）。
+        project_id: Option<Uuid>,
         tenant_id: Uuid,
         revision: i64,
         goal: Option<String>,

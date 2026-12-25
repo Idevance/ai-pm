@@ -77,6 +77,11 @@ pub async fn create_task(
     }
 
     let mut tx = pool.begin().await?;
+    let (work_tenant,): (Uuid,) =
+        sqlx::query_scalar("SELECT tenant_id FROM core.project WHERE id = $1")
+            .bind(project_id)
+            .fetch_one(&mut *tx)
+            .await?;
     // B05-01：交付物创建即落（规范化与 update 契约同口径：path 去重非空）。
     let deliverables_json: Option<serde_json::Value> = match req.deliverables {
         Some(items) => {
@@ -90,8 +95,8 @@ pub async fn create_task(
     let task_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO delivery.task \
-         (id, project_id, milestone_id, title, description, goal, deliverables, status, priority, assignee_id, revision, tenant_id, ai_role_version_id, implementation_baseline_id) \
-         VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, '[]'::jsonb), 'draft', $8, $9, 1, \
+         (id, project_id, owner_project_id, milestone_id, title, description, goal, deliverables, status, priority, assignee_id, revision, tenant_id, ai_role_version_id, implementation_baseline_id) \
+         VALUES ($1, $2, $2, $3, $4, $5, $6, COALESCE($7, '[]'::jsonb), 'draft', $8, $9, 1, \
                  (SELECT tenant_id FROM core.project WHERE id = $2), $10, $11)",
     )
     .bind(task_id)
@@ -110,7 +115,8 @@ pub async fn create_task(
     // DK-D（§7.2/E4）：验收口径与任务行同事务落库——创建即"可验收"，
     // 不留下"任务已存在但无验收口径"的中间态。
     if let Some(criteria) = req.acceptance_criteria {
-        replace_acceptance_criteria(&mut tx, project_id, task_id, criteria).await?;
+        replace_acceptance_criteria(&mut tx, Some(project_id), work_tenant, task_id, criteria)
+            .await?;
     }
     // PA07-IMP-002：创建即冻结初始 Revision（revision_no=1），指针同事务落位。
     super::task_revision::snapshot_and_insert(
@@ -131,10 +137,6 @@ pub async fn create_task(
     .await?;
     // PA-05-01/05（注册表）：创建即注册统一事项 + Timeline `created` 活动
     // （同事务，与审计管线同一致性级别）。
-    let work_tenant: Uuid = sqlx::query_scalar("SELECT tenant_id FROM core.project WHERE id = $1")
-        .bind(project_id)
-        .fetch_one(&mut *tx)
-        .await?;
     let work_item_id = crate::work_item::ensure_work_item(
         &mut tx,
         work_tenant,
@@ -163,6 +165,358 @@ pub async fn create_task(
     tx.commit().await?;
 
     task_row(pool, task_id).await
+}
+
+/// Product-owned Task 创建请求（DEV-TASK-140，V0.15 §2.1）。
+/// Owner 由路由上下文绑定（`owner_product_id` 不进 DTO）；`execution_project_id`
+/// 提供时等价「创建 + 绑定」（本函数在锁内核验 active Product–Project link；
+/// Project 侧授权由 REST 层先行完成）。
+#[derive(Debug, serde::Deserialize)]
+pub struct CreateProductTaskRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub assignee_id: Option<Uuid>,
+    #[serde(default)]
+    pub acceptance_criteria: Option<Vec<AcceptanceCriterionInput>>,
+    #[serde(default)]
+    pub goal: Option<String>,
+    #[serde(default)]
+    pub deliverables: Option<Vec<DeliverableInput>>,
+    /// 可选执行 Project：须为该 Product 的 active 关联 Project。
+    #[serde(default)]
+    pub execution_project_id: Option<Uuid>,
+}
+
+/// Product-owned Task 创建（V0.15 §2.1：可无执行上下文创建；`draft` 态；
+/// Owner = `owner_product_id`，创建后任何操作不得改变）。
+///
+/// unbound（无 `execution_project_id`）创建：`project_id` 落 NULL——不得进入
+/// Ready/Run 或任何 Project 执行面（入口拒绝由 [`crate::command_executor::transition`]
+/// 与 PATCH 直写路径执法，见规划 §6.5）。
+pub async fn create_product_task(
+    pool: &PgPool,
+    product_id: Uuid,
+    req: CreateProductTaskRequest,
+    actor: &AuditActor,
+) -> Result<ProductTaskRow, PmWriteError> {
+    let title = req.title.as_deref().map(str::trim).unwrap_or_default();
+    if title.is_empty() {
+        return Err(PmWriteError::Validation("title is required"));
+    }
+    let priority = req.priority.as_deref().unwrap_or("normal");
+    if !TASK_PRIORITIES.contains(&priority) {
+        return Err(PmWriteError::Validation("invalid priority"));
+    }
+    let (tenant_id,): (Uuid,) = sqlx::query_as("SELECT tenant_id FROM core.product WHERE id = $1")
+        .bind(product_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(PmWriteError::NotFound("unknown product"))?;
+
+    let mut tx = pool.begin().await?;
+    // 执行上下文预绑定：active link 锁内核验（V0.15 §2.2——link 撤回后拒绝新绑定）。
+    // 锁序（规划 §5.8）：product_project_link FOR UPDATE → task INSERT。
+    if let Some(project_id) = req.execution_project_id {
+        let linked: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM core.product_project_link \
+              WHERE product_id = $1 AND project_id = $2 AND withdrawn_at IS NULL \
+              FOR UPDATE",
+        )
+        .bind(product_id)
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if linked.is_none() {
+            return Err(PmWriteError::NotFound("unknown product"));
+        }
+    }
+    let deliverables_json: Option<serde_json::Value> = match req.deliverables {
+        Some(items) => {
+            let normalized = normalize_deliverables(items)?;
+            Some(serde_json::to_value(normalized).map_err(|error| {
+                PmWriteError::ValidationMsg(format!("deliverables serialize: {error}"))
+            })?)
+        }
+        None => None,
+    };
+    let task_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO delivery.task \
+         (id, project_id, owner_product_id, title, description, goal, deliverables, status, \
+          priority, assignee_id, revision, tenant_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, '[]'::jsonb), 'draft', $8, $9, 1, $10)",
+    )
+    .bind(task_id)
+    .bind(req.execution_project_id)
+    .bind(product_id)
+    .bind(title)
+    .bind(req.description)
+    .bind(req.goal.as_deref().map(str::trim).filter(|g| !g.is_empty()))
+    .bind(deliverables_json)
+    .bind(priority)
+    .bind(req.assignee_id)
+    .bind(tenant_id)
+    .execute(&mut *tx)
+    .await?;
+    if let Some(criteria) = req.acceptance_criteria {
+        replace_acceptance_criteria(&mut tx, req.execution_project_id, tenant_id, task_id, criteria)
+            .await?;
+    }
+    // 创建即冻结初始 Revision（与 project-owned 同语义；unbound 亦不例外）。
+    super::task_revision::snapshot_and_insert(
+        &mut tx,
+        task_id,
+        Some("initial"),
+        Some(actor.principal_id),
+    )
+    .await?;
+    crate::pm_write::append_audit_product(
+        &mut tx,
+        tenant_id,
+        actor,
+        "task.create_product",
+        "task",
+        Some(task_id),
+    )
+    .await?;
+    let work_item_id = crate::work_item::ensure_work_item(
+        &mut tx,
+        tenant_id,
+        "task",
+        task_id,
+        req.execution_project_id,
+        &title,
+        crate::work_item::task_status_semantic("draft"),
+        Some(actor.principal_id),
+    )
+    .await?;
+    crate::work_item::record_activity(
+        &mut tx,
+        tenant_id,
+        work_item_id,
+        req.execution_project_id,
+        Some(product_id),
+        "created",
+        "human",
+        Some(actor.principal_id),
+        &format!("Product task created: {title}"),
+        None,
+        None,
+    )
+    .await?;
+    tx.commit().await?;
+
+    product_task_row(pool, tenant_id, product_id, task_id)
+        .await?
+        .ok_or(PmWriteError::NotFound("task not found"))
+}
+
+/// Product-owned Task 管理编辑请求（DEV-TASK-140）。**不接受 `status`**——
+/// 生命周期迁移一律走 Project 执行面（bound）；unbound 任务不得迁移（V0.15 §2.2）。
+#[derive(Debug, serde::Deserialize)]
+pub struct UpdateProductTaskRequest {
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub assignee_id: Option<Uuid>,
+    #[serde(default)]
+    pub goal: Option<String>,
+    #[serde(default)]
+    pub constraints: Option<serde_json::Value>,
+    #[serde(default)]
+    pub deliverables: Option<Vec<DeliverableInput>>,
+    #[serde(default)]
+    pub acceptance_criteria: Option<Vec<AcceptanceCriterionInput>>,
+    /// 乐观锁：缺省按 `current + 1` 校验（与 Project 域 PATCH 同契约）。
+    #[serde(default)]
+    pub revision: Option<i64>,
+}
+
+/// Product-owned Task 全字段管理编辑（Product 路由；bound/unbound 均可；
+/// Owner 不可变——无任何路径改变 `owner_product_id`）。
+pub async fn update_product_task(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    product_id: Uuid,
+    task_id: Uuid,
+    req: UpdateProductTaskRequest,
+    actor: &AuditActor,
+) -> Result<ProductTaskRow, PmWriteError> {
+    let title = req.title.trim();
+    if title.is_empty() {
+        return Err(PmWriteError::Validation("title is required"));
+    }
+    let priority = req.priority.as_deref().unwrap_or("normal");
+    if !TASK_PRIORITIES.contains(&priority) {
+        return Err(PmWriteError::Validation("invalid priority"));
+    }
+    if let Some(constraints) = &req.constraints {
+        if !constraints.is_object() {
+            return Err(PmWriteError::Validation("constraints must be a JSON object"));
+        }
+    }
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query_as::<_, (Option<Uuid>, i64)>(
+        "SELECT project_id, revision FROM delivery.task \
+          WHERE id = $1 AND tenant_id = $2 AND owner_product_id = $3 FOR UPDATE",
+    )
+    .bind(task_id)
+    .bind(tenant_id)
+    .bind(product_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(PmWriteError::NotFound("task not found"))?;
+    let (project_id, current_revision) = row;
+    if req.revision.unwrap_or(current_revision + 1) != current_revision {
+        return Err(PmWriteError::Conflict("revision conflict"));
+    }
+
+    sqlx::query(
+        "UPDATE delivery.task \
+         SET title = $2, description = $3, priority = $4, assignee_id = $5, \
+             revision = revision + 1, updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(task_id)
+    .bind(title)
+    .bind(req.description)
+    .bind(priority)
+    .bind(req.assignee_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let mut contract_audit = serde_json::Map::new();
+    let mut substantive: Vec<&str> = Vec::new();
+    if let Some(goal) = req.goal {
+        sqlx::query("UPDATE delivery.task SET goal = $2, updated_at = now() WHERE id = $1")
+            .bind(task_id)
+            .bind(&goal)
+            .execute(&mut *tx)
+            .await?;
+        contract_audit.insert("goal".into(), json!(goal));
+        substantive.push("goal");
+    }
+    if let Some(constraints) = req.constraints {
+        sqlx::query("UPDATE delivery.task SET constraints = $2, updated_at = now() WHERE id = $1")
+            .bind(task_id)
+            .bind(&constraints)
+            .execute(&mut *tx)
+            .await?;
+        contract_audit.insert("constraints".into(), constraints);
+        substantive.push("constraints");
+    }
+    if let Some(deliverables) = req.deliverables {
+        let normalized = normalize_deliverables(deliverables)?;
+        sqlx::query("UPDATE delivery.task SET deliverables = $2, updated_at = now() WHERE id = $1")
+            .bind(task_id)
+            .bind(json!(normalized))
+            .execute(&mut *tx)
+            .await?;
+        contract_audit.insert("deliverables".into(), json!(normalized));
+        substantive.push("deliverables");
+    }
+    if let Some(criteria) = req.acceptance_criteria {
+        let count =
+            replace_acceptance_criteria(&mut tx, project_id, tenant_id, task_id, criteria).await?;
+        contract_audit.insert("acceptance_criteria".into(), json!(count));
+        substantive.push("acceptance_criteria");
+    }
+    if !substantive.is_empty() {
+        let reason = substantive.join(",");
+        super::task_revision::snapshot_and_insert(
+            &mut tx,
+            task_id,
+            Some(&reason),
+            Some(actor.principal_id),
+        )
+        .await?;
+    }
+    match project_id {
+        Some(project_id) => {
+            crate::pm_write::append_audit(
+                &mut tx,
+                project_id,
+                actor,
+                "task.update_product",
+                "task",
+                Some(task_id),
+            )
+            .await?;
+        }
+        None => {
+            crate::pm_write::append_audit_product(
+                &mut tx,
+                tenant_id,
+                actor,
+                "task.update_product",
+                "task",
+                Some(task_id),
+            )
+            .await?;
+        }
+    }
+    if !contract_audit.is_empty() {
+        let after = json!({ "contract": contract_audit });
+        match project_id {
+            Some(project_id) => {
+                crate::pm_write::append_audit_with_after(
+                    &mut tx,
+                    project_id,
+                    actor,
+                    "task.update_contract",
+                    "task",
+                    Some(task_id),
+                    after,
+                )
+                .await?;
+            }
+            None => {
+                crate::pm_write::append_audit_product_with_after(
+                    &mut tx,
+                    tenant_id,
+                    actor,
+                    "task.update_contract",
+                    "task",
+                    Some(task_id),
+                    after,
+                )
+                .await?;
+            }
+        }
+    }
+    tx.commit().await?;
+
+    product_task_row(pool, tenant_id, product_id, task_id)
+        .await?
+        .ok_or(PmWriteError::NotFound("task not found"))
+}
+
+/// Product-owned Task 读面（Product 路由；owner 过滤防跨 Product 枚举）。
+pub(crate) async fn product_task_row(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    product_id: Uuid,
+    task_id: Uuid,
+) -> Result<Option<ProductTaskRow>, PmWriteError> {
+    sqlx::query_as::<_, ProductTaskRow>(&format!(
+        "SELECT {} FROM delivery.task t \
+          WHERE t.id = $1 AND t.tenant_id = $2 AND t.owner_product_id = $3",
+        crate::rows::PRODUCT_TASK_COLUMNS
+    ))
+    .bind(task_id)
+    .bind(tenant_id)
+    .bind(product_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(PmWriteError::from)
 }
 
 /// 全字段编辑 + revision 乐观锁（不匹配 409），成功后 revision+1。
@@ -204,22 +558,29 @@ pub async fn update_task(
     // 仍会漏解锁（P0-2 在同一条路径复发）。非终态直写不取图锁，保持热路径零开销。
     // 预读 project_id 只为拿到锁键；行消失时下面的 `FOR UPDATE` 返回 NotFound。
     if crate::task_dependency::unlocks_downstream(new_status) {
-        let graph_key: Uuid =
+        let graph_key: Option<Uuid> =
             sqlx::query_scalar("SELECT project_id FROM delivery.task WHERE id = $1")
                 .bind(task_id)
                 .fetch_optional(&mut *tx)
                 .await?
                 .ok_or(PmWriteError::NotFound("not found"))?;
+        // DEV-TASK-140：unbound Product-owned Task 不在 Project 域写面（按不存在
+        // 处理，404 不泄露存在性）；Product 路由走 `update_product_task`。
+        let graph_key = graph_key.ok_or(PmWriteError::NotFound("task not found"))?;
         crate::task_dependency::acquire_project_graph_lock(&mut tx, graph_key).await?;
     }
     // 乐观锁校验必须与 UPDATE 原子：原实现为无锁读 → 两个 PATCH 可同时通过校验。
-    let (project_id, current_revision, current_status): (Uuid, i64, String) = sqlx::query_as(
-        "SELECT project_id, revision, status FROM delivery.task WHERE id = $1 FOR UPDATE",
+    let row = sqlx::query_as::<_, (Option<Uuid>, Uuid, i64, String)>(
+        "SELECT project_id, tenant_id, revision, status FROM delivery.task WHERE id = $1 FOR UPDATE",
     )
     .bind(task_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(PmWriteError::NotFound("not found"))?;
+    let (project_opt, tenant_id, current_revision, current_status) = row;
+    // DEV-TASK-140：unbound Product-owned Task 拒绝 Project 域直写（404）。
+    let project_id =
+        project_opt.ok_or(PmWriteError::NotFound("task not found"))?;
     // mock 契约：revision 缺省/不匹配都是 409 revision conflict。
     if req.revision.unwrap_or(current_revision + 1) != current_revision {
         return Err(PmWriteError::Conflict("revision conflict"));
@@ -324,7 +685,8 @@ pub async fn update_task(
         substantive.push("deliverables");
     }
     if let Some(criteria) = req.acceptance_criteria {
-        let count = replace_acceptance_criteria(&mut tx, project_id, task_id, criteria).await?;
+        let count = replace_acceptance_criteria(&mut tx, Some(project_id), tenant_id, task_id, criteria)
+            .await?;
         contract_audit.insert("acceptance_criteria".into(), json!(count));
         substantive.push("acceptance_criteria");
     }
@@ -422,9 +784,12 @@ pub(crate) fn normalize_deliverables(
 }
 
 /// 全量替换验收项；`ordinal` 缺省按 `max+10` 追加（允许间隙，不重排既有条目）。
+/// `project_id = None`：unbound Product-owned Task 的验收口径（0076 已放宽列；
+/// tenant 显式传入）。
 pub(crate) async fn replace_acceptance_criteria(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    project_id: Uuid,
+    project_id: Option<Uuid>,
+    tenant_id: Uuid,
     task_id: Uuid,
     input: Vec<AcceptanceCriterionInput>,
 ) -> Result<usize, PmWriteError> {
@@ -464,25 +829,22 @@ pub(crate) async fn replace_acceptance_criteria(
         });
     }
 
-    sqlx::query(
-        "DELETE FROM delivery.task_acceptance_criterion WHERE task_id = $1 AND project_id = $2",
-    )
-    .bind(task_id)
-    .bind(project_id)
-    .execute(&mut **tx)
-    .await?;
+    sqlx::query("DELETE FROM delivery.task_acceptance_criterion WHERE task_id = $1")
+        .bind(task_id)
+        .execute(&mut **tx)
+        .await?;
     for entry in &normalized {
         sqlx::query(
             "INSERT INTO delivery.task_acceptance_criterion \
              (project_id, task_id, ordinal, text, verification_kind, tenant_id) \
-             VALUES ($1, $2, $3, $4, $5, \
-                     (SELECT tenant_id FROM core.project WHERE id = $1))",
+             VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(project_id)
         .bind(task_id)
         .bind(entry.ordinal)
         .bind(&entry.text)
         .bind(&entry.kind)
+        .bind(tenant_id)
         .execute(&mut **tx)
         .await?;
     }

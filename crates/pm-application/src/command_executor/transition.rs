@@ -44,6 +44,13 @@ impl TransitionFacts {
 /// `pm-domain::validate_transition` → 状态推进 → 审计。`update_task_status`
 /// 命令通道与 `run_dispatch` 领取/回收都复用本函数，因此不存在第二条绕过
 /// 状态机的写入路径。调用方负责事务边界与（如适用）outbox 事件登记。
+///
+/// **unbound Product-owned Task 拒绝（DEV-TASK-140，V0.15 §2.2）**：本入口以
+/// `(project_id, task_id)` 寻址并取行锁——`project_id = NULL` 的任务在结构上
+/// 不可达（`WHERE … AND project_id = $2` 不命中 → not found）。显式拒绝语义
+/// 由各入口补齐：`manual_complete_task`（unbound → Validation）、PATCH 直写
+/// （`update_task` 读 NULL project → 404）、REST mark-ready（按 Project 寻址）。
+/// 纵深防御见 `TaskReadyHandler`（建 Run 前断言 bound）。
 pub(crate) async fn apply_task_transition(
     tx: &mut Tx,
     task_id: Uuid,
@@ -287,7 +294,7 @@ pub async fn manual_complete_task(
             "completion reason is required (human completion must be accountable)".into(),
         ));
     }
-    let (project_id, revision): (Uuid, i64) = sqlx::query_as(
+    let row = sqlx::query_as::<_, (Option<Uuid>, i64)>(
         "SELECT project_id, revision FROM delivery.task WHERE id = $1 AND tenant_id = $2",
     )
     .bind(task_id)
@@ -296,6 +303,14 @@ pub async fn manual_complete_task(
     .await
     .map_err(db_err)?
     .ok_or_else(|| CommandError::Validation(format!("task {task_id} not found")))?;
+    let (project_id, revision) = row;
+    // DEV-TASK-140（V0.15 §2.2）：unbound Product-owned Task 不得进入任何执行
+    // 面——人工完成亦然（显式拒绝，非 500/NotFound 混淆）。
+    let project_id = project_id.ok_or_else(|| {
+        CommandError::Validation(
+            "unbound product-owned task has no execution context and cannot transition".into(),
+        )
+    })?;
 
     let mut tx = pool.begin().await.map_err(db_err)?;
     let ctx = ExecutionContext {

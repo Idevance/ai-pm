@@ -89,6 +89,7 @@ pub mod secret;
 pub mod sem_execution;
 pub mod supervision;
 pub mod task_dependency;
+pub mod task_execution_binding;
 pub mod task_knowledge;
 pub mod task_plan;
 pub mod task_products;

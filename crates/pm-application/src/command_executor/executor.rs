@@ -813,8 +813,8 @@ impl PgCommandExecutor {
                 None => {
                     let id: Uuid = sqlx::query_scalar(
                         "INSERT INTO delivery.task \
-                         (project_id, milestone_id, title, description, status, priority, assignee_id, tenant_id) \
-                         VALUES ($1, $2, $3, $4, 'draft', $5, $6, \
+                         (project_id, owner_project_id, milestone_id, title, description, status, priority, assignee_id, tenant_id) \
+                         VALUES ($1, $1, $2, $3, $4, 'draft', $5, $6, \
                                  (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
                     )
                     .bind(ctx.project_id)
@@ -995,8 +995,8 @@ impl PgCommandExecutor {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         let task_id: TaskId = sqlx::query_scalar(
             "INSERT INTO delivery.task \
-             (project_id, title, description, assignee_id, status, revision, tenant_id) \
-             VALUES ($1, $2, $3, $4, 'draft', 1, \
+             (project_id, owner_project_id, title, description, assignee_id, status, revision, tenant_id) \
+             VALUES ($1, $1, $2, $3, $4, 'draft', 1, \
                      (SELECT tenant_id FROM core.project WHERE id = $1)) RETURNING id",
         )
         .bind(project_id)

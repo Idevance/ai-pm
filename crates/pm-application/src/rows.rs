@@ -125,6 +125,41 @@ pub struct TaskRow {
     pub updated_at: DateTime<Utc>,
 }
 
+/// DEV-TASK-140：Product-owned Task 读面（Product 路由专用）。`project_id`
+/// 为执行上下文——`None` = unbound（不得进入 Ready/Run 或任何 Project 执行面）。
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct ProductTaskRow {
+    pub id: Uuid,
+    /// 业务编号 PT-NNN（0076 Product 段，owner 维度唯一）。
+    pub code: String,
+    pub owner_product_id: Uuid,
+    pub project_id: Option<Uuid>,
+    pub title: String,
+    pub description: Option<String>,
+    pub goal: Option<String>,
+    pub status: String,
+    pub priority: String,
+    pub assignee_id: Option<Uuid>,
+    pub revision: i64,
+    pub current_task_revision_id: Option<Uuid>,
+    /// 活跃关联产品 [{id,name,status}]（beneficiary 语义，不含 owner 合成行）。
+    pub products: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// [`ProductTaskRow`] 的查询列片段（`t` 为 delivery.task 别名）。
+pub const PRODUCT_TASK_COLUMNS: &str = "\
+t.id, t.code, t.owner_product_id, t.project_id, t.title, t.description, t.goal, \
+t.status, t.priority, t.assignee_id, t.revision, t.current_task_revision_id, \
+COALESCE((SELECT jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'status', p.status) \
+             ORDER BY p.name) \
+              FROM delivery.task_product tp \
+              JOIN core.product p ON p.id = tp.product_id \
+             WHERE tp.task_id = t.id AND tp.withdrawn_at IS NULL), \
+          '[]'::jsonb) AS products, \
+t.created_at, t.updated_at";
+
 /// PA-07 列表/单任务读面聚合列（0050 读面扩展）：关联产品 / 最新 run / 依赖满足
 /// 计数 / 产品门禁态。调用方以 `t.planned_end_at, {TASK_AGGREGATE_COLUMNS},
 /// t.created_at, ...` 拼接（`t` 为 delivery.task 别名）。依赖满足谓词与

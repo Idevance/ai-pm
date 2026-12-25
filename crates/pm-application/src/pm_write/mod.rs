@@ -15,7 +15,7 @@ pub(crate) use sqlx::PgPool;
 pub(crate) use uuid::Uuid;
 
 pub(crate) use crate::actor::AuditActor;
-pub(crate) use crate::rows::{RequirementRevisionRow, TaskRow};
+pub(crate) use crate::rows::{ProductTaskRow, RequirementRevisionRow, TaskRow};
 
 pub const TASK_STATUSES: [&str; 13] = [
     "draft",

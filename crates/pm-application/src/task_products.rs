@@ -39,6 +39,9 @@ pub enum TaskProductError {
     /// 调用者非人类 principal 或非该 Product 成员（DR-PA-06 第一轮验收守卫，
     /// PA06-IMP-001 G-04：验收权=人类 Product Member 专属，agent 不得代替）。
     Forbidden(&'static str),
+    /// DEV-TASK-140（O-01 Option A）：验收未绑定 Revision / 绑定的 Revision
+    /// 不是 Task 当前 Revision（stale）。
+    StaleRevision(&'static str),
     Db(sqlx::Error),
 }
 
@@ -125,7 +128,9 @@ pub async fn add_task_product(
     actor: &AuditActor,
 ) -> Result<(), TaskProductError> {
     let mut tx = pool.begin().await?;
-    let (project_id,): (Uuid,) =
+    // DEV-TASK-140：unbound Product-owned Task 的 beneficiary 登记 provenance
+    // 为 NULL（0078 放宽）；owner Product 不自动建 beneficiary 行（V0.15 §2.4）。
+    let (project_id,): (Option<Uuid>,) =
         sqlx::query_as("SELECT project_id FROM delivery.task WHERE id = $1 AND tenant_id = $2")
             .bind(task_id)
             .bind(tenant_id)
@@ -154,16 +159,32 @@ pub async fn add_task_product(
         return Err(TaskProductError::Duplicate);
     }
 
-    crate::pm_write::append_audit_with_after(
-        &mut tx,
-        project_id,
-        actor,
-        "task.product_linked",
-        "task",
-        Some(task_id),
-        serde_json::json!({ "product_id": product_id, "scope": scope }),
-    )
-    .await?;
+    match project_id {
+        Some(project_id) => {
+            crate::pm_write::append_audit_with_after(
+                &mut tx,
+                project_id,
+                actor,
+                "task.product_linked",
+                "task",
+                Some(task_id),
+                serde_json::json!({ "product_id": product_id, "scope": scope }),
+            )
+            .await?;
+        }
+        None => {
+            crate::pm_write::append_audit_product_with_after(
+                &mut tx,
+                tenant_id,
+                actor,
+                "task.product_linked",
+                "task",
+                Some(task_id),
+                serde_json::json!({ "product_id": product_id, "scope": scope }),
+            )
+            .await?;
+        }
+    }
     // PA-05-05/08：业务归属建立 → Timeline 活动（挂 product_id，Product Feed
     // 数据源）；与审计同事务。
     wire_product_activity(
@@ -192,7 +213,7 @@ pub async fn withdraw_task_product(
     actor: &AuditActor,
 ) -> Result<bool, TaskProductError> {
     let mut tx = pool.begin().await?;
-    let (project_id,): (Uuid,) =
+    let (project_id,): (Option<Uuid>,) =
         sqlx::query_as("SELECT project_id FROM delivery.task WHERE id = $1 AND tenant_id = $2")
             .bind(task_id)
             .bind(tenant_id)
@@ -215,16 +236,32 @@ pub async fn withdraw_task_product(
         return Ok(false);
     }
 
-    crate::pm_write::append_audit_with_after(
-        &mut tx,
-        project_id,
-        actor,
-        "task.product_withdrawn",
-        "task",
-        Some(task_id),
-        serde_json::json!({ "product_id": product_id, "reason": reason }),
-    )
-    .await?;
+    match project_id {
+        Some(project_id) => {
+            crate::pm_write::append_audit_with_after(
+                &mut tx,
+                project_id,
+                actor,
+                "task.product_withdrawn",
+                "task",
+                Some(task_id),
+                serde_json::json!({ "product_id": product_id, "reason": reason }),
+            )
+            .await?;
+        }
+        None => {
+            crate::pm_write::append_audit_product_with_after(
+                &mut tx,
+                tenant_id,
+                actor,
+                "task.product_withdrawn",
+                "task",
+                Some(task_id),
+                serde_json::json!({ "product_id": product_id, "reason": reason }),
+            )
+            .await?;
+        }
+    }
     // PA-05-05/08：撤回也挂 product_id（Product Feed 可见撤回历史活动）。
     wire_product_activity(
         &mut tx,
@@ -360,6 +397,8 @@ pub(crate) async fn write_run_gate_snapshots(
 // ─────────────────────────────── Product 级验收（PA07-IMP-005，PA-07 §13）
 
 /// Product 级验收记录输入（追加式历史，不覆盖）。
+/// DEV-TASK-140（O-01 Option A）：`task_revision_id` 必填且必须等于 Task 当前
+/// Revision——`None`/过期一律 [`TaskProductError::StaleRevision`]。
 #[derive(Debug)]
 pub struct ProductAcceptanceInput {
     pub product_id: Uuid,
@@ -371,14 +410,21 @@ pub struct ProductAcceptanceInput {
     pub note: Option<String>,
 }
 
-/// 录入一条 Product 级验收（同事务审计）。Task 必须有效关联该 Product
-/// （撤回后录入无意义，拒绝）。
+/// 录入一条 Product 级验收（V0.15 §4 全契约，DEV-TASK-140 重写）：
+///
+/// 1. **Task 根先行锁**（`FOR UPDATE`）——验收、Revision 推进、Completed 迁移
+///    三者串行于同一 Task 根行（规划 §5.8 锁序：task → task_revision → acceptance）；
+/// 2. actor 身份派生：`accepted_by ≡ actor.principal_id`（删除调用方传入通道，
+///    闭环既往 V0.6 m-01/V0.8 m-01 身份不一致缺口）；
+/// 3. 人类 + owner/beneficiary Product Member 双闸（V0.15 §3 第四边界）；
+/// 4. Revision 必填且必须等于 `current_task_revision_id`（旧 Revision 验收仅是
+///    历史证据，不得满足新 Revision 门禁）；
+/// 5. 每 Revision 每 Product 一票（0078 `uq_tpa_revision_product`）。
 pub async fn record_product_acceptance(
     pool: &PgPool,
     tenant_id: Uuid,
     task_id: Uuid,
     input: ProductAcceptanceInput,
-    accepted_by: Option<Uuid>,
     actor: &AuditActor,
 ) -> Result<Uuid, TaskProductError> {
     if !["approved", "rejected"].contains(&input.result.as_str()) {
@@ -394,17 +440,16 @@ pub async fn record_product_acceptance(
     } else {
         input.source
     };
-    if !["human", "platform_flow"].contains(&source.as_str()) {
-        return Err(TaskProductError::ProductNotActive("invalid_source"));
+    // DEV-TASK-140：正式验收仅接受人类面（platform_flow 不再可录入）。
+    if source != "human" {
+        return Err(TaskProductError::Forbidden(
+            "product acceptance requires the human face",
+        ));
     }
 
     // DR-PA-06 验收守卫（PA06-IMP-001 G-04，2026-11-21）：正式产品验收 =
-    // 人类 Product Member 专属，Agent 不得代替（PA-06-05 §7.2/§7.4 与
-    // DR-PA-06 的衔接见 PA06-IMP-001 §3）。① 人类 principal 查库执法
-    // （不信任 token 声明）；② 调用者必须是目标 Product 的有效成员
-    // （第一轮资格项=Product Membership；「有效业务访问资格」维持台账号 6
-    // OPEN 留接口）。唯一调用方为 REST 人类面（拓扑上 agent 不可达），
-    // 本守卫把「拓扑排除」升级为显式执法。
+    // 人类 Product Member 专属，Agent 不得代替。① 人类 principal 查库执法
+    // （不信任 token 声明）；② accepted_by 恒等于认证主体（调用方不可指名他人）。
     crate::requirement::require_human(pool, actor)
         .await
         .map_err(|e| match e {
@@ -413,15 +458,63 @@ pub async fn record_product_acceptance(
             PmWriteError::Db(err) => TaskProductError::Db(err),
             _ => TaskProductError::Forbidden("human principal required"),
         })?;
+    let accepted_by = actor.principal_id;
+
+    let mut tx = pool.begin().await?;
+    // ③ Task 根先行锁 + 当前 Revision 读取（单行，验收新鲜度判定锚）。
+    let row = sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>, Option<Uuid>)>(
+        "SELECT project_id, owner_product_id, current_task_revision_id \
+           FROM delivery.task WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+    )
+    .bind(task_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(TaskProductError::TaskNotFound)?;
+    let (project_id, owner_product_id, current_revision_id) = row;
+
+    // ④ Revision 必填 + 新鲜度（V0.15 §4：非空 exact Revision；stale → 409）。
+    let revision_id = input
+        .task_revision_id
+        .ok_or(TaskProductError::StaleRevision(
+            "task_revision_id is required for formal product acceptance",
+        ))?;
+    if current_revision_id != Some(revision_id) {
+        return Err(TaskProductError::StaleRevision(
+            "task_revision_id is not the task's current revision (re-accept the current revision)",
+        ));
+    }
+
+    // ⑤ Product 参与资格：owner Product（intrinsic）或 active beneficiary
+    //（无合成 owner beneficiary 行，V0.15 §2.4）。
+    let participates = Some(input.product_id) == owner_product_id;
+    let participates = if participates {
+        true
+    } else {
+        let linked: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM delivery.task_product \
+              WHERE task_id = $1 AND product_id = $2 AND withdrawn_at IS NULL",
+        )
+        .bind(task_id)
+        .bind(input.product_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        linked.is_some()
+    };
+    if !participates {
+        return Err(TaskProductError::LinkNotFound);
+    }
+
+    // ⑥ 人类 Product Member 资格（在目标 Product 上）。
     let member: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM core.product_member pm \
          JOIN core.product p ON p.id = pm.product_id \
           WHERE pm.product_id = $1 AND pm.principal_id = $2 AND p.tenant_id = $3",
     )
     .bind(input.product_id)
-    .bind(accepted_by.unwrap_or(actor.principal_id))
+    .bind(accepted_by)
     .bind(tenant_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
     if member.is_none() {
         return Err(TaskProductError::Forbidden(
@@ -429,39 +522,20 @@ pub async fn record_product_acceptance(
         ));
     }
 
-    let mut tx = pool.begin().await?;
-    let (project_id,): (Uuid,) =
-        sqlx::query_as("SELECT project_id FROM delivery.task WHERE id = $1 AND tenant_id = $2")
-            .bind(task_id)
-            .bind(tenant_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(TaskProductError::TaskNotFound)?;
-
-    let linked: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM delivery.task_product \
-          WHERE task_id = $1 AND product_id = $2 AND withdrawn_at IS NULL",
-    )
-    .bind(task_id)
-    .bind(input.product_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if linked.is_none() {
-        return Err(TaskProductError::LinkNotFound);
-    }
-
+    // ⑦ 落库（一 Revision 一票；冲突 = 该 Product 已对本 Revision 表态）。
     let acceptance_id = Uuid::new_v4();
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO delivery.task_product_acceptance \
          (id, tenant_id, project_id, task_id, task_revision_id, product_id, result, \
           condition_scope, evidence_ref, accepted_by, source, note) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+         ON CONFLICT (tenant_id, task_id, product_id, task_revision_id) DO NOTHING",
     )
     .bind(acceptance_id)
     .bind(tenant_id)
     .bind(project_id)
     .bind(task_id)
-    .bind(input.task_revision_id)
+    .bind(revision_id)
     .bind(input.product_id)
     .bind(&input.result)
     .bind(&input.condition_scope)
@@ -471,22 +545,44 @@ pub async fn record_product_acceptance(
     .bind(&input.note)
     .execute(&mut *tx)
     .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(TaskProductError::Duplicate);
+    }
 
-    crate::pm_write::append_audit_with_after(
-        &mut tx,
-        project_id,
-        actor,
-        "task.product_acceptance_recorded",
-        "task",
-        Some(task_id),
-        serde_json::json!({
-            "product_id": input.product_id,
-            "result": input.result,
-            "condition_scope": input.condition_scope,
-            "acceptance_id": acceptance_id,
-        }),
-    )
-    .await?;
+    let audit_after = serde_json::json!({
+        "product_id": input.product_id,
+        "result": input.result,
+        "condition_scope": input.condition_scope,
+        "task_revision_id": revision_id,
+        "accepted_by": accepted_by,
+        "acceptance_id": acceptance_id,
+    });
+    match project_id {
+        Some(project_id) => {
+            crate::pm_write::append_audit_with_after(
+                &mut tx,
+                project_id,
+                actor,
+                "task.product_acceptance_recorded",
+                "task",
+                Some(task_id),
+                audit_after,
+            )
+            .await?;
+        }
+        None => {
+            crate::pm_write::append_audit_product_with_after(
+                &mut tx,
+                tenant_id,
+                actor,
+                "task.product_acceptance_recorded",
+                "task",
+                Some(task_id),
+                audit_after,
+            )
+            .await?;
+        }
+    }
     // PA-05-05/07 §8.1：验收是 Timeline 必录活动（挂 product_id）。
     wire_product_activity(
         &mut tx,
@@ -504,12 +600,13 @@ pub async fn record_product_acceptance(
 }
 
 /// PA-05 接线辅助：任务自愈注册 + 记一条挂 product_id 的 Timeline 活动。
+/// `project_id` 可空（DEV-TASK-140：unbound 任务的 Timeline 无 Project 上下文）。
 /// 活动失败不吞（同事务回滚，与审计同一致性）；错误并入本域错误面。
 #[allow(clippy::too_many_arguments)]
 async fn wire_product_activity(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     tenant_id: Uuid,
-    project_id: Uuid,
+    project_id: Option<Uuid>,
     task_id: Uuid,
     product_id: Option<Uuid>,
     activity_type: &str,
@@ -521,7 +618,7 @@ async fn wire_product_activity(
         tenant_id,
         "task",
         task_id,
-        Some(project_id),
+        project_id,
         "open",
         Some(actor_id),
     )
@@ -531,7 +628,7 @@ async fn wire_product_activity(
         tx,
         tenant_id,
         item_id,
-        Some(project_id),
+        project_id,
         product_id,
         activity_type,
         "human",
@@ -555,27 +652,39 @@ fn work_item_err(err: crate::work_item::WorkItemError) -> TaskProductError {
     }
 }
 
-/// Product 验收完成门禁（PA07-IMP-005；PA-07 §13「整体 Completed 条件」）：
-/// 每个仍有效关联的 Product 的**最新**验收记录必须是 approved。无关联 →
-/// 放行（与无 Product 维度任务的既有行为一致）；已撤回 Product 不阻塞。
+/// Product 验收完成门禁（PA07-IMP-005 + DEV-TASK-140 exact-Revision 重写）：
+/// required Product 集合 = **owner Product（intrinsic）** ∪ active beneficiary
+/// （无合成 owner beneficiary 行，V0.15 §2.4）。每个 required Product 在
+/// **当前 Revision 内**的最新 decision 必须为 approved——缺票、拒票、仅对旧
+/// Revision 的 approved 一律不满足（O-01 Option A；V0.15 §4）。无 required
+/// （Project-owned 无 beneficiary）→ 放行（与既有行为一致）；已撤回 beneficiary
+/// 不阻塞（历史保留）。调用点 `apply_task_transition`（Completed 前置）已在
+/// 同事务持 Task 根行锁，本读取与 Revision 推进天然串行。
 /// 返回 `Err(缺失/未过 Product 列表)` 供迁移入口转 Validation 拒绝。
 pub(crate) async fn acceptance_gate(
     tx: &mut sqlx::PgConnection,
     task_id: Uuid,
 ) -> Result<Result<(), Vec<(Uuid, Option<String>)>>, sqlx::Error> {
     let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
-        "WITH active AS ( \
-             SELECT product_id FROM delivery.task_product \
-              WHERE task_id = $1 AND withdrawn_at IS NULL \
-         ), latest AS ( \
-             SELECT DISTINCT ON (product_id) product_id, result \
-               FROM delivery.task_product_acceptance \
-              WHERE task_id = $1 \
-              ORDER BY product_id, created_at DESC, id DESC \
+        "WITH cur AS ( \
+             SELECT owner_product_id, current_task_revision_id \
+               FROM delivery.task WHERE id = $1 \
+         ), required AS ( \
+             SELECT owner_product_id AS product_id FROM cur \
+              WHERE owner_product_id IS NOT NULL \
+             UNION \
+             SELECT tp.product_id FROM delivery.task_product tp \
+              WHERE tp.task_id = $1 AND tp.withdrawn_at IS NULL \
+         ), decided AS ( \
+             SELECT DISTINCT ON (a.product_id) a.product_id, a.result \
+               FROM delivery.task_product_acceptance a CROSS JOIN cur c \
+              WHERE a.task_id = $1 \
+                AND a.task_revision_id = c.current_task_revision_id \
+              ORDER BY a.product_id, a.created_at DESC, a.id DESC \
          ) \
-         SELECT a.product_id, l.result \
-           FROM active a LEFT JOIN latest l ON l.product_id = a.product_id \
-          ORDER BY a.product_id",
+         SELECT r.product_id, d.result \
+           FROM required r LEFT JOIN decided d ON d.product_id = r.product_id \
+          ORDER BY r.product_id",
     )
     .bind(task_id)
     .fetch_all(&mut *tx)

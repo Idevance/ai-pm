@@ -1371,8 +1371,8 @@ mod tests {
 
     async fn seed_task(pool: &sqlx::PgPool, seed: &Seed, title: &str, status: &str) {
         sqlx::query(
-            "INSERT INTO delivery.task (tenant_id, project_id, title, status) \
-             VALUES ($1, $2, $3, $4)",
+            "INSERT INTO delivery.task (tenant_id, project_id, owner_project_id, title, status) \
+             VALUES ($1, $2, $2, $3, $4)",
         )
         .bind(seed.tenant_id)
         .bind(seed.project_id)

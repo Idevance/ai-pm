@@ -1160,9 +1160,9 @@ pub async fn materialize_plan(
         let priority = t.priority.as_deref().unwrap_or("normal");
         sqlx::query(
             "INSERT INTO delivery.task \
-             (id, project_id, title, description, status, priority, revision, tenant_id, \
+             (id, project_id, owner_project_id, title, description, status, priority, revision, tenant_id, \
               implementation_baseline_id, plan_revision_id, plan_task_key) \
-             VALUES ($1, $2, $3, $4, 'draft', $5, 1, \
+             VALUES ($1, $2, $2, $3, $4, 'draft', $5, 1, \
                      (SELECT tenant_id FROM core.project WHERE id = $2), \
                      (SELECT source_baseline_id FROM plan.task_plan WHERE id = $6), $7, $8)",
         )
