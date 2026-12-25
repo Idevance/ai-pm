@@ -130,7 +130,7 @@ async fn seed_product_for_wp(pool: &PgPool, tenant_id: Uuid, suffix: &str) -> Uu
              INSERT INTO core.team (tenant_id, name) VALUES ($1, 'wp-team-' || $2) RETURNING id \
          ), p AS ( \
              INSERT INTO core.product (team_id, tenant_id, key, name, status) \
-             SELECT id, tenant_id, 'P-' || upper($2), 'wp-' || $2, 'normal' FROM t \
+             SELECT t.id, $1, 'P-' || upper($2), 'wp-' || $2, 'normal' FROM t \
              RETURNING id \
          ) SELECT id FROM p",
     )
@@ -142,10 +142,12 @@ async fn seed_product_for_wp(pool: &PgPool, tenant_id: Uuid, suffix: &str) -> Uu
 }
 
 /// 带可辨识 code 的 work_package 种子。
+/// DEV-TASK-140（0077）：WP 归属 Product；同时建 product↔project 的 active
+/// link——Project 侧解析按「关联到本 Project 的 WP」语义（与解析器一致）。
 async fn seed_work_package_titled(
     pool: &PgPool,
     tenant_id: Uuid,
-    _project_id: Uuid,
+    project_id: Uuid,
     code: &str,
 ) -> Uuid {
     let id = Uuid::new_v4();
@@ -159,6 +161,16 @@ async fn seed_work_package_titled(
     .bind(tenant_id)
     .bind(product_id)
     .bind(code)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.product_project_link (product_id, project_id, tenant_id) \
+         VALUES ($1, $2, $3)",
+    )
+    .bind(product_id)
+    .bind(project_id)
+    .bind(tenant_id)
     .execute(pool)
     .await
     .unwrap();
@@ -614,6 +626,18 @@ async fn registry_resolves_delivery_and_reports_unavailable_cognition(pool: PgPo
     .bind(wp_id)
     .bind(acting.tenant_id)
     .bind(wp_product)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // DEV-TASK-140：Project 侧解析按 active link 语义——补 WP owner 与本
+    // Project 的关联。
+    sqlx::query(
+        "INSERT INTO core.product_project_link (product_id, project_id, tenant_id) \
+         VALUES ($1, $2, $3)",
+    )
+    .bind(wp_product)
+    .bind(project_id)
+    .bind(acting.tenant_id)
     .execute(&pool)
     .await
     .unwrap();
