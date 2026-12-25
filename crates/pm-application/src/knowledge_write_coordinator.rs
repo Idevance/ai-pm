@@ -14,6 +14,13 @@
 //! 3. 幂等预占（业务事务内、`operation_id` 唯一键冲突即重放）；
 //! 4. 业务事务提交（正文写 Git + 修订落库 + 回填账本）；
 //! 5. 同步重建索引 → 释放锁。
+//!
+//! **Product scope（DEV-TASK-140 T-06）**：Product-owned WorkPackage 的投影写
+//! 入按 `acquire_for_product` / `claim_product_operation` /
+//! `complete_product_operation` 走 Product 维度（锁键 `ai.product_knowledge_write:
+//! {product_id}`，账本行 `owner_product_id` 非空 + `project_id` NULL，0078
+//! `ck_kwo_scope_xor` 互斥）；Project 文档路径的 `acquire` / `claim_operation` /
+//! `complete_operation` 原样保留。
 
 use std::time::{Duration, Instant};
 
@@ -70,6 +77,12 @@ fn lock_key(project_id: Uuid) -> String {
     format!("ai.project_knowledge_write:{project_id}")
 }
 
+/// Product 维度锁键（DEV-TASK-140 T-06）：与 [`lock_key`] 同构（实现规划
+/// V0.1 §5.7「product:{id} 同构 hashtextextended」）。
+fn product_lock_key(product_id: Uuid) -> String {
+    format!("ai.product_knowledge_write:{product_id}")
+}
+
 /// 取 project 级写锁。超时 → `KnowledgeError::ProjectWriteBusy`。
 pub async fn acquire(
     pool: &PgPool,
@@ -117,6 +130,96 @@ pub async fn acquire(
     }
 }
 
+/// 持锁期间独占该 Product 的写入权（DEV-TASK-140 T-06）。
+///
+/// 语义与 [`ProjectWriteGuard`] 完全一致：连接不归还池，显式 `release()` 或
+/// Drop 兜底（会话结束 PG 自动释放，不留死锁）。
+pub struct ProductWriteGuard {
+    conn: Option<PgConnection>,
+    product_id: Uuid,
+    wait_ms: u64,
+}
+
+impl ProductWriteGuard {
+    /// 取锁成功后的等待时长（毫秒）——写日志用。
+    pub fn wait_ms(&self) -> u64 {
+        self.wait_ms
+    }
+
+    pub fn product_id(&self) -> Uuid {
+        self.product_id
+    }
+
+    /// 显式释放锁并丢弃连接。
+    pub async fn release(mut self) {
+        if let Some(conn) = self.conn.as_mut() {
+            let _ = sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1::text, 0))")
+                .bind(product_lock_key(self.product_id))
+                .execute(&mut *conn)
+                .await;
+        }
+        // 不放回池：会话锁会跟着连接被继承。
+        self.conn.take();
+    }
+}
+
+impl Drop for ProductWriteGuard {
+    fn drop(&mut self) {
+        // 兜底：连接被丢弃后 PG 自动释放会话锁（§5.8.2「不留死锁」）。
+        self.conn.take();
+    }
+}
+
+/// 取 product 级写锁（DEV-TASK-140 T-06）。超时 → `KnowledgeError::ProjectWriteBusy`
+/// （错误类型 / 超时语义与 [`acquire`] 完全一致，仅锁键换 Product 维度）。
+///
+/// Alpha 接受 Product 级粗粒度：同 Product 跨 WP 串行（实现规划 V0.1 §5.7）。
+pub async fn acquire_for_product(
+    pool: &PgPool,
+    product_id: Uuid,
+    timeout: Duration,
+) -> Result<ProductWriteGuard, KnowledgeError> {
+    let started = Instant::now();
+    let key = product_lock_key(product_id);
+    loop {
+        let conn = pool.acquire().await.map_err(KnowledgeError::Db)?;
+        let mut conn = conn.detach();
+        let acquired: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1::text, 0))")
+                .bind(&key)
+                .fetch_one(&mut conn)
+                .await
+                .map_err(KnowledgeError::Db)?;
+        if acquired {
+            tracing::info!(
+                product_id = %product_id,
+                wait_ms = started.elapsed().as_millis() as u64,
+                "knowledge_write_locked"
+            );
+            return Ok(ProductWriteGuard {
+                conn: Some(conn),
+                product_id,
+                wait_ms: started.elapsed().as_millis() as u64,
+            });
+        }
+        // 没抢到：连接丢弃（不能放回池，否则带着未持有的锁入池），
+        // 短暂退避后重试。
+        drop(conn);
+        if started.elapsed() >= timeout {
+            tracing::warn!(
+                product_id = %product_id,
+                wait_ms = started.elapsed().as_millis() as u64,
+                "knowledge_write_busy"
+            );
+            return Err(KnowledgeError::ProjectWriteBusy(format!(
+                "product {product_id} write lock timed out after {} ms",
+                started.elapsed().as_millis()
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// 写命令的四种类型（幂等账本的 `command` 取值）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteCommand {
@@ -128,6 +231,9 @@ pub enum WriteCommand {
     BindRequirementProjection,
     /// DEV-TASK-075：WorkPackage 修订的 Git 钉（work_package_projection）。
     BindWorkPackageProjection,
+    /// DEV-TASK-140 T-06：Product-owned WorkPackage 修订的 Git 钉
+    /// （work_package_projection，0078 白名单 `bind_product_work_package_projection`）。
+    BindProductWorkPackageProjection,
 }
 
 impl WriteCommand {
@@ -139,6 +245,9 @@ impl WriteCommand {
             WriteCommand::VetoRevision => "veto_revision",
             WriteCommand::BindRequirementProjection => "bind_requirement_projection",
             WriteCommand::BindWorkPackageProjection => "bind_work_package_projection",
+            WriteCommand::BindProductWorkPackageProjection => {
+                "bind_product_work_package_projection"
+            }
         }
     }
 }
@@ -220,6 +329,84 @@ pub async fn complete_operation(
           WHERE project_id = $1 AND operation_id = $2",
     )
     .bind(project_id)
+    .bind(operation_id)
+    .bind(proposal_id)
+    .bind(revision_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Product scope 幂等预占（DEV-TASK-140 T-06）：`owner_product_id` 非空 +
+/// `project_id` NULL（0078 `ck_kwo_scope_xor` 互斥），tenant 从 product 行取。
+///
+/// 结构与 [`claim_operation`] 同构。冲突目标说明：0078 未为 Product scope 建
+/// `(owner_product_id, operation_id)` 唯一锚（`project_id` 锚对 NULL 行不生效），
+/// 故用无目标 `ON CONFLICT DO NOTHING`；`operation_id` 含调用方生成的 uuid，
+/// Alpha 内不会重放——后续迁移若补唯一锚，收窄为按列冲突即可。
+pub async fn claim_product_operation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    product_id: Uuid,
+    operation_id: &str,
+    command: WriteCommand,
+) -> Result<OperationClaim, KnowledgeError> {
+    let inserted: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO ai.knowledge_write_operation \
+         (tenant_id, owner_product_id, operation_id, command) \
+         VALUES ((SELECT tenant_id FROM core.product WHERE id = $1), $1, $2, $3) \
+         ON CONFLICT DO NOTHING RETURNING id",
+    )
+    .bind(product_id)
+    .bind(operation_id)
+    .bind(command.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    match inserted {
+        Some(id) => Ok(OperationClaim::Fresh { operation_id: id }),
+        None => {
+            let row: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+                "SELECT proposal_id, revision_id FROM ai.knowledge_write_operation \
+                  WHERE owner_product_id = $1 AND operation_id = $2",
+            )
+            .bind(product_id)
+            .bind(operation_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            let (proposal_id, revision_id) = row.ok_or_else(|| {
+                KnowledgeError::Conflict(format!(
+                    "write operation {operation_id} conflicted but its ledger row is missing"
+                ))
+            })?;
+            tracing::info!(
+                product_id = %product_id,
+                operation_id = %operation_id,
+                revision_id = ?revision_id,
+                "knowledge_write_replayed"
+            );
+            Ok(OperationClaim::Replayed {
+                proposal_id,
+                revision_id,
+            })
+        }
+    }
+}
+
+/// Product scope 回填账本行产出的提案 / 修订 id（DEV-TASK-140 T-06）。
+pub async fn complete_product_operation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    product_id: Uuid,
+    operation_id: &str,
+    proposal_id: Option<Uuid>,
+    revision_id: Option<Uuid>,
+) -> Result<(), KnowledgeError> {
+    sqlx::query(
+        "UPDATE ai.knowledge_write_operation \
+            SET proposal_id = COALESCE($3, proposal_id), \
+                revision_id = COALESCE($4, revision_id) \
+          WHERE owner_product_id = $1 AND operation_id = $2",
+    )
+    .bind(product_id)
     .bind(operation_id)
     .bind(proposal_id)
     .bind(revision_id)
