@@ -272,6 +272,24 @@ async fn tasks(
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let page = paging(&params);
+    // DEV-TASK-140（V0.15 §2）：`owner_product_id` 分面——按 Product-owned
+    // 维度列任务（含 unbound）。repo trait（pm-application）不可加参，走
+    // products.rs 的共用分页查询（ProductTaskRow 列集；TaskRow 的非空
+    // `project_id` 无法承载 unbound 行）。授权 = Product 成员可见性。
+    if let Some(product_id) = params
+        .get("owner_product_id")
+        .and_then(|v| Uuid::parse_str(v).ok())
+    {
+        crate::support::require_product_member(&state.pool, product_id, &caller).await?;
+        let (items, total) = crate::products::list_product_task_page(
+            &state.pool,
+            caller.tenant_id,
+            product_id,
+            &page,
+        )
+        .await?;
+        return Ok(Json(page.to_response(items, total)));
+    }
     let project_id = project_filter(&params);
     if let Some(project_id) = project_id {
         require_project_visible(&state.pool, project_id, &caller).await?;

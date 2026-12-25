@@ -13,7 +13,7 @@
 //! product_lifecycle_noop。
 
 use axum::{
-    extract::{Extension, Path, State},
+    extract::{Extension, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -21,13 +21,19 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use pm_application::authz::CallerScope;
 use pm_application::product::{self, ProductError};
+use pm_application::rows::{ProductTaskRow, PRODUCT_TASK_COLUMNS};
+use pm_application::work_package::{self, CreateWorkPackageRequest, WorkPackageView};
 
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
+use crate::support::{
+    paging, require_product_member, ApiError, ApiResult, Paging,
+};
 use crate::team_llm_guard::{err_not_found, guard_team};
 
 pub(crate) fn router() -> Router<AppState> {
@@ -71,9 +77,19 @@ pub(crate) fn router() -> Router<AppState> {
             "/v1/pm/projects/{project_id}/products",
             get(project_products_handler),
         )
+        // Product-owned Task 面（DEV-TASK-140，V0.15 §2）：owner_product_id 维度。
         .route(
             "/v1/pm/products/{product_id}/tasks",
-            get(product_tasks_handler),
+            get(product_tasks_handler).post(create_product_task_handler),
+        )
+        .route(
+            "/v1/pm/products/{product_id}/tasks/{task_id}/execution-binding",
+            post(bind_execution_handler),
+        )
+        // WorkPackage 面（DEV-TASK-140：WP 根 Product 锚，创建/列表按 Product）。
+        .route(
+            "/v1/pm/products/{product_id}/work-packages",
+            get(list_work_packages_handler).post(create_work_package_handler),
         )
 }
 
@@ -229,23 +245,209 @@ async fn project_products_handler(
     )
 }
 
-/// `GET /v1/pm/products/{product_id}/tasks`：产品关联任务反查（E 页 Tasks tab /
-/// Impact Summary；行含 PA-07 调度原料 deps_total/deps_met）。Team 成员可见。
+/// Product-owned Task 列表/分页共用查询（DEV-TASK-140，V0.15 §2）：owner
+/// 维度 `delivery.task.owner_product_id`，行形状 = [`ProductTaskRow`]（列集
+/// 复用 `rows::PRODUCT_TASK_COLUMNS`，避免复制列清单）。供 GET 列表端点与
+/// `GET /v1/pm/tasks?owner_product_id=` 分面（pm_lists）共用。
+pub(crate) async fn list_product_task_page(
+    pool: &sqlx::PgPool,
+    tenant_id: Uuid,
+    product_id: Uuid,
+    page: &Paging,
+) -> ApiResult<(Vec<ProductTaskRow>, i64)> {
+    let (total,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM delivery.task t \
+          WHERE t.tenant_id = $1 AND t.owner_product_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(product_id)
+    .fetch_one(pool)
+    .await?;
+    let rows: Vec<ProductTaskRow> = sqlx::query_as::<_, ProductTaskRow>(&format!(
+        "SELECT {PRODUCT_TASK_COLUMNS} FROM delivery.task t \
+          WHERE t.tenant_id = $1 AND t.owner_product_id = $2 \
+          ORDER BY t.created_at DESC \
+          LIMIT $3 OFFSET $4"
+    ))
+    .bind(tenant_id)
+    .bind(product_id)
+    .bind(page.size)
+    .bind(page.offset)
+    .fetch_all(pool)
+    .await?;
+    Ok((rows, total))
+}
+
+/// `GET /v1/pm/products/{product_id}/tasks`：Product-owned 任务列表
+/// （DEV-TASK-140，V0.15 §2）。取代 PA-07 的 `task_product` 关联反查——
+/// Product Task 的权威归属 = `owner_product_id`；授权 = Product 成员
+/// （TrustedHuman）可见性，不可见 404 不泄露存在性。
 async fn product_tasks_handler(
     State(state): State<AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
     Path(product_id): Path<Uuid>,
-) -> Response {
-    db_ok(
-        product::list_product_tasks(
-            &state.pool,
-            product_id,
-            caller.principal_id,
-            caller_scope(&caller),
-        )
-        .await,
-        |rows| Json(json!({ "items": rows })).into_response(),
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    require_product_member(&state.pool, product_id, &caller).await?;
+    let page = paging(&params);
+    let (rows, total) =
+        list_product_task_page(&state.pool, caller.tenant_id, product_id, &page).await?;
+    Ok(Json(page.to_response(rows, total)))
+}
+
+// ─────────────────────── Product-owned Task 创建 / 执行绑定（DEV-TASK-140）
+
+/// `POST /v1/pm/products/{product_id}/tasks`：创建 Product-owned Task
+/// （`draft` 态；可无执行上下文；`execution_project_id` 提供时服务在锁内
+/// 核验 active Product–Project link）。
+async fn create_product_task_handler(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(product_id): Path<Uuid>,
+    Json(body): Json<pm_application::pm_write::CreateProductTaskRequest>,
+) -> ApiResult<(StatusCode, Json<ProductTaskRow>)> {
+    require_product_member(&state.pool, product_id, &caller).await?;
+    let actor = caller.audit_actor();
+    let row = pm_application::pm_write::create_product_task(
+        &state.pool,
+        product_id,
+        body,
+        &actor,
     )
+    .await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+#[derive(Debug, Deserialize)]
+struct ExecutionBindingBody {
+    project_id: Uuid,
+}
+
+/// ExecutionBindingError → HTTP（DEV-TASK-140：Task/Project/link 缺失统一
+/// 404 不泄露存在性；重复绑定/非 Product-owned 语义拒绝 409）。
+fn map_binding_error(err: pm_application::task_execution_binding::ExecutionBindingError) -> ApiError {
+    use pm_application::task_execution_binding::ExecutionBindingError as E;
+    match err {
+        E::TaskNotFound => ApiError::NotFound("task not found"),
+        E::ProjectNotFound => ApiError::NotFound("project not found"),
+        E::LinkNotActive => ApiError::NotFound("product-project link is not active"),
+        E::AlreadyBound(bound) => ApiError::Text(
+            StatusCode::CONFLICT,
+            format!("task is already bound to execution project {bound}"),
+        ),
+        E::NotProductOwned => ApiError::Conflict("task is not product-owned"),
+        E::Db(e) => ApiError::Internal(e),
+    }
+}
+
+/// `POST /v1/pm/products/{product_id}/tasks/{task_id}/execution-binding`：
+/// 将 Product-owned unbound Task 绑定到执行 Project（V0.15 §2.2）。
+/// 授权双侧独立闸（V0.15 §3 binding 边界）：Product 侧成员可见性 +
+/// Project 侧成员可见性，任一失败 404 不泄露存在性。
+async fn bind_execution_handler(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((product_id, task_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<ExecutionBindingBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    require_product_member(&state.pool, product_id, &caller).await?;
+    let scope = CallerScope::from_auth_mode(&caller.auth_mode);
+    match pm_application::authz::require_project_member(
+        &state.pool,
+        caller.principal_id,
+        caller.tenant_id,
+        body.project_id,
+        scope,
+    )
+    .await
+    {
+        Ok(()) => {}
+        Err(pm_application::authz::AuthzError::NotMember) => {
+            return Err(ApiError::NotFound("project not found"));
+        }
+        Err(err) => {
+            return Err(ApiError::Text(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("project authorization lookup failed: {err}"),
+            ));
+        }
+    }
+    let actor = caller.audit_actor();
+    let bound = pm_application::task_execution_binding::bind_product_task_to_project(
+        &state.pool,
+        caller.tenant_id,
+        product_id,
+        task_id,
+        body.project_id,
+        &actor,
+    )
+    .await
+    .map_err(map_binding_error)?;
+    Ok(Json(json!({ "project_id": bound })))
+}
+
+// ─────────────────────────────── WorkPackage（DEV-TASK-140 Product 锚）
+
+/// `POST /v1/pm/products/{product_id}/work-packages`：创建 WorkPackage
+/// （聚合行 + 首版 Git 钉修订；realizes 跨域合法）。
+async fn create_work_package_handler(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(product_id): Path<Uuid>,
+    Json(body): Json<CreateWorkPackageRequest>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    require_product_member(&state.pool, product_id, &caller).await?;
+    let view = work_package::create_work_package(
+        &state.pool,
+        caller.tenant_id,
+        product_id,
+        body,
+        &state.knowledge,
+        caller.principal_id,
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "work_package": view })),
+    ))
+}
+
+/// `GET /v1/pm/products/{product_id}/work-packages`：WorkPackage 列表
+/// （行形状 = [`WorkPackageView`]，与 view_of 同列集；created_at DESC + page/size）。
+async fn list_work_packages_handler(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(product_id): Path<Uuid>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    require_product_member(&state.pool, product_id, &caller).await?;
+    let page = paging(&params);
+    let (total,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM delivery.work_package w \
+          WHERE w.tenant_id = $1 AND w.product_id = $2",
+    )
+    .bind(caller.tenant_id)
+    .bind(product_id)
+    .fetch_one(&state.pool)
+    .await?;
+    let rows: Vec<WorkPackageView> = sqlx::query_as(
+        "SELECT w.id, w.product_id, w.code, w.status, w.revision, w.doc_key, \
+                w.current_revision_id, r.revision_no AS current_revision_no \
+         FROM delivery.work_package w \
+         LEFT JOIN delivery.work_package_revision r \
+                ON r.tenant_id = w.tenant_id AND r.work_package_id = w.id \
+               AND r.id = w.current_revision_id \
+         WHERE w.tenant_id = $1 AND w.product_id = $2 \
+         ORDER BY w.created_at DESC \
+         LIMIT $3 OFFSET $4",
+    )
+    .bind(caller.tenant_id)
+    .bind(product_id)
+    .bind(page.size)
+    .bind(page.offset)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(page.to_response(rows, total)))
 }
 
 async fn list_members_handler(

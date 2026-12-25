@@ -264,6 +264,38 @@ pub async fn require_project_visible(
     }
 }
 
+/// Product 上下文成员可见性（DEV-TASK-140，V0.15 §3）：包装
+/// `authz::require_product_member`（谓词真源在 pm-application/src/authz.rs：
+/// TrustedHuman = `core.product_member` 行或 owning Team 的有效人类成员；
+/// ExplicitGrant = 机器/委托通道 fail-closed，Alpha 不引入 Product-scope
+/// 显式授权行模型）。不可见一律 404（不泄露存在性）；与 Project 侧
+/// [`require_project_visible`] 同一映射纪律。
+pub async fn require_product_member(
+    pool: &sqlx::PgPool,
+    product_id: Uuid,
+    caller: &crate::auth::AuthedPrincipal,
+) -> ApiResult<()> {
+    let scope = pm_application::authz::CallerScope::from_auth_mode(&caller.auth_mode);
+    match pm_application::authz::require_product_member(
+        pool,
+        caller.principal_id,
+        caller.tenant_id,
+        product_id,
+        scope,
+    )
+    .await
+    {
+        Ok(()) => Ok(()),
+        Err(pm_application::authz::AuthzError::NotMember) => {
+            Err(ApiError::NotFound("product not found"))
+        }
+        Err(err) => Err(ApiError::Text(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("product authorization lookup failed: {err}"),
+        )),
+    }
+}
+
 /// 任务级端点的项目边界：任务不存在 / 跨租户 / 调用者不可见一律 404，
 /// 返回任务所属 `project_id`（D4 交付清单与 T-070 验收证据端点共用同一口径）。
 pub async fn require_task_project(

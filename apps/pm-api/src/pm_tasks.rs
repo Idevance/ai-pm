@@ -13,7 +13,8 @@ use uuid::Uuid;
 
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
-use crate::support::{require_project_visible, require_task_project, ApiResult};
+use crate::support::{require_product_member, require_project_visible, ApiResult};
+use pm_application::rows::{ProductTaskRow, PRODUCT_TASK_COLUMNS};
 use pm_application::task_read::{self, TaskScheduleRequest};
 
 pub(crate) fn router() -> Router<AppState> {
@@ -33,16 +34,74 @@ pub(crate) fn router() -> Router<AppState> {
         )
 }
 
+/// 任务归属分流（DEV-TASK-140，V0.15 §3）：解析 `delivery.task` 的 owner
+/// （`owner_product_id` XOR `owner_project_id`，0076），按 owner 维度选闸——
+///
+/// - Product-owned（含 unbound，`project_id` 可 NULL）→
+///   `require_product_member`（Product 成员可见性；不可见 404 不泄露存在性）；
+/// - Project-owned（恒 `project_id = owner_project_id`）→ 既有
+///   `require_project_visible`（owning Team 人类成员口径）。
+///
+/// 不存在 / 跨租户 → 404。返回 `Some(owner_product_id)` = Product-owned
+/// （供 task_detail 选择 ProductTaskRow 读面）。pm_writes / task_products
+/// 的任务级 handler 共用本原语（apps 层唯一归属解析点）。
+pub(crate) async fn require_task_visible(
+    state: &AppState,
+    task_id: Uuid,
+    caller: &AuthedPrincipal,
+) -> ApiResult<Option<Uuid>> {
+    let row: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT owner_product_id, project_id FROM delivery.task \
+          WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(task_id)
+    .bind(caller.tenant_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(crate::support::ApiError::from)?;
+    let Some((owner_product_id, project_id)) = row else {
+        return Err(crate::support::ApiError::NotFound("task_not_found"));
+    };
+    match owner_product_id {
+        Some(product_id) => {
+            require_product_member(&state.pool, product_id, caller).await?;
+            Ok(Some(product_id))
+        }
+        None => {
+            // Project-owned：0076 约束保证 project_id 非空（防御性兜底 404）。
+            let project_id = project_id
+                .ok_or(crate::support::ApiError::NotFound("task_not_found"))?;
+            require_project_visible(&state.pool, project_id, caller).await?;
+            Ok(None)
+        }
+    }
+}
+
 /// `GET /v1/pm/tasks/{task_id}`：单任务完整读模型（S04-UI-03）。
 ///
-/// 任务本体 + 依据追溯（需求/设计/ADR/基线）+ 依赖 + 仓库 + 验收标准
-/// + 人工审批 + 审计历史——一次读完，页面不做 N+1。
+/// Product-owned 任务（DEV-TASK-140）：服务层 `product_task_row` 为
+/// `pub(crate)` 不可跨 crate 调用——apps 层按 [`PRODUCT_TASK_COLUMNS`] 列集
+/// 直查组装 [`ProductTaskRow`] JSON（owner 过滤防跨 Product 枚举）。
+/// Project-owned 任务：任务本体 + 依据追溯（需求/设计/ADR/基线）+ 依赖 +
+/// 仓库 + 验收标准 + 人工审批 + 审计历史——一次读完，页面不做 N+1。
 async fn task_detail(
     State(state): State<AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
     Path(task_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_task_project(&state.pool, task_id, &caller).await?;
+    if let Some(product_id) = require_task_visible(&state, task_id, &caller).await? {
+        let row: Option<ProductTaskRow> = sqlx::query_as::<_, ProductTaskRow>(&format!(
+            "SELECT {PRODUCT_TASK_COLUMNS} FROM delivery.task t \
+              WHERE t.id = $1 AND t.tenant_id = $2 AND t.owner_product_id = $3"
+        ))
+        .bind(task_id)
+        .bind(caller.tenant_id)
+        .bind(product_id)
+        .fetch_optional(&state.pool)
+        .await?;
+        let row = row.ok_or(crate::support::ApiError::NotFound("task_not_found"))?;
+        return Ok(Json(serde_json::json!(row)));
+    }
     let detail = task_read::task_detail(&state.pool, caller.tenant_id, task_id).await?;
     Ok(Json(serde_json::json!(detail)))
 }
@@ -54,7 +113,7 @@ async fn task_revisions(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(task_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_task_project(&state.pool, task_id, &caller).await?;
+    require_task_visible(&state, task_id, &caller).await?;
     let Some((revisions, stale)) =
         pm_application::task_revisions::list_task_revisions(&state.pool, caller.tenant_id, task_id)
             .await?
@@ -74,7 +133,23 @@ async fn set_task_schedule(
     Path(task_id): Path<Uuid>,
     Json(body): Json<TaskScheduleRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_task_project(&state.pool, task_id, &caller).await?;
+    // DEV-TASK-140（V0.15 §2.2）：unbound Product-owned Task 无执行上下文——
+    // 排期属 Project 执行面计划（0015 planned_start/end 落 Project 视图），
+    // 显式拒绝而非服务层 500。
+    let (owner_product_id, project_id): (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT owner_product_id, project_id FROM delivery.task \
+          WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(task_id)
+    .bind(caller.tenant_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if owner_product_id.is_some() && project_id.is_none() {
+        return Err(crate::support::ApiError::Conflict(
+            "unbound product-owned task has no execution context",
+        ));
+    }
+    require_task_visible(&state, task_id, &caller).await?;
     let task = task_read::set_task_schedule(
         &state.pool,
         caller.tenant_id,
@@ -114,7 +189,9 @@ async fn task_transition(
             "completion reason is required (human completion must be accountable)",
         ));
     }
-    require_task_project(&state.pool, task_id, &caller).await?;
+    // DEV-TASK-140：归属分流闸——product-owned unbound 任务的迁移拒绝由
+    // 命令通道 CommandError::Validation 自然产生（保持既有错误映射）。
+    require_task_visible(&state, task_id, &caller).await?;
     match pm_application::command_executor::manual_complete_task(
         &state.pool,
         caller.tenant_id,

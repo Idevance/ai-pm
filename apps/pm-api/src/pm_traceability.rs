@@ -25,21 +25,22 @@ async fn visible_project(
     require_project_visible(&state.pool, project_id, caller).await
 }
 
-/// WP 作用域：解析项目 → §26 可见性。
-async fn wp_project_id(
+/// WP 作用域（DEV-TASK-140）：解析归属 Product → Product 成员可见性
+/// （0077 后 `delivery.work_package.project_id` 已删，WP 侧上下文换 product）。
+async fn wp_product_id(
     state: &AppState,
     work_package_id: Uuid,
     caller: &AuthedPrincipal,
 ) -> Result<Uuid, ApiError> {
-    let project_id: Option<Uuid> =
-        sqlx::query_scalar("SELECT project_id FROM delivery.work_package WHERE id = $1")
+    let product_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT product_id FROM delivery.work_package WHERE id = $1")
             .bind(work_package_id)
             .fetch_optional(&state.pool)
             .await
             .map_err(ApiError::from)?;
-    match project_id {
+    match product_id {
         Some(pid) => {
-            visible_project(state, pid, caller).await?;
+            crate::support::require_product_member(&state.pool, pid, caller).await?;
             Ok(pid)
         }
         None => Err(ApiError::NotFound("work package not found")),
@@ -84,7 +85,7 @@ async fn save_upstream_ref(
     Path((work_package_id, criterion_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<UpstreamRefBody>,
 ) -> ApiResult<(axum::http::StatusCode, Json<serde_json::Value>)> {
-    let project_id = wp_project_id(&state, work_package_id, &caller).await?;
+    let product_id = wp_product_id(&state, work_package_id, &caller).await?;
     // 判据必须属于该 WP（越界引用按未找到处理，不泄露其他 WP 数据）。
     let owned: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM delivery.work_package_outcome_criterion \
@@ -98,10 +99,11 @@ async fn save_upstream_ref(
     if owned.is_none() {
         return Err(ApiError::NotFound("outcome criterion not found"));
     }
+    // DEV-TASK-140：WP 侧服务参数换 product_id（Requirement 侧语义保留）。
     let id = work_package_traceability::save_upstream_ref(
         &state.pool,
         caller.tenant_id,
-        project_id,
+        product_id,
         criterion_id,
         body.requirement_id,
         body.requirement_revision_id,
@@ -129,7 +131,7 @@ async fn save_decomposition_ref(
     Path((work_package_id, criterion_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<DecompositionRefBody>,
 ) -> ApiResult<(axum::http::StatusCode, Json<serde_json::Value>)> {
-    let project_id = wp_project_id(&state, work_package_id, &caller).await?;
+    let product_id = wp_product_id(&state, work_package_id, &caller).await?;
     let owned: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM delivery.work_package_outcome_criterion \
          WHERE id = $1 AND work_package_id = $2",
@@ -142,10 +144,11 @@ async fn save_decomposition_ref(
     if owned.is_none() {
         return Err(ApiError::NotFound("outcome criterion not found"));
     }
+    // DEV-TASK-140：WP 侧服务参数换 product_id。
     let id = work_package_traceability::save_decomposition_ref(
         &state.pool,
         caller.tenant_id,
-        project_id,
+        product_id,
         criterion_id,
         body.parent_criterion_id,
         body.change_reason.as_deref(),
@@ -294,11 +297,14 @@ async fn tr2(
         .get("work_package_id")
         .and_then(|v| Uuid::parse_str(v).ok())
         .ok_or_else(|| ApiError::BadRequest("work_package_id query param required"))?;
-    wp_project_id(&state, work_package_id, &caller).await?;
+    // DEV-TASK-140：WP 侧换 product 锚——目标 WP 归属 Product + Product 成员
+    // 可见性（wp_product_id 内闸）；路径 Project 保持 Requirement 侧上下文
+    // 可见性闸（双侧独立 404，不泄露存在性）。
+    let product_id = wp_product_id(&state, work_package_id, &caller).await?;
     let rows = work_package_traceability::tr2_report(
         &state.pool,
         caller.tenant_id,
-        project_id,
+        product_id,
         work_package_id,
     )
     .await?;

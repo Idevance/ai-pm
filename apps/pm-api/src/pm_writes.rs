@@ -16,13 +16,16 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::repos::guard_query_repo;
-use crate::support::{
-    require_human_decision_context, require_project_visible, require_task_project, ApiError,
-    ApiResult,
-};
+use crate::support::{require_human_decision_context, require_project_visible, ApiError, ApiResult};
 use pm_application::pm_write::{self, CreateTaskRequest, MarkTasksReadyRequest, UpdateTaskRequest};
 use pm_application::repo::GuardQueryRepo;
 use pm_application::supervision::{DecideRequest, Decision, SupervisionError};
+
+/// update_task_handler 双域返回统一为 JSON Value（TaskRow / ProductTaskRow）。
+fn serialize_row<T: serde::Serialize>(value: T) -> ApiResult<serde_json::Value> {
+    serde_json::to_value(value)
+        .map_err(|e| ApiError::Text(StatusCode::INTERNAL_SERVER_ERROR, format!("serialize: {e}")))
+}
 
 fn conflict(message: &'static str) -> Response {
     (StatusCode::CONFLICT, Json(json!({ "message": message }))).into_response()
@@ -205,22 +208,47 @@ pub(crate) async fn update_task_handler(
     State(state): State<AppState>,
     Extension(principal): Extension<AuthedPrincipal>,
     Path(task_id): Path<Uuid>,
-    Json(body): Json<UpdateTaskRequest>,
+    // DEV-TASK-140：同一 PATCH 入口承载两种 owner 域——body 先收 Value，
+    // 按 `require_task_visible` 解析出的归属分流反序列化（Project 请求带
+    // `status` 字段而 Product 请求不接受 status；serde 默认忽略未知字段，
+    // 两个请求结构均无 deny_unknown_fields）。
+    Json(body): Json<serde_json::Value>,
 ) -> ApiResult<Response> {
     // F2（TEAM-COLLAB-GREENFIELD-002 / DEV-TASK-030）：授权范围不再是 Tenant 级
-    // ——任务 → 项目（服务端标识解析）→ owning Team 可见性。交互人类须为 owning
-    // Team 的有效人类成员；API Key/Service/Agent 通道保持 ExplicitGrant
-    // （仅显式 `core.project_member` 行），不继承人类 Team-wide 协作面。
-    // 不可见（跨 Team / 跨租户 / 不存在）一律 404，不泄露存在性。
+    // ——任务 → 归属（服务端标识解析）→ owner 可见性。交互人类须为 owning
+    // Team 的有效人类成员（Project-owned）或 Product 成员（Product-owned）；
+    // API Key/Service/Agent 通道保持 ExplicitGrant（仅显式成员行），不继承
+    // 人类 Team-wide 协作面。不可见（跨 Team / 跨租户 / 不存在）一律 404，
+    // 不泄露存在性。
     //
-    // 归属解析取服务端事实：`require_task_project` 只信 `delivery.task.project_id`
-    // （请求体无 Project/Team 字段，无法伪造归属）。V1 无 Project→Team 转移 API
-    // （0063 迁移注释明文），pre-check 与写事务之间 owning Team 不可变——
-    // 服务层 `update_task` 事务内以 `FOR UPDATE` 行锁兜底并发。
-    require_task_project(&state.pool, task_id, &principal).await?;
+    // 归属解析取服务端事实（`delivery.task.owner_*`，0076）：请求体无
+    // Project/Product 字段，无法伪造归属。V1 无 Project→Team 转移 API
+    // （0063 迁移注释明文），pre-check 与写事务之间 owning 归属不可变——
+    // 服务层事务内以 `FOR UPDATE` 行锁兜底并发。
+    let owner_product = crate::pm_tasks::require_task_visible(&state, task_id, &principal).await?;
     let actor = principal.audit_actor();
-    let task = pm_write::update_task(&state.pool, task_id, body, &actor).await?;
-    Ok((StatusCode::OK, Json(task)).into_response())
+    if let Some(product_id) = owner_product {
+        // Product-owned：全字段管理编辑（无 status——生命周期迁移只存在于
+        // Project 执行面；`title` 必填的契约差异由请求结构本身表达）。
+        let req: pm_write::UpdateProductTaskRequest = serde_json::from_value(body).map_err(|e| {
+            ApiError::BadRequest(Box::leak(format!("invalid product task patch: {e}").into_boxed_str()))
+        })?;
+        let task = pm_write::update_product_task(
+            &state.pool,
+            principal.tenant_id,
+            product_id,
+            task_id,
+            req,
+            &actor,
+        )
+        .await?;
+        return Ok((StatusCode::OK, Json(serialize_row(task)?)).into_response());
+    }
+    let req: UpdateTaskRequest = serde_json::from_value(body).map_err(|e| {
+        ApiError::BadRequest(Box::leak(format!("invalid task patch: {e}").into_boxed_str()))
+    })?;
+    let task = pm_write::update_task(&state.pool, task_id, req, &actor).await?;
+    Ok((StatusCode::OK, Json(serialize_row(task)?)).into_response())
 }
 
 /// `POST /v1/pm/projects/{project_id}/tasks/mark-ready`（DK-0 §7.4 / D-DK-8 / E5）：
