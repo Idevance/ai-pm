@@ -22,6 +22,9 @@ pub mod domain_object;
 pub mod execution;
 pub mod fingerprint;
 pub mod lifecycle;
+/// 成员协作执行面（member_team 模式；crate 内部使用——对外入口在
+/// [`orchestration`]）。DEV-TASK-168 T2。
+pub(crate) mod member;
 pub mod orchestration;
 pub mod refresh;
 pub mod workspace;

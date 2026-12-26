@@ -288,6 +288,9 @@ pub async fn heartbeat(
 /// 受 fence 保护的 Context Manifest 追加（每次实际 provider 调用一条；不可变，
 /// 重试产生新 call_no，不覆盖既有行）。返回 (id, call_no, created_at)。
 /// fencing 谓词挂在 Execution 行上：终态/过期/换手后零行插入。
+/// `member_key`（DEV-TASK-168 §8.3）：member 调用填成员键；plan/synthesis 填
+/// `goal_chat_team_lead`；single_lead 现状调用填 NULL。usage/latency 列由 T3
+/// 端口透传后填充（本层写 NULL）。
 #[allow(clippy::too_many_arguments)] // manifest 写入面字段齐写（S0 §5 契约），打包结构反增映射层
 pub async fn append_context_manifest(
     pool: &PgPool,
@@ -298,6 +301,7 @@ pub async fn append_context_manifest(
     lease_token: &str,
     provider_name: &str,
     model_name: &str,
+    member_key: Option<&str>,
     manifest: serde_json::Value,
     fingerprint: [u8; 32],
 ) -> Result<(Uuid, i32, DateTime<Utc>), FencingError> {
@@ -305,11 +309,11 @@ pub async fn append_context_manifest(
     let row: Option<(Uuid, i32, DateTime<Utc>)> = sqlx::query_as(
         "INSERT INTO goal_chat.context_manifest \
              (tenant_id, goal_chat_id, execution_id, call_no, provider_name, \
-              model_name, manifest, fingerprint) \
+              model_name, member_key, manifest, fingerprint) \
          SELECT $1, $2, $3, \
                 COALESCE((SELECT MAX(m.call_no) FROM goal_chat.context_manifest m \
                           WHERE m.tenant_id = $1 AND m.execution_id = $3), 0) + 1, \
-                $6, $7, $8, $9 \
+                $6, $7, $8, $9, $10 \
          WHERE EXISTS ( \
              SELECT 1 FROM goal_chat.execution e \
               WHERE e.id = $3 AND e.tenant_id = $1 AND e.goal_chat_id = $2 \
@@ -324,6 +328,7 @@ pub async fn append_context_manifest(
     .bind(token_hash.as_slice())
     .bind(provider_name)
     .bind(model_name)
+    .bind(member_key)
     .bind(manifest)
     .bind(fingerprint.as_slice())
     .fetch_optional(pool)
@@ -592,6 +597,8 @@ pub async fn fail_execution(
 /// Goal-chat 生命周期事务内嵌的执行终态化（complete/cancel 复用；V0.2 §3.7：
 /// 用户终态路径锁 GoalChat 后按稳定 ID 顺序终态化 queued/running 并清租约，
 /// 使迟到 Worker 从此 fencing 全部失败）。
+/// DEV-TASK-168 §10.2：同事务把非终态成员分派一并置 cancelled（finished_at
+/// 必填，满足 chk_ma_terminal_shape）。
 /// 必须在**已持有 GoalChat 行锁**的事务中调用。
 pub async fn terminalize_for_goal_chat(
     tx: &mut sqlx::PgConnection,
@@ -609,6 +616,18 @@ pub async fn terminalize_for_goal_chat(
     .bind(tenant_id)
     .bind(goal_chat_id)
     .fetch_all(&mut *tx)
+    .await?;
+    // 同事务：非终态成员分派 → cancelled（DEV-TASK-168 设计 §10.2）。
+    sqlx::query(
+        "UPDATE goal_chat.member_assignment \
+            SET status = 'cancelled', failure_code = NULL, failure_detail = NULL, \
+                finished_at = now(), updated_at = now() \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 \
+            AND status IN ('pending', 'running')",
+    )
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .execute(&mut *tx)
     .await?;
     Ok(ids)
 }

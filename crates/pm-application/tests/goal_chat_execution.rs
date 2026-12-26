@@ -535,6 +535,7 @@ async fn lifecycle_terminalize_supersedes_worker(pool: PgPool) {
         &c.lease_token,
         "p",
         "m",
+        None,
         serde_json::json!({}),
         [0u8; 32],
     )
@@ -582,6 +583,7 @@ async fn context_manifest_fenced_append(pool: PgPool) {
         &c.lease_token,
         "provider-a",
         "model-a",
+        None,
         serde_json::json!({"turn": 1}),
         [1u8; 32],
     )
@@ -597,6 +599,7 @@ async fn context_manifest_fenced_append(pool: PgPool) {
         &c.lease_token,
         "provider-a",
         "model-a",
+        None,
         serde_json::json!({"turn": 2}),
         [2u8; 32],
     )
@@ -615,6 +618,7 @@ async fn context_manifest_fenced_append(pool: PgPool) {
         "bad-token",
         "p",
         "m",
+        None,
         serde_json::json!({}),
         [3u8; 32],
     )
@@ -647,6 +651,7 @@ async fn context_manifest_fenced_append(pool: PgPool) {
         &c.lease_token,
         "p",
         "m",
+        None,
         serde_json::json!({}),
         [4u8; 32],
     )

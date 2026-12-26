@@ -1,0 +1,789 @@
+//! Goal-chat 成员协作（member_team 模式）流程测试（DEV-TASK-168 T2）。
+//!
+//! stub 模型 / stub 端口驱动 plan→members→synthesis 三段编排：
+//! - 计划落库 + 审计 + Manifest（phase/member_key）；
+//! - DAG 线性依赖与上游 findings 注入；
+//! - D7 失败隔离（resolve 失败 → failed + 下游 skipped → synthesis 降级）；
+//! - 成员输出修正重试 / 两次失败 → llm_output_unparseable；
+//! - 调用预算 12/预检 11：预算触发 → pending 批量 skipped → synthesis 照常；
+//! - D8-2：synthesis 的 discovery_query 被忽略且 Manifest 记录；
+//! - deadline 写入前置（§10.1）→ execution_deadline_exceeded；
+//! - 重领恢复步：completed 复用不重跑、running→pending 续跑；
+//! - need_members=false → 退化单调用路径（D8-1）。
+//! single_lead 回归由既有 goal_chat_execution / pm-api 四套件承载。
+
+use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
+use pm_application::goal_chat::execution;
+use pm_application::goal_chat::orchestration::{
+    run_member_execution, MemberTeamPorts, ModelFailure, ModelMeta, ModelTurn, RunOutcome,
+    TeamReplyModel,
+};
+use pm_application::goal_chat::{
+    append_user_message, create_goal_chat, ActingPrincipal, AppendMessageRequest,
+    CreateGoalChatRequest, GoalChatError, OwnerScope,
+};
+use sqlx::PgPool;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use uuid::Uuid;
+
+/// 项目 + 交互人类 principal（owning-Team 成员）+ Project-scoped Goal-chat。
+async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'static>) {
+    let boot = bootstrap_project(
+        pool,
+        BootstrapRequest {
+            project_code: code.to_string(),
+            project_name: code.to_string(),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    let principal = Uuid::new_v4();
+    sqlx::query("INSERT INTO core.principal (id, kind, display_name, is_active) VALUES ($1, 'human', 'member-test', true)")
+        .bind(principal)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) VALUES ($1, $2, $3, 'member')")
+        .bind(pm_domain::FIXTURE_TEAM)
+        .bind(principal)
+        .bind(pm_domain::SYSTEM_TENANT)
+        .execute(pool)
+        .await
+        .unwrap();
+    let acting = ActingPrincipal {
+        tenant_id: pm_domain::SYSTEM_TENANT,
+        principal_id: principal,
+        auth_mode: "interactive",
+    };
+    let gc = create_goal_chat(
+        pool,
+        &acting,
+        CreateGoalChatRequest {
+            owner_scope: OwnerScope::Project(boot.project_id),
+        },
+    )
+    .await
+    .unwrap();
+    (gc.id, gc.current_subject_id, acting)
+}
+
+async fn submit_message(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    gc_id: Uuid,
+    subject_id: Uuid,
+) -> (Uuid, Uuid) {
+    let outcome = append_user_message(
+        pool,
+        acting,
+        gc_id,
+        AppendMessageRequest {
+            subject_id,
+            client_submission_id: Uuid::new_v4(),
+            content: "触发协作".to_string(),
+            metadata: serde_json::json!({}),
+            attachments: serde_json::json!([]),
+        },
+    )
+    .await
+    .unwrap();
+    (outcome.message.id, outcome.execution.id)
+}
+
+fn meta(provider: &str) -> ModelMeta {
+    ModelMeta {
+        provider_name: provider.to_string(),
+        model_name: format!("{provider}-model"),
+        timeout: Duration::from_secs(30),
+    }
+}
+
+/// 脚本化 stub：按调用次序出队响应/失败（None = 取响应），并捕获全部 turns。
+#[derive(Clone)]
+struct ScriptedModel {
+    label: &'static str,
+    responses: Arc<Mutex<Vec<String>>>,
+    failures: Arc<Mutex<Vec<ModelFailure>>>,
+    captured: Arc<Mutex<Vec<Vec<String>>>>,
+}
+
+impl ScriptedModel {
+    fn new(label: &'static str) -> Self {
+        Self {
+            label,
+            responses: Arc::new(Mutex::new(Vec::new())),
+            failures: Arc::new(Mutex::new(Vec::new())),
+            captured: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn push(mut self, response: &str) -> Self {
+        self.responses.lock().unwrap().push(response.to_string());
+        self
+    }
+
+    fn push_failure(self, failure: ModelFailure) -> Self {
+        self.failures.lock().unwrap().push(failure);
+        self
+    }
+
+    fn calls(&self) -> usize {
+        self.captured.lock().unwrap().len()
+    }
+
+    fn last_user_turn(&self) -> String {
+        self.captured
+            .lock()
+            .unwrap()
+            .last()
+            .and_then(|t| t.get(1).cloned())
+            .unwrap_or_default()
+    }
+}
+
+#[async_trait::async_trait]
+impl TeamReplyModel for ScriptedModel {
+    async fn complete(
+        &self,
+        turns: Vec<ModelTurn>,
+        _timeout: Duration,
+    ) -> Result<String, ModelFailure> {
+        self.captured
+            .lock()
+            .unwrap()
+            .push(turns.iter().map(|t| t.content.clone()).collect());
+        if let Some(failure) = self.failures.lock().unwrap().first().cloned() {
+            self.failures.lock().unwrap().remove(0);
+            return Err(failure);
+        }
+        let mut responses = self.responses.lock().unwrap();
+        if responses.is_empty() {
+            panic!("[{}] 脚本耗尽：出现未预期的模型调用", self.label);
+        }
+        Ok(responses.remove(0))
+    }
+}
+
+/// 成员端口 stub：按 member_key 出队脚本化成员模型；可注入 resolve 失败。
+struct StubPorts {
+    member_models: Mutex<HashMap<String, Arc<ScriptedModel>>>,
+    resolve_failures: Mutex<HashMap<String, ModelFailure>>,
+    resolved: Mutex<Vec<String>>,
+}
+
+impl StubPorts {
+    fn new() -> Self {
+        Self {
+            member_models: Mutex::new(HashMap::new()),
+            resolve_failures: Mutex::new(HashMap::new()),
+            resolved: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn member(mut self, member_key: &str, model: ScriptedModel) -> Self {
+        self.member_models
+            .lock()
+            .unwrap()
+            .insert(member_key.to_string(), Arc::new(model));
+        self
+    }
+
+    fn resolve_failure(self, member_key: &str, failure: ModelFailure) -> Self {
+        self.resolve_failures
+            .lock()
+            .unwrap()
+            .insert(member_key.to_string(), failure);
+        self
+    }
+
+    fn resolved_keys(&self) -> Vec<String> {
+        self.resolved.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl MemberTeamPorts for StubPorts {
+    async fn resolve(
+        &self,
+        role_key: &str,
+    ) -> Result<(Arc<dyn TeamReplyModel>, ModelMeta), ModelFailure> {
+        self.resolved.lock().unwrap().push(role_key.to_string());
+        if let Some(failure) = self.resolve_failures.lock().unwrap().get(role_key) {
+            return Err(failure.clone());
+        }
+        let model: Arc<dyn TeamReplyModel> =
+            match self.member_models.lock().unwrap().get(role_key).cloned() {
+                Some(m) => m,
+                None => Arc::new(
+                    ScriptedModel::new("default-member")
+                        .push(&default_member_output("默认成员结论")),
+                ),
+            };
+        Ok((model, meta("member")))
+    }
+}
+
+fn default_member_output(conclusion: &str) -> String {
+    serde_json::json!({
+        "findings_markdown": conclusion,
+        "key_points": [conclusion],
+        "open_questions": [],
+        "confidence": "high",
+        "citations": []
+    })
+    .to_string()
+}
+
+fn plan_json(assignments: &[(&str, Vec<i32>, &str)]) -> String {
+    serde_json::json!({
+        "need_members": !assignments.is_empty(),
+        "reason": "测试计划",
+        "assignments": assignments.iter().map(|(key, deps, instruction)| serde_json::json!({
+            "member_key": key,
+            "instruction": instruction,
+            "depends_on": deps,
+            "context": if deps.is_empty() { "history" } else { "history+upstream" },
+        })).collect::<Vec<_>>()
+    })
+    .to_string()
+}
+
+fn envelope_json(reply: &str, discovery_query: Option<&str>) -> String {
+    serde_json::json!({
+        "reply": reply,
+        "goal_proposals": [],
+        "subject_suggestions": [],
+        "output_drafts": [],
+        "retain_action": serde_json::Value::Null,
+        "discovery_query": discovery_query,
+        "workspace_digest": serde_json::Value::Null,
+    })
+    .to_string()
+}
+
+async fn claim_one(pool: &PgPool, exec: Uuid) -> execution::ClaimedExecution {
+    execution::claim_next(pool, "member-team-test", 8)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|c| c.execution_id == exec)
+        .expect("execution claimable")
+}
+
+/// 参与记录（team_reply.metadata.goal_chat_envelope.participation）。
+async fn participation_of(pool: &PgPool, exec: Uuid) -> Vec<serde_json::Value> {
+    let value: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT metadata->'goal_chat_envelope'->'participation' \
+           FROM goal_chat.message \
+          WHERE execution_id = $1 AND message_kind = 'team_reply'",
+    )
+    .bind(exec)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    value
+        .map(|v| v.as_array().cloned().unwrap_or_default())
+        .unwrap_or_default()
+}
+
+async fn assignment_rows(
+    pool: &PgPool,
+    exec: Uuid,
+) -> Vec<(String, String, i32, Option<String>, Option<String>)> {
+    sqlx::query_as(
+        "SELECT member_key, status, attempt_count, result_findings, failure_code \
+           FROM goal_chat.member_assignment WHERE execution_id = $1 ORDER BY seq_no",
+    )
+    .bind(exec)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn manifest_phases(pool: &PgPool, exec: Uuid) -> Vec<(i32, Option<String>, String)> {
+    sqlx::query_as(
+        "SELECT call_no, member_key, manifest->>'phase' \
+           FROM goal_chat.context_manifest WHERE execution_id = $1 ORDER BY call_no",
+    )
+    .bind(exec)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+// ───────────────────────── 用例 ─────────────────────────
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn member_team_happy_path_linear_with_upstream_injection(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-HAPPY").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_json(&[
+                ("goal_chat_member_pm", vec![], "澄清意图与范围"),
+                (
+                    "goal_chat_member_qa",
+                    vec![1],
+                    "基于产品经理结论给出风险清单",
+                ),
+            ]))
+            .push(&envelope_json("统一团队回复", None)),
+    );
+    let pm_model = ScriptedModel::new("pm").push(&default_member_output("PM 结论：范围已澄清"));
+    let qa_model = ScriptedModel::new("qa").push(&default_member_output("QA 结论：两条风险"));
+    let ports = StubPorts::new()
+        .member("goal_chat_member_pm", pm_model.clone())
+        .member("goal_chat_member_qa", qa_model.clone());
+
+    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
+        .await
+        .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+
+    // 单条 team_reply + 参与 metadata（服务端注入）。
+    let participation = participation_of(&pool, exec).await;
+    assert_eq!(participation.len(), 2);
+    assert_eq!(participation[0]["member_key"], "goal_chat_member_pm");
+    assert_eq!(participation[0]["status"], "completed");
+    assert!(
+        participation[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("PM 结论"),
+        "summary 应为 findings 的 240 字符切片"
+    );
+    assert_eq!(participation[1]["status"], "completed");
+
+    // 分派行：双双完成；QA 的 attempt 由 start+无重试 = 1。
+    let rows = assignment_rows(&pool, exec).await;
+    assert_eq!(rows[0].0, "goal_chat_member_pm");
+    assert_eq!(rows[0].1, "completed");
+    assert_eq!(rows[0].2, 1);
+    assert_eq!(rows[1].0, "goal_chat_member_qa");
+    assert_eq!(rows[1].1, "completed");
+    // 上游 findings 注入 QA 的 user turn。
+    let qa_user = qa_model.last_user_turn();
+    assert!(
+        qa_user.contains("【上游成员 产品经理（goal_chat_member_pm）· findings】"),
+        "QA 上下文必须注入上游 findings 标题行：{qa_user}"
+    );
+    assert!(qa_user.contains("PM 结论：范围已澄清"));
+
+    // Manifest：plan(lead) → member(pm) → member(qa) → synthesis(lead)。
+    let phases = manifest_phases(&pool, exec).await;
+    assert_eq!(
+        phases,
+        vec![
+            (1, Some("goal_chat_team_lead".into()), "plan".into()),
+            (2, Some("goal_chat_member_pm".into()), "member".into()),
+            (3, Some("goal_chat_member_qa".into()), "member".into()),
+            (4, Some("goal_chat_team_lead".into()), "synthesis".into()),
+        ]
+    );
+
+    // 审计：plan_created 落 governance.audit_log（Project scope）。
+    let audits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance.audit_log WHERE action = 'goal_chat_member_plan_created'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audits, 1);
+
+    // 提示词回声：plan 系统提示 + synthesis 追加规则。
+    let lead_all = lead.captured.lock().unwrap().clone();
+    assert!(lead_all[0][0].contains("【规划协作】"));
+    assert!(lead_all.last().unwrap()[0].contains("团队协作补充规则"));
+    // synthesis 后无额外调用（lead = plan + synthesis = 2）。
+    assert_eq!(lead.calls(), 2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn plan_invalid_output_retries_once_then_succeeds(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-PLANFIX").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push("这不是 JSON")
+            .push(&plan_json(&[("goal_chat_member_pm", vec![], "分析")]))
+            .push(&envelope_json("回复", None)),
+    );
+    let ports = StubPorts::new().member(
+        "goal_chat_member_pm",
+        ScriptedModel::new("pm").push(&default_member_output("结论")),
+    );
+
+    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
+        .await
+        .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(lead.calls(), 3); // plan 修正 1 次 + synthesis
+    let phases = manifest_phases(&pool, exec).await;
+    assert_eq!(phases[0].2, "plan");
+    let attempts: String = sqlx::query_scalar(
+        "SELECT manifest->'extra'->>'plan_attempts' FROM goal_chat.context_manifest \
+          WHERE execution_id = $1 AND manifest->>'phase' = 'plan'",
+    )
+    .bind(exec)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(attempts, "2");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn plan_unparseable_after_two_attempts_fails_execution(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-PLANBAD").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(ScriptedModel::new("lead").push("坏输出一").push("坏输出二"));
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        &StubPorts::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, RunOutcome::Failed);
+    let (status, code): (String, String) =
+        sqlx::query_as("SELECT status, failure_code FROM goal_chat.execution WHERE id = $1")
+            .bind(exec)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "failed");
+    assert_eq!(code, "member_plan_unparseable");
+    let replies: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM goal_chat.message WHERE execution_id = $1 AND message_kind = 'team_reply'",
+    )
+    .bind(exec)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(replies, 0, "计划失败不得产出回复");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn need_members_false_delegates_to_single_lead_path(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-DIRECT").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(r#"{"need_members": false, "reason": "简单事实型问题", "assignments": []}"#)
+            .push("直接回复（纯文本，fail-open）"),
+    );
+    let ports = StubPorts::new();
+    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
+        .await
+        .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert!(ports.resolved_keys().is_empty(), "退化路径不得解析成员模型");
+    let phases = manifest_phases(&pool, exec).await;
+    assert_eq!(phases.len(), 2);
+    assert_eq!(phases[0].2, "plan");
+    assert_eq!(phases[1].2, "initial"); // 现状单调用路径（D8-1 含 discovery 语义）
+    assert_eq!(
+        phases[1].1, None,
+        "single_lead 的 initial 行 member_key 为 NULL"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn member_resolve_failure_isolated_and_downstream_skipped(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-ISOLATE").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_json(&[
+                ("goal_chat_member_architect", vec![], "可行性"),
+                ("goal_chat_member_qa", vec![1], "基于架构结论"),
+            ]))
+            .push(&envelope_json("降级回复：架构视角缺席", None)),
+    );
+    let ports = StubPorts::new()
+        .member(
+            "goal_chat_member_qa",
+            ScriptedModel::new("qa").push(&default_member_output("QA 结论")),
+        )
+        .resolve_failure(
+            "goal_chat_member_architect",
+            ModelFailure::Configuration("no credential".into()),
+        );
+
+    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
+        .await
+        .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed, "D7：synthesis 降级继续");
+
+    let rows = assignment_rows(&pool, exec).await;
+    assert_eq!(rows[0].1, "failed");
+    assert_eq!(rows[0].4.as_deref(), Some("model_configuration"));
+    assert_eq!(rows[1].1, "skipped");
+    assert_eq!(rows[1].4.as_deref(), Some("upstream_failed"));
+
+    let participation = participation_of(&pool, exec).await;
+    assert_eq!(participation[0]["status"], "failed");
+    assert_eq!(participation[1]["status"], "skipped");
+
+    let audits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance.audit_log WHERE action = 'goal_chat_member_assignment_failed'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audits, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn member_output_parse_retry_then_success(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-FIX").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_json(&[("goal_chat_member_pm", vec![], "分析")]))
+            .push(&envelope_json("回复", None)),
+    );
+    let pm_model = ScriptedModel::new("pm")
+        .push("oops")
+        .push(&default_member_output("修正后的结论"));
+    let ports = StubPorts::new().member("goal_chat_member_pm", pm_model);
+
+    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
+        .await
+        .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+    let rows = assignment_rows(&pool, exec).await;
+    assert_eq!(rows[0].1, "completed");
+    assert_eq!(rows[0].2, 2, "修正重试消耗第二次尝试");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn member_output_unparseable_twice_fails_and_skips_downstream(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-BADOUT").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_json(&[
+                ("goal_chat_member_pm", vec![], "分析"),
+                ("goal_chat_member_qa", vec![1], "复核"),
+            ]))
+            .push(&envelope_json("降级回复", None)),
+    );
+    let pm_model = ScriptedModel::new("pm").push("坏一").push("坏二");
+    let ports = StubPorts::new().member("goal_chat_member_pm", pm_model);
+
+    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
+        .await
+        .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+    let rows = assignment_rows(&pool, exec).await;
+    assert_eq!(rows[0].1, "failed");
+    assert_eq!(rows[0].4.as_deref(), Some("llm_output_unparseable"));
+    assert_eq!(rows[1].1, "skipped");
+    assert_eq!(rows[1].4.as_deref(), Some("upstream_failed"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn call_budget_exhaustion_skips_pending_and_synthesis_still_runs(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-BUDGET").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    // 预置 11 条成功 Manifest（call_no 1..=11）：plan 调用后将达 12 ≥ 预检阈值。
+    for call_no in 1..=11i32 {
+        sqlx::query(
+            "INSERT INTO goal_chat.context_manifest \
+               (tenant_id, goal_chat_id, execution_id, call_no, provider_name, model_name, \
+                member_key, status, manifest, fingerprint) \
+             VALUES ($1, $2, $3, $4, 'seed', 'seed-model', NULL, 'ok', '{\"phase\":\"history_seed\"}'::jsonb, $5)",
+        )
+        .bind(pm_domain::SYSTEM_TENANT)
+        .bind(gc)
+        .bind(exec)
+        .bind(call_no)
+        .bind(vec![0u8; 32])
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_json(&[
+                ("goal_chat_member_pm", vec![], "分析一"),
+                ("goal_chat_member_qa", vec![], "分析二"),
+            ]))
+            .push(&envelope_json("预算耗尽后的降级回复", None)),
+    );
+    let ports = StubPorts::new().member(
+        "goal_chat_member_pm",
+        ScriptedModel::new("pm").push(&default_member_output("不该发生")),
+    );
+
+    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
+        .await
+        .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed, "D7：synthesis 豁免预检");
+
+    let rows = assignment_rows(&pool, exec).await;
+    assert_eq!(rows[0].1, "skipped");
+    assert_eq!(rows[0].4.as_deref(), Some("call_budget_exhausted"));
+    assert_eq!(rows[1].1, "skipped");
+    assert_eq!(rows[1].4.as_deref(), Some("call_budget_exhausted"));
+    assert!(
+        ports.resolved_keys().is_empty(),
+        "预算触发的成员不得发起解析/调用"
+    );
+    let phases = manifest_phases(&pool, exec).await;
+    assert_eq!(phases.last().unwrap().2, "synthesis");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn synthesis_discovery_query_is_ignored_and_recorded(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-D8").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_json(&[("goal_chat_member_pm", vec![], "分析")]))
+            .push(&envelope_json("基于已有信息的回复", Some("历史成果"))),
+    );
+    let ports = StubPorts::new().member(
+        "goal_chat_member_pm",
+        ScriptedModel::new("pm").push(&default_member_output("PM 结论")),
+    );
+
+    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
+        .await
+        .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(
+        lead.calls(),
+        2,
+        "discovery 被忽略：不得出现第三轮 lead 调用"
+    );
+    let phases = manifest_phases(&pool, exec).await;
+    assert!(phases.iter().all(|(_, _, p)| p != "discovery_round"));
+    let ignored: String = sqlx::query_scalar(
+        "SELECT manifest->'extra'->>'discovery_ignored' FROM goal_chat.context_manifest \
+          WHERE execution_id = $1 AND manifest->>'phase' = 'synthesis'",
+    )
+    .bind(exec)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(ignored, "true");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn expired_deadline_blocks_member_start(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-DEADLINE").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    sqlx::query(
+        "UPDATE goal_chat.execution SET deadline_at = now() - interval '1 seconds' WHERE id = $1",
+    )
+    .bind(exec)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_json(&[("goal_chat_member_pm", vec![], "分析")]))
+            .push(&envelope_json("不应到达", None)),
+    );
+    let ports = StubPorts::new();
+
+    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
+        .await
+        .unwrap();
+    assert_eq!(outcome, RunOutcome::Failed);
+    let (status, code): (String, String) =
+        sqlx::query_as("SELECT status, failure_code FROM goal_chat.execution WHERE id = $1")
+            .bind(exec)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "failed");
+    assert_eq!(code, "execution_deadline_exceeded");
+    let rows = assignment_rows(&pool, exec).await;
+    assert!(
+        rows.is_empty(),
+        "入口预检在 plan 之前终态化：不落任何成员分派"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn resume_reuses_completed_assignments_and_reruns_running(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-RESUME").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    // 预置分派行：#1 completed（attempt=1）；#2 running（attempt=1，模拟 worker 中途崩溃）。
+    let plan_instruction = "分析";
+    sqlx::query(
+        "INSERT INTO goal_chat.member_assignment \
+           (tenant_id, goal_chat_id, execution_id, member_key, seq_no, instruction, depends_on, \
+            context_spec, status, attempt_count, result_findings, finished_at) \
+         VALUES ($1, $2, $3, 'goal_chat_member_pm', 1, $4, '{}', 'history', 'completed', 1, '预置结论（不得被覆盖）', now()), \
+                ($1, $2, $3, 'goal_chat_member_qa', 2, $4, ARRAY[1]::integer[], 'history+upstream', 'running', 1, NULL, NULL)",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(gc)
+    .bind(exec)
+    .bind(plan_instruction)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let claimed = claim_one(&pool, exec).await;
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_json(&[
+                ("goal_chat_member_pm", vec![], plan_instruction),
+                ("goal_chat_member_qa", vec![1], plan_instruction),
+            ]))
+            .push(&envelope_json("恢复后的统一回复", None)),
+    );
+    let qa_model = ScriptedModel::new("qa").push(&default_member_output("QA 续跑结论"));
+    let ports = StubPorts::new().member("goal_chat_member_qa", qa_model.clone());
+
+    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
+        .await
+        .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+
+    let rows = assignment_rows(&pool, exec).await;
+    assert_eq!(rows[0].1, "completed");
+    assert_eq!(
+        rows[0].3.as_deref(),
+        Some("预置结论（不得被覆盖）"),
+        "completed 节点重领后必须复用，绝不重跑"
+    );
+    assert_eq!(rows[0].2, 1, "completed 节点 attempt 不变");
+    assert_eq!(rows[1].1, "completed");
+    assert_eq!(rows[1].2, 2, "running→pending 恢复后续跑 attempt+1");
+    let qa_user = qa_model.last_user_turn();
+    assert!(
+        qa_user.contains("预置结论"),
+        "续跑 QA 必须看到上游既有 findings"
+    );
+}
