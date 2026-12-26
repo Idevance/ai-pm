@@ -426,17 +426,24 @@ async fn plan_invalid_output_retries_once_then_succeeds(pool: PgPool) {
         .unwrap();
     assert_eq!(outcome, RunOutcome::Completed);
     assert_eq!(lead.calls(), 3); // plan 修正 1 次 + synthesis
-    let phases = manifest_phases(&pool, exec).await;
-    assert_eq!(phases[0].2, "plan");
-    let attempts: String = sqlx::query_scalar(
-        "SELECT manifest->'extra'->>'plan_attempts' FROM goal_chat.context_manifest \
-          WHERE execution_id = $1 AND manifest->>'phase' = 'plan'",
+                                 // R-01：每次成功调用各占一行 plan Manifest（修正轮 accepted=false 原文入账）。
+    let plan_rows: Vec<(i32, Option<String>, bool, String)> = sqlx::query_as(
+        "SELECT call_no, manifest->'extra'->>'violation', (manifest->'extra'->>'accepted')::bool, \
+                manifest->'extra'->>'raw_output' \
+           FROM goal_chat.context_manifest \
+          WHERE execution_id = $1 AND manifest->>'phase' = 'plan' ORDER BY call_no",
     )
     .bind(exec)
-    .fetch_one(&pool)
+    .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(attempts, "2");
+    assert_eq!(plan_rows.len(), 2);
+    assert_eq!(plan_rows[0].2, false, "首轮修正行 accepted=false");
+    assert!(plan_rows[0].3.contains("这不是 JSON"), "plan 原文必须入账");
+    assert_eq!(plan_rows[1].2, true);
+    assert_eq!(plan_rows[1].1, None);
+    let phases = manifest_phases(&pool, exec).await;
+    assert_eq!(phases[0].2, "plan");
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -572,6 +579,20 @@ async fn member_output_parse_retry_then_success(pool: PgPool) {
     let rows = assignment_rows(&pool, exec).await;
     assert_eq!(rows[0].1, "completed");
     assert_eq!(rows[0].2, 2, "修正重试消耗第二次尝试");
+    // R-01：成员修正重试 = 两次成功调用两行 member Manifest（首轮原文入账）。
+    let member_rows: Vec<(bool, String)> = sqlx::query_as(
+        "SELECT (manifest->'extra'->>'accepted')::bool, manifest->'extra'->>'raw_output' \
+           FROM goal_chat.context_manifest \
+          WHERE execution_id = $1 AND manifest->>'phase' = 'member' ORDER BY call_no",
+    )
+    .bind(exec)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(member_rows.len(), 2);
+    assert_eq!(member_rows[0].0, false);
+    assert!(member_rows[0].1.contains("oops"), "首轮原文必须入账");
+    assert_eq!(member_rows[1].0, true);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -606,8 +627,11 @@ async fn member_output_unparseable_twice_fails_and_skips_downstream(pool: PgPool
 async fn call_budget_exhaustion_skips_pending_and_synthesis_still_runs(pool: PgPool) {
     let (gc, subject, acting) = fixture(&pool, "GC-MT-BUDGET").await;
     let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
-    // 预置 11 条成功 Manifest（call_no 1..=11）：plan 调用后将达 12 ≥ 预检阈值。
-    for call_no in 1..=11i32 {
+    // 预置 10 条成功 Manifest（call_no 1..=10）：plan 调用后账本达 11 ≥
+    // 成员段预检阈值（11）→ pending 批量 skipped + synthesis 照常（D7）。
+    // R-02 后 plan 段自带同预检：种 11 会在 plan 前短路（plan 段预算触发
+    // = 无成员无分派的直接 synthesis），成员段路径由种 10 覆盖。
+    for call_no in 1..=10i32 {
         sqlx::query(
             "INSERT INTO goal_chat.context_manifest \
                (tenant_id, goal_chat_id, execution_id, call_no, provider_name, model_name, \

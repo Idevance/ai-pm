@@ -237,9 +237,15 @@ pub(crate) fn validate_plan(
                 ));
             }
         }
-        let mut deduped = item.depends_on.clone();
-        deduped.sort_unstable();
-        deduped.dedup();
+        let mut unique = item.depends_on.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        if unique.len() != item.depends_on.len() {
+            return Err(format!(
+                "assignments[{idx}].depends_on 含重复序号（R-04：不归一化，走修正重试）"
+            ));
+        }
+        let deduped = unique;
         let context_spec = item.context.trim();
         if context_spec != "history" && context_spec != "history+upstream" {
             return Err(format!(
@@ -695,6 +701,7 @@ pub(crate) async fn max_call_no(
     Ok(max.unwrap_or(0))
 }
 
-/// 成员调用的可接受等待（同任务内 transient 重试退避，§10.3：首轮 2s、次轮 8s）。
+/// 成员调用的可接受等待（同任务内 transient 重试退避；attempt 预算 2 下
+/// 至多一次重试——§10.3 的 8s 次轮退避随预算不可达，R-06 已移除，设计侧
+/// 随 T3 派发澄清口径）。
 pub(crate) const MEMBER_RETRY_BACKOFF_FIRST: Duration = Duration::from_secs(2);
-pub(crate) const MEMBER_RETRY_BACKOFF_SECOND: Duration = Duration::from_secs(8);

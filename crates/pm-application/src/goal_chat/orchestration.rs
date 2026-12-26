@@ -985,6 +985,20 @@ pub async fn run_member_execution(
     let mut plan_attempts = 0usize;
     let (wire, plan_inputs) = loop {
         plan_attempts += 1;
+        // R-02（T2 评审）：预算预检覆盖每一次非 synthesis 调用（含 plan 与其
+        // 修正重试）。触发 → 跳过 plan 段直接 synthesis（无成员、无分派），
+        // 保持 D7「用户必得回复」。
+        if member::max_call_no(pool, &fence).await? >= MEMBER_NON_SYNTHESIS_BUDGET_FLOOR {
+            let empty = (
+                member::PlanWire {
+                    need_members: false,
+                    reason: Some("lifetime call budget exhausted before plan".to_string()),
+                    assignments: Vec::new(),
+                },
+                Vec::new(),
+            );
+            break empty;
+        }
         let raw = match lead_model
             .complete(plan_turns.clone(), lead_meta.timeout)
             .await
@@ -997,6 +1011,27 @@ pub async fn run_member_execution(
         }
         let outcome = parse_plan(&raw)
             .and_then(|wire| member::validate_plan(&wire, &catalog).map(|inputs| (wire, inputs)));
+        // R-01（T2 评审）：每次实际成功调用各落一行不可变 Manifest（CM-03），
+        // plan 原文入账（§6.2/D2 可审计的分派依据）。
+        let (accepted, violation) = match &outcome {
+            Ok(_) => (true, None),
+            Err(reason) => (false, Some(reason.clone())),
+        };
+        append_member_manifest(
+            pool,
+            claimed,
+            lead_meta,
+            "plan",
+            Some(TEAM_LEAD_ROLE_KEY),
+            &history,
+            serde_json::json!({
+                "attempt_no": plan_attempts,
+                "accepted": accepted,
+                "violation": violation,
+                "raw_output": raw,
+            }),
+        )
+        .await?;
         match outcome {
             Ok(pair) => break pair,
             Err(reason) if plan_attempts >= PLAN_MAX_ATTEMPTS => {
@@ -1048,20 +1083,6 @@ pub async fn run_member_execution(
         }
         tx.commit().await?;
     }
-    append_member_manifest(
-        pool,
-        claimed,
-        lead_meta,
-        "plan",
-        Some(TEAM_LEAD_ROLE_KEY),
-        &history,
-        serde_json::json!({
-            "need_members": need_members,
-            "reason": plan_reason,
-            "plan_attempts": plan_attempts,
-        }),
-    )
-    .await?;
 
     // ③b need_members=false → 退化单调用路径（现状含 discovery 行为；D8-1）。
     if !need_members {
@@ -1241,28 +1262,51 @@ pub async fn run_member_execution(
                 return Ok(RunOutcome::Requeued);
             }
             match call {
-                Ok(raw) => match parse_member_output(&raw) {
-                    Ok(out) => break MemberStep::Done(out),
-                    Err(reason) if attempts_used >= member::MAX_MEMBER_ATTEMPTS as usize => {
-                        break MemberStep::Unparseable(reason);
+                Ok(raw) => {
+                    // R-01（T2 评审）：每次成功调用各落一行 Manifest（CM-03），
+                    // 原始输出入账；accepted 标记该次是否通过严格解析。
+                    let parsed = parse_member_output(&raw);
+                    let accepted = parsed.is_ok();
+                    append_member_manifest(
+                        pool,
+                        claimed,
+                        &member_meta,
+                        "member",
+                        Some(&row.member_key),
+                        &history,
+                        serde_json::json!({
+                            "assignment_id": row.id,
+                            "seq_no": row.seq_no,
+                            "upstream": row.depends_on,
+                            "attempt_no": attempts_used,
+                            "accepted": accepted,
+                            "raw_output": raw,
+                        }),
+                    )
+                    .await?;
+                    match parsed {
+                        Ok(out) => break MemberStep::Done(out),
+                        Err(reason) if attempts_used >= member::MAX_MEMBER_ATTEMPTS as usize => {
+                            break MemberStep::Unparseable(reason);
+                        }
+                        Err(reason) => {
+                            attempts_used += 1;
+                            member::bump_assignment_attempt(pool, &fence, row.id)
+                                .await
+                                .map_err(map_fencing)?;
+                            member_turns.push(ModelTurn {
+                                role: "assistant".to_string(),
+                                content: raw.clone(),
+                            });
+                            member_turns.push(ModelTurn {
+                                role: "user".to_string(),
+                                content: format!(
+                                    "你上一次输出不是合法 JSON（解析错误：{reason}）。请重新只输出符合系统提示第 2 条结构的 JSON 对象，不要任何其他文字。"
+                                ),
+                            });
+                        }
                     }
-                    Err(reason) => {
-                        attempts_used += 1;
-                        member::bump_assignment_attempt(pool, &fence, row.id)
-                            .await
-                            .map_err(map_fencing)?;
-                        member_turns.push(ModelTurn {
-                            role: "assistant".to_string(),
-                            content: raw.clone(),
-                        });
-                        member_turns.push(ModelTurn {
-                            role: "user".to_string(),
-                            content: format!(
-                                "你上一次输出不是合法 JSON（解析错误：{reason}）。请重新只输出符合系统提示第 2 条结构的 JSON 对象，不要任何其他文字。"
-                            ),
-                        });
-                    }
-                },
+                }
                 Err(f) => {
                     let retryable = matches!(f, ModelFailure::Timeout | ModelFailure::Transient(_));
                     if retryable && attempts_used < member::MAX_MEMBER_ATTEMPTS as usize {
@@ -1290,21 +1334,6 @@ pub async fn run_member_execution(
                 )
                 .await
                 .map_err(map_fencing)?;
-                append_member_manifest(
-                    pool,
-                    claimed,
-                    &member_meta,
-                    "member",
-                    Some(&row.member_key),
-                    &history,
-                    serde_json::json!({
-                        "assignment_id": row.id,
-                        "seq_no": row.seq_no,
-                        "upstream": row.depends_on,
-                        "attempts": attempts_used,
-                    }),
-                )
-                .await?;
             }
             MemberStep::Unparseable(reason) => {
                 let mut tx = pool.begin().await?;
@@ -1458,6 +1487,17 @@ pub async fn run_member_execution(
         return Ok(RunOutcome::Requeued);
     }
     let mut envelope = parse_envelope(&raw, claimed.source_subject_id);
+    // R-05（T2 评审 / §10.1 字面）：synthesis finalize 前置 deadline 校验——
+    // 调用**期间**过期的交错在此收敛为准确终态码（成员写谓词已各自兜底）。
+    if member::execution_deadline_passed(pool, &fence).await? {
+        return member_fail_code(
+            pool,
+            claimed,
+            member::failure_code::EXECUTION_DEADLINE_EXCEEDED,
+            Some("execution deadline exceeded after synthesis call"),
+        )
+        .await;
+    }
     let discovery_ignored = envelope.discovery_query.is_some();
     // D8-2：member_team 的 synthesis 段不支持发现轮——忽略该键并在 Manifest 记录。
     envelope.discovery_query = None;
