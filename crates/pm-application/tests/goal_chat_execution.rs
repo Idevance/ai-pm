@@ -53,6 +53,7 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
         &acting,
         CreateGoalChatRequest {
             owner_scope: OwnerScope::Project(boot.project_id),
+            collaboration_mode: None,
         },
     )
     .await
