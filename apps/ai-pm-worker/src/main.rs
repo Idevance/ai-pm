@@ -793,8 +793,8 @@ async fn process_goal_chat_execution(
     claimed: pm_application::goal_chat::execution::ClaimedExecution,
 ) {
     use pm_application::goal_chat::orchestration::{run_execution, ModelMeta, GOAL_CHAT_ROLE_KEY};
-    let scope: Option<(Option<uuid::Uuid>, Option<uuid::Uuid>, Option<String>)> = sqlx::query_as(
-        "SELECT owner_project_id, owner_product_id, collaboration_mode \
+    let scope: Option<(Option<uuid::Uuid>, Option<uuid::Uuid>)> = sqlx::query_as(
+        "SELECT owner_project_id, owner_product_id \
          FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
     )
     .bind(claimed.tenant_id)
@@ -802,12 +802,9 @@ async fn process_goal_chat_execution(
     .fetch_optional(&pool)
     .await
     .unwrap_or(None);
-    let collaboration_mode = scope
-        .as_ref()
-        .and_then(|(_, _, m)| m.clone())
-        .unwrap_or_else(|| "single_lead".to_string());
+    let collaboration_mode = claimed.collaboration_mode.clone();
     let resolution = match scope {
-        Some((Some(project_id), _, _)) => {
+        Some((Some(project_id), _)) => {
             pm_application::team_llm_catalog::resolve_model_for_role(
                 &pool,
                 project_id,
@@ -815,7 +812,7 @@ async fn process_goal_chat_execution(
             )
             .await
         }
-        Some((None, Some(_), _)) => {
+        Some((None, Some(_))) => {
             pm_application::team_llm_catalog::resolve_model_for_role_tenant_scoped(
                 &pool,
                 claimed.tenant_id,
@@ -868,8 +865,8 @@ async fn process_goal_chat_execution(
             std::sync::Arc::new(CatalogMemberTeamPorts {
                 pool: pool.clone(),
                 tenant_id: claimed.tenant_id,
-                owner_project_id: scope.as_ref().and_then(|(p, _, _)| *p),
-                owner_product_id: scope.as_ref().and_then(|(_, pr, _)| *pr),
+                owner_project_id: scope.as_ref().and_then(|(p, _)| *p),
+                owner_product_id: scope.as_ref().and_then(|(_, pr)| *pr),
             });
         match pm_application::goal_chat::orchestration::run_member_execution(
             &pool, &claimed, &meta, &port, ports,

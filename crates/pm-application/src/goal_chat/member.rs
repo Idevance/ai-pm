@@ -77,7 +77,7 @@ impl Fence {
         }
     }
 
-    fn token_hash(&self) -> [u8; 32] {
+    pub(crate) fn token_hash(&self) -> [u8; 32] {
         hash_token(&self.lease_token)
     }
 }
@@ -452,8 +452,9 @@ pub(crate) async fn bump_assignment_attempt(
     Ok(())
 }
 
-/// running → completed（结果 + 参与基础数据落行；usage/latency 由 T3 透传，
-/// 本层写 NULL）。
+/// running → completed（结果 + usage/latency 记账落行——R-02：0083 列全链路
+/// 写入者；此前申报「由 T3 透传」与实际代码不符，本提交真正落地）。
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn complete_assignment(
     pool: &PgPool,
     fence: &Fence,
@@ -462,11 +463,15 @@ pub(crate) async fn complete_assignment(
     payload: &Value,
     provider_name: &str,
     model_name: &str,
+    usage_prompt_tokens: Option<i64>,
+    usage_completion_tokens: Option<i64>,
+    latency_ms: Option<i64>,
 ) -> Result<(), FencingError> {
     let updated = sqlx::query(
         "UPDATE goal_chat.member_assignment m \
             SET status = 'completed', result_findings = $5, result_payload = $6, \
                 provider_name = $7, model_name = $8, \
+                usage_prompt_tokens = $9, usage_completion_tokens = $10, latency_ms = $11, \
                 finished_at = now(), updated_at = now() \
           WHERE m.id = $4 AND m.tenant_id = $1 AND m.goal_chat_id = $2 AND m.execution_id = $3 \
             AND m.status = 'running' \
@@ -474,8 +479,8 @@ pub(crate) async fn complete_assignment(
                 SELECT 1 FROM goal_chat.execution e \
                  WHERE e.id = m.execution_id AND e.tenant_id = m.tenant_id \
                    AND e.goal_chat_id = m.goal_chat_id \
-                   AND e.status = 'running' AND e.claim_generation = $9 \
-                   AND e.lease_token_hash = $10 AND e.lease_expires_at > now() \
+                   AND e.status = 'running' AND e.claim_generation = $12 \
+                   AND e.lease_token_hash = $13 AND e.lease_expires_at > now() \
                    AND (e.deadline_at IS NULL OR e.deadline_at > now()))",
     )
     .bind(fence.tenant_id)
@@ -486,6 +491,9 @@ pub(crate) async fn complete_assignment(
     .bind(payload)
     .bind(provider_name)
     .bind(model_name)
+    .bind(usage_prompt_tokens)
+    .bind(usage_completion_tokens)
+    .bind(latency_ms)
     .bind(fence.claim_generation)
     .bind(fence.token_hash().as_slice())
     .execute(pool)

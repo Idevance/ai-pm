@@ -118,6 +118,7 @@ pub struct GoalChatView {
     pub owner_scope: OwnerScopeRef,
     pub status: String,
     pub current_subject_id: Uuid,
+    pub collaboration_mode: String,
     pub revision: i64,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
@@ -181,6 +182,7 @@ pub struct GoalChatRecord {
     pub owner_product_id: Option<Uuid>,
     pub status: String,
     pub current_subject_id: Uuid,
+    pub collaboration_mode: String,
     pub revision: i64,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
@@ -204,6 +206,7 @@ impl GoalChatRecord {
             owner_scope: self.owner_scope().as_ref(),
             status: self.status.clone(),
             current_subject_id: self.current_subject_id,
+            collaboration_mode: self.collaboration_mode.clone(),
             revision: self.revision,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -311,7 +314,7 @@ pub async fn load_goal_chat(
 ) -> Result<GoalChatRecord, GoalChatError> {
     let record: GoalChatRecord = sqlx::query_as(
         "SELECT id, owner_project_id, owner_product_id, status, current_subject_id, \
-                revision, created_at, updated_at \
+                collaboration_mode, revision, created_at, updated_at \
            FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
     )
     .bind(acting.tenant_id)
@@ -353,7 +356,7 @@ pub async fn create_goal_chat(
         None | Some("single_lead") => "single_lead",
         Some("member_team") => "member_team",
         Some(_) => {
-            return Err(GoalChatError::Validation("invalid_collaboration_mode"));
+            return Err(GoalChatError::Validation("invalid_goal_chat_request"));
         }
     };
     let (owner_project_id, owner_product_id) = req.owner_scope.split();
@@ -405,13 +408,14 @@ pub async fn create_goal_chat(
             Option<Uuid>,
             String,
             Uuid,
+            String,
             i64,
             chrono::DateTime<chrono::Utc>,
             chrono::DateTime<chrono::Utc>,
         ),
     >(
         "SELECT id, owner_project_id, owner_product_id, status, current_subject_id, \
-                revision, created_at, updated_at \
+                collaboration_mode, revision, created_at, updated_at \
            FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
     )
     .bind(acting.tenant_id)
@@ -424,9 +428,10 @@ pub async fn create_goal_chat(
         owner_product_id: record.2,
         status: record.3,
         current_subject_id: record.4,
-        revision: record.5,
-        created_at: record.6,
-        updated_at: record.7,
+        collaboration_mode: record.5,
+        revision: record.6,
+        created_at: record.7,
+        updated_at: record.8,
     }
     .view())
 }
@@ -442,7 +447,7 @@ pub async fn list_goal_chats(
     let (owner_project_id, owner_product_id) = scope.split();
     let rows: Vec<GoalChatRecord> = sqlx::query_as(
         "SELECT id, owner_project_id, owner_product_id, status, current_subject_id, \
-                revision, created_at, updated_at \
+                collaboration_mode, revision, created_at, updated_at \
            FROM goal_chat.goal_chat \
           WHERE tenant_id = $1 AND owner_project_id IS NOT DISTINCT FROM $2 \
             AND owner_product_id IS NOT DISTINCT FROM $3 \

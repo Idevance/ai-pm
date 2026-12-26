@@ -79,6 +79,8 @@ pub struct ClaimedExecution {
     pub source_subject_id: Uuid,
     pub source_message_id: Uuid,
     pub attempt_count: i32,
+    /// claim 事务内锁行读取（T3 TOCTOU 收敛：worker 路由用此值）。
+    pub collaboration_mode: String,
 }
 
 /// 32 字节随机 → 小写 hex（与 run_context::generate_lease_token 同管线，
@@ -251,6 +253,8 @@ async fn try_claim_one(
     // 复验通过才签发新 token/hash（明文只在领取返回值中）。
     let lease_token = generate_token()?;
     let token_hash = hash_token(&lease_token);
+    // collaboration_mode 属于 goal_chat.goal_chat（上方 SELECT 已读入本地变量）；
+    // 本 UPDATE 目标是 goal_chat.execution，其上无该列，不得进入 RETURNING。
     let updated: Option<(i64, DateTime<Utc>, Uuid, Uuid, i32)> = sqlx::query_as(
         "UPDATE goal_chat.execution \
             SET status = 'running', \
@@ -294,6 +298,7 @@ async fn try_claim_one(
         source_subject_id: subject_id,
         source_message_id: message_id,
         attempt_count: attempt,
+        collaboration_mode: collaboration_mode.clone(),
     }))
 }
 

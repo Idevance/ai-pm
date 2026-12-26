@@ -1514,12 +1514,22 @@ async fn run_single_member_task(
         },
     ];
     let mut attempts_used = 1usize;
+    let mut final_call_usage: (Option<i64>, Option<i64>) = (None, None);
+    let mut final_call_latency: Option<i64> = None;
     enum MemberStep {
         Done(member::MemberOutputWire),
         Unparseable(String),
         ModelFailed(ModelFailure),
+        /// RC-03（T2 复核）：任务体内每次调用前预算预检触发——该分派就地
+        /// skipped，波次收割后由主循环 skip_all_pending + 进 synthesis。
+        BudgetExhausted,
     }
     let step = loop {
+        // RC-03：预算预检覆盖任务体内每一次调用尝试（含修正重试）——
+        // 波次级预检在重试场景下不足以守住 §7.2 上限 12。
+        if member::max_call_no(pool, fence).await? >= MEMBER_NON_SYNTHESIS_BUDGET_FLOOR {
+            break MemberStep::BudgetExhausted;
+        }
         let member_started = std::time::Instant::now();
         let call = member_model
             .complete(member_turns.clone(), member_meta.timeout)
@@ -1546,6 +1556,8 @@ async fn run_single_member_task(
                 break MemberStep::ModelFailed(f);
             }
         };
+        final_call_usage = call_usage;
+        final_call_latency = member_latency;
         {
             // R-01（T2 评审）：每次成功调用各落一行 Manifest（CM-03），
             // 原始输出入账；accepted 标记该次是否通过严格解析。
@@ -1605,6 +1617,9 @@ async fn run_single_member_task(
                 &out.to_payload(),
                 &member_meta.provider_name,
                 &member_meta.model_name,
+                final_call_usage.0,
+                final_call_usage.1,
+                final_call_latency,
             )
             .await
             .map_err(map_fencing)?;
@@ -1665,6 +1680,47 @@ async fn run_single_member_task(
                 })),
             )
             .await?;
+            loop {
+                let n = member::skip_pending_dependents_tx(
+                    &mut tx,
+                    fence,
+                    member::failure_code::UPSTREAM_FAILED,
+                )
+                .await
+                .map_err(map_fencing)?;
+                if n == 0 {
+                    break;
+                }
+            }
+            tx.commit().await?;
+        }
+        MemberStep::BudgetExhausted => {
+            // RC-03：预算触发 → 本分派就地 skipped（§10.4：call_budget_exhausted
+            // 为 skipped 原因码；其下游由波次收割后的 skip 传播处理）。
+            let mut tx = pool.begin().await?;
+            sqlx::query(
+                "UPDATE goal_chat.member_assignment \
+                    SET status = 'skipped', failure_code = 'call_budget_exhausted', \
+                        failure_detail = 'lifetime call budget exhausted before attempt', \
+                        finished_at = now(), updated_at = now() \
+                  WHERE id = $4 AND tenant_id = $1 AND goal_chat_id = $2 AND execution_id = $3 \
+                    AND status = 'running' \
+                    AND EXISTS ( \
+                        SELECT 1 FROM goal_chat.execution e \
+                         WHERE e.id = $3 AND e.tenant_id = $1 AND e.goal_chat_id = $2 \
+                           AND e.status = 'running' AND e.claim_generation = $5 \
+                           AND e.lease_token_hash = $6 AND e.lease_expires_at > now() \
+                           AND (e.deadline_at IS NULL OR e.deadline_at > now()))",
+            )
+            .bind(fence.tenant_id)
+            .bind(fence.goal_chat_id)
+            .bind(fence.execution_id)
+            .bind(row.id)
+            .bind(fence.claim_generation)
+            .bind(fence.token_hash().as_slice())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| FencingError::Db)?;
             loop {
                 let n = member::skip_pending_dependents_tx(
                     &mut tx,
