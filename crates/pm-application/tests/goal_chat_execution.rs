@@ -536,6 +536,9 @@ async fn lifecycle_terminalize_supersedes_worker(pool: PgPool) {
         "p",
         "m",
         None,
+        None,
+        None,
+        None,
         serde_json::json!({}),
         [0u8; 32],
     )
@@ -584,6 +587,9 @@ async fn context_manifest_fenced_append(pool: PgPool) {
         "provider-a",
         "model-a",
         None,
+        None,
+        None,
+        None,
         serde_json::json!({"turn": 1}),
         [1u8; 32],
     )
@@ -599,6 +605,9 @@ async fn context_manifest_fenced_append(pool: PgPool) {
         &c.lease_token,
         "provider-a",
         "model-a",
+        None,
+        None,
+        None,
         None,
         serde_json::json!({"turn": 2}),
         [2u8; 32],
@@ -618,6 +627,9 @@ async fn context_manifest_fenced_append(pool: PgPool) {
         "bad-token",
         "p",
         "m",
+        None,
+        None,
+        None,
         None,
         serde_json::json!({}),
         [3u8; 32],
@@ -651,6 +663,9 @@ async fn context_manifest_fenced_append(pool: PgPool) {
         &c.lease_token,
         "p",
         "m",
+        None,
+        None,
+        None,
         None,
         serde_json::json!({}),
         [4u8; 32],
@@ -1017,12 +1032,19 @@ impl pm_application::goal_chat::orchestration::TeamReplyModel for TurnCapturingM
         &self,
         turns: Vec<pm_application::goal_chat::orchestration::ModelTurn>,
         _timeout: std::time::Duration,
-    ) -> Result<String, pm_application::goal_chat::orchestration::ModelFailure> {
+    ) -> Result<
+        pm_application::goal_chat::orchestration::ModelCompletion,
+        pm_application::goal_chat::orchestration::ModelFailure,
+    > {
         self.captured
             .lock()
             .unwrap()
             .push(turns.iter().map(|t| t.content.clone()).collect());
-        Ok(self.reply.clone())
+        Ok(pm_application::goal_chat::orchestration::ModelCompletion {
+            content: self.reply.clone(),
+            usage_prompt_tokens: None,
+            usage_completion_tokens: None,
+        })
     }
 }
 

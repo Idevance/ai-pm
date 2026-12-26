@@ -402,31 +402,39 @@ async fn main() {
         let goal_chat_sem =
             std::sync::Arc::new(tokio::sync::Semaphore::new(GOAL_CHAT_MAX_CONCURRENCY));
         loop {
+            // T0T1 评审 R-01 收口：permit 先于 claim——信号量满时阻塞在
+            // acquire（不领新租约），杜绝「已领取但排队等 permit」期间租约
+            // 空窗（无心跳续租 → 过期重领双耗预算）。逐条领取。
+            let mut permit = Some(
+                goal_chat_sem
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .expect("goal-chat semaphore closed"),
+            );
             match pm_application::goal_chat::execution::claim_next(
                 &goal_chat_pool,
                 "ai-pm-worker:goal-chat",
-                GOAL_CHAT_CLAIM_BATCH,
+                1,
             )
             .await
             {
-                Ok(batch) if batch.is_empty() => tokio::time::sleep(GOAL_CHAT_POLL).await,
+                Ok(batch) if batch.is_empty() => {
+                    drop(permit.take());
+                    tokio::time::sleep(GOAL_CHAT_POLL).await;
+                }
                 Ok(batch) => {
                     for claimed in batch {
                         let exec_pool = goal_chat_pool.clone();
-                        let permit = goal_chat_sem
-                            .clone()
-                            .acquire_owned()
-                            .await
-                            .expect("goal-chat semaphore closed");
+                        let permit = permit.take();
                         tokio::spawn(async move {
                             process_goal_chat_execution(exec_pool, claimed).await;
                             drop(permit);
                         });
                     }
-                    // 批内非空时不额外 sleep，立即回到 claim（串行吞吐优先）；
-                    // 信号量满时 acquire 在此排队，天然限流。
                 }
                 Err(e) => {
+                    drop(permit.take());
                     tracing::warn!(error = %e, "goal-chat claim failed; backing off");
                     tokio::time::sleep(GOAL_CHAT_POLL).await;
                 }
@@ -451,22 +459,29 @@ async fn main() {
         let refresh_sem =
             std::sync::Arc::new(tokio::sync::Semaphore::new(GOAL_CHAT_MAX_CONCURRENCY));
         loop {
+            // R-01 收口（同执行循环）：permit 先于 claim。
+            let mut permit = Some(
+                refresh_sem
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .expect("goal-chat refresh semaphore closed"),
+            );
             match pm_application::goal_chat::refresh::claim_next_cognition_refresh(
                 &refresh_pool,
                 "ai-pm-worker:goal-chat-cognition-refresh",
-                GOAL_CHAT_CLAIM_BATCH,
+                1,
             )
             .await
             {
-                Ok(batch) if batch.is_empty() => tokio::time::sleep(GOAL_CHAT_POLL).await,
+                Ok(batch) if batch.is_empty() => {
+                    drop(permit.take());
+                    tokio::time::sleep(GOAL_CHAT_POLL).await;
+                }
                 Ok(batch) => {
                     for claimed in batch {
                         let refresh_job_pool = refresh_pool.clone();
-                        let permit = refresh_sem
-                            .clone()
-                            .acquire_owned()
-                            .await
-                            .expect("goal-chat refresh semaphore closed");
+                        let permit = permit.take();
                         tokio::spawn(async move {
                             process_goal_chat_cognition_refresh(refresh_job_pool, claimed).await;
                             drop(permit);
@@ -474,6 +489,7 @@ async fn main() {
                     }
                 }
                 Err(e) => {
+                    drop(permit.take());
                     tracing::warn!(error = %e, "goal-chat cognition refresh claim failed; backing off");
                     tokio::time::sleep(GOAL_CHAT_POLL).await;
                 }
@@ -727,9 +743,12 @@ impl pm_application::goal_chat::orchestration::TeamReplyModel for GoalChatModelP
         &self,
         turns: Vec<pm_application::goal_chat::orchestration::ModelTurn>,
         timeout: std::time::Duration,
-    ) -> Result<String, pm_application::goal_chat::orchestration::ModelFailure> {
+    ) -> Result<
+        pm_application::goal_chat::orchestration::ModelCompletion,
+        pm_application::goal_chat::orchestration::ModelFailure,
+    > {
         use pm_ai::model::ModelError;
-        use pm_application::goal_chat::orchestration::ModelFailure;
+        use pm_application::goal_chat::orchestration::{ModelCompletion, ModelFailure};
         let chat_turns: Vec<pm_ai::conversation_model::ConversationTurn> = turns
             .into_iter()
             .map(|t| pm_ai::conversation_model::ConversationTurn::new(&t.role, t.content))
@@ -746,7 +765,11 @@ impl pm_application::goal_chat::orchestration::TeamReplyModel for GoalChatModelP
         )
         .await
         {
-            Ok(completion) => Ok(completion.content),
+            Ok(completion) => Ok(ModelCompletion {
+                content: completion.content,
+                usage_prompt_tokens: completion.usage.as_ref().map(|u| u.prompt_tokens),
+                usage_completion_tokens: completion.usage.as_ref().map(|u| u.completion_tokens),
+            }),
             Err(ModelError::Timeout) => Err(ModelFailure::Timeout),
             Err(ModelError::Unavailable(reason)) => {
                 // 明确 4xx = 确定性拒绝（重试无益）；其余传输失败按瞬时处理。
@@ -770,16 +793,21 @@ async fn process_goal_chat_execution(
     claimed: pm_application::goal_chat::execution::ClaimedExecution,
 ) {
     use pm_application::goal_chat::orchestration::{run_execution, ModelMeta, GOAL_CHAT_ROLE_KEY};
-    let scope: Option<(Option<uuid::Uuid>, Option<uuid::Uuid>)> = sqlx::query_as(
-        "SELECT owner_project_id, owner_product_id FROM goal_chat.goal_chat          WHERE tenant_id = $1 AND id = $2",
+    let scope: Option<(Option<uuid::Uuid>, Option<uuid::Uuid>, Option<String>)> = sqlx::query_as(
+        "SELECT owner_project_id, owner_product_id, collaboration_mode \
+         FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
     )
     .bind(claimed.tenant_id)
     .bind(claimed.goal_chat_id)
     .fetch_optional(&pool)
     .await
     .unwrap_or(None);
+    let collaboration_mode = scope
+        .as_ref()
+        .and_then(|(_, _, m)| m.clone())
+        .unwrap_or_else(|| "single_lead".to_string());
     let resolution = match scope {
-        Some((Some(project_id), _)) => {
+        Some((Some(project_id), _, _)) => {
             pm_application::team_llm_catalog::resolve_model_for_role(
                 &pool,
                 project_id,
@@ -787,7 +815,7 @@ async fn process_goal_chat_execution(
             )
             .await
         }
-        Some((None, Some(_))) => {
+        Some((None, Some(_), _)) => {
             pm_application::team_llm_catalog::resolve_model_for_role_tenant_scoped(
                 &pool,
                 claimed.tenant_id,
@@ -835,12 +863,93 @@ async fn process_goal_chat_execution(
             u64::try_from(resolved.timeout_secs).unwrap_or(120),
         ),
     };
-    match run_execution(&pool, &claimed, &meta, &port).await {
-        Ok(outcome) => {
-            tracing::info!(?outcome, execution = %claimed.execution_id, "goal-chat execution processed");
+    if collaboration_mode == "member_team" {
+        let ports = CatalogMemberTeamPorts {
+            pool: pool.clone(),
+            tenant_id: claimed.tenant_id,
+            owner_project_id: scope.as_ref().and_then(|(p, _, _)| *p),
+            owner_product_id: scope.as_ref().and_then(|(_, pr, _)| *pr),
+        };
+        match pm_application::goal_chat::orchestration::run_member_execution(
+            &pool, &claimed, &meta, &port, &ports,
+        )
+        .await
+        {
+            Ok(outcome) => {
+                tracing::info!(?outcome, execution = %claimed.execution_id, "goal-chat member_team execution processed");
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, execution = %claimed.execution_id, "goal-chat member_team execution errored");
+            }
         }
-        Err(e) => {
-            tracing::warn!(error = %e, execution = %claimed.execution_id, "goal-chat execution errored");
+    } else {
+        match run_execution(&pool, &claimed, &meta, &port).await {
+            Ok(outcome) => {
+                tracing::info!(?outcome, execution = %claimed.execution_id, "goal-chat execution processed");
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, execution = %claimed.execution_id, "goal-chat execution errored");
+            }
+        }
+    }
+}
+
+/// T3：成员协作端口——按成员 role_key 走与 Team Lead 相同的 OwnerScope
+/// 严格解析链（Project override → Team role policy → Team general；
+/// DEC-LLM-004 失败即 `ModelFailure::Configuration`，不静默降级）。
+struct CatalogMemberTeamPorts {
+    pool: PgPool,
+    tenant_id: uuid::Uuid,
+    owner_project_id: Option<uuid::Uuid>,
+    owner_product_id: Option<uuid::Uuid>,
+}
+
+#[async_trait::async_trait]
+impl pm_application::goal_chat::orchestration::MemberTeamPorts for CatalogMemberTeamPorts {
+    async fn resolve(
+        &self,
+        role_key: &str,
+    ) -> Result<
+        (
+            std::sync::Arc<dyn pm_application::goal_chat::orchestration::TeamReplyModel>,
+            pm_application::goal_chat::orchestration::ModelMeta,
+        ),
+        pm_application::goal_chat::orchestration::ModelFailure,
+    > {
+        use pm_application::goal_chat::orchestration::ModelFailure;
+        let resolution = match (self.owner_project_id, self.owner_product_id) {
+            (Some(project_id), _) => {
+                pm_application::team_llm_catalog::resolve_model_for_role(
+                    &self.pool, project_id, role_key,
+                )
+                .await
+            }
+            (None, Some(_)) => {
+                pm_application::team_llm_catalog::resolve_model_for_role_tenant_scoped(
+                    &self.pool,
+                    self.tenant_id,
+                    role_key,
+                )
+                .await
+            }
+            _ => return Err(ModelFailure::Configuration("owner scope missing".into())),
+        };
+        match resolution {
+            Ok(r) => Ok((
+                std::sync::Arc::new(GoalChatModelPort {
+                    endpoint: r.endpoint.clone(),
+                    api_key: r.api_key.clone(),
+                    model: r.model.clone(),
+                }),
+                pm_application::goal_chat::orchestration::ModelMeta {
+                    provider_name: format!("provider:{}", r.provider_id),
+                    model_name: r.model.clone(),
+                    timeout: std::time::Duration::from_secs(
+                        u64::try_from(r.timeout_secs).unwrap_or(120),
+                    ),
+                },
+            )),
+            Err(e) => Err(ModelFailure::Configuration(e.to_string())),
         }
     }
 }

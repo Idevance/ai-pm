@@ -151,7 +151,7 @@ impl TeamReplyModel for ScriptedModel {
         &self,
         turns: Vec<ModelTurn>,
         _timeout: Duration,
-    ) -> Result<String, ModelFailure> {
+    ) -> Result<pm_application::goal_chat::orchestration::ModelCompletion, ModelFailure> {
         self.captured
             .lock()
             .unwrap()
@@ -164,7 +164,11 @@ impl TeamReplyModel for ScriptedModel {
         if responses.is_empty() {
             panic!("[{}] 脚本耗尽：出现未预期的模型调用", self.label);
         }
-        Ok(responses.remove(0))
+        Ok(pm_application::goal_chat::orchestration::ModelCompletion {
+            content: responses.remove(0),
+            usage_prompt_tokens: None,
+            usage_completion_tokens: None,
+        })
     }
 }
 
@@ -729,19 +733,15 @@ async fn expired_deadline_blocks_member_start(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let claimed = claim_one(&pool, exec).await;
-
-    let lead = Arc::new(
-        ScriptedModel::new("lead")
-            .push(&plan_json(&[("goal_chat_member_pm", vec![], "分析")]))
-            .push(&envelope_json("不应到达", None)),
-    );
-    let ports = StubPorts::new();
-
-    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
+    // T3 复验 1（§10.1）：deadline 已过的执行在 claim 时即被终态化，
+    // 不签发租约——claim 返回空。
+    let claimed_list = execution::claim_next(&pool, "member-team-test", 8)
         .await
         .unwrap();
-    assert_eq!(outcome, RunOutcome::Failed);
+    assert!(
+        claimed_list.iter().all(|c| c.execution_id != exec),
+        "总账过期的执行不得被领取"
+    );
     let (status, code): (String, String) =
         sqlx::query_as("SELECT status, failure_code FROM goal_chat.execution WHERE id = $1")
             .bind(exec)
@@ -753,7 +753,7 @@ async fn expired_deadline_blocks_member_start(pool: PgPool) {
     let rows = assignment_rows(&pool, exec).await;
     assert!(
         rows.is_empty(),
-        "入口预检在 plan 之前终态化：不落任何成员分派"
+        "claim 时终态化：不落任何成员分派、无模型调用"
     );
 }
 

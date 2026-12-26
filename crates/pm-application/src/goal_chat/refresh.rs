@@ -778,7 +778,7 @@ pub async fn run_cognition_refresh(
             }
         }
     });
-    let model_result = model.complete(turns, meta.timeout).await;
+    let model_result = model.complete(turns, meta.timeout).await.map(|c| c.content);
     if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
         hb_task.abort();
         // 租约失效：不写任何终态（新持有者拥有该单）。

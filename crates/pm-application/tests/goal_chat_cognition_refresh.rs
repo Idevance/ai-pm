@@ -147,11 +147,18 @@ impl TeamReplyModel for StubRefreshModel {
         &self,
         _turns: Vec<pm_application::goal_chat::orchestration::ModelTurn>,
         _timeout: std::time::Duration,
-    ) -> Result<String, pm_application::goal_chat::orchestration::ModelFailure> {
+    ) -> Result<
+        pm_application::goal_chat::orchestration::ModelCompletion,
+        pm_application::goal_chat::orchestration::ModelFailure,
+    > {
         if let Some(f) = &self.failure {
             return Err(f.clone());
         }
-        Ok(self.response.clone().unwrap_or_default())
+        Ok(pm_application::goal_chat::orchestration::ModelCompletion {
+            content: self.response.clone().unwrap_or_default(),
+            usage_prompt_tokens: None,
+            usage_completion_tokens: None,
+        })
     }
 }
 
@@ -176,7 +183,10 @@ impl TeamReplyModel for CapturingModel {
         &self,
         turns: Vec<pm_application::goal_chat::orchestration::ModelTurn>,
         timeout: std::time::Duration,
-    ) -> Result<String, pm_application::goal_chat::orchestration::ModelFailure> {
+    ) -> Result<
+        pm_application::goal_chat::orchestration::ModelCompletion,
+        pm_application::goal_chat::orchestration::ModelFailure,
+    > {
         self.captured
             .lock()
             .unwrap()

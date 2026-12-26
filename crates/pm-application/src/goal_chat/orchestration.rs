@@ -58,6 +58,15 @@ pub const TEAM_SYSTEM_PROMPT: &str = r#"你是一个固定软件团队的统一�
 7. workspace_digest：维护当前主题的工作认知摘要（summary 为整体一句话摘要，可空；对象条目可含完整内容）；不得把它描述为权威定义，权威性/版本由服务端标注，你在该字段内的任何权威声明都不会被采信。
 8. 用户消息中标注的 [seq N] 是消息序号；source_message_ids 必须使用这些 uuid。"#;
 
+/// 单次模型调用的产物（DEV-TASK-168 T3 / P0-6：usage 停止丢弃，随调用
+/// 透传给 Context Manifest 记账）。
+#[derive(Debug, Clone)]
+pub struct ModelCompletion {
+    pub content: String,
+    pub usage_prompt_tokens: Option<i64>,
+    pub usage_completion_tokens: Option<i64>,
+}
+
 /// 编排层模型端口（worker 装配层以 pm-ai 的 chat-completions 端口实现）。
 #[async_trait::async_trait]
 pub trait TeamReplyModel: Send + Sync {
@@ -65,7 +74,7 @@ pub trait TeamReplyModel: Send + Sync {
         &self,
         turns: Vec<ModelTurn>,
         timeout: Duration,
-    ) -> Result<String, ModelFailure>;
+    ) -> Result<ModelCompletion, ModelFailure>;
 }
 
 #[derive(Debug, Clone)]
@@ -357,7 +366,9 @@ async fn run_single_lead_execution(
     // ③ 模型调用（timeout 由解析到的 Provider 配置给定）。心跳看护存活至
     // 全部调用轮次结束（含至多一轮受控发现）。
     let mut turns = turns;
+    let call_started = std::time::Instant::now();
     let outcome = model.complete(turns.clone(), meta.timeout).await;
+    let latency_ms = Some(call_started.elapsed().as_millis() as i64);
     if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
         // 租约已易主/失效：本 Worker 从此不得写库（V0.2 §5.3）。
         return Ok(RunOutcome::Requeued);
@@ -390,7 +401,12 @@ async fn run_single_lead_execution(
         };
 
     match outcome {
-        Ok(raw) => {
+        Ok(completion) => {
+            let raw = completion.content.clone();
+            let (usage_prompt, usage_completion) = (
+                completion.usage_prompt_tokens,
+                completion.usage_completion_tokens,
+            );
             let m1 = base_manifest("initial", None);
             append_context_manifest(
                 pool,
@@ -402,6 +418,9 @@ async fn run_single_lead_execution(
                 &meta.provider_name,
                 &meta.model_name,
                 None,
+                usage_prompt,
+                usage_completion,
+                latency_ms,
                 m1.clone(),
                 manifest_fingerprint(&m1)?,
             )
@@ -462,12 +481,17 @@ async fn run_single_lead_execution(
 请基于以上结果给出最终 JSON envelope（reply 必须非空）。"
                         ),
                     });
+                    let second_started = std::time::Instant::now();
                     let second = model.complete(turns.clone(), meta.timeout).await;
+                    let second_latency = Some(second_started.elapsed().as_millis() as i64);
                     if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
                         return Ok(RunOutcome::Requeued);
                     }
-                    let raw2 = match second {
-                        Ok(r) => r,
+                    let (raw2, second_usage) = match second {
+                        Ok(c) => (
+                            c.content,
+                            (c.usage_prompt_tokens, c.usage_completion_tokens),
+                        ),
                         Err(f) => {
                             return fail_execution_for(pool, claimed, &f).await;
                         }
@@ -483,6 +507,9 @@ async fn run_single_lead_execution(
                         &meta.provider_name,
                         &meta.model_name,
                         None,
+                        second_usage.0,
+                        second_usage.1,
+                        second_latency,
                         m2.clone(),
                         manifest_fingerprint(&m2)?,
                     )
@@ -838,6 +865,7 @@ fn member_manifest_json(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn append_member_manifest(
     pool: &PgPool,
     claimed: &super::execution::ClaimedExecution,
@@ -846,6 +874,9 @@ async fn append_member_manifest(
     member_key: Option<&str>,
     history: &[MessageView],
     extra: serde_json::Value,
+    usage_prompt_tokens: Option<i64>,
+    usage_completion_tokens: Option<i64>,
+    latency_ms: Option<i64>,
 ) -> Result<(), GoalChatError> {
     let manifest = member_manifest_json(claimed, history, phase, extra);
     append_context_manifest(
@@ -858,6 +889,9 @@ async fn append_member_manifest(
         &meta.provider_name,
         &meta.model_name,
         member_key,
+        usage_prompt_tokens,
+        usage_completion_tokens,
+        latency_ms,
         manifest.clone(),
         manifest_fingerprint(&manifest)?,
     )
@@ -999,11 +1033,16 @@ pub async fn run_member_execution(
             );
             break empty;
         }
-        let raw = match lead_model
+        let plan_started = std::time::Instant::now();
+        let plan_completion = lead_model
             .complete(plan_turns.clone(), lead_meta.timeout)
-            .await
-        {
-            Ok(r) => r,
+            .await;
+        let plan_latency = Some(plan_started.elapsed().as_millis() as i64);
+        let (raw, plan_usage) = match plan_completion {
+            Ok(c) => (
+                c.content,
+                (c.usage_prompt_tokens, c.usage_completion_tokens),
+            ),
             Err(f) => return fail_execution_for(pool, claimed, &f).await,
         };
         if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1030,6 +1069,9 @@ pub async fn run_member_execution(
                 "violation": violation,
                 "raw_output": raw,
             }),
+            plan_usage.0,
+            plan_usage.1,
+            plan_latency,
         )
         .await?;
         match outcome {
@@ -1267,58 +1309,19 @@ pub async fn run_member_execution(
             ModelFailed(ModelFailure),
         }
         let step = loop {
+            let member_started = std::time::Instant::now();
             let call = member_model
                 .complete(member_turns.clone(), member_meta.timeout)
                 .await;
+            let member_latency = Some(member_started.elapsed().as_millis() as i64);
             if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(RunOutcome::Requeued);
             }
-            match call {
-                Ok(raw) => {
-                    // R-01（T2 评审）：每次成功调用各落一行 Manifest（CM-03），
-                    // 原始输出入账；accepted 标记该次是否通过严格解析。
-                    let parsed = parse_member_output(&raw);
-                    let accepted = parsed.is_ok();
-                    append_member_manifest(
-                        pool,
-                        claimed,
-                        &member_meta,
-                        "member",
-                        Some(&row.member_key),
-                        &history,
-                        serde_json::json!({
-                            "assignment_id": row.id,
-                            "seq_no": row.seq_no,
-                            "upstream": row.depends_on,
-                            "attempt_no": attempts_used,
-                            "accepted": accepted,
-                            "raw_output": raw,
-                        }),
-                    )
-                    .await?;
-                    match parsed {
-                        Ok(out) => break MemberStep::Done(out),
-                        Err(reason) if attempts_used >= member::MAX_MEMBER_ATTEMPTS as usize => {
-                            break MemberStep::Unparseable(reason);
-                        }
-                        Err(reason) => {
-                            attempts_used += 1;
-                            member::bump_assignment_attempt(pool, &fence, row.id)
-                                .await
-                                .map_err(map_fencing)?;
-                            member_turns.push(ModelTurn {
-                                role: "assistant".to_string(),
-                                content: raw.clone(),
-                            });
-                            member_turns.push(ModelTurn {
-                                role: "user".to_string(),
-                                content: format!(
-                                    "你上一次输出不是合法 JSON（解析错误：{reason}）。请重新只输出符合系统提示第 2 条结构的 JSON 对象，不要任何其他文字。"
-                                ),
-                            });
-                        }
-                    }
-                }
+            let (raw, call_usage) = match call {
+                Ok(c) => (
+                    c.content,
+                    (c.usage_prompt_tokens, c.usage_completion_tokens),
+                ),
                 Err(f) => {
                     let retryable = matches!(f, ModelFailure::Timeout | ModelFailure::Transient(_));
                     if retryable && attempts_used < member::MAX_MEMBER_ATTEMPTS as usize {
@@ -1330,6 +1333,54 @@ pub async fn run_member_execution(
                         continue;
                     }
                     break MemberStep::ModelFailed(f);
+                }
+            };
+            {
+                // R-01（T2 评审）：每次成功调用各落一行 Manifest（CM-03），
+                // 原始输出入账；accepted 标记该次是否通过严格解析。
+                let parsed = parse_member_output(&raw);
+                let accepted = parsed.is_ok();
+                append_member_manifest(
+                    pool,
+                    claimed,
+                    &member_meta,
+                    "member",
+                    Some(&row.member_key),
+                    &history,
+                    serde_json::json!({
+                        "assignment_id": row.id,
+                        "seq_no": row.seq_no,
+                        "upstream": row.depends_on,
+                        "attempt_no": attempts_used,
+                        "accepted": accepted,
+                        "raw_output": raw,
+                    }),
+                    call_usage.0,
+                    call_usage.1,
+                    member_latency,
+                )
+                .await?;
+                match parsed {
+                    Ok(out) => break MemberStep::Done(out),
+                    Err(reason) if attempts_used >= member::MAX_MEMBER_ATTEMPTS as usize => {
+                        break MemberStep::Unparseable(reason);
+                    }
+                    Err(reason) => {
+                        attempts_used += 1;
+                        member::bump_assignment_attempt(pool, &fence, row.id)
+                            .await
+                            .map_err(map_fencing)?;
+                        member_turns.push(ModelTurn {
+                            role: "assistant".to_string(),
+                            content: raw.clone(),
+                        });
+                        member_turns.push(ModelTurn {
+                            role: "user".to_string(),
+                            content: format!(
+                                "你上一次输出不是合法 JSON（解析错误：{reason}）。请重新只输出符合系统提示第 2 条结构的 JSON 对象，不要任何其他文字。"
+                            ),
+                        });
+                    }
                 }
             }
         };
@@ -1488,11 +1539,16 @@ pub async fn run_member_execution(
             ),
         },
     ];
-    let raw = match lead_model
+    let synthesis_started = std::time::Instant::now();
+    let synthesis_completion = lead_model
         .complete(synthesis_turns.clone(), lead_meta.timeout)
-        .await
-    {
-        Ok(r) => r,
+        .await;
+    let synthesis_latency = Some(synthesis_started.elapsed().as_millis() as i64);
+    let (raw, synthesis_usage) = match synthesis_completion {
+        Ok(c) => (
+            c.content,
+            (c.usage_prompt_tokens, c.usage_completion_tokens),
+        ),
         Err(f) => return fail_execution_for(pool, claimed, &f).await,
     };
     if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1526,6 +1582,9 @@ pub async fn run_member_execution(
             "discovery_ignored": discovery_ignored,
             "participation_count": final_rows.len(),
         }),
+        synthesis_usage.0,
+        synthesis_usage.1,
+        synthesis_latency,
     )
     .await?;
     if envelope.reply.trim().is_empty() {

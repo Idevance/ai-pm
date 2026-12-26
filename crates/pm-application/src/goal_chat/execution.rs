@@ -19,6 +19,7 @@
 //! [`terminalize_for_goal_chat`] 复用本模块的终态语义）；模型调用与 Context
 //! Manifest 业务组装（S3 编排；本模块只提供受 fence 保护的 manifest 追加）。
 
+use super::orchestration::EXECUTION_DEADLINE_SECS;
 use super::{GoalChatError, MessageView};
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
@@ -137,14 +138,18 @@ async fn try_claim_one(
 ) -> Result<Option<ClaimedExecution>, GoalChatError> {
     let mut tx = pool.begin().await?;
     // 锁序第一步：GoalChat 行。非 Active 放弃（不给终态聚合的工作授租约）。
-    let gc_status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    let gc_row: Option<(String, String)> = sqlx::query_as(
+        "SELECT status, collaboration_mode FROM goal_chat.goal_chat \
+          WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
     )
     .bind(tenant_id)
     .bind(goal_chat_id)
     .fetch_optional(&mut *tx)
     .await?;
-    if gc_status.as_deref() != Some("active") {
+    let Some((gc_status, collaboration_mode)) = gc_row else {
+        return Ok(None);
+    };
+    if gc_status != "active" {
         return Ok(None);
     }
     // 锁序第二步：Execution 行（SKIP LOCKED：被并发 worker 持锁则拿不到行）。
@@ -192,6 +197,36 @@ async fn try_claim_one(
     if !reclaimable {
         return Ok(None);
     }
+    // 复验 1（T3 / §10.1）：member_team 总账过期 → 不授租约，直接终态化
+    //（行锁在手；queued/running 两态统一收敛，重领不重置总账）。
+    let deadline_passed: bool = sqlx::query_scalar(
+        "SELECT COALESCE(deadline_at <= now(), false) FROM goal_chat.execution \
+          WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .bind(execution_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if deadline_passed {
+        sqlx::query(
+            "UPDATE goal_chat.execution \
+                SET status = 'failed', finished_at = now(), \
+                    failure_code = 'execution_deadline_exceeded', \
+                    failure_detail = 'execution deadline exceeded; no new lease granted', \
+                    lease_token_hash = NULL, lease_owner = NULL, lease_expires_at = NULL, \
+                    updated_at = now() \
+              WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
+                AND status IN ('queued', 'running')",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .bind(execution_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(None);
+    }
     // 尝试预算（T0-2）：预算耗尽不签发新租约，就地终态化（事务持行锁，谓词按状态收敛）。
     if attempt_now >= MAX_EXECUTION_ATTEMPTS {
         sqlx::query(
@@ -224,6 +259,11 @@ async fn try_claim_one(
                 lease_owner = $5, \
                 lease_expires_at = now() + make_interval(secs => $6), \
                 attempt_count = attempt_count + 1, \
+                deadline_at = COALESCE( \
+                    deadline_at, \
+                    CASE WHEN $7 = 'member_team' \
+                         THEN now() + make_interval(secs => $8) \
+                         ELSE NULL END), \
                 updated_at = now() \
           WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
             AND status IN ('queued', 'running') \
@@ -236,6 +276,8 @@ async fn try_claim_one(
     .bind(token_hash.as_slice())
     .bind(lease_owner)
     .bind(LEASE_SECS)
+    .bind(&collaboration_mode)
+    .bind(i64::from(EXECUTION_DEADLINE_SECS))
     .fetch_optional(&mut *tx)
     .await?;
     let Some((generation, expires_at, subject_id, message_id, attempt)) = updated else {
@@ -302,6 +344,9 @@ pub async fn append_context_manifest(
     provider_name: &str,
     model_name: &str,
     member_key: Option<&str>,
+    usage_prompt_tokens: Option<i64>,
+    usage_completion_tokens: Option<i64>,
+    latency_ms: Option<i64>,
     manifest: serde_json::Value,
     fingerprint: [u8; 32],
 ) -> Result<(Uuid, i32, DateTime<Utc>), FencingError> {
@@ -309,11 +354,12 @@ pub async fn append_context_manifest(
     let row: Option<(Uuid, i32, DateTime<Utc>)> = sqlx::query_as(
         "INSERT INTO goal_chat.context_manifest \
              (tenant_id, goal_chat_id, execution_id, call_no, provider_name, \
-              model_name, member_key, manifest, fingerprint) \
+              model_name, member_key, usage_prompt_tokens, usage_completion_tokens, \
+              latency_ms, manifest, fingerprint) \
          SELECT $1, $2, $3, \
                 COALESCE((SELECT MAX(m.call_no) FROM goal_chat.context_manifest m \
                           WHERE m.tenant_id = $1 AND m.execution_id = $3), 0) + 1, \
-                $6, $7, $8, $9, $10 \
+                $6, $7, $8, $9, $10, $11, $12, $13 \
          WHERE EXISTS ( \
              SELECT 1 FROM goal_chat.execution e \
               WHERE e.id = $3 AND e.tenant_id = $1 AND e.goal_chat_id = $2 \
@@ -329,6 +375,9 @@ pub async fn append_context_manifest(
     .bind(provider_name)
     .bind(model_name)
     .bind(member_key)
+    .bind(usage_prompt_tokens)
+    .bind(usage_completion_tokens)
+    .bind(latency_ms)
     .bind(manifest)
     .bind(fingerprint.as_slice())
     .fetch_optional(pool)
