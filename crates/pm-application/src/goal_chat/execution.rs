@@ -19,6 +19,7 @@
 //! [`terminalize_for_goal_chat`] 复用本模块的终态语义）；模型调用与 Context
 //! Manifest 业务组装（S3 编排；本模块只提供受 fence 保护的 manifest 追加）。
 
+use super::orchestration::EXECUTION_DEADLINE_SECS;
 use super::{GoalChatError, MessageView};
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
@@ -29,8 +30,12 @@ use uuid::Uuid;
 pub const LEASE_SECS: i64 = 300;
 /// fenced heartbeat 周期（秒；显著小于 lease）。
 pub const HEARTBEAT_SECS: i64 = 60;
-/// 可重试失败的退避上限（秒；S0 §5 候选值，运行时预算由 Worker 配置裁决）。
+/// 可重试失败的退避上限（秒；S0 §5 候选值）。
 pub const BACKOFF_CAP_SECS: i64 = 300;
+/// 执行级尝试预算（T0-2 / P0-3）：超过后不再签发新租约，就地终态化
+/// `attempt_budget_exhausted`。旧注释称「运行时预算由 Worker 配置裁决」，
+/// 但 Worker 从未实现该上限——现以本常量收口（DEV-TASK-168 设计 §7.2）。
+pub(crate) const MAX_EXECUTION_ATTEMPTS: i32 = 5;
 
 /// 领取/续租/终态写入的 fencing 失败（零行更新：调用方必须停止一切 DB 写入）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -74,6 +79,8 @@ pub struct ClaimedExecution {
     pub source_subject_id: Uuid,
     pub source_message_id: Uuid,
     pub attempt_count: i32,
+    /// claim 事务内锁行读取（T3 TOCTOU 收敛：worker 路由用此值）。
+    pub collaboration_mode: String,
 }
 
 /// 32 字节随机 → 小写 hex（与 run_context::generate_lease_token 同管线，
@@ -133,19 +140,23 @@ async fn try_claim_one(
 ) -> Result<Option<ClaimedExecution>, GoalChatError> {
     let mut tx = pool.begin().await?;
     // 锁序第一步：GoalChat 行。非 Active 放弃（不给终态聚合的工作授租约）。
-    let gc_status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    let gc_row: Option<(String, String)> = sqlx::query_as(
+        "SELECT status, collaboration_mode FROM goal_chat.goal_chat \
+          WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
     )
     .bind(tenant_id)
     .bind(goal_chat_id)
     .fetch_optional(&mut *tx)
     .await?;
-    if gc_status.as_deref() != Some("active") {
+    let Some((gc_status, collaboration_mode)) = gc_row else {
+        return Ok(None);
+    };
+    if gc_status != "active" {
         return Ok(None);
     }
     // 锁序第二步：Execution 行（SKIP LOCKED：被并发 worker 持锁则拿不到行）。
-    let cand: Option<(String, Option<Vec<u8>>)> = sqlx::query_as(
-        "SELECT status, lease_token_hash FROM goal_chat.execution \
+    let cand: Option<(String, Option<Vec<u8>>, i32)> = sqlx::query_as(
+        "SELECT status, lease_token_hash, attempt_count FROM goal_chat.execution \
           WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
           FOR UPDATE SKIP LOCKED",
     )
@@ -154,7 +165,7 @@ async fn try_claim_one(
     .bind(execution_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((status, _old_hash)) = cand else {
+    let Some((status, _old_hash, attempt_now)) = cand else {
         return Ok(None);
     };
     // 复验（数据库时钟）：queued 已到期，或 running 租约已过期。
@@ -188,10 +199,62 @@ async fn try_claim_one(
     if !reclaimable {
         return Ok(None);
     }
+    // 复验 1（T3 / §10.1）：member_team 总账过期 → 不授租约，直接终态化
+    //（行锁在手；queued/running 两态统一收敛，重领不重置总账）。
+    let deadline_passed: bool = sqlx::query_scalar(
+        "SELECT COALESCE(deadline_at <= now(), false) FROM goal_chat.execution \
+          WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .bind(execution_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if deadline_passed {
+        sqlx::query(
+            "UPDATE goal_chat.execution \
+                SET status = 'failed', finished_at = now(), \
+                    failure_code = 'execution_deadline_exceeded', \
+                    failure_detail = 'execution deadline exceeded; no new lease granted', \
+                    lease_token_hash = NULL, lease_owner = NULL, lease_expires_at = NULL, \
+                    updated_at = now() \
+              WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
+                AND status IN ('queued', 'running')",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .bind(execution_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(None);
+    }
+    // 尝试预算（T0-2）：预算耗尽不签发新租约，就地终态化（事务持行锁，谓词按状态收敛）。
+    if attempt_now >= MAX_EXECUTION_ATTEMPTS {
+        sqlx::query(
+            "UPDATE goal_chat.execution \
+                SET status = 'failed', finished_at = now(), \
+                    failure_code = 'attempt_budget_exhausted', \
+                    failure_detail = 'execution attempt budget exhausted; no new lease granted', \
+                    lease_token_hash = NULL, lease_owner = NULL, lease_expires_at = NULL, \
+                    updated_at = now() \
+              WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
+                AND status IN ('queued', 'running')",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .bind(execution_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Ok(None);
+    }
 
     // 复验通过才签发新 token/hash（明文只在领取返回值中）。
     let lease_token = generate_token()?;
     let token_hash = hash_token(&lease_token);
+    // collaboration_mode 属于 goal_chat.goal_chat（上方 SELECT 已读入本地变量）；
+    // 本 UPDATE 目标是 goal_chat.execution，其上无该列，不得进入 RETURNING。
     let updated: Option<(i64, DateTime<Utc>, Uuid, Uuid, i32)> = sqlx::query_as(
         "UPDATE goal_chat.execution \
             SET status = 'running', \
@@ -200,6 +263,11 @@ async fn try_claim_one(
                 lease_owner = $5, \
                 lease_expires_at = now() + make_interval(secs => $6), \
                 attempt_count = attempt_count + 1, \
+                deadline_at = COALESCE( \
+                    deadline_at, \
+                    CASE WHEN $7 = 'member_team' \
+                         THEN now() + make_interval(secs => $8) \
+                         ELSE NULL END), \
                 updated_at = now() \
           WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
             AND status IN ('queued', 'running') \
@@ -212,6 +280,8 @@ async fn try_claim_one(
     .bind(token_hash.as_slice())
     .bind(lease_owner)
     .bind(LEASE_SECS)
+    .bind(&collaboration_mode)
+    .bind(i64::from(EXECUTION_DEADLINE_SECS))
     .fetch_optional(&mut *tx)
     .await?;
     let Some((generation, expires_at, subject_id, message_id, attempt)) = updated else {
@@ -228,6 +298,7 @@ async fn try_claim_one(
         source_subject_id: subject_id,
         source_message_id: message_id,
         attempt_count: attempt,
+        collaboration_mode: collaboration_mode.clone(),
     }))
 }
 
@@ -264,6 +335,9 @@ pub async fn heartbeat(
 /// 受 fence 保护的 Context Manifest 追加（每次实际 provider 调用一条；不可变，
 /// 重试产生新 call_no，不覆盖既有行）。返回 (id, call_no, created_at)。
 /// fencing 谓词挂在 Execution 行上：终态/过期/换手后零行插入。
+/// `member_key`（DEV-TASK-168 §8.3）：member 调用填成员键；plan/synthesis 填
+/// `goal_chat_team_lead`；single_lead 现状调用填 NULL。usage/latency 列由 T3
+/// 端口透传后填充（本层写 NULL）。
 #[allow(clippy::too_many_arguments)] // manifest 写入面字段齐写（S0 §5 契约），打包结构反增映射层
 pub async fn append_context_manifest(
     pool: &PgPool,
@@ -274,6 +348,10 @@ pub async fn append_context_manifest(
     lease_token: &str,
     provider_name: &str,
     model_name: &str,
+    member_key: Option<&str>,
+    usage_prompt_tokens: Option<i64>,
+    usage_completion_tokens: Option<i64>,
+    latency_ms: Option<i64>,
     manifest: serde_json::Value,
     fingerprint: [u8; 32],
 ) -> Result<(Uuid, i32, DateTime<Utc>), FencingError> {
@@ -281,11 +359,12 @@ pub async fn append_context_manifest(
     let row: Option<(Uuid, i32, DateTime<Utc>)> = sqlx::query_as(
         "INSERT INTO goal_chat.context_manifest \
              (tenant_id, goal_chat_id, execution_id, call_no, provider_name, \
-              model_name, manifest, fingerprint) \
+              model_name, member_key, usage_prompt_tokens, usage_completion_tokens, \
+              latency_ms, manifest, fingerprint) \
          SELECT $1, $2, $3, \
                 COALESCE((SELECT MAX(m.call_no) FROM goal_chat.context_manifest m \
                           WHERE m.tenant_id = $1 AND m.execution_id = $3), 0) + 1, \
-                $6, $7, $8, $9 \
+                $6, $7, $8, $9, $10, $11, $12, $13 \
          WHERE EXISTS ( \
              SELECT 1 FROM goal_chat.execution e \
               WHERE e.id = $3 AND e.tenant_id = $1 AND e.goal_chat_id = $2 \
@@ -300,11 +379,93 @@ pub async fn append_context_manifest(
     .bind(token_hash.as_slice())
     .bind(provider_name)
     .bind(model_name)
+    .bind(member_key)
+    .bind(usage_prompt_tokens)
+    .bind(usage_completion_tokens)
+    .bind(latency_ms)
     .bind(manifest)
     .bind(fingerprint.as_slice())
     .fetch_optional(pool)
     .await?;
     row.ok_or(FencingError::StaleClaim)
+}
+
+/// 预算门控版 manifest 追加（N-01 / T3T4 复核）：member 段波次并发下，
+/// 「预检 → 调用 → 落账」的 check-then-act 在两个并发成员间不再原子——
+/// 可能超出 §7.2 非合成上限 1 次，且并发 `MAX(call_no)+1` 双读同值会撞
+/// `uq_context_manifest_call` 唯一约束。本变体把预算判定并入落账语句本身：
+/// 事务内先 `FOR UPDATE` 锁 Execution 行（串行化同执行的并发落账，后续
+/// INSERT 的 MAX 读因此总看到已提交最新值），再以 `MAX(call_no) < budget_floor`
+/// 条件插入。返回 `Ok(None)` = 预算止步（§10.4：调用方按 call_budget_exhausted
+/// 处理该分派）；fence 失效仍返回 [`FencingError::StaleClaim`]；fence 谓词与
+/// [`append_context_manifest`] 完全一致。
+#[allow(clippy::too_many_arguments)]
+pub async fn append_context_manifest_gated(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    goal_chat_id: Uuid,
+    execution_id: Uuid,
+    claim_generation: i64,
+    lease_token: &str,
+    provider_name: &str,
+    model_name: &str,
+    member_key: Option<&str>,
+    usage_prompt_tokens: Option<i64>,
+    usage_completion_tokens: Option<i64>,
+    latency_ms: Option<i64>,
+    manifest: serde_json::Value,
+    fingerprint: [u8; 32],
+    budget_floor: i64,
+) -> Result<Option<(Uuid, i32, DateTime<Utc>)>, FencingError> {
+    let token_hash = hash_token(lease_token);
+    let mut tx = pool.begin().await?;
+    // 锁 Execution 行：fence 失效 → StaleClaim；并发落账在此串行化。
+    let fenced: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM goal_chat.execution \
+          WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
+            AND status = 'running' AND claim_generation = $4 \
+            AND lease_token_hash = $5 AND lease_expires_at > now() \
+          FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .bind(execution_id)
+    .bind(claim_generation)
+    .bind(token_hash.as_slice())
+    .fetch_optional(&mut *tx)
+    .await?;
+    if fenced.is_none() {
+        return Err(FencingError::StaleClaim);
+    }
+    let row: Option<(Uuid, i32, DateTime<Utc>)> = sqlx::query_as(
+        "INSERT INTO goal_chat.context_manifest \
+             (tenant_id, goal_chat_id, execution_id, call_no, provider_name, \
+              model_name, member_key, usage_prompt_tokens, usage_completion_tokens, \
+              latency_ms, manifest, fingerprint) \
+         SELECT $1, $2, $3, \
+                COALESCE((SELECT MAX(m.call_no) FROM goal_chat.context_manifest m \
+                          WHERE m.tenant_id = $1 AND m.execution_id = $3), 0) + 1, \
+                $4, $5, $6, $7, $8, $9, $10, $11 \
+         WHERE COALESCE((SELECT MAX(m2.call_no) FROM goal_chat.context_manifest m2 \
+                         WHERE m2.tenant_id = $1 AND m2.execution_id = $3), 0) < $12 \
+         RETURNING id, call_no, created_at",
+    )
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .bind(execution_id)
+    .bind(provider_name)
+    .bind(model_name)
+    .bind(member_key)
+    .bind(usage_prompt_tokens)
+    .bind(usage_completion_tokens)
+    .bind(latency_ms)
+    .bind(manifest)
+    .bind(fingerprint.as_slice())
+    .bind(budget_floor)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(row)
 }
 
 /// 最终团队回复内容（S2 机制层只承载内容；S3 编排负责由模型调用产出）。
@@ -522,7 +683,8 @@ pub async fn fail_execution(
                     lease_token_hash = NULL, lease_owner = NULL, lease_expires_at = NULL, \
                     updated_at = now() \
               WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
-                AND status = 'running' AND claim_generation = $4 AND lease_token_hash = $5",
+                AND status = 'running' AND claim_generation = $4 AND lease_token_hash = $5 \
+                AND lease_expires_at > now()",
         )
         .bind(tenant_id)
         .bind(goal_chat_id)
@@ -543,7 +705,8 @@ pub async fn fail_execution(
                     lease_token_hash = NULL, lease_owner = NULL, lease_expires_at = NULL, \
                     updated_at = now() \
               WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
-                AND status = 'running' AND claim_generation = $4 AND lease_token_hash = $5",
+                AND status = 'running' AND claim_generation = $4 AND lease_token_hash = $5 \
+                AND lease_expires_at > now()",
         )
         .bind(tenant_id)
         .bind(goal_chat_id)
@@ -566,6 +729,8 @@ pub async fn fail_execution(
 /// Goal-chat 生命周期事务内嵌的执行终态化（complete/cancel 复用；V0.2 §3.7：
 /// 用户终态路径锁 GoalChat 后按稳定 ID 顺序终态化 queued/running 并清租约，
 /// 使迟到 Worker 从此 fencing 全部失败）。
+/// DEV-TASK-168 §10.2：同事务把非终态成员分派一并置 cancelled（finished_at
+/// 必填，满足 chk_ma_terminal_shape）。
 /// 必须在**已持有 GoalChat 行锁**的事务中调用。
 pub async fn terminalize_for_goal_chat(
     tx: &mut sqlx::PgConnection,
@@ -583,6 +748,18 @@ pub async fn terminalize_for_goal_chat(
     .bind(tenant_id)
     .bind(goal_chat_id)
     .fetch_all(&mut *tx)
+    .await?;
+    // 同事务：非终态成员分派 → cancelled（DEV-TASK-168 设计 §10.2）。
+    sqlx::query(
+        "UPDATE goal_chat.member_assignment \
+            SET status = 'cancelled', failure_code = NULL, failure_detail = NULL, \
+                finished_at = now(), updated_at = now() \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 \
+            AND status IN ('pending', 'running')",
+    )
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .execute(&mut *tx)
     .await?;
     Ok(ids)
 }

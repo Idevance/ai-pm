@@ -175,6 +175,7 @@ async fn seed_hidden_side(pool: &PgPool, project_id: Uuid, owner: Uuid) -> (Uuid
         pool,
         &acting,
         CreateGoalChatRequest {
+            collaboration_mode: None,
             owner_scope: OwnerScope::Project(project_id),
         },
     )
@@ -595,7 +596,7 @@ impl TeamReplyModel for ScriptedModel {
         &self,
         turns: Vec<ModelTurn>,
         _timeout: std::time::Duration,
-    ) -> Result<String, ModelFailure2> {
+    ) -> Result<pm_application::goal_chat::orchestration::ModelCompletion, ModelFailure2> {
         self.captured.lock().unwrap().push(
             turns
                 .iter()
@@ -603,7 +604,11 @@ impl TeamReplyModel for ScriptedModel {
                 .collect(),
         );
         let next = self.responses.lock().unwrap().pop();
-        Ok(next.unwrap_or_default())
+        Ok(pm_application::goal_chat::orchestration::ModelCompletion {
+            content: next.unwrap_or_default(),
+            usage_prompt_tokens: None,
+            usage_completion_tokens: None,
+        })
     }
 }
 

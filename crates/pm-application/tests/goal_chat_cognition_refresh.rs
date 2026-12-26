@@ -61,6 +61,7 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
         &acting,
         CreateGoalChatRequest {
             owner_scope: OwnerScope::Project(boot.project_id),
+            collaboration_mode: None,
         },
     )
     .await
@@ -147,11 +148,18 @@ impl TeamReplyModel for StubRefreshModel {
         &self,
         _turns: Vec<pm_application::goal_chat::orchestration::ModelTurn>,
         _timeout: std::time::Duration,
-    ) -> Result<String, pm_application::goal_chat::orchestration::ModelFailure> {
+    ) -> Result<
+        pm_application::goal_chat::orchestration::ModelCompletion,
+        pm_application::goal_chat::orchestration::ModelFailure,
+    > {
         if let Some(f) = &self.failure {
             return Err(f.clone());
         }
-        Ok(self.response.clone().unwrap_or_default())
+        Ok(pm_application::goal_chat::orchestration::ModelCompletion {
+            content: self.response.clone().unwrap_or_default(),
+            usage_prompt_tokens: None,
+            usage_completion_tokens: None,
+        })
     }
 }
 
@@ -176,7 +184,10 @@ impl TeamReplyModel for CapturingModel {
         &self,
         turns: Vec<pm_application::goal_chat::orchestration::ModelTurn>,
         timeout: std::time::Duration,
-    ) -> Result<String, pm_application::goal_chat::orchestration::ModelFailure> {
+    ) -> Result<
+        pm_application::goal_chat::orchestration::ModelCompletion,
+        pm_application::goal_chat::orchestration::ModelFailure,
+    > {
         self.captured
             .lock()
             .unwrap()
@@ -1243,6 +1254,7 @@ async fn cross_project_object_never_leaks_into_refresh_payload(pool: PgPool) {
         &pool,
         &acting,
         CreateGoalChatRequest {
+            collaboration_mode: None,
             owner_scope: OwnerScope::Project(boot_a.project_id),
         },
     )
@@ -1446,6 +1458,7 @@ async fn stale_leaked_previous_version_is_never_propagated(pool: PgPool) {
         &pool,
         &acting,
         CreateGoalChatRequest {
+            collaboration_mode: None,
             owner_scope: OwnerScope::Project(boot_a.project_id),
         },
     )

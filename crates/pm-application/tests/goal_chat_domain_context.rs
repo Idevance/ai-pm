@@ -63,6 +63,7 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
         &acting,
         CreateGoalChatRequest {
             owner_scope: OwnerScope::Project(boot.project_id),
+            collaboration_mode: None,
         },
     )
     .await
@@ -234,6 +235,7 @@ async fn cross_scope_fixture(pool: &PgPool, code: &str) -> CrossScopeFixture {
         pool,
         &acting,
         CreateGoalChatRequest {
+            collaboration_mode: None,
             owner_scope: OwnerScope::Project(boot_a.project_id),
         },
     )
@@ -502,6 +504,7 @@ async fn product_scope_resolves_only_formally_linked_projects(pool: PgPool) {
         &f.acting,
         CreateGoalChatRequest {
             owner_scope: OwnerScope::Product(product_id),
+            collaboration_mode: None,
         },
     )
     .await

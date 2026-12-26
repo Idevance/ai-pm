@@ -22,6 +22,10 @@ pub mod domain_object;
 pub mod execution;
 pub mod fingerprint;
 pub mod lifecycle;
+/// 成员协作执行面（member_team 模式；crate 内部使用——对外入口在
+/// [`orchestration`]）。DEV-TASK-168 T2。
+pub(crate) mod member;
+pub mod ops;
 pub mod orchestration;
 pub mod refresh;
 pub mod workspace;
@@ -114,6 +118,7 @@ pub struct GoalChatView {
     pub owner_scope: OwnerScopeRef,
     pub status: String,
     pub current_subject_id: Uuid,
+    pub collaboration_mode: String,
     pub revision: i64,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
@@ -177,6 +182,7 @@ pub struct GoalChatRecord {
     pub owner_product_id: Option<Uuid>,
     pub status: String,
     pub current_subject_id: Uuid,
+    pub collaboration_mode: String,
     pub revision: i64,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
@@ -200,6 +206,7 @@ impl GoalChatRecord {
             owner_scope: self.owner_scope().as_ref(),
             status: self.status.clone(),
             current_subject_id: self.current_subject_id,
+            collaboration_mode: self.collaboration_mode.clone(),
             revision: self.revision,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -307,7 +314,7 @@ pub async fn load_goal_chat(
 ) -> Result<GoalChatRecord, GoalChatError> {
     let record: GoalChatRecord = sqlx::query_as(
         "SELECT id, owner_project_id, owner_product_id, status, current_subject_id, \
-                revision, created_at, updated_at \
+                collaboration_mode, revision, created_at, updated_at \
            FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
     )
     .bind(acting.tenant_id)
@@ -328,6 +335,10 @@ pub async fn load_goal_chat(
 #[derive(Debug, Deserialize)]
 pub struct CreateGoalChatRequest {
     pub owner_scope: OwnerScope,
+    /// 协作模式（DEV-TASK-168 §11.1；None/'single_lead' = 现状行为；
+    /// 'member_team' = 多成员协作。非法值 → Validation）。
+    #[serde(default)]
+    pub collaboration_mode: Option<String>,
 }
 
 /// 原子创建 Goal-chat + MainConversation + Root Subject。
@@ -341,6 +352,13 @@ pub async fn create_goal_chat(
     req: CreateGoalChatRequest,
 ) -> Result<GoalChatView, GoalChatError> {
     ensure_scope_access(pool, acting, req.owner_scope).await?;
+    let collaboration_mode = match req.collaboration_mode.as_deref() {
+        None | Some("single_lead") => "single_lead",
+        Some("member_team") => "member_team",
+        Some(_) => {
+            return Err(GoalChatError::Validation("invalid_goal_chat_request"));
+        }
+    };
     let (owner_project_id, owner_product_id) = req.owner_scope.split();
     let gc_id = Uuid::new_v4();
     let conversation_id = Uuid::new_v4();
@@ -350,8 +368,8 @@ pub async fn create_goal_chat(
     sqlx::query(
         "INSERT INTO goal_chat.goal_chat \
              (id, tenant_id, owner_project_id, owner_product_id, current_subject_id, \
-              status, created_by) \
-          VALUES ($1, $2, $3, $4, $5, 'active', $6)",
+              status, created_by, collaboration_mode) \
+          VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)",
     )
     .bind(gc_id)
     .bind(acting.tenant_id)
@@ -359,6 +377,7 @@ pub async fn create_goal_chat(
     .bind(owner_product_id)
     .bind(root_subject_id)
     .bind(acting.principal_id)
+    .bind(collaboration_mode)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
@@ -389,13 +408,14 @@ pub async fn create_goal_chat(
             Option<Uuid>,
             String,
             Uuid,
+            String,
             i64,
             chrono::DateTime<chrono::Utc>,
             chrono::DateTime<chrono::Utc>,
         ),
     >(
         "SELECT id, owner_project_id, owner_product_id, status, current_subject_id, \
-                revision, created_at, updated_at \
+                collaboration_mode, revision, created_at, updated_at \
            FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
     )
     .bind(acting.tenant_id)
@@ -408,9 +428,10 @@ pub async fn create_goal_chat(
         owner_product_id: record.2,
         status: record.3,
         current_subject_id: record.4,
-        revision: record.5,
-        created_at: record.6,
-        updated_at: record.7,
+        collaboration_mode: record.5,
+        revision: record.6,
+        created_at: record.7,
+        updated_at: record.8,
     }
     .view())
 }
@@ -426,7 +447,7 @@ pub async fn list_goal_chats(
     let (owner_project_id, owner_product_id) = scope.split();
     let rows: Vec<GoalChatRecord> = sqlx::query_as(
         "SELECT id, owner_project_id, owner_product_id, status, current_subject_id, \
-                revision, created_at, updated_at \
+                collaboration_mode, revision, created_at, updated_at \
            FROM goal_chat.goal_chat \
           WHERE tenant_id = $1 AND owner_project_id IS NOT DISTINCT FROM $2 \
             AND owner_product_id IS NOT DISTINCT FROM $3 \
@@ -683,6 +704,7 @@ pub async fn list_subject_messages(
         subject_id,
         after_sequence,
         limit,
+        false,
     )
     .await?;
     let next_cursor = if items.len() as i64 == limit {
@@ -696,6 +718,12 @@ pub async fn list_subject_messages(
 /// Subject 可见历史解析（权威实现；读面 REST 与 Worker 编排共用同一 resolver
 /// ——设计基线 §2.4「所有读取、LLM 上下文、执行恢复遵守同一服务端可见性规则」）。
 /// 无授权检查：调用方必须先完成自身入口的授权（REST 入口 / Worker fencing）。
+///
+/// `latest_window`（T0-2 / P0-2）：`false` = REST 游标分页语义（升序取
+/// after_sequence 之后最早 N 条，首屏从最早开始）；`true` = 编排上下文窗口
+/// （取可见集**最近** N 条，升序输出）——修复此前 `ORDER BY ASC LIMIT` 取到
+/// 「最早 40 条」、>40 条时触发消息被截掉的缺陷。可见 lineage 判定两条路径
+/// 完全一致，仅取数方向不同。
 pub(crate) async fn visible_history_rows(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -703,8 +731,10 @@ pub(crate) async fn visible_history_rows(
     subject_id: Uuid,
     after_sequence: Option<i64>,
     limit: i64,
+    latest_window: bool,
 ) -> Result<Vec<MessageView>, GoalChatError> {
-    sqlx::query_as(
+    let order_direction = if latest_window { "DESC" } else { "ASC" };
+    let inner = format!(
         "WITH RECURSIVE chain AS ( \
              SELECT s.id AS subject_id, NULL::bigint AS max_seq, \
                     s.parent_subject_id AS parent, s.fork_message_id AS fork_msg \
@@ -724,16 +754,22 @@ pub(crate) async fn visible_history_rows(
            WHERE m.tenant_id = $1 AND m.goal_chat_id = $2 \
              AND (c.max_seq IS NULL OR m.sequence <= c.max_seq) \
              AND ($4::bigint IS NULL OR m.sequence > $4) \
-           ORDER BY m.sequence LIMIT $5",
-    )
-    .bind(tenant_id)
-    .bind(goal_chat_id)
-    .bind(subject_id)
-    .bind(after_sequence)
-    .bind(limit)
-    .fetch_all(pool)
-    .await
-    .map_err(Into::into)
+           ORDER BY m.sequence {order_direction} LIMIT $5"
+    );
+    let sql = if latest_window {
+        format!("SELECT * FROM ({inner}) t ORDER BY t.sequence ASC")
+    } else {
+        inner
+    };
+    sqlx::query_as(&sql)
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .bind(subject_id)
+        .bind(after_sequence)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(Into::into)
 }
 
 // ───────────────────────────────────────────── 消息提交（HCI-07/08；V0.2 §3.4）

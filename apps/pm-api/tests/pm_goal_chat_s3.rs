@@ -345,11 +345,15 @@ impl TeamReplyModel for StubModel {
         &self,
         _turns: Vec<ModelTurn>,
         _timeout: std::time::Duration,
-    ) -> Result<String, ModelFailure> {
+    ) -> Result<pm_application::goal_chat::orchestration::ModelCompletion, ModelFailure> {
         if let Some(f) = &self.failure {
             return Err(f.clone());
         }
-        Ok(self.response.clone().unwrap_or_default())
+        Ok(pm_application::goal_chat::orchestration::ModelCompletion {
+            content: self.response.clone().unwrap_or_default(),
+            usage_prompt_tokens: None,
+            usage_completion_tokens: None,
+        })
     }
 }
 
