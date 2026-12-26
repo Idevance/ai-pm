@@ -33,8 +33,8 @@ use crate::tools::{
     self, AckCommandArgs, ClaimTaskArgs, ConfirmDocumentProposalArgs, DiscoveryCompleteArgs,
     DiscoveryGetArgs, DiscoverySubmitAnswersArgs, DiscoverySubmitFindingsArgs,
     DiscoverySubmitProposalArgs, ListTasksArgs, PollCommandsArgs, ProposeDocumentArgs,
-    ReportConsumptionArgs, ReportInteractionArgs, ReportProgressArgs, RunContextArgs,
-    SubmissionStatusArgs, SubmitDocumentArgs, SubmitEvidenceArgs, SubmitResultArgs,
+    ReportConsumptionArgs, ReportInteractionArgs, ReportProgressArgs, ResolveExecutionArgs,
+    RunContextArgs, SubmissionStatusArgs, SubmitDocumentArgs, SubmitEvidenceArgs, SubmitResultArgs,
     SubmitTechnicalDesignArgs, TaskContextArgs, ToolError, VetoDocumentRevisionArgs,
 };
 
@@ -126,6 +126,31 @@ impl PmMcpServer {
             async {
                 let caller = crate::caller::caller_from_ctx(&ctx)?;
                 tools::get_task_context(&self.pool, args, &caller).await
+            }
+            .await,
+        )
+    }
+
+    #[tool(
+        name = "pm_resolve_execution",
+        description = "Resolve an execution reference (the bootstrap_reference a dispatch \
+                       handed the harness, = the run id) to the authorized \
+                       (project_id, task_id, run_id, attempt) tuple plus the project name \
+                       and the task's working instructions (title/description). Resolution \
+                       happens inside AI-PM at call time under the caller's own visibility \
+                       predicates: an execution you cannot see answers not-found exactly \
+                       like a missing one. Chain pm_get_task_context with the returned \
+                       project_id/task_id for the full context snapshot."
+    )]
+    pub async fn resolve_execution(
+        &self,
+        Parameters(args): Parameters<ResolveExecutionArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Self::tool_result(
+            async {
+                let caller = crate::caller::caller_from_ctx(&ctx)?;
+                tools::resolve_execution(&self.pool, args, &caller).await
             }
             .await,
         )

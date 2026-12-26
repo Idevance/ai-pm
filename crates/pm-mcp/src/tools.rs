@@ -82,6 +82,16 @@ pub struct TaskContextArgs {
     pub task_ref: String,
 }
 
+/// Arguments of `pm_resolve_execution`（DEV-TASK-157 / D28-1）：执行引用解析
+/// ——bootstrap_reference（= `delivery.task_run` 主键）→ 授权可见的
+/// `(project_id, task_id, run_id, attempt)` 元组 + 任务工作上下文。
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ResolveExecutionArgs {
+    /// Execution reference the harness received as `bootstrap_reference`
+    /// (= `delivery.task_run.id`); the only required argument.
+    pub execution_id: Uuid,
+}
+
 /// Arguments of `pm_submit_document`: creates one Git-backed knowledge document.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SubmitDocumentArgs {
@@ -330,6 +340,61 @@ pub async fn get_task_context(
         "revision": row.revision,
         "requirement": row.requirement,
         "milestone": row.milestone,
+    }))
+}
+
+/// 执行引用解析（DEV-TASK-157，D28-1/D28-3；与 D27-2 逐字对齐：resolution to
+/// the exact (project, task, run, attempt) tuple happens only inside AI-PM at
+/// MCP time, under the caller's own authenticated identity and visibility
+/// predicates — selector, never an authorization）。入参仅 `execution_id`
+/// （= bootstrap_reference = `delivery.task_run` 主键），输出 = 授权可见的
+/// `(project_id, task_id, run_id, attempt)` 元组 + `project_name` + 任务工作
+/// 上下文（`task.title` / `task.description`，description 即 harness 工作指令）。
+///
+/// 可见性 = run 所属 project 在 caller 授权下的可见性：`ensure_member` 家族
+/// 复用（真人按 `CallerScope` 两支并集；`team_credential` 通道③走
+/// `require_project_member_for_team`——既有三层识别放行零弱化），不引入新
+/// 权限语义。不可见与不存在返回**同一错误体**（解析出的 project_id 绝不
+/// 回显——无存在性泄漏）。边界：TB-007（返回的是 caller 已授权可见的工作
+/// 上下文，非越权通道）；TB-013（无凭据值字段，设备凭据不进返回体）。
+pub async fn resolve_execution(
+    pool: &PgPool,
+    args: ResolveExecutionArgs,
+    caller: &CallerContext,
+) -> Result<Value, ToolError> {
+    let reference = pm_application::execution_resolve::resolve_execution(pool, args.execution_id)
+        .await
+        .map_err(|err| match err {
+            pm_application::execution_resolve::ExecutionResolveError::NotFound => {
+                ToolError::NotFound(format!(
+                    "execution {} not found (or not visible)",
+                    args.execution_id
+                ))
+            }
+            pm_application::execution_resolve::ExecutionResolveError::Db(e) => ToolError::Db(e),
+        })?;
+    // 可见性门在解析之后、任何字段返回之前。不可见 → 与未知 execution_id
+    // 同一错误体（NotFound 分支改写，不回显解析出的 project_id）；授权侧
+    // 基础设施失败保持 InvalidRequest，不伪装成 404。
+    ensure_member(pool, caller, reference.project_id)
+        .await
+        .map_err(|err| match err {
+            ToolError::NotFound(_) => ToolError::NotFound(format!(
+                "execution {} not found (or not visible)",
+                args.execution_id
+            )),
+            other => other,
+        })?;
+    Ok(json!({
+        "project_id": reference.project_id,
+        "task_id": reference.task_id,
+        "run_id": reference.run_id,
+        "attempt": reference.attempt_no,
+        "project_name": reference.project_name,
+        "task": {
+            "title": reference.title,
+            "description": reference.description,
+        },
     }))
 }
 

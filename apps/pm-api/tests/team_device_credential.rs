@@ -768,9 +768,10 @@ async fn c5_3_soft_deleted_project_is_not_found(pool: PgPool) {
     assert!(text.starts_with("not found:"), "{text}");
 }
 
-/// C5-4：`tools/list`——清单仍是 26 个，无新增。
+/// C5-4：`tools/list`——清单恰为 27 个（DEV-TASK-157 / D28-2：26→27 additive，
+/// 新增 `pm_resolve_execution`；除此之外无其他新增）。
 #[sqlx::test(migrations = "../../migrations")]
-async fn c5_4_tools_list_has_exactly_26_tools(pool: PgPool) {
+async fn c5_4_tools_list_has_exactly_27_tools(pool: PgPool) {
     let tenant = seed_tenant(&pool).await;
     let owner = seed_human(&pool, tenant, "owner-a").await;
     let team = seed_team(&pool, tenant, "team-a", owner).await;
@@ -782,7 +783,17 @@ async fn c5_4_tools_list_has_exactly_26_tools(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let (_, v) = body_json(response).await;
     let tools = v["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 26, "no new tools for team credentials");
+    assert_eq!(
+        tools.len(),
+        27,
+        "26 existing tools + pm_resolve_execution (DEV-TASK-157)"
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|t| t["name"] == json!("pm_resolve_execution")),
+        "the added resolution tool must be listed"
+    );
 }
 
 /// C5-5：写路径跨团队负向——对他团队项目 `pm_claim_task` / `pm_submit_result`
@@ -875,6 +886,109 @@ async fn c5_5_cross_team_write_paths_are_not_found(pool: PgPool) {
     .unwrap();
     assert_eq!(run_count, 1, "no new run rows");
     assert_eq!(leased, 0, "no lease was taken");
+}
+
+/// C5-6（DEV-TASK-157 / D28-2）：`pm_resolve_execution` 在通道③可用——本团队
+/// 项目的 Run 解析出授权元组 + 任务工作上下文；他团队项目的 Run 同一
+/// NotFound 语义（不泄露存在性）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn c5_6_resolve_execution_own_team_ok_other_team_not_found(pool: PgPool) {
+    let tenant = seed_tenant(&pool).await;
+    let owner = seed_human(&pool, tenant, "owner-a").await;
+    let team = seed_team(&pool, tenant, "team-a", owner).await;
+    let project = seed_project(&pool, tenant, team, "C5-6").await;
+    let task_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task \
+         (project_id, owner_project_id, title, description, status, revision, tenant_id) \
+         VALUES ($1, $1, 'resolve own team', 'harness working instruction', 'ready', 1, $2) \
+         RETURNING id",
+    )
+    .bind(project)
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let run_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task_run (project_id, task_id, attempt_no, status, tenant_id) \
+         VALUES ($1, $2, 1, 'queued', $3) RETURNING id",
+    )
+    .bind(project)
+    .bind(task_id)
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let app = app(pool.clone());
+    let token = interactive_token("owner-a");
+    let (_, plaintext) = seed_team_credential(&app, &pool, &token, team, "harness-14").await;
+
+    // 本团队：解析成功，字段齐全。
+    let response = app
+        .clone()
+        .oneshot(mcp_tool_call(
+            &plaintext,
+            "pm_resolve_execution",
+            json!({ "execution_id": run_id }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let (_, v) = body_json(response).await;
+    assert!(
+        !v["result"]["isError"].as_bool().unwrap_or(false),
+        "own-team run must resolve: {v}"
+    );
+    let resolved = &v["result"]["structuredContent"];
+    assert_eq!(resolved["project_id"], json!(project));
+    assert_eq!(resolved["task_id"], json!(task_id));
+    assert_eq!(resolved["run_id"], json!(run_id));
+    assert_eq!(resolved["attempt"], json!(1));
+    assert_eq!(
+        resolved["task"]["description"],
+        json!("harness working instruction")
+    );
+
+    // 他团队：同一 NotFound 语义（NotFound 渲染词表 `not found: `）。
+    let other_owner = seed_human(&pool, tenant, "owner-b").await;
+    let team_b = seed_team(&pool, tenant, "team-b", other_owner).await;
+    let other_project = seed_project(&pool, tenant, team_b, "C5-6-B").await;
+    let other_task: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task \
+         (project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $1, 'other team work', 'ready', 1, $2) RETURNING id",
+    )
+    .bind(other_project)
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let other_run: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task_run (project_id, task_id, attempt_no, status, tenant_id) \
+         VALUES ($1, $2, 1, 'queued', $3) RETURNING id",
+    )
+    .bind(other_project)
+    .bind(other_task)
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let response = app
+        .oneshot(mcp_tool_call(
+            &plaintext,
+            "pm_resolve_execution",
+            json!({ "execution_id": other_run }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let (is_error, text) = tool_result_text(response).await;
+    assert!(is_error, "other-team run must not be visible");
+    assert!(
+        text.starts_with("not found:"),
+        "must read as not found: {text}"
+    );
 }
 
 // ─────────────────────────────────────────────── C-6 正式人工决策

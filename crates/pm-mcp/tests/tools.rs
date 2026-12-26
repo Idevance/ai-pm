@@ -481,6 +481,8 @@ async fn streamable_http_smoke_lists_tools_and_serves_calls(pool: PgPool) {
             "pm_report_consumption",
             "pm_report_interaction",
             "pm_report_progress",
+            // DEV-TASK-157（D28-1/D28-2）：执行引用解析工具（26→27 additive）。
+            "pm_resolve_execution",
             "pm_submit_document",
             "pm_submit_evidence",
             "pm_submit_result",
