@@ -991,6 +991,225 @@ async fn c5_6_resolve_execution_own_team_ok_other_team_not_found(pool: PgPool) {
     );
 }
 
+/// C5-7（DEV-TASK-163 / D29-1）：SEM 已受理的 queued Run（`executor_kind='sem'`
+/// + `sem_request_id` 已持久化）经通道③ `pm_claim_task` **放行 harness 认领**——
+/// 签发真租约（attempt 5/6 在此恒 conflict，断点 H 修复的端到端证据）；
+/// `pm_report_progress` 凭租约续租推进。他团队项目的 SEM Run 保持 NotFound
+/// （不泄露存在性，与 resolve 同款可见性谓词）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn c5_7_sem_run_claim_and_progress_over_team_credential(pool: PgPool) {
+    let tenant = seed_tenant(&pool).await;
+    let owner = seed_human(&pool, tenant, "owner-a").await;
+    let team = seed_team(&pool, tenant, "team-a", owner).await;
+    let project = seed_project(&pool, tenant, team, "C5-7").await;
+    // 可领取性判定 4~6 前置：dev_agent 指派 + verified 可写仓 + 基线可解析。
+    let agent: Uuid = sqlx::query_scalar(
+        "INSERT INTO core.principal (kind, display_name) VALUES ('dev_agent', 'harness') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // 执行主体锚（P4-ORG Phase 4）：agent 职能行落 ai.project_agent_member；
+    // principal.kind='dev_agent' + role_kind='developer'（bootstrap 同款形态）。
+    sqlx::query(
+        "INSERT INTO ai.project_agent_member (tenant_id, project_id, principal_id, role_kind) \
+         VALUES ($1, $2, $3, 'developer')",
+    )
+    .bind(tenant)
+    .bind(project)
+    .bind(agent)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let task_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task \
+         (project_id, owner_project_id, title, description, status, revision, assignee_id, tenant_id) \
+         VALUES ($1, $1, 'sem harness task', 'harness working instruction', 'ready', 1, $2, $3) \
+         RETURNING id",
+    )
+    .bind(project)
+    .bind(agent)
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let repo_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO integration.project_repository (project_id, name, url, status, head_commit_sha, tenant_id) \
+         VALUES ($1, 'web', 'git@host:c5-7', 'verified', 'headsha', $2) RETURNING id",
+    )
+    .bind(project)
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO delivery.task_repository \
+         (task_id, project_id, repository_id, write_access, base_ref, base_commit, tenant_id) \
+         VALUES ($1, $2, $3, true, 'main', 'headsha', $4)",
+    )
+    .bind(task_id)
+    .bind(project)
+    .bind(repo_id)
+    .bind(tenant)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // SEM 受理形态：executor_kind='sem' + sem_request_id 已持久化（dispatch 落账同款）。
+    let run_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task_run \
+         (project_id, task_id, attempt_no, status, executor_kind, sem_request_id, tenant_id) \
+         VALUES ($1, $2, 1, 'queued', 'sem', $3, $4) RETURNING id",
+    )
+    .bind(project)
+    .bind(task_id)
+    .bind(Uuid::new_v4())
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let app = app(pool.clone());
+    let token = interactive_token("owner-a");
+    let (device_id, plaintext) =
+        seed_team_credential(&app, &pool, &token, team, "harness-15").await;
+
+    // 本团队：SEM queued Run 认领成功，签发真租约（通道②同款 client:{device_id} 身份）。
+    let response = app
+        .clone()
+        .oneshot(mcp_tool_call(
+            &plaintext,
+            "pm_claim_task",
+            json!({
+                "project_id": project,
+                "task_id": task_id,
+                "client_name": "opencode-harness",
+                "client_version": "1.0.0"
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let (_, v) = body_json(response).await;
+    assert!(
+        !v["result"]["isError"].as_bool().unwrap_or(false),
+        "SEM queued run must be claimable over the MCP tool face: {v}"
+    );
+    let claimed = &v["result"]["structuredContent"];
+    assert_eq!(claimed["run_id"], json!(run_id));
+    assert_eq!(claimed["lease_generation"], json!(1));
+    assert_eq!(
+        claimed["lease_owner"],
+        json!(format!("client:{device_id}")),
+        "channel 3 device identity stamps lease_owner"
+    );
+    let lease_token = claimed["lease_token"].as_str().unwrap().to_string();
+    let stored: (String, Option<Uuid>) =
+        sqlx::query_as("SELECT status, sem_request_id FROM delivery.task_run WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored.0, "claimed");
+    assert!(
+        stored.1.is_some(),
+        "SEM acceptance ledger survives the claim"
+    );
+    let task_status: String = sqlx::query_scalar("SELECT status FROM delivery.task WHERE id = $1")
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(task_status, "claimed");
+
+    // 续租：pm_report_progress 凭真租约推进（首报 started → 任务 running）。
+    let response = app
+        .clone()
+        .oneshot(mcp_tool_call(
+            &plaintext,
+            "pm_report_progress",
+            json!({
+                "project_id": project,
+                "run_id": run_id,
+                "lease_token": lease_token,
+                "lease_generation": 1,
+                "stage": "started",
+                "note": "harness bootstrapped",
+                "blocked": false
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let (_, v) = body_json(response).await;
+    assert!(
+        !v["result"]["isError"].as_bool().unwrap_or(false),
+        "lease renewal must work on the SEM-claimed run: {v}"
+    );
+    let task_status: String = sqlx::query_scalar("SELECT status FROM delivery.task WHERE id = $1")
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(task_status, "running");
+
+    // 他团队：SEM Run 同一 NotFound 语义（不可见 ≠ 403，无存在性泄漏）。
+    let other_owner = seed_human(&pool, tenant, "owner-b").await;
+    let team_b = seed_team(&pool, tenant, "team-b", other_owner).await;
+    let other_project = seed_project(&pool, tenant, team_b, "C5-7-B").await;
+    let other_task: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task \
+         (project_id, owner_project_id, title, status, revision, tenant_id) \
+         VALUES ($1, $1, 'other team work', 'ready', 1, $2) RETURNING id",
+    )
+    .bind(other_project)
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let other_run: Uuid = sqlx::query_scalar(
+        "INSERT INTO delivery.task_run \
+         (project_id, task_id, attempt_no, status, executor_kind, sem_request_id, tenant_id) \
+         VALUES ($1, $2, 1, 'queued', 'sem', $3, $4) RETURNING id",
+    )
+    .bind(other_project)
+    .bind(other_task)
+    .bind(Uuid::new_v4())
+    .bind(tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let response = app
+        .oneshot(mcp_tool_call(
+            &plaintext,
+            "pm_claim_task",
+            json!({
+                "project_id": other_project,
+                "task_id": other_task,
+                "client_name": "opencode-harness"
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let (is_error, text) = tool_result_text(response).await;
+    assert!(is_error, "other-team SEM run must not be visible");
+    assert!(
+        text.starts_with("not found:"),
+        "must read as not found: {text}"
+    );
+    let untouched: String =
+        sqlx::query_scalar("SELECT status FROM delivery.task_run WHERE id = $1")
+            .bind(other_run)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        untouched, "queued",
+        "no lease may be taken on an invisible run"
+    );
+}
+
 // ─────────────────────────────────────────────── C-6 正式人工决策
 
 /// C6-1：持 `PM_MCP_DOCUMENT_WRITE` 的凭据调用确认工具——HTTP 200 + 工具结果

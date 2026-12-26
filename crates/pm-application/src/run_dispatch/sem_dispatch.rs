@@ -6,8 +6,11 @@
 //! - **SEM execution 标识 = task_run 主键**（无独立映射列）；
 //! - `sem_request_id` 是 SEM 提交幂等键（HTTP `Idempotency-Key`）：首提生成并
 //!   持久化，重试**必须复用同一值**（SEM 幂等受理；换键 = 幂等冲突）；
-//! - 提交受理（202）后置 `executor_kind='sem'`——claim 路径据此排除，runner
-//!   不得认领 SEM 已提交的 Run；
+//! - 提交受理（202）后置 `executor_kind='sem'`——**ai-pm 自有通道据此排除**：
+//!   派发步候选要求 `executor_kind IS NULL`（不重派已受理 Run），无人值守
+//!   worker 的 claim 扫描路径同样排除（不抢占）；MCP 工具层（`pm_claim_task`，
+//!   D29-1 / DEV-TASK-163）对 SEM Run **放行 harness 认领**——签发真租约，
+//!   六步闭环 claim→progress→submit 在平台账面成立；
 //! - 门禁与 claim_core 同款（依赖 / Product / claimability），deny 走同一条
 //!   退避回队路径，不判失败；候选发现不加锁，提交前在 `project → run → task`
 //!   统一锁序内复核（§5.2 规则 1）。

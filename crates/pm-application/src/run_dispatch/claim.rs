@@ -147,6 +147,11 @@ pub async fn claim_once_with_policy(
 /// 不受 `AI_PM_RUN_DISPATCH` 开关约束（A-1）——该开关只门控 worker 的无人值守领取。
 /// 成功时一次性签发 `lease_token`（明文只在这里返回，库内只存 sha256 小写 hex）。
 ///
+/// D29-1（DEV-TASK-163）：SEM 已提交的 Run（`executor_kind='sem'`）经本入口
+/// **放行 harness 认领**——可见性由调用方（MCP 层 authorize）前置裁决；
+/// queued 到期可领、claimed 租约过期走既有 B3 回收，租约生命周期与普通 Run
+/// 全同（D29-3）。无人值守 worker/dispatch 通道对 SEM Run 的排除不变。
+///
 /// 前置条件（§6.1）：任务不存在/跨项目 → [`RunDispatchError::TaskNotFound`]；
 /// 没有可领取的 Run（TaskReadyHandler 尚未创建）→ [`RunDispatchError::NoRunnableRun`]；
 /// 已有其他活跃 Run → [`RunDispatchError::RunAlreadyClaimed`]；
@@ -341,6 +346,9 @@ pub(crate) async fn claim_core(
     // worker 静默排除（静态事实判定，与心跳新鲜度无关——语义定版见实施基线 §三）；
     // 与 env 排除列表并集生效（belt-and-suspenders）。排除列表为空时仍带 runner
     // 排除，非领取型项目零行为漂移。
+    // SEM 排除（D29-1 不变量）：本扫描与阶段 B 的扫描分支只服务无人值守 worker
+    // （claim_once，task_filter=None），对 `executor_kind='sem'` 的 Run 保持排除
+    // ——MCP harness 认领放行仅存在于 task_filter 分支。
     let candidates: Vec<Uuid> = if cfg.exclude_projects.is_empty() {
         sqlx::query_scalar(
             "SELECT r.project_id FROM delivery.task_run r \
@@ -438,6 +446,18 @@ async fn claim_core_in_project(
     // ② 在该 Project 范围内**重新查询**候选 Run（§5.2 规则 1：不得直接使用
     //    阶段 A 的结果）。FOR UPDATE OF r SKIP LOCKED：候选被其他 Worker 抢占
     //    → 该行被跳过，本 Project 本轮出局（§5.4）。
+    //
+    //    D29-1（DEV-TASK-163）：task_filter 分支只被 MCP 工具层（Model A：
+    //    pm_claim_task → claim_task_run_as_client / claim_task_run_as）触达——
+    //    SEM 已提交的 Run（executor_kind='sem'，sem_request_id 已持久化）在此
+    //    **放行 harness 认领**：可见性由 MCP 层 authorize（ensure_member 家族）
+    //    前置裁决（selector never an authorization）；queued 到期认领 + claimed
+    //    租约过期经既有 B3 回收，两条状态分支与普通 Run 完全同款（D29-3：
+    //    认领后同租约生命周期——续租/恢复/提交/超时回收零新面）。活跃租约的
+    //    claimed/running 不进候选（不重复认领）。
+    //    无人值守 worker 的扫描路径（本函数 else 分支 + claim_core 阶段 A）保持
+    //    SEM 排除不变——ai-pm 自有 runner/worker 通道不得抢占 SEM 已提交的 Run；
+    //    重派排除由 dispatch_round 候选的 `executor_kind IS NULL` 保证。
     let candidate = if let Some(task_id) = task_filter {
         sqlx::query(
             "SELECT r.id, r.task_id, r.project_id, r.status, r.dispatch_attempts, \
@@ -445,8 +465,11 @@ async fn claim_core_in_project(
                     r.scheduling_shield \
                FROM delivery.task_run r \
               WHERE r.task_id = $1 AND r.project_id = $2 AND r.run_kind = 'delivery' \
-                AND (r.executor_kind IS NULL OR r.executor_kind <> 'sem') \
-                AND r.sem_request_id IS NULL \
+                AND ( \
+                  ((r.executor_kind IS NULL OR r.executor_kind <> 'sem') \
+                    AND r.sem_request_id IS NULL) \
+                  OR r.executor_kind = 'sem' \
+                ) \
                 AND ((r.status = 'queued'  AND r.next_dispatch_at <= now()) \
                   OR (r.status = 'claimed' AND r.lease_expires_at < now())) \
               ORDER BY r.attempt_no DESC, r.created_at \
@@ -458,6 +481,9 @@ async fn claim_core_in_project(
         .fetch_optional(&mut *tx)
         .await?
     } else {
+        // 无人值守 worker 扫描分支（task_filter=None，仅 Model B 触达）：
+        // SEM 已提交的 Run 维持排除（D29-1 不变量；防自有 runner 抢占 + 防
+        // 与 SEM 通道重复执行），谓词零变化。
         sqlx::query(
             "SELECT r.id, r.task_id, r.project_id, r.status, r.dispatch_attempts, \
                     r.executor_session, r.stage, r.lease_generation, r.attempt_no, \
