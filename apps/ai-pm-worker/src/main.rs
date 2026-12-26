@@ -36,6 +36,9 @@ const DISCOVERY_ORCHESTRATOR_POLL_MS: u64 = 1000;
 /// 秒计，1.5s 慢轮询与既有计费型循环节奏一致。
 const GOAL_CHAT_POLL: std::time::Duration = std::time::Duration::from_millis(1500);
 const GOAL_CHAT_CLAIM_BATCH: i64 = 8;
+/// T0-5（P0-7）：单循环在途任务上限（执行循环与认知刷新循环各自独立计数）。
+/// 此前无上限——批内 spawn 与共享的 5 连接池互相挤压（DEV-TASK-168 设计 §2.3）。
+const GOAL_CHAT_MAX_CONCURRENCY: usize = 3;
 /// Default on-disk policy — the red-line single source of truth
 /// (global constraint: `policies/ai-pm-ai-lead-v2.yaml`). Relative to the
 /// working directory the worker is started from (repo root in dev).
@@ -394,6 +397,10 @@ async fn main() {
         if !mode.enabled() {
             return;
         }
+        // T0-5（P0-7）：并发上限——此前无上限，每批 8 个 spawn 与全 worker 共享的
+        // 5 连接池互相挤压；执行与刷新两循环各限 3 个在途任务。
+        let goal_chat_sem =
+            std::sync::Arc::new(tokio::sync::Semaphore::new(GOAL_CHAT_MAX_CONCURRENCY));
         loop {
             match pm_application::goal_chat::execution::claim_next(
                 &goal_chat_pool,
@@ -406,11 +413,18 @@ async fn main() {
                 Ok(batch) => {
                     for claimed in batch {
                         let exec_pool = goal_chat_pool.clone();
+                        let permit = goal_chat_sem
+                            .clone()
+                            .acquire_owned()
+                            .await
+                            .expect("goal-chat semaphore closed");
                         tokio::spawn(async move {
                             process_goal_chat_execution(exec_pool, claimed).await;
+                            drop(permit);
                         });
                     }
-                    // 批内非空时不额外 sleep，立即回到 claim（串行吞吐优先）。
+                    // 批内非空时不额外 sleep，立即回到 claim（串行吞吐优先）；
+                    // 信号量满时 acquire 在此排队，天然限流。
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "goal-chat claim failed; backing off");
@@ -434,6 +448,8 @@ async fn main() {
         if !mode.enabled() {
             return;
         }
+        let refresh_sem =
+            std::sync::Arc::new(tokio::sync::Semaphore::new(GOAL_CHAT_MAX_CONCURRENCY));
         loop {
             match pm_application::goal_chat::refresh::claim_next_cognition_refresh(
                 &refresh_pool,
@@ -446,8 +462,14 @@ async fn main() {
                 Ok(batch) => {
                     for claimed in batch {
                         let refresh_job_pool = refresh_pool.clone();
+                        let permit = refresh_sem
+                            .clone()
+                            .acquire_owned()
+                            .await
+                            .expect("goal-chat refresh semaphore closed");
                         tokio::spawn(async move {
                             process_goal_chat_cognition_refresh(refresh_job_pool, claimed).await;
+                            drop(permit);
                         });
                     }
                 }

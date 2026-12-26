@@ -29,8 +29,12 @@ use uuid::Uuid;
 pub const LEASE_SECS: i64 = 300;
 /// fenced heartbeat 周期（秒；显著小于 lease）。
 pub const HEARTBEAT_SECS: i64 = 60;
-/// 可重试失败的退避上限（秒；S0 §5 候选值，运行时预算由 Worker 配置裁决）。
+/// 可重试失败的退避上限（秒；S0 §5 候选值）。
 pub const BACKOFF_CAP_SECS: i64 = 300;
+/// 执行级尝试预算（T0-2 / P0-3）：超过后不再签发新租约，就地终态化
+/// `attempt_budget_exhausted`。旧注释称「运行时预算由 Worker 配置裁决」，
+/// 但 Worker 从未实现该上限——现以本常量收口（DEV-TASK-168 设计 §7.2）。
+pub(crate) const MAX_EXECUTION_ATTEMPTS: i32 = 5;
 
 /// 领取/续租/终态写入的 fencing 失败（零行更新：调用方必须停止一切 DB 写入）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -144,8 +148,8 @@ async fn try_claim_one(
         return Ok(None);
     }
     // 锁序第二步：Execution 行（SKIP LOCKED：被并发 worker 持锁则拿不到行）。
-    let cand: Option<(String, Option<Vec<u8>>)> = sqlx::query_as(
-        "SELECT status, lease_token_hash FROM goal_chat.execution \
+    let cand: Option<(String, Option<Vec<u8>>, i32)> = sqlx::query_as(
+        "SELECT status, lease_token_hash, attempt_count FROM goal_chat.execution \
           WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
           FOR UPDATE SKIP LOCKED",
     )
@@ -154,7 +158,7 @@ async fn try_claim_one(
     .bind(execution_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((status, _old_hash)) = cand else {
+    let Some((status, _old_hash, attempt_now)) = cand else {
         return Ok(None);
     };
     // 复验（数据库时钟）：queued 已到期，或 running 租约已过期。
@@ -186,6 +190,26 @@ async fn try_claim_one(
         _ => false,
     };
     if !reclaimable {
+        return Ok(None);
+    }
+    // 尝试预算（T0-2）：预算耗尽不签发新租约，就地终态化（事务持行锁，谓词按状态收敛）。
+    if attempt_now >= MAX_EXECUTION_ATTEMPTS {
+        sqlx::query(
+            "UPDATE goal_chat.execution \
+                SET status = 'failed', finished_at = now(), \
+                    failure_code = 'attempt_budget_exhausted', \
+                    failure_detail = 'execution attempt budget exhausted; no new lease granted', \
+                    lease_token_hash = NULL, lease_owner = NULL, lease_expires_at = NULL, \
+                    updated_at = now() \
+              WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
+                AND status IN ('queued', 'running')",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .bind(execution_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         return Ok(None);
     }
 
@@ -522,7 +546,8 @@ pub async fn fail_execution(
                     lease_token_hash = NULL, lease_owner = NULL, lease_expires_at = NULL, \
                     updated_at = now() \
               WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
-                AND status = 'running' AND claim_generation = $4 AND lease_token_hash = $5",
+                AND status = 'running' AND claim_generation = $4 AND lease_token_hash = $5 \
+                AND lease_expires_at > now()",
         )
         .bind(tenant_id)
         .bind(goal_chat_id)
@@ -543,7 +568,8 @@ pub async fn fail_execution(
                     lease_token_hash = NULL, lease_owner = NULL, lease_expires_at = NULL, \
                     updated_at = now() \
               WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
-                AND status = 'running' AND claim_generation = $4 AND lease_token_hash = $5",
+                AND status = 'running' AND claim_generation = $4 AND lease_token_hash = $5 \
+                AND lease_expires_at > now()",
         )
         .bind(tenant_id)
         .bind(goal_chat_id)

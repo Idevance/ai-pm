@@ -957,3 +957,245 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
         .iter()
         .all(|msg| msg.content != "A 的回复" && msg.content != "B 的回复"));
 }
+
+// ───────────────────────── T0 缺陷修复验收（DEV-TASK-168 设计 §2.3）─────────────────────────
+
+/// 直插一条可见历史 user 消息（绕过服务层串行约束，只为构造窗口用例）。
+async fn insert_history_message(
+    pool: &sqlx::PgPool,
+    tenant_id: Uuid,
+    goal_chat_id: Uuid,
+    conversation_id: Uuid,
+    subject_id: Uuid,
+    principal_id: Uuid,
+    sequence: i64,
+) {
+    sqlx::query(
+        "INSERT INTO goal_chat.message \
+           (tenant_id, goal_chat_id, conversation_id, subject_id, sequence, speaker, \
+            message_kind, content, metadata, attachments, actor_principal_id, \
+            client_submission_id, request_payload_fingerprint) \
+         VALUES ($1, $2, $3, $4, $5, 'user', 'user', $6, '{}'::jsonb, '[]'::jsonb, $7, $8, $9)",
+    )
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .bind(conversation_id)
+    .bind(subject_id)
+    .bind(sequence)
+    .bind(format!("历史消息 {sequence}"))
+    .bind(principal_id)
+    .bind(Uuid::new_v4())
+    .bind(vec![0u8; 32])
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+fn stub_meta() -> pm_application::goal_chat::orchestration::ModelMeta {
+    pm_application::goal_chat::orchestration::ModelMeta {
+        provider_name: "stub".to_string(),
+        model_name: "stub-model".to_string(),
+        timeout: std::time::Duration::from_secs(30),
+    }
+}
+
+/// 捕获全部调用 turns 的 stub（T0-1：断言进入模型上下文的是最近 40 条）。
+#[derive(Clone)]
+struct TurnCapturingModel {
+    captured: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+    reply: String,
+}
+
+#[async_trait::async_trait]
+impl pm_application::goal_chat::orchestration::TeamReplyModel for TurnCapturingModel {
+    async fn complete(
+        &self,
+        turns: Vec<pm_application::goal_chat::orchestration::ModelTurn>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, pm_application::goal_chat::orchestration::ModelFailure> {
+        self.captured
+            .lock()
+            .unwrap()
+            .push(turns.iter().map(|t| t.content.clone()).collect());
+        Ok(self.reply.clone())
+    }
+}
+
+/// T0-1（P0-2）：历史窗口取「最近 40 条」——46 条可见时窗口 = seq 7..=46，
+/// 最早的消息（1..=6）不得进入模型上下文。
+#[sqlx::test(migrations = "../../migrations")]
+async fn visible_history_window_takes_latest_40(pool: sqlx::PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-T0-WIN").await;
+    let tenant = pm_domain::SYSTEM_TENANT;
+    let conversation_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM goal_chat.main_conversation WHERE tenant_id = $1 AND goal_chat_id = $2",
+    )
+    .bind(tenant)
+    .bind(gc)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for seq in 1..=45i64 {
+        insert_history_message(
+            &pool,
+            tenant,
+            gc,
+            conversation_id,
+            subject,
+            acting.principal_id,
+            seq,
+        )
+        .await;
+    }
+    // 直插绕过了服务层序列分配，同步 next_sequence 计数器（uq_message_sequence 以会话为界）。
+    sqlx::query("UPDATE goal_chat.main_conversation SET next_sequence = 45 WHERE tenant_id = $1 AND goal_chat_id = $2")
+        .bind(tenant)
+        .bind(gc)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let model = TurnCapturingModel {
+        captured: captured.clone(),
+        reply: "ok".to_string(),
+    };
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = execution::claim_next(&pool, "t0-window-test", 8)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|c| c.execution_id == exec)
+        .expect("execution claimable");
+    let outcome = pm_application::goal_chat::orchestration::run_execution(
+        &pool,
+        &claimed,
+        &stub_meta(),
+        &model,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        outcome,
+        pm_application::goal_chat::orchestration::RunOutcome::Completed
+    );
+
+    let calls = captured.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    let user_turn = &calls[0][1]; // turns = [system, user]
+    assert!(user_turn.contains("[seq 46]"), "触发消息必须在窗口内");
+    assert!(user_turn.contains("[seq 7]"), "窗口起点 = 46-40+1 = 7");
+    assert!(!user_turn.contains("[seq 6]"), "seq<=6 不得进入窗口");
+    assert!(!user_turn.contains("[seq 1]"));
+}
+
+/// T0-2（P0-3）：attempt_count 达预算（5）后不再签发新租约，就地终态化。
+#[sqlx::test(migrations = "../../migrations")]
+async fn attempt_budget_exhausted_terminalizes_on_claim(pool: sqlx::PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-T0-BUDGET").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+
+    // 第 1 次领取成功（attempt=1），重跑历史：置 attempt=4 回 queued。
+    let first = execution::claim_next(&pool, "t0-budget-test", 8)
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    sqlx::query(
+        "UPDATE goal_chat.execution \
+            SET attempt_count = 4, status = 'queued', failure_code = 'provider_transient', \
+                lease_token_hash = NULL, lease_owner = NULL, lease_expires_at = NULL, \
+                available_at = now() \
+          WHERE id = $1",
+    )
+    .bind(exec)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // attempt=4 → 允许第 5 次领取。
+    let second = execution::claim_next(&pool, "t0-budget-test", 8)
+        .await
+        .unwrap();
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].attempt_count, 5);
+
+    // 可重试失败回 queued；清退避等待后第 6 次领取被预算拦截 → 终态化。
+    let claimed = &second[0];
+    execution::fail_execution(
+        &pool,
+        claimed.tenant_id,
+        claimed.goal_chat_id,
+        claimed.execution_id,
+        claimed.claim_generation,
+        &claimed.lease_token,
+        "provider_transient",
+        Some("budget path"),
+        true,
+        1,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE goal_chat.execution SET available_at = now() WHERE id = $1")
+        .bind(exec)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let third = execution::claim_next(&pool, "t0-budget-test", 8)
+        .await
+        .unwrap();
+    assert!(third.is_empty(), "预算耗尽的执行不得再被领取");
+    let (status, code): (String, String) =
+        sqlx::query_as("SELECT status, failure_code FROM goal_chat.execution WHERE id = $1")
+            .bind(exec)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "failed");
+    assert_eq!(code, "attempt_budget_exhausted");
+}
+
+/// T0-3（P0-4）：租约已过期的旧 Worker 调 fail_execution 必须零行
+///（StaleClaim），不得改写状态。
+#[sqlx::test(migrations = "../../migrations")]
+async fn fail_execution_rejects_expired_lease(pool: sqlx::PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-T0-FENCE").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = execution::claim_next(&pool, "t0-fence-test", 8)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|c| c.execution_id == exec)
+        .expect("execution claimable");
+
+    sqlx::query("UPDATE goal_chat.execution SET lease_expires_at = now() - interval '1 seconds' WHERE id = $1")
+        .bind(exec)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let result = execution::fail_execution(
+        &pool,
+        claimed.tenant_id,
+        claimed.goal_chat_id,
+        claimed.execution_id,
+        claimed.claim_generation,
+        &claimed.lease_token,
+        "provider_transient",
+        Some("expired lease"),
+        true,
+        1,
+    )
+    .await;
+    assert!(matches!(result, Err(FencingError::StaleClaim)));
+    let (status, code, has_hash): (String, Option<String>, bool) = sqlx::query_as(
+        "SELECT status, failure_code, lease_token_hash IS NOT NULL FROM goal_chat.execution WHERE id = $1",
+    )
+    .bind(exec)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "running");
+    assert_eq!(code, None);
+    assert!(has_hash);
+}

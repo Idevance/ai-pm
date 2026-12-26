@@ -683,6 +683,7 @@ pub async fn list_subject_messages(
         subject_id,
         after_sequence,
         limit,
+        false,
     )
     .await?;
     let next_cursor = if items.len() as i64 == limit {
@@ -696,6 +697,12 @@ pub async fn list_subject_messages(
 /// Subject 可见历史解析（权威实现；读面 REST 与 Worker 编排共用同一 resolver
 /// ——设计基线 §2.4「所有读取、LLM 上下文、执行恢复遵守同一服务端可见性规则」）。
 /// 无授权检查：调用方必须先完成自身入口的授权（REST 入口 / Worker fencing）。
+///
+/// `latest_window`（T0-2 / P0-2）：`false` = REST 游标分页语义（升序取
+/// after_sequence 之后最早 N 条，首屏从最早开始）；`true` = 编排上下文窗口
+/// （取可见集**最近** N 条，升序输出）——修复此前 `ORDER BY ASC LIMIT` 取到
+/// 「最早 40 条」、>40 条时触发消息被截掉的缺陷。可见 lineage 判定两条路径
+/// 完全一致，仅取数方向不同。
 pub(crate) async fn visible_history_rows(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -703,8 +710,10 @@ pub(crate) async fn visible_history_rows(
     subject_id: Uuid,
     after_sequence: Option<i64>,
     limit: i64,
+    latest_window: bool,
 ) -> Result<Vec<MessageView>, GoalChatError> {
-    sqlx::query_as(
+    let order_direction = if latest_window { "DESC" } else { "ASC" };
+    let inner = format!(
         "WITH RECURSIVE chain AS ( \
              SELECT s.id AS subject_id, NULL::bigint AS max_seq, \
                     s.parent_subject_id AS parent, s.fork_message_id AS fork_msg \
@@ -724,16 +733,22 @@ pub(crate) async fn visible_history_rows(
            WHERE m.tenant_id = $1 AND m.goal_chat_id = $2 \
              AND (c.max_seq IS NULL OR m.sequence <= c.max_seq) \
              AND ($4::bigint IS NULL OR m.sequence > $4) \
-           ORDER BY m.sequence LIMIT $5",
-    )
-    .bind(tenant_id)
-    .bind(goal_chat_id)
-    .bind(subject_id)
-    .bind(after_sequence)
-    .bind(limit)
-    .fetch_all(pool)
-    .await
-    .map_err(Into::into)
+           ORDER BY m.sequence {order_direction} LIMIT $5"
+    );
+    let sql = if latest_window {
+        format!("SELECT * FROM ({inner}) t ORDER BY t.sequence ASC")
+    } else {
+        inner
+    };
+    sqlx::query_as(&sql)
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .bind(subject_id)
+        .bind(after_sequence)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(Into::into)
 }
 
 // ───────────────────────────────────────────── 消息提交（HCI-07/08；V0.2 §3.4）

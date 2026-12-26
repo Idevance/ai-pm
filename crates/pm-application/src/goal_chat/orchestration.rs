@@ -235,6 +235,18 @@ pub enum RunOutcome {
     Superseded,
 }
 
+/// heartbeat 任务的兜底中止（T0-4 / P0-5）：此前四处 `?` 早退路径未 abort，
+/// 泄漏的心跳任务会持续为无人收尾的 Execution 续租（卡 running）。现在由
+/// drop-guard 在任何返回路径统一 abort；finalize/heartbeat 谓词本身 fenced，
+/// abort 时点不改变正确性（DEV-TASK-168 设计 §2.3）。
+struct HbAbort<'a>(&'a tokio::task::JoinHandle<()>);
+
+impl Drop for HbAbort<'_> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// 执行一次已领取的 Goal-chat Execution：组装可见历史 → 单次团队模型调用
 ///（fenced heartbeat 看护）→ manifest 留痕 → envelope 解析 → finalize
 ///（回复 + 保留动作 + 工作认知同事务）。
@@ -254,6 +266,7 @@ pub async fn run_execution(
         claimed.source_subject_id,
         None,
         40,
+        true,
     )
     .await?;
     let mut rendered = String::with_capacity(4_096);
@@ -314,12 +327,17 @@ pub async fn run_execution(
         }
     });
 
+    // T0-4（P0-5）：heartbeat 兜底中止——此前四处 `?` 早退未 abort，泄漏的
+    // 心跳任务会持续为无人收尾的 Execution 续租（卡 running）。现在任何早退
+    // 路径 drop guard 即 abort；成功路径由 guard 在函数返回时统一 abort。
+    // finalize/heartbeat 谓词本身 fenced，abort 时点不改变正确性。
+    let _hb_guard = HbAbort(&hb_task);
+
     // ③ 模型调用（timeout 由解析到的 Provider 配置给定）。心跳看护存活至
     // 全部调用轮次结束（含至多一轮受控发现）。
     let mut turns = turns;
     let outcome = model.complete(turns.clone(), meta.timeout).await;
     if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
-        hb_task.abort();
         // 租约已易主/失效：本 Worker 从此不得写库（V0.2 §5.3）。
         return Ok(RunOutcome::Requeued);
     }
@@ -424,13 +442,11 @@ pub async fn run_execution(
                     });
                     let second = model.complete(turns.clone(), meta.timeout).await;
                     if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
-                        hb_task.abort();
                         return Ok(RunOutcome::Requeued);
                     }
                     let raw2 = match second {
                         Ok(r) => r,
                         Err(f) => {
-                            hb_task.abort();
                             return fail_execution_for(pool, claimed, &f).await;
                         }
                     };
@@ -452,7 +468,6 @@ pub async fn run_execution(
                     envelope = parse_envelope(&raw2, claimed.source_subject_id);
                 }
             }
-            hb_task.abort();
             if envelope.reply.trim().is_empty() {
                 // 两轮后仍无 reply：不伪报成功（HCI-22）。
                 envelope.reply = "（模型未返回有效回复内容；请重试或换一种问法。）".to_string();
@@ -479,10 +494,7 @@ pub async fn run_execution(
                 Err(e) => Err(map_fencing(e)),
             }
         }
-        Err(failure) => {
-            hb_task.abort();
-            fail_execution_for(pool, claimed, &failure).await
-        }
+        Err(failure) => fail_execution_for(pool, claimed, &failure).await,
     }
 }
 
