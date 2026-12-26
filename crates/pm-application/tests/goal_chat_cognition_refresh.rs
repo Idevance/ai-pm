@@ -61,6 +61,7 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
         &acting,
         CreateGoalChatRequest {
             owner_scope: OwnerScope::Project(boot.project_id),
+            collaboration_mode: None,
         },
     )
     .await
@@ -1253,6 +1254,7 @@ async fn cross_project_object_never_leaks_into_refresh_payload(pool: PgPool) {
         &pool,
         &acting,
         CreateGoalChatRequest {
+            collaboration_mode: None,
             owner_scope: OwnerScope::Project(boot_a.project_id),
         },
     )
@@ -1456,6 +1458,7 @@ async fn stale_leaked_previous_version_is_never_propagated(pool: PgPool) {
         &pool,
         &acting,
         CreateGoalChatRequest {
+            collaboration_mode: None,
             owner_scope: OwnerScope::Project(boot_a.project_id),
         },
     )

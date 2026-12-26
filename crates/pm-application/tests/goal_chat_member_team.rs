@@ -64,6 +64,7 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
         &acting,
         CreateGoalChatRequest {
             owner_scope: OwnerScope::Project(boot.project_id),
+            collaboration_mode: None,
         },
     )
     .await
@@ -892,4 +893,129 @@ async fn budget_break_at_plan_terminalizes_orphan_assignments(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(member_flow_rows, 0, "预算 break 后不得有任何成员流调用行");
+}
+
+// ───────────────────────── T4 ops 服务层契约 ─────────────────────────
+
+use pm_application::goal_chat::ops;
+
+/// T4-1：execution 详情 / 参与列表 / PATCH mode / 取消（fenced + 审计）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn ops_execution_detail_assignments_patch_cancel(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-OPS").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_json(&[("goal_chat_member_pm", vec![], "分析")]))
+            .push(&envelope_json("统一回复", None)),
+    );
+    let ports = StubPorts::new().member(
+        "goal_chat_member_pm",
+        ScriptedModel::new("pm").push(&default_member_output("PM 运营结论")),
+    );
+    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
+        .await
+        .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+
+    // GET detail：collaboration_mode 报当前值；completed 无 failure。
+    let detail = ops::get_execution_detail(&pool, &acting, gc, exec)
+        .await
+        .unwrap();
+    assert_eq!(detail.status, "completed");
+    assert_eq!(detail.collaboration_mode, "single_lead");
+    assert_eq!(detail.failure_code, None);
+
+    // PATCH mode：合法值写入；非法值 400 Validation。
+    ops::set_collaboration_mode(&pool, &acting, gc, "member_team")
+        .await
+        .unwrap();
+    let detail2 = ops::get_execution_detail(&pool, &acting, gc, exec)
+        .await
+        .unwrap();
+    assert_eq!(
+        detail2.collaboration_mode, "member_team",
+        "collaboration_mode 报当前值（in-flight 已按 claim 值走完）"
+    );
+    let bad = ops::set_collaboration_mode(&pool, &acting, gc, "agent_swarm").await;
+    assert!(matches!(
+        bad,
+        Err(GoalChatError::Validation("invalid_collaboration_mode"))
+    ));
+
+    // 参与列表：completed 后 summary 为 240 切片、display 来自目录。
+    let views = ops::list_assignments(&pool, &acting, gc, exec)
+        .await
+        .unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].display_name, "产品经理");
+    assert_eq!(views[0].status, "completed");
+    assert_eq!(views[0].summary.as_deref(), Some("PM 运营结论"));
+
+    // 取消：终态执行 → 409 goal_chat_execution_not_active。
+    // fixture 无 principal_identity 行 → identity_id 用 None（principal()）；
+    // 生产路径由 API 层以真实 identity_id 构造 identified()。
+    let actor = pm_application::actor::AuditActor::principal(acting.principal_id);
+    let cancel = ops::cancel_execution(&pool, &acting, &actor, gc, exec).await;
+    assert!(matches!(
+        cancel,
+        Err(GoalChatError::Conflict("goal_chat_execution_not_active"))
+    ));
+
+    // 在途取消：提交新消息 → claim（running）→ cancel → execution cancelled
+    // + 分派（此时 plan 未跑，无分派行）→ cancelled + 审计一条。
+    let (_m2, exec2) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed2 = claim_one(&pool, exec2).await;
+    let view = ops::cancel_execution(&pool, &acting, &actor, gc, exec2)
+        .await
+        .unwrap();
+    assert_eq!(view.status, "cancelled");
+    let _ = claimed2;
+    let audits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM governance.audit_log WHERE action = 'goal_chat_execution_cancelled'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audits, 1);
+    let (ex_status, _): (String, Option<String>) =
+        sqlx::query_as("SELECT status, failure_code FROM goal_chat.execution WHERE id = $1")
+            .bind(exec2)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(ex_status, "cancelled");
+}
+
+/// T4-2：跨租户/越权 → 404 同口径（不泄露存在性）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn ops_access_fail_closed(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-OPS-ACL").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    // 非 OwnerScope 成员（无 team_member 行的另一个 human）。
+    let outsider = Uuid::new_v4();
+    sqlx::query("INSERT INTO core.principal (id, kind, display_name, is_active) VALUES ($1, 'human', 'outsider', true)")
+        .bind(outsider)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let outsider_acting = ActingPrincipal {
+        tenant_id: pm_domain::SYSTEM_TENANT,
+        principal_id: outsider,
+        auth_mode: "interactive",
+    };
+    assert!(ops::get_execution_detail(&pool, &outsider_acting, gc, exec)
+        .await
+        .is_err());
+    assert!(ops::list_assignments(&pool, &outsider_acting, gc, exec)
+        .await
+        .is_err());
+    let actor = pm_application::actor::AuditActor::principal(outsider);
+    assert!(
+        ops::cancel_execution(&pool, &outsider_acting, &actor, gc, exec)
+            .await
+            .is_err()
+    );
 }

@@ -175,6 +175,7 @@ async fn seed_hidden_side(pool: &PgPool, project_id: Uuid, owner: Uuid) -> (Uuid
         pool,
         &acting,
         CreateGoalChatRequest {
+            collaboration_mode: None,
             owner_scope: OwnerScope::Project(project_id),
         },
     )

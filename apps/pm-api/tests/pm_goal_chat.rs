@@ -786,6 +786,7 @@ async fn auth_matrix_project_and_product_and_tenant(pool: PgPool) {
         &pool,
         &acting,
         CreateGoalChatRequest {
+            collaboration_mode: None,
             owner_scope: OwnerScope::Project(boot.project_id),
         },
     )
@@ -799,6 +800,7 @@ async fn auth_matrix_project_and_product_and_tenant(pool: PgPool) {
         &pool,
         &acting,
         CreateGoalChatRequest {
+            collaboration_mode: None,
             owner_scope: OwnerScope::Project(boot.project_id),
         },
     )
@@ -821,6 +823,7 @@ async fn auth_matrix_project_and_product_and_tenant(pool: PgPool) {
         &pool,
         &acting,
         CreateGoalChatRequest {
+            collaboration_mode: None,
             owner_scope: OwnerScope::Project(boot.project_id),
         },
     )
@@ -841,6 +844,7 @@ async fn auth_matrix_project_and_product_and_tenant(pool: PgPool) {
         &pool,
         &acting,
         CreateGoalChatRequest {
+            collaboration_mode: None,
             owner_scope: OwnerScope::Project(boot.project_id),
         },
     )
@@ -876,6 +880,7 @@ async fn auth_matrix_project_and_product_and_tenant(pool: PgPool) {
         &pool,
         &acting,
         CreateGoalChatRequest {
+            collaboration_mode: None,
             owner_scope: OwnerScope::Product(product.id),
         },
     )
@@ -892,6 +897,7 @@ async fn auth_matrix_project_and_product_and_tenant(pool: PgPool) {
         &pool,
         &acting,
         CreateGoalChatRequest {
+            collaboration_mode: None,
             owner_scope: OwnerScope::Product(product.id),
         },
     )

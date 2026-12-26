@@ -498,6 +498,76 @@ async fn cancel_goal_chat(
     Ok(Json(json!({ "goal_chat": view })))
 }
 
+async fn get_execution(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, execution_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = goal_chat::ops::get_execution_detail(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        execution_id,
+    )
+    .await?;
+    Ok(Json(json!({ "execution": view })))
+}
+
+/// GET /v1/pm/goal-chats/{id}/executions/{eid}/assignments——成员参与视图
+///（OD-2 安全子集；执行中 summary=null）。
+async fn list_assignments(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, execution_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let items =
+        goal_chat::ops::list_assignments(&state.pool, &acting(&caller), goal_chat_id, execution_id)
+            .await?;
+    Ok(Json(json!({ "items": items })))
+}
+
+/// POST /v1/pm/goal-chats/{id}/executions/{eid}/cancel——Execution 级取消
+///（OD-3；fenced：仅 queued/running；审计 goal_chat_execution_cancelled）。
+async fn cancel_execution(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, execution_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let actor = pm_application::actor::AuditActor {
+        principal_id: caller.principal_id,
+        identity_id: caller.identity_id,
+        client: None,
+        auth_mode: Some(caller.auth_mode.clone()),
+        claimed_device_id: None,
+    };
+    let view = goal_chat::ops::cancel_execution(
+        &state.pool,
+        &acting(&caller),
+        &actor,
+        goal_chat_id,
+        execution_id,
+    )
+    .await?;
+    Ok(Json(json!({ "execution": view })))
+}
+
+/// PATCH /v1/pm/goal-chats/{id}/collaboration-mode——协作模式切换（OD-1；
+/// 影响下一次 Execution；in-flight 按 claim 时读出的模式走完）。
+async fn patch_collaboration_mode(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(goal_chat_id): Path<Uuid>,
+    Json(body): Json<serde_json::Value>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let mode = body
+        .get("mode")
+        .and_then(|m| m.as_str())
+        .ok_or_else(|| invalid_request("invalid_collaboration_mode"))?;
+    goal_chat::ops::set_collaboration_mode(&state.pool, &acting(&caller), goal_chat_id, mode)
+        .await?;
+    get_goal_chat(State(state.clone()), Extension(caller), Path(goal_chat_id)).await
+}
+
 async fn create_handoff(
     State(state): State<AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
@@ -556,7 +626,7 @@ async fn discover_outputs(
 }
 
 pub(crate) fn router() -> axum::Router<AppState> {
-    use axum::routing::{get, post, put};
+    use axum::routing::{get, patch, post, put};
     axum::Router::new()
         .route(
             "/v1/pm/goal-chats",
@@ -630,6 +700,22 @@ pub(crate) fn router() -> axum::Router<AppState> {
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/cognition/refresh/{refresh_id}",
             get(get_cognition_refresh),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/executions/{execution_id}",
+            get(get_execution),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/executions/{execution_id}/assignments",
+            get(list_assignments),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/executions/{execution_id}/cancel",
+            post(cancel_execution),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/collaboration-mode",
+            patch(patch_collaboration_mode),
         )
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/complete",

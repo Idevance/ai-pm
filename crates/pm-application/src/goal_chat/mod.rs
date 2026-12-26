@@ -25,6 +25,7 @@ pub mod lifecycle;
 /// 成员协作执行面（member_team 模式；crate 内部使用——对外入口在
 /// [`orchestration`]）。DEV-TASK-168 T2。
 pub(crate) mod member;
+pub mod ops;
 pub mod orchestration;
 pub mod refresh;
 pub mod workspace;
@@ -331,6 +332,10 @@ pub async fn load_goal_chat(
 #[derive(Debug, Deserialize)]
 pub struct CreateGoalChatRequest {
     pub owner_scope: OwnerScope,
+    /// 协作模式（DEV-TASK-168 §11.1；None/'single_lead' = 现状行为；
+    /// 'member_team' = 多成员协作。非法值 → Validation）。
+    #[serde(default)]
+    pub collaboration_mode: Option<String>,
 }
 
 /// 原子创建 Goal-chat + MainConversation + Root Subject。
@@ -344,6 +349,13 @@ pub async fn create_goal_chat(
     req: CreateGoalChatRequest,
 ) -> Result<GoalChatView, GoalChatError> {
     ensure_scope_access(pool, acting, req.owner_scope).await?;
+    let collaboration_mode = match req.collaboration_mode.as_deref() {
+        None | Some("single_lead") => "single_lead",
+        Some("member_team") => "member_team",
+        Some(_) => {
+            return Err(GoalChatError::Validation("invalid_collaboration_mode"));
+        }
+    };
     let (owner_project_id, owner_product_id) = req.owner_scope.split();
     let gc_id = Uuid::new_v4();
     let conversation_id = Uuid::new_v4();
@@ -353,8 +365,8 @@ pub async fn create_goal_chat(
     sqlx::query(
         "INSERT INTO goal_chat.goal_chat \
              (id, tenant_id, owner_project_id, owner_product_id, current_subject_id, \
-              status, created_by) \
-          VALUES ($1, $2, $3, $4, $5, 'active', $6)",
+              status, created_by, collaboration_mode) \
+          VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)",
     )
     .bind(gc_id)
     .bind(acting.tenant_id)
@@ -362,6 +374,7 @@ pub async fn create_goal_chat(
     .bind(owner_product_id)
     .bind(root_subject_id)
     .bind(acting.principal_id)
+    .bind(collaboration_mode)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
