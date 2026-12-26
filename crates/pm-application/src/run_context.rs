@@ -801,6 +801,9 @@ async fn report_progress_impl(
     // 首报不写 mcp session、claimed→running 由编排器推进（T-031 实施裁定 2 +
     // T1 终裁：执行端不得覆盖平台 session）。
     let mut first_started = false;
+    // D29-1 扩展（DEV-TASK-163）：首报 started 落账的执行形态——SEM Run 保持
+    // 'sem'（释放链守卫），其余维持既有 'mcp'（见下方 UPDATE 的 CASE）。
+    let mut effective_kind = String::from("mcp");
     if report.stage == run_stage::STARTED
         && lease.status == run_status::CLAIMED
         && lease.executor_session.is_none()
@@ -839,7 +842,9 @@ async fn report_progress_impl(
         sqlx::query(
             "UPDATE delivery.task_run \
                 SET status = 'running', stage = 'started', started_at = now(), \
-                    executor_kind = 'mcp', executor_session = $2 \
+                    executor_kind = CASE WHEN executor_kind = 'sem' \
+                                    THEN executor_kind ELSE 'mcp' END, \
+                    executor_session = $2 \
               WHERE id = $1 AND project_id = $3 AND status = 'claimed'",
         )
         .bind(run_id)
@@ -849,6 +854,16 @@ async fn report_progress_impl(
         .await?;
         run_status_after = run_status::RUNNING.to_string();
         stage_after = Some(run_stage::STARTED.to_string());
+        // D29-1 扩展（DEV-TASK-163）：SEM Run 的 executor_kind **保持 'sem'**——
+        // sync_round / release_terminal_round 均以 `executor_kind='sem'` 扫描，
+        // 翻成 'mcp' 会让 SEM 执行失去事实回填与终态释放补偿（释放链断裂）。
+        // 非 SEM 行为逐字不变（CASE ELSE = 'mcp'）。
+        let effective_kind_now: String =
+            sqlx::query_scalar("SELECT executor_kind FROM delivery.task_run WHERE id = $1")
+                .bind(run_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        effective_kind = effective_kind_now;
         audit_run_opt(
             &mut tx,
             project_id,
@@ -857,7 +872,7 @@ async fn report_progress_impl(
             run_id,
             serde_json::json!({
                 "stage": run_stage::STARTED,
-                "executor_kind": "mcp",
+                "executor_kind": effective_kind,
                 "executor_session": executor_session,
             }),
         )
@@ -896,7 +911,7 @@ async fn report_progress_impl(
                 event_type: crate::run_events::event_type::RUN_STARTED,
                 generation: Some(generation),
                 dedupe_tag: "",
-                detail: Some(serde_json::json!({ "executor_kind": "mcp" })),
+                detail: Some(serde_json::json!({ "executor_kind": effective_kind })),
             },
         )
         .await?;

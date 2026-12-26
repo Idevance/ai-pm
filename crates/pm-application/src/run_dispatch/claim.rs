@@ -150,7 +150,9 @@ pub async fn claim_once_with_policy(
 /// D29-1（DEV-TASK-163）：SEM 已提交的 Run（`executor_kind='sem'`）经本入口
 /// **放行 harness 认领**——可见性由调用方（MCP 层 authorize）前置裁决；
 /// queued 到期可领、claimed 租约过期走既有 B3 回收，租约生命周期与普通 Run
-/// 全同（D29-3）。无人值守 worker/dispatch 通道对 SEM Run 的排除不变。
+/// 全同（D29-3）。sync_round 映射出的无租约 claimed/running「假认领」形态
+/// 同样可领（claimed 经 B3-1 归一化；running 保持 running 事实直附租约）。
+/// 无人值守 worker/dispatch 通道对 SEM Run 的排除不变。
 ///
 /// 前置条件（§6.1）：任务不存在/跨项目 → [`RunDispatchError::TaskNotFound`]；
 /// 没有可领取的 Run（TaskReadyHandler 尚未创建）→ [`RunDispatchError::NoRunnableRun`]；
@@ -455,6 +457,11 @@ async fn claim_core_in_project(
     //    租约过期经既有 B3 回收，两条状态分支与普通 Run 完全同款（D29-3：
     //    认领后同租约生命周期——续租/恢复/提交/超时回收零新面）。活跃租约的
     //    claimed/running 不进候选（不重复认领）。
+    //    D29-1 追加扩展：sync_round 映射出的「假认领」形态（executor_kind='sem'
+    //    且 executor_session/lease_owner/lease_token_hash 全 NULL、generation=0
+    //    的 claimed/running——162 上线后 SEM 真实推进 bound/starting/running，
+    //    sync 会先于 harness 认领把状态推走）同样进候选：claimed 形态经 ④ B3-1
+    //    同 Run 归一化；running 形态保持 running 事实直附租约（见 ⑧/⑨）。
     //    无人值守 worker 的扫描路径（本函数 else 分支 + claim_core 阶段 A）保持
     //    SEM 排除不变——ai-pm 自有 runner/worker 通道不得抢占 SEM 已提交的 Run；
     //    重派排除由 dispatch_round 候选的 `executor_kind IS NULL` 保证。
@@ -462,7 +469,7 @@ async fn claim_core_in_project(
         sqlx::query(
             "SELECT r.id, r.task_id, r.project_id, r.status, r.dispatch_attempts, \
                     r.executor_session, r.stage, r.lease_generation, r.attempt_no, \
-                    r.scheduling_shield \
+                    r.scheduling_shield, r.executor_kind \
                FROM delivery.task_run r \
               WHERE r.task_id = $1 AND r.project_id = $2 AND r.run_kind = 'delivery' \
                 AND ( \
@@ -471,7 +478,13 @@ async fn claim_core_in_project(
                   OR r.executor_kind = 'sem' \
                 ) \
                 AND ((r.status = 'queued'  AND r.next_dispatch_at <= now()) \
-                  OR (r.status = 'claimed' AND r.lease_expires_at < now())) \
+                  OR (r.status = 'claimed' AND r.lease_expires_at < now()) \
+                  OR (r.executor_kind = 'sem' \
+                      AND r.executor_session IS NULL \
+                      AND r.lease_owner IS NULL \
+                      AND r.lease_token_hash IS NULL \
+                      AND r.lease_generation = 0 \
+                      AND r.status IN ('claimed', 'running'))) \
               ORDER BY r.attempt_no DESC, r.created_at \
               FOR UPDATE OF r SKIP LOCKED \
               LIMIT 1",
@@ -546,8 +559,26 @@ async fn claim_core_in_project(
     let dispatch_attempts: i32 = candidate.get("dispatch_attempts");
     let executor_session: Option<String> = candidate.get("executor_session");
     let candidate_stage: Option<String> = candidate.get("stage");
-    let _lease_generation_prev: i32 = candidate.get("lease_generation");
+    let lease_generation_prev: i32 = candidate.get("lease_generation");
     let candidate_shield: String = candidate.get("scheduling_shield");
+    // executor_kind 仅在 task_filter 查询（Model A）投影——扫描路径（Model B）
+    // 的 SELECT 保持逐字不变，其候选本就排除 SEM，无需读取。
+    let executor_kind_prev: Option<String> = if opts.task_filter.is_some() {
+        candidate.get("executor_kind")
+    } else {
+        None
+    };
+    // D29-1 扩展（DEV-TASK-163 追加）：sync_round 会把仍无租约的 SEM Run 映射为
+    // claimed/running（「假认领」——状态已推进，租约三字段全 NULL、无启动意图）。
+    // 该形态可被 harness 真认领：
+    // - claimed 形态走下方 ④ B3-1 同 Run 归一化（claimed→queued）后正常领取；
+    // - running 形态走「租约直附」：Run **保持 running 事实**（status/stage/
+    //   started_at 不动），仅签发租约并把任务 ready→claimed→running 双跳到位
+    //   （Running→Queued 归一化会与 SEM 事实打架；且任务 Submitted 仅自 Running
+    //   合法——task_transition 允许边——直领后不推进任务会让 submit 永久卡死）。
+    // 有真租约的 SEM Run（hash 非 NULL）不进第三候选分支，不可重领（不变量）。
+    let sem_mapped_running =
+        run_state == run_status::RUNNING && executor_kind_prev.as_deref() == Some("sem");
 
     // I1-C：归档守卫已在阶段 B 的 Project 行锁内完成（见 claim_core_in_project ①）——
     // 不再需要池外防御纵深读；锁内读到的必然是归档后的已提交状态。
@@ -662,12 +693,20 @@ async fn claim_core_in_project(
                 task_state = "ready".to_string();
             }
             requeue_for_redispatch(&mut tx, project_id, run_id).await?;
+            // D29-1 扩展：sync 映射的「假认领」claimed 形态从未签过租约
+            // （generation 仍 0），审计原因如实区分，不复用 lease_expired 措辞。
+            let reclaim_reason =
+                if executor_kind_prev.as_deref() == Some("sem") && lease_generation_prev == 0 {
+                    "sem_sync_mapped_not_leased"
+                } else {
+                    "lease_expired_unstarted"
+                };
             audit_run(
                 &mut tx,
                 project_id,
                 "reclaim_task_run",
                 run_id,
-                serde_json::json!({ "reason": "lease_expired_unstarted", "run_id": run_id }),
+                serde_json::json!({ "reason": reclaim_reason, "run_id": run_id }),
             )
             .await?;
             // Model B 到此为止（下一轮再领取）；Model A 在同一事务内继续完成领取。
@@ -912,6 +951,19 @@ async fn claim_core_in_project(
         &ctx,
     )
     .await?;
+    // D29-1 扩展：sync 映射 running 的「假认领」——Run 保持 running 事实（下方
+    // 租约 UPDATE 以 $13 条件直附租约，不改 Run 状态），任务按允许边双跳到
+    // running（Claimed→Running 合法；否则任务卡死 claimed，submit 非法）。
+    if sem_mapped_running {
+        apply_transition(
+            &mut tx,
+            task_id,
+            TaskStatus::Claimed,
+            TaskStatus::Running,
+            &ctx,
+        )
+        .await?;
+    }
 
     // ⑨ 租约签发（D 裁决 + T-032 终裁）：Model A / Model B **统一签发**明文
     //    token（ADR-0002 L1：执行端 MCP 认证凭据；worker 注入执行端环境 L2），
@@ -951,18 +1003,30 @@ async fn claim_core_in_project(
         LeaseOwner::Client { .. } => "spawn",
     };
 
-    crate::run_transition_guard::lock_and_validate_transition(
-        &mut tx,
-        project_id,
-        run_id,
-        crate::run_transition_guard::RunKind::Delivery,
-        crate::run_transition_guard::RunStatus::Claimed,
-    )
-    .await
-    .map_err(|e| RunDispatchError::Transition(e.to_string()))?;
+    // Run 行守卫：常规领取 = queued→claimed（统一受守卫推进）。sync 映射 running
+    // 的「假认领」形态 Run **不发生状态迁移**（保持 running 事实）——fencing 由
+    // 候选的 FOR UPDATE 行锁 + 下方条件 UPDATE 的
+    // `status = 'running' AND lease_token_hash IS NULL` 谓词承担（同行同事务串行）。
+    if !sem_mapped_running {
+        crate::run_transition_guard::lock_and_validate_transition(
+            &mut tx,
+            project_id,
+            run_id,
+            crate::run_transition_guard::RunKind::Delivery,
+            crate::run_transition_guard::RunStatus::Claimed,
+        )
+        .await
+        .map_err(|e| RunDispatchError::Transition(e.to_string()))?;
+    }
+    // $13 = sync 映射 running 的「租约直附」开关：仅 SEM 分支语义——true 时 Run
+    // 保持 running/started（status/stage CASE 分支），WHERE 额外接受
+    // `running 且从未签过租约` 的行；false 时 SET/WHERE 与既有领取逐字同义
+    // （非 SEM 行为零变化：`CASE WHEN false` ≡ 原字面量，OR false 臂不放宽）。
     let lease_generation: i32 = sqlx::query_scalar(
         "UPDATE delivery.task_run \
-            SET status = 'claimed', stage = 'dispatch', claimed_at = now(), \
+            SET status = CASE WHEN $13::bool THEN 'running' ELSE 'claimed' END, \
+                stage = CASE WHEN $13::bool THEN 'started' ELSE 'dispatch' END, \
+                claimed_at = now(), \
                 lease_owner = $2, heartbeat_at = now(), \
                 lease_expires_at = now() + make_interval(secs => $3::float8), \
                 lease_token_hash = $4, client_name = $5, client_version = $6, \
@@ -973,7 +1037,9 @@ async fn claim_core_in_project(
                 executor_id = COALESCE($9, executor_id), \
                 execution_mode = $10,\
                 lease_client_id = $11 \
-          WHERE id = $1 AND project_id = $12 AND status = 'queued' \
+          WHERE id = $1 AND project_id = $12 \
+            AND (status = 'queued' \
+                 OR ($13::bool AND status = 'running' AND lease_token_hash IS NULL)) \
          RETURNING lease_generation",
     )
     .bind(run_id)
@@ -994,6 +1060,7 @@ async fn claim_core_in_project(
         _ => None,
     })
     .bind(project_id)
+    .bind(sem_mapped_running)
     .fetch_one(&mut *tx)
     .await?;
 

@@ -318,9 +318,10 @@ async fn d29_1_sem_queued_run_claim_progress_submit_full_chain(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(run_status, "running");
-    // 既有行为（零改动面）：首报 started 由 report_progress 落 executor_kind='mcp'
-    // ——租约账面接管生命周期（D29-3「租约账面优先」）。
-    assert_eq!(sem_kind, Some("mcp".into()));
+    // D29-1 追加扩展（释放链守卫）：SEM Run 首报 started 后 executor_kind
+    // **保持 'sem'**——sync_round / release_terminal_round 均以 `executor_kind='sem'`
+    // 扫描；翻成 'mcp' 会让 SEM 执行失去事实回填与终态释放补偿（死锁回归）。
+    assert_eq!(sem_kind, Some("sem".into()));
 
     // ⑥：submit 交付（真实 git 工作区；D4 管线对 SEM 认领的 Run 零特判）。
     // 通道② = 远端验证：申报 sha 必须已是远端分支 head（Agent push 的自然形态）。
@@ -651,6 +652,16 @@ type LeaseFacts = (
     Option<chrono::DateTime<chrono::Utc>>,
 );
 
+/// 直附租约后的 Run 账面（status, stage, started_at, owner, hash, generation）。
+type AttachedRunFacts = (
+    String,
+    Option<String>,
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<String>,
+    Option<String>,
+    i32,
+);
+
 async fn lease_facts(pool: &PgPool, run_id: Uuid) -> LeaseFacts {
     sqlx::query_as(
         "SELECT lease_owner, lease_token_hash, lease_generation, lease_expires_at, claimed_at \
@@ -750,4 +761,374 @@ async fn sync_round_coexists_with_harness_lease_without_clobbering(pool: PgPool)
     .await
     .expect("harness lease must survive sync_round mapping");
     assert_eq!(renewed.status, "running");
+}
+
+// ---------------------------------------------------------------------------
+// D29-1 追加扩展：sync 映射「假认领」形态（无租约 claimed/running）可被真认领
+// ---------------------------------------------------------------------------
+
+/// sync MarkClaimed 后的无租约 claimed 形态：162 上线后 SEM 真实推进 bound 时
+/// sync 会先于 harness 把 queued Run 映射成 claimed（attempt 7 的实际拦路形态）
+/// ——harness 认领必须成功（B3-1 同 Run 归一化 + 真租约落账），审计原因如实
+/// 区分（sem_sync_mapped_not_leased ≠ lease_expired）；后续 started 正常推进且
+/// executor_kind 保持 'sem'。
+#[sqlx::test(migrations = "../../migrations")]
+async fn sem_sync_mapped_claimed_run_is_claimable(pool: PgPool) {
+    use pm_application::run_dispatch::sync_round;
+
+    let fx = seed(&pool, "D163-MC").await;
+    mark_sem_accepted(&pool, fx.run_id).await;
+    let device_id =
+        seed_device_with_credential(&pool, SYSTEM_TENANT, fx.human_id, "harness-mc").await;
+
+    // sync 先映射：Bound → claimed（无租约——claimed_at 有值、租约三字段全 NULL）。
+    let progressed = sync_round(&pool, &SyncScriptPort::new(&["Bound"]))
+        .await
+        .unwrap();
+    assert_eq!(progressed, 1);
+    let mapped: (String, Option<String>, i32) = sqlx::query_as(
+        "SELECT status, lease_owner, lease_generation FROM delivery.task_run WHERE id = $1",
+    )
+    .bind(fx.run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(mapped.0, "claimed");
+    assert_eq!(mapped.1, None);
+    assert_eq!(mapped.2, 0, "sync 映射不产生租约世代");
+
+    // harness 真认领：同 Run、真租约、归一化审计如实。
+    let claimed = claim_task_run_as_client(
+        &pool,
+        fx.project_id,
+        fx.task_id,
+        device_id,
+        "harness",
+        None,
+        &cfg(),
+        &actor(fx.human_id),
+    )
+    .await
+    .expect("sync-mapped claimed (no lease) run must be claimable");
+    assert_eq!(claimed.run_id, fx.run_id);
+    assert_eq!(claimed.lease_generation, 1);
+    let (status, stage, owner, gen): (String, Option<String>, Option<String>, i32) =
+        sqlx::query_as(
+            "SELECT status, stage, lease_owner, lease_generation \
+               FROM delivery.task_run WHERE id = $1",
+        )
+        .bind(fx.run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "claimed");
+    assert_eq!(stage.as_deref(), Some("dispatch"));
+    assert_eq!(owner.as_deref(), Some(claimed.lease_owner.as_str()));
+    assert_eq!(gen, 1);
+    let reason: Option<String> = sqlx::query_scalar(
+        "SELECT after_data->>'reason' FROM governance.audit_log \
+          WHERE action = 'reclaim_task_run' AND target_id = $1 \
+          ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(fx.run_id)
+    .fetch_optional(&pool)
+    .await
+    .unwrap()
+    .flatten();
+    assert_eq!(
+        reason.as_deref(),
+        Some("sem_sync_mapped_not_leased"),
+        "归一化审计原因必须区分 sync 假认领与真实租约过期"
+    );
+
+    // 认领后六步继续：started 推进任务，executor_kind 保持 'sem'（释放链守卫）。
+    report_progress_as(
+        &pool,
+        fx.project_id,
+        fx.run_id,
+        &claimed.lease_token,
+        ProgressReport {
+            stage: "started",
+            note: None,
+            blocked: false,
+        },
+        &cfg(),
+        claimed.lease_generation,
+        &actor(fx.human_id),
+    )
+    .await
+    .unwrap();
+    let (task_status, kind): (String, Option<String>) = sqlx::query_as(
+        "SELECT (SELECT status FROM delivery.task WHERE id = $1), \
+                (SELECT executor_kind FROM delivery.task_run WHERE id = $2)",
+    )
+    .bind(fx.task_id)
+    .bind(fx.run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(task_status, "running");
+    assert_eq!(kind, Some("sem".into()));
+}
+
+/// sync MarkRunning 后的无租约 running 形态：认领**保持 running 事实不变**
+/// （status/stage/started_at 不动），仅直附租约；任务按允许边双跳
+/// ready→claimed→running（Submitted 仅自 Running 合法）；持租约后不可重领。
+#[sqlx::test(migrations = "../../migrations")]
+async fn sem_sync_mapped_running_run_claim_keeps_running_fact(pool: PgPool) {
+    use pm_application::run_dispatch::sync_round;
+
+    let fx = seed(&pool, "D163-MR").await;
+    mark_sem_accepted(&pool, fx.run_id).await;
+    let device_id =
+        seed_device_with_credential(&pool, SYSTEM_TENANT, fx.human_id, "harness-mr").await;
+
+    // sync 推进 queued → claimed → running（无租约）。
+    let progressed = sync_round(&pool, &SyncScriptPort::new(&["Running"]))
+        .await
+        .unwrap();
+    assert_eq!(progressed, 1);
+    let before: (
+        String,
+        Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) = sqlx::query_as("SELECT status, stage, started_at FROM delivery.task_run WHERE id = $1")
+        .bind(fx.run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(before.0, "running");
+    assert_eq!(before.1.as_deref(), Some("started"));
+    assert!(before.2.is_some());
+
+    // harness 直附租约认领：running 事实逐字保留，租约落账。
+    let claimed = claim_task_run_as_client(
+        &pool,
+        fx.project_id,
+        fx.task_id,
+        device_id,
+        "harness",
+        None,
+        &cfg(),
+        &actor(fx.human_id),
+    )
+    .await
+    .expect("sync-mapped running (no lease) run must be claimable");
+    assert_eq!(claimed.run_id, fx.run_id);
+    assert_eq!(claimed.lease_generation, 1);
+    let after: AttachedRunFacts = sqlx::query_as(
+        "SELECT status, stage, started_at, lease_owner, lease_token_hash, lease_generation \
+           FROM delivery.task_run WHERE id = $1",
+    )
+    .bind(fx.run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after.0, "running", "running 事实不被认领改写");
+    assert_eq!(after.1, before.1, "stage 保持 SEM 事实");
+    assert_eq!(after.2, before.2, "started_at 保持 SEM 事实");
+    assert_eq!(after.3.as_deref(), Some(claimed.lease_owner.as_str()));
+    assert!(after.4.is_some(), "lease_token_hash 落库");
+    assert_eq!(after.5, 1);
+    // 任务双跳到位：claimed→running 已在认领事务内完成（submit 前置边合法）。
+    let task_status: String = sqlx::query_scalar("SELECT status FROM delivery.task WHERE id = $1")
+        .bind(fx.task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(task_status, "running");
+
+    // 持租约后不可重领（三字段不再全 NULL）。
+    let again = claim_task_run_as_client(
+        &pool,
+        fx.project_id,
+        fx.task_id,
+        device_id,
+        "harness",
+        None,
+        &cfg(),
+        &actor(fx.human_id),
+    )
+    .await;
+    assert!(matches!(again, Err(RunDispatchError::RunAlreadyClaimed)));
+
+    // harness 首报 started：租约续租照常（任务已 running，first_started 自然跳过）。
+    let renewed = report_progress_as(
+        &pool,
+        fx.project_id,
+        fx.run_id,
+        &claimed.lease_token,
+        ProgressReport {
+            stage: "started",
+            note: None,
+            blocked: false,
+        },
+        &cfg(),
+        claimed.lease_generation,
+        &actor(fx.human_id),
+    )
+    .await
+    .expect("lease renewal must work on the attached-lease running run");
+    assert_eq!(renewed.status, "running");
+    assert_eq!(renewed.task_status, "running");
+}
+
+// ---------------------------------------------------------------------------
+// D29-1 追加扩展：SEM 释放链守卫（executor_kind 不翻转 → 终态释放补偿命中）
+// ---------------------------------------------------------------------------
+
+struct SweepCapturePort {
+    reads: std::sync::Mutex<std::collections::VecDeque<SemExecutionSnapshot>>,
+    releases: std::sync::Mutex<Vec<SemReleaseRequest>>,
+}
+
+impl SweepCapturePort {
+    fn new(read_states: &[&str]) -> Self {
+        Self {
+            reads: std::sync::Mutex::new(
+                read_states
+                    .iter()
+                    .map(|state| SemExecutionSnapshot {
+                        execution_id: Uuid::nil(),
+                        infrastructure_state: (*state).to_string(),
+                        binding_epoch: Some(1),
+                        runner_id: Some(Uuid::new_v4()),
+                        observed_at: "2026-01-01T00:00:00Z".to_string(),
+                        version: 1,
+                    })
+                    .collect(),
+            ),
+            releases: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl SemExecutionPort for SweepCapturePort {
+    async fn submit_execution(
+        &self,
+        _request: SemExecutionRequest,
+    ) -> Result<pm_application::sem_execution::SemExecutionAcceptance, SemPortError> {
+        panic!("release sweep test must not submit")
+    }
+
+    async fn get_execution(
+        &self,
+        execution_id: Uuid,
+        _condition: Option<String>,
+    ) -> Result<SemExecutionRead, SemPortError> {
+        let mut reads = self.reads.lock().unwrap();
+        let mut snapshot = reads.pop_front().expect("read script exhausted");
+        snapshot.execution_id = execution_id;
+        Ok(SemExecutionRead::Modified {
+            etag: Some("\"v1\"".to_string()),
+            snapshot,
+        })
+    }
+
+    async fn request_release(
+        &self,
+        request: SemReleaseRequest,
+    ) -> Result<SemReleaseAcceptance, SemPortError> {
+        let execution_id = request.execution_id;
+        self.releases.lock().unwrap().push(request);
+        Ok(SemReleaseAcceptance {
+            execution_id,
+            release_id: Uuid::new_v4(),
+            release_disposition: "bound_release_accepted".to_string(),
+            accepted_at: "2026-01-01T00:00:05Z".to_string(),
+        })
+    }
+}
+
+/// MCP started 之后 SEM Run 保持 executor_kind='sem'（扩展 2 守卫）→ SEM 基础
+/// 设施报告失败（sync MarkFailed 落终态）时，release_terminal_round **扫描命中**
+/// 并完成释放补偿（execution_id = task_run 主键；sem_released_at 落账）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn sem_release_sweep_covers_mcp_started_sem_run(pool: PgPool) {
+    use pm_application::run_dispatch::{release_terminal_round, sync_round};
+
+    let fx = seed(&pool, "D163-REL").await;
+    mark_sem_accepted(&pool, fx.run_id).await;
+    let device_id =
+        seed_device_with_credential(&pool, SYSTEM_TENANT, fx.human_id, "harness-rel").await;
+
+    let claimed = claim_task_run_as_client(
+        &pool,
+        fx.project_id,
+        fx.task_id,
+        device_id,
+        "harness",
+        None,
+        &cfg(),
+        &actor(fx.human_id),
+    )
+    .await
+    .unwrap();
+    report_progress_as(
+        &pool,
+        fx.project_id,
+        fx.run_id,
+        &claimed.lease_token,
+        ProgressReport {
+            stage: "started",
+            note: None,
+            blocked: false,
+        },
+        &cfg(),
+        claimed.lease_generation,
+        &actor(fx.human_id),
+    )
+    .await
+    .unwrap();
+    let kind: Option<String> =
+        sqlx::query_scalar("SELECT executor_kind FROM delivery.task_run WHERE id = $1")
+            .bind(fx.run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(kind, Some("sem".into()), "started 后不翻转（守卫 2）");
+
+    // SEM 基础设施报告交付失败 → sync 落终态（running→failed 合法边）。
+    let progressed = sync_round(&pool, &SyncScriptPort::new(&["DeliveryFailed"]))
+        .await
+        .unwrap();
+    assert_eq!(progressed, 1);
+    let failed: String = sqlx::query_scalar("SELECT status FROM delivery.task_run WHERE id = $1")
+        .bind(fx.run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(failed, "failed");
+
+    // 终态释放补偿：扫描命中（executor_kind='sem' + 终态 + sem_released_at NULL）。
+    let port = SweepCapturePort::new(&["Running"]);
+    let released = release_terminal_round(&pool, &port).await.unwrap();
+    assert_eq!(
+        released, 1,
+        "release sweep must hit the MCP-started SEM run"
+    );
+    // 锁内取数即放（guard 不跨 await）。
+    let (release_count, release_execution_id, release_epoch) = {
+        let releases = port.releases.lock().unwrap();
+        (
+            releases.len(),
+            releases.first().map(|r| r.execution_id),
+            releases.first().and_then(|r| r.expected_binding_epoch),
+        )
+    };
+    assert_eq!(release_count, 1);
+    assert_eq!(
+        release_execution_id,
+        Some(fx.run_id),
+        "SEM execution 标识 = task_run 主键"
+    );
+    assert_eq!(release_epoch, Some(1));
+    let stamped: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT sem_released_at FROM delivery.task_run WHERE id = $1")
+            .bind(fx.run_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(stamped.is_some(), "sem_released_at 幂等落账");
 }
