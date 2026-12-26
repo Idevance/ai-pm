@@ -877,27 +877,53 @@ async fn append_member_manifest(
     usage_prompt_tokens: Option<i64>,
     usage_completion_tokens: Option<i64>,
     latency_ms: Option<i64>,
-) -> Result<(), GoalChatError> {
+    budget_floor: Option<i64>,
+) -> Result<Option<(Uuid, i32, chrono::DateTime<chrono::Utc>)>, GoalChatError> {
     let manifest = member_manifest_json(claimed, history, phase, extra);
-    append_context_manifest(
-        pool,
-        claimed.tenant_id,
-        claimed.goal_chat_id,
-        claimed.execution_id,
-        claimed.claim_generation,
-        &claimed.lease_token,
-        &meta.provider_name,
-        &meta.model_name,
-        member_key,
-        usage_prompt_tokens,
-        usage_completion_tokens,
-        latency_ms,
-        manifest.clone(),
-        manifest_fingerprint(&manifest)?,
-    )
-    .await
-    .map_err(map_fencing)?;
-    Ok(())
+    // N-01：budget_floor = Some(floor) 时走预算门控落账（member 任务体并发
+    // 面）；Ok(None) = 预算止步，由调用方按 §10.4 call_budget_exhausted 处理。
+    // plan（顺序段）/synthesis（豁免段）/single_lead 传 None，行为不变。
+    let recorded = match budget_floor {
+        Some(floor) => {
+            super::execution::append_context_manifest_gated(
+                pool,
+                claimed.tenant_id,
+                claimed.goal_chat_id,
+                claimed.execution_id,
+                claimed.claim_generation,
+                &claimed.lease_token,
+                &meta.provider_name,
+                &meta.model_name,
+                member_key,
+                usage_prompt_tokens,
+                usage_completion_tokens,
+                latency_ms,
+                manifest.clone(),
+                manifest_fingerprint(&manifest)?,
+                floor,
+            )
+            .await
+        }
+        None => super::execution::append_context_manifest(
+            pool,
+            claimed.tenant_id,
+            claimed.goal_chat_id,
+            claimed.execution_id,
+            claimed.claim_generation,
+            &claimed.lease_token,
+            &meta.provider_name,
+            &meta.model_name,
+            member_key,
+            usage_prompt_tokens,
+            usage_completion_tokens,
+            latency_ms,
+            manifest.clone(),
+            manifest_fingerprint(&manifest)?,
+        )
+        .await
+        .map(Some),
+    };
+    recorded.map_err(map_fencing)
 }
 
 /// 非 ModelFailure 类的终态失败（member_plan_unparseable / execution_deadline_exceeded
@@ -1072,6 +1098,8 @@ pub async fn run_member_execution(
             plan_usage.0,
             plan_usage.1,
             plan_latency,
+            // plan 为顺序段（无并发落账），既有预检即原子——不启用门控。
+            None,
         )
         .await?;
         match outcome {
@@ -1155,8 +1183,6 @@ pub async fn run_member_execution(
     // 拓扑推进。失败/预算/deadline 处理与逐条版本语义一致。
     let member_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(member::MEMBER_CONCURRENCY));
     loop {
-        let mut rows = member::fetch_assignments(pool, &fence).await?;
-
         // 上游失败 → 传递闭包跳过（循环至零行）。
         loop {
             let mut tx = pool.begin().await?;
@@ -1171,7 +1197,6 @@ pub async fn run_member_execution(
             if n == 0 {
                 break;
             }
-            rows = member::fetch_assignments(pool, &fence).await?;
         }
 
         // 调用预算预检（触发 → 剩余 pending 批量 skipped + 直接 synthesis）。
@@ -1195,7 +1220,7 @@ pub async fn run_member_execution(
             .await;
         }
 
-        rows = member::fetch_assignments(pool, &fence).await?;
+        let rows = member::fetch_assignments(pool, &fence).await?;
         let ready: Vec<member::MemberAssignmentRow> = rows
             .iter()
             .filter(|r| {
@@ -1294,13 +1319,7 @@ pub async fn run_member_execution(
             match res {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => return Err(e),
-                Err(join_err) => {
-                    return Err(GoalChatError::Conflict("goal_chat_conflict"));
-                    #[allow(unreachable_code)]
-                    {
-                        let _ = join_err;
-                    }
-                }
+                Err(_) => return Err(GoalChatError::Conflict("goal_chat_conflict")),
             }
         }
     }
@@ -1419,6 +1438,8 @@ pub async fn run_member_execution(
         synthesis_usage.0,
         synthesis_usage.1,
         synthesis_latency,
+        // synthesis 豁免预算门（§7.2：12 次总账含 synthesis，floor 只限非合成）。
+        None,
     )
     .await?;
     if envelope.reply.trim().is_empty() {
@@ -1561,9 +1582,11 @@ async fn run_single_member_task(
         {
             // R-01（T2 评审）：每次成功调用各落一行 Manifest（CM-03），
             // 原始输出入账；accepted 标记该次是否通过严格解析。
+            // N-01（T3T4 复核）：落账走预算门控——并发波次下「预检通过但落账
+            // 超限」在此收口为 Ok(None)（§7.2 上限硬约束；预检退化为快路径）。
             let parsed = parse_member_output(&raw);
             let accepted = parsed.is_ok();
-            append_member_manifest(
+            let recorded = append_member_manifest(
                 pool,
                 claimed,
                 member_meta,
@@ -1581,8 +1604,14 @@ async fn run_single_member_task(
                 call_usage.0,
                 call_usage.1,
                 member_latency,
+                Some(MEMBER_NON_SYNTHESIS_BUDGET_FLOOR),
             )
             .await?;
+            if recorded.is_none() {
+                // 预算门零行 = 非合成总账已满（并发竞态下预检无法拦截的那 1 次）：
+                // 该分派按 §10.4 call_budget_exhausted 就地 skip，与预检触发同径。
+                break MemberStep::BudgetExhausted;
+            }
             match parsed {
                 Ok(out) => break MemberStep::Done(out),
                 Err(reason) if attempts_used >= member::MAX_MEMBER_ATTEMPTS as usize => {

@@ -32,10 +32,10 @@ const POLL_INTERVAL_MS: u64 = 60;
 const CONVERSATION_REPLY_POLL_MS: u64 = 1000;
 /// 第八条循环（DK-B 访谈编排）的轮询间隔，同上：LLM 调用以秒计。
 const DISCOVERY_ORCHESTRATOR_POLL_MS: u64 = 1000;
-/// 第九条循环（HCI-01 Goal-chat 团队回复执行）的轮询间隔与批量。LLM 调用以
-/// 秒计，1.5s 慢轮询与既有计费型循环节奏一致。
+/// 第九条循环（HCI-01 Goal-chat 团队回复执行）的轮询间隔。LLM 调用以秒计，
+/// 1.5s 慢轮询与既有计费型循环节奏一致；领取批量恒为 1（R-01/T3 收口：
+/// permit 先于 claim——批量领取会使超出信号量额度的租约空转等待）。
 const GOAL_CHAT_POLL: std::time::Duration = std::time::Duration::from_millis(1500);
-const GOAL_CHAT_CLAIM_BATCH: i64 = 8;
 /// T0-5（P0-7）：单循环在途任务上限（执行循环与认知刷新循环各自独立计数）。
 /// 此前无上限——批内 spawn 与共享的 5 连接池互相挤压（DEV-TASK-168 设计 §2.3）。
 const GOAL_CHAT_MAX_CONCURRENCY: usize = 3;

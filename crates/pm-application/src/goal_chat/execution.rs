@@ -390,6 +390,84 @@ pub async fn append_context_manifest(
     row.ok_or(FencingError::StaleClaim)
 }
 
+/// 预算门控版 manifest 追加（N-01 / T3T4 复核）：member 段波次并发下，
+/// 「预检 → 调用 → 落账」的 check-then-act 在两个并发成员间不再原子——
+/// 可能超出 §7.2 非合成上限 1 次，且并发 `MAX(call_no)+1` 双读同值会撞
+/// `uq_context_manifest_call` 唯一约束。本变体把预算判定并入落账语句本身：
+/// 事务内先 `FOR UPDATE` 锁 Execution 行（串行化同执行的并发落账，后续
+/// INSERT 的 MAX 读因此总看到已提交最新值），再以 `MAX(call_no) < budget_floor`
+/// 条件插入。返回 `Ok(None)` = 预算止步（§10.4：调用方按 call_budget_exhausted
+/// 处理该分派）；fence 失效仍返回 [`FencingError::StaleClaim`]；fence 谓词与
+/// [`append_context_manifest`] 完全一致。
+#[allow(clippy::too_many_arguments)]
+pub async fn append_context_manifest_gated(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    goal_chat_id: Uuid,
+    execution_id: Uuid,
+    claim_generation: i64,
+    lease_token: &str,
+    provider_name: &str,
+    model_name: &str,
+    member_key: Option<&str>,
+    usage_prompt_tokens: Option<i64>,
+    usage_completion_tokens: Option<i64>,
+    latency_ms: Option<i64>,
+    manifest: serde_json::Value,
+    fingerprint: [u8; 32],
+    budget_floor: i64,
+) -> Result<Option<(Uuid, i32, DateTime<Utc>)>, FencingError> {
+    let token_hash = hash_token(lease_token);
+    let mut tx = pool.begin().await?;
+    // 锁 Execution 行：fence 失效 → StaleClaim；并发落账在此串行化。
+    let fenced: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM goal_chat.execution \
+          WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
+            AND status = 'running' AND claim_generation = $4 \
+            AND lease_token_hash = $5 AND lease_expires_at > now() \
+          FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .bind(execution_id)
+    .bind(claim_generation)
+    .bind(token_hash.as_slice())
+    .fetch_optional(&mut *tx)
+    .await?;
+    if fenced.is_none() {
+        return Err(FencingError::StaleClaim);
+    }
+    let row: Option<(Uuid, i32, DateTime<Utc>)> = sqlx::query_as(
+        "INSERT INTO goal_chat.context_manifest \
+             (tenant_id, goal_chat_id, execution_id, call_no, provider_name, \
+              model_name, member_key, usage_prompt_tokens, usage_completion_tokens, \
+              latency_ms, manifest, fingerprint) \
+         SELECT $1, $2, $3, \
+                COALESCE((SELECT MAX(m.call_no) FROM goal_chat.context_manifest m \
+                          WHERE m.tenant_id = $1 AND m.execution_id = $3), 0) + 1, \
+                $4, $5, $6, $7, $8, $9, $10, $11 \
+         WHERE COALESCE((SELECT MAX(m2.call_no) FROM goal_chat.context_manifest m2 \
+                         WHERE m2.tenant_id = $1 AND m2.execution_id = $3), 0) < $12 \
+         RETURNING id, call_no, created_at",
+    )
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .bind(execution_id)
+    .bind(provider_name)
+    .bind(model_name)
+    .bind(member_key)
+    .bind(usage_prompt_tokens)
+    .bind(usage_completion_tokens)
+    .bind(latency_ms)
+    .bind(manifest)
+    .bind(fingerprint.as_slice())
+    .bind(budget_floor)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
 /// 最终团队回复内容（S2 机制层只承载内容；S3 编排负责由模型调用产出）。
 #[derive(Debug, Clone, Default)]
 pub struct FinalReply {

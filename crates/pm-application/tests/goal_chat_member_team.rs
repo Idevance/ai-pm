@@ -729,6 +729,92 @@ async fn call_budget_exhaustion_skips_pending_and_synthesis_still_runs(pool: PgP
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn concurrent_wave_budget_gate_records_exactly_one_and_skips_other(pool: PgPool) {
+    // N-01（T3/T4 复核）：波次并发下「预检 → 调用 → 落账」非原子——两个同波
+    // 成员在 MAX=10 时同时通过预检并发调用，落账门（FOR UPDATE 串行化 +
+    // MAX<11 条件插入）必须恰好收口为 1 completed + 1 skipped
+    // (call_budget_exhausted)；非合成总账恒 ≤ 11，唯一约束不冲突。
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-BUDGET-RACE").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    // 预置 9 条（call_no 1..=9）：plan 落账后 MAX=10 → 波次预检（10<11）放行，
+    // 两同波成员并发进入任务体（任务体预检同样通过）→ 竞态在落账门收口。
+    for call_no in 1..=9i32 {
+        sqlx::query(
+            "INSERT INTO goal_chat.context_manifest \
+               (tenant_id, goal_chat_id, execution_id, call_no, provider_name, model_name, \
+                member_key, status, manifest, fingerprint) \
+             VALUES ($1, $2, $3, $4, 'seed', 'seed-model', NULL, 'ok', '{\"phase\":\"history_seed\"}'::jsonb, $5)",
+        )
+        .bind(pm_domain::SYSTEM_TENANT)
+        .bind(gc)
+        .bind(exec)
+        .bind(call_no)
+        .bind(vec![0u8; 32])
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_json(&[
+                ("goal_chat_member_pm", vec![], "分析一"),
+                ("goal_chat_member_qa", vec![], "分析二"),
+            ]))
+            .push(&envelope_json("并发预算竞态后的降级回复", None)),
+    );
+    let ports = StubPorts::new()
+        .member(
+            "goal_chat_member_pm",
+            ScriptedModel::new("pm").push(&default_member_output("其一结论")),
+        )
+        .member(
+            "goal_chat_member_qa",
+            ScriptedModel::new("qa").push(&default_member_output("其二结论")),
+        );
+
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        std::sync::Arc::new(ports.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed, "D7：synthesis 照常");
+
+    // 恰好一 completed + 一 skipped(call_budget_exhausted)——哪边落账成功
+    // 取决于调度，不作方向性假设。
+    let rows = assignment_rows(&pool, exec).await;
+    let mut completed = 0usize;
+    let mut gated_skipped = 0usize;
+    for r in &rows {
+        match (r.1.as_str(), r.4.as_deref()) {
+            ("completed", _) => completed += 1,
+            ("skipped", Some("call_budget_exhausted")) => gated_skipped += 1,
+            other => panic!("unexpected assignment state {other:?}"),
+        }
+    }
+    assert_eq!(completed, 1, "恰一个成员落账成功并完成");
+    assert_eq!(gated_skipped, 1, "另一成员被预算门就地 skip");
+
+    // 两成员都进入了解析 + 调用（区别于波次级预检触发的零解析路径）。
+    let mut keys = ports.resolved_keys();
+    keys.sort();
+    assert_eq!(keys, vec!["goal_chat_member_pm", "goal_chat_member_qa"]);
+
+    // 非合成总账 = 9 seed + 1 plan + 1 member = 11（上限不被并发突破）；
+    // synthesis 豁免追加 1 行 = 总 12，末行为 synthesis。
+    let phases = manifest_phases(&pool, exec).await;
+    assert_eq!(phases.len(), 12);
+    let non_synthesis = phases.iter().filter(|p| p.2 != "synthesis").count();
+    assert_eq!(non_synthesis, 11, "§7.2 非合成上限 11 不被并发突破");
+    assert_eq!(phases.last().unwrap().2, "synthesis");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn synthesis_discovery_query_is_ignored_and_recorded(pool: PgPool) {
     let (gc, subject, acting) = fixture(&pool, "GC-MT-D8").await;
     let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
