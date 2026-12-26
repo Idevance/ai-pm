@@ -864,14 +864,15 @@ async fn process_goal_chat_execution(
         ),
     };
     if collaboration_mode == "member_team" {
-        let ports = CatalogMemberTeamPorts {
-            pool: pool.clone(),
-            tenant_id: claimed.tenant_id,
-            owner_project_id: scope.as_ref().and_then(|(p, _, _)| *p),
-            owner_product_id: scope.as_ref().and_then(|(_, pr, _)| *pr),
-        };
+        let ports: std::sync::Arc<dyn pm_application::goal_chat::orchestration::MemberTeamPorts> =
+            std::sync::Arc::new(CatalogMemberTeamPorts {
+                pool: pool.clone(),
+                tenant_id: claimed.tenant_id,
+                owner_project_id: scope.as_ref().and_then(|(p, _, _)| *p),
+                owner_product_id: scope.as_ref().and_then(|(_, pr, _)| *pr),
+            });
         match pm_application::goal_chat::orchestration::run_member_execution(
-            &pool, &claimed, &meta, &port, &ports,
+            &pool, &claimed, &meta, &port, ports,
         )
         .await
         {

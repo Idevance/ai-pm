@@ -174,18 +174,19 @@ impl TeamReplyModel for ScriptedModel {
 }
 
 /// 成员端口 stub：按 member_key 出队脚本化成员模型；可注入 resolve 失败。
+#[derive(Clone)]
 struct StubPorts {
-    member_models: Mutex<HashMap<String, Arc<ScriptedModel>>>,
-    resolve_failures: Mutex<HashMap<String, ModelFailure>>,
-    resolved: Mutex<Vec<String>>,
+    member_models: Arc<Mutex<HashMap<String, Arc<ScriptedModel>>>>,
+    resolve_failures: Arc<Mutex<HashMap<String, ModelFailure>>>,
+    resolved: Arc<Mutex<Vec<String>>>,
 }
 
 impl StubPorts {
     fn new() -> Self {
         Self {
-            member_models: Mutex::new(HashMap::new()),
-            resolve_failures: Mutex::new(HashMap::new()),
-            resolved: Mutex::new(Vec::new()),
+            member_models: Arc::new(Mutex::new(HashMap::new())),
+            resolve_failures: Arc::new(Mutex::new(HashMap::new())),
+            resolved: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -346,9 +347,15 @@ async fn member_team_happy_path_linear_with_upstream_injection(pool: PgPool) {
         .member("goal_chat_member_pm", pm_model.clone())
         .member("goal_chat_member_qa", qa_model.clone());
 
-    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
-        .await
-        .unwrap();
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        std::sync::Arc::new(ports.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome, RunOutcome::Completed);
 
     // 单条 team_reply + 参与 metadata（服务端注入）。
@@ -426,9 +433,15 @@ async fn plan_invalid_output_retries_once_then_succeeds(pool: PgPool) {
         ScriptedModel::new("pm").push(&default_member_output("结论")),
     );
 
-    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
-        .await
-        .unwrap();
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        std::sync::Arc::new(ports.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome, RunOutcome::Completed);
     assert_eq!(lead.calls(), 3); // plan 修正 1 次 + synthesis
                                  // R-01：每次成功调用各占一行 plan Manifest（修正轮 accepted=false 原文入账）。
@@ -463,7 +476,7 @@ async fn plan_unparseable_after_two_attempts_fails_execution(pool: PgPool) {
         &claimed,
         &meta("team-lead"),
         lead.as_ref(),
-        &StubPorts::new(),
+        std::sync::Arc::new(StubPorts::new()),
     )
     .await
     .unwrap();
@@ -498,9 +511,15 @@ async fn need_members_false_delegates_to_single_lead_path(pool: PgPool) {
             .push("直接回复（纯文本，fail-open）"),
     );
     let ports = StubPorts::new();
-    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
-        .await
-        .unwrap();
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        std::sync::Arc::new(ports.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome, RunOutcome::Completed);
     assert!(ports.resolved_keys().is_empty(), "退化路径不得解析成员模型");
     let phases = manifest_phases(&pool, exec).await;
@@ -537,9 +556,15 @@ async fn member_resolve_failure_isolated_and_downstream_skipped(pool: PgPool) {
             ModelFailure::Configuration("no credential".into()),
         );
 
-    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
-        .await
-        .unwrap();
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        std::sync::Arc::new(ports.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome, RunOutcome::Completed, "D7：synthesis 降级继续");
 
     let rows = assignment_rows(&pool, exec).await;
@@ -577,9 +602,15 @@ async fn member_output_parse_retry_then_success(pool: PgPool) {
         .push(&default_member_output("修正后的结论"));
     let ports = StubPorts::new().member("goal_chat_member_pm", pm_model);
 
-    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
-        .await
-        .unwrap();
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        std::sync::Arc::new(ports.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome, RunOutcome::Completed);
     let rows = assignment_rows(&pool, exec).await;
     assert_eq!(rows[0].1, "completed");
@@ -617,9 +648,15 @@ async fn member_output_unparseable_twice_fails_and_skips_downstream(pool: PgPool
     let pm_model = ScriptedModel::new("pm").push("坏一").push("坏二");
     let ports = StubPorts::new().member("goal_chat_member_pm", pm_model);
 
-    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
-        .await
-        .unwrap();
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        std::sync::Arc::new(ports.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome, RunOutcome::Completed);
     let rows = assignment_rows(&pool, exec).await;
     assert_eq!(rows[0].1, "failed");
@@ -667,9 +704,15 @@ async fn call_budget_exhaustion_skips_pending_and_synthesis_still_runs(pool: PgP
         ScriptedModel::new("pm").push(&default_member_output("不该发生")),
     );
 
-    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
-        .await
-        .unwrap();
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        std::sync::Arc::new(ports.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome, RunOutcome::Completed, "D7：synthesis 豁免预检");
 
     let rows = assignment_rows(&pool, exec).await;
@@ -701,9 +744,15 @@ async fn synthesis_discovery_query_is_ignored_and_recorded(pool: PgPool) {
         ScriptedModel::new("pm").push(&default_member_output("PM 结论")),
     );
 
-    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
-        .await
-        .unwrap();
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        std::sync::Arc::new(ports.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome, RunOutcome::Completed);
     assert_eq!(
         lead.calls(),
@@ -791,9 +840,15 @@ async fn resume_reuses_completed_assignments_and_reruns_running(pool: PgPool) {
     let qa_model = ScriptedModel::new("qa").push(&default_member_output("QA 续跑结论"));
     let ports = StubPorts::new().member("goal_chat_member_qa", qa_model.clone());
 
-    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
-        .await
-        .unwrap();
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        std::sync::Arc::new(ports.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome, RunOutcome::Completed);
 
     let rows = assignment_rows(&pool, exec).await;
@@ -858,9 +913,15 @@ async fn budget_break_at_plan_terminalizes_orphan_assignments(pool: PgPool) {
     let lead = Arc::new(ScriptedModel::new("lead").push("降级回复（纯文本 fail-open）"));
     let ports = StubPorts::new();
 
-    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
-        .await
-        .unwrap();
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        std::sync::Arc::new(ports.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome, RunOutcome::Completed);
     assert_eq!(lead.calls(), 1, "预算 break 后不得有 plan 调用");
 
@@ -915,9 +976,15 @@ async fn ops_execution_detail_assignments_patch_cancel(pool: PgPool) {
         "goal_chat_member_pm",
         ScriptedModel::new("pm").push(&default_member_output("PM 运营结论")),
     );
-    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
-        .await
-        .unwrap();
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        std::sync::Arc::new(ports.clone()),
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome, RunOutcome::Completed);
 
     // GET detail：collaboration_mode 报当前值；completed 无 failure。

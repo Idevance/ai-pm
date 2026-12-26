@@ -937,7 +937,7 @@ pub async fn run_member_execution(
     claimed: &super::execution::ClaimedExecution,
     lead_meta: &ModelMeta,
     lead_model: &dyn TeamReplyModel,
-    ports: &dyn MemberTeamPorts,
+    ports: std::sync::Arc<dyn MemberTeamPorts>,
 ) -> Result<RunOutcome, GoalChatError> {
     let fence = member::Fence::of(
         claimed.tenant_id,
@@ -1150,47 +1150,31 @@ pub async fn run_member_execution(
         .map_err(map_fencing)?;
     tx.commit().await?;
 
-    // ⑤ 成员段（seq_no 拓扑序；并行度由 Worker 信号量约束——T3）。
-    let mut rows = member::fetch_assignments(pool, &fence).await?;
-    for seq in 1..=(rows.len() as i32) {
-        rows = member::fetch_assignments(pool, &fence).await?;
-        let row = match rows.iter().find(|r| r.seq_no == seq) {
-            Some(r) => r.clone(),
-            None => break,
-        };
-        match row.status.as_str() {
-            "completed" | "failed" | "skipped" | "cancelled" => continue,
-            "pending" => {}
-            _ => continue, // running 不应出现（恢复步已清）；防御性跳过
-        }
+    // ⑤ 成员段：波次并发（R-01/§7.1）——同一波次内所有就绪成员（依赖全
+    // completed）以信号量 GOAL_CHAT_MEMBER_CONCURRENCY=2 并发执行；波次间
+    // 拓扑推进。失败/预算/deadline 处理与逐条版本语义一致。
+    let member_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(member::MEMBER_CONCURRENCY));
+    loop {
+        let mut rows = member::fetch_assignments(pool, &fence).await?;
 
-        // 上游失败 → 传递闭包跳过（循环至零行；DAG 深度 ≤4）。
-        let upstream_bad = row.depends_on.iter().any(|d| {
-            rows.iter()
-                .find(|r| r.seq_no == *d)
-                .map(|r| r.status == "failed" || r.status == "skipped")
-                .unwrap_or(false)
-        });
-        if upstream_bad {
+        // 上游失败 → 传递闭包跳过（循环至零行）。
+        loop {
             let mut tx = pool.begin().await?;
-            loop {
-                let n = member::skip_pending_dependents_tx(
-                    &mut tx,
-                    &fence,
-                    member::failure_code::UPSTREAM_FAILED,
-                )
-                .await
-                .map_err(map_fencing)?;
-                if n == 0 {
-                    break;
-                }
-            }
+            let n = member::skip_pending_dependents_tx(
+                &mut tx,
+                &fence,
+                member::failure_code::UPSTREAM_FAILED,
+            )
+            .await
+            .map_err(map_fencing)?;
             tx.commit().await?;
-            continue;
+            if n == 0 {
+                break;
+            }
+            rows = member::fetch_assignments(pool, &fence).await?;
         }
 
-        // 调用预算预检（非 synthesis 调用发起前；触发 → 剩余 pending 批量
-        // skipped + 直接 synthesis——D7 硬保证）。
+        // 调用预算预检（触发 → 剩余 pending 批量 skipped + 直接 synthesis）。
         if member::max_call_no(pool, &fence).await? >= MEMBER_NON_SYNTHESIS_BUDGET_FLOOR {
             let mut tx = pool.begin().await?;
             member::skip_all_pending_tx(&mut tx, &fence)
@@ -1200,7 +1184,7 @@ pub async fn run_member_execution(
             break;
         }
 
-        // deadline 显式检查（写谓词内已含同条件；此处保证终态码准确）。
+        // deadline 显式检查。
         if member::execution_deadline_passed(pool, &fence).await? {
             return member_fail_code(
                 pool,
@@ -1211,262 +1195,112 @@ pub async fn run_member_execution(
             .await;
         }
 
-        // 成员模型解析（D7：失败 → failed(model_configuration) + 传递跳过）。
-        let (member_model, member_meta) = match ports.resolve(&row.member_key).await {
-            Ok(pair) => pair,
-            Err(f) => {
-                let code = member_failure_code_of(&f);
-                let detail = model_failure_detail_of(&f);
-                let mut tx = pool.begin().await?;
-                member::fail_assignment_tx(&mut tx, &fence, row.id, code, detail.as_deref())
-                    .await
-                    .map_err(map_fencing)?;
-                audit_member_tx(
-                    &mut tx,
-                    owner,
-                    "goal_chat_member_assignment_failed",
-                    "goal_chat_member_assignment",
-                    Some(row.id),
-                    Some(serde_json::json!({
-                        "member_key": row.member_key,
-                        "failure_code": code,
-                    })),
-                )
-                .await?;
-                loop {
-                    let n = member::skip_pending_dependents_tx(
-                        &mut tx,
-                        &fence,
-                        member::failure_code::UPSTREAM_FAILED,
-                    )
-                    .await
-                    .map_err(map_fencing)?;
-                    if n == 0 {
-                        break;
-                    }
-                }
-                tx.commit().await?;
-                continue;
-            }
-        };
-
-        // pending → running（attempt+1；fenced + deadline 前置）。
-        member::start_assignment(pool, &fence, row.id)
-            .await
-            .map_err(map_fencing)?;
-
-        // 成员调用（尝试 ≤2：解析失败修正重试；transient 退避 2s 后重试）。
-        let contract_row = catalog
+        rows = member::fetch_assignments(pool, &fence).await?;
+        let ready: Vec<member::MemberAssignmentRow> = rows
             .iter()
-            .find(|c| c.member_key == row.member_key)
-            .cloned();
-        let contract_text = contract_row
-            .as_ref()
-            .map(|c| serde_json::to_string(&c.role_contract).unwrap_or_default())
-            .unwrap_or_default();
-        let member_system = GOAL_CHAT_MEMBER_SYSTEM_PROMPT_TEMPLATE
-            .replace("{role_contract}", &contract_text)
-            .replace("{instruction}", &row.instruction);
-        let mut upstream_block = String::new();
-        if row.context_spec == "history+upstream" {
-            for dep in &row.depends_on {
-                let dep_seq = *dep;
-                if let Some(up) = rows.iter().find(|r| r.seq_no == dep_seq) {
-                    if up.status == "completed" {
-                        if let Some(findings) = &up.result_findings {
-                            let display = catalog
-                                .iter()
-                                .find(|c| c.member_key == up.member_key)
-                                .map(|c| c.display_name.clone())
-                                .unwrap_or_else(|| up.member_key.clone());
-                            upstream_block.push_str(&format!(
-                                "\n【上游成员 {}（{}）· findings】\n{}\n",
-                                display,
-                                up.member_key,
-                                truncate_chars(findings, MEMBER_FINDINGS_INJECT_CHARS)
-                            ));
-                        }
-                    }
-                }
-            }
+            .filter(|r| {
+                r.status == "pending"
+                    && r.attempt_count < member::MAX_MEMBER_ATTEMPTS
+                    && r.depends_on.iter().all(|d| {
+                        rows.iter()
+                            .find(|x| x.seq_no == *d)
+                            .map(|x| x.status == "completed")
+                            .unwrap_or(false)
+                    })
+            })
+            .cloned()
+            .collect();
+        if ready.is_empty() {
+            break;
         }
-        let mut member_turns = vec![
-            ModelTurn {
-                role: "system".to_string(),
-                content: member_system,
-            },
-            ModelTurn {
-                role: "user".to_string(),
-                content: format!(
-                    "当前讨论的可见历史如下（每行 [seq 序号][id uuid][发言人] 正文）。\n\n{history_block}{upstream_block}\n请按系统提示输出 JSON。"
-                ),
-            },
-        ];
-        let mut attempts_used = 1usize;
-        enum MemberStep {
-            Done(member::MemberOutputWire),
-            Unparseable(String),
-            ModelFailed(ModelFailure),
-        }
-        let step = loop {
-            let member_started = std::time::Instant::now();
-            let call = member_model
-                .complete(member_turns.clone(), member_meta.timeout)
-                .await;
-            let member_latency = Some(member_started.elapsed().as_millis() as i64);
-            if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
-                return Ok(RunOutcome::Requeued);
-            }
-            let (raw, call_usage) = match call {
-                Ok(c) => (
-                    c.content,
-                    (c.usage_prompt_tokens, c.usage_completion_tokens),
-                ),
+
+        // 波次并发执行就绪成员（R-01/§7.1：GOAL_CHAT_MEMBER_CONCURRENCY=2）。
+        let mut joinset = tokio::task::JoinSet::new();
+        for row in &ready {
+            // 成员模型解析（D7：失败 → failed(model_configuration)，任务内
+            // 与解析/模型失败同径处理）。
+            let resolved = ports.as_ref().resolve(&row.member_key).await;
+            let (member_model, member_meta) = match resolved {
+                Ok(pair) => pair,
                 Err(f) => {
-                    let retryable = matches!(f, ModelFailure::Timeout | ModelFailure::Transient(_));
-                    if retryable && attempts_used < member::MAX_MEMBER_ATTEMPTS as usize {
-                        attempts_used += 1;
-                        member::bump_assignment_attempt(pool, &fence, row.id)
-                            .await
-                            .map_err(map_fencing)?;
-                        tokio::time::sleep(member::MEMBER_RETRY_BACKOFF_FIRST).await;
-                        continue;
-                    }
-                    break MemberStep::ModelFailed(f);
+                    let code = member_failure_code_of(&f);
+                    let detail = model_failure_detail_of(&f);
+                    let mut tx = pool.begin().await?;
+                    member::fail_assignment_tx(&mut tx, &fence, row.id, code, detail.as_deref())
+                        .await
+                        .map_err(map_fencing)?;
+                    audit_member_tx(
+                        &mut tx,
+                        owner,
+                        "goal_chat_member_assignment_failed",
+                        "goal_chat_member_assignment",
+                        Some(row.id),
+                        Some(serde_json::json!({
+                            "member_key": row.member_key,
+                            "failure_code": code,
+                        })),
+                    )
+                    .await?;
+                    tx.commit().await?;
+                    continue;
                 }
             };
-            {
-                // R-01（T2 评审）：每次成功调用各落一行 Manifest（CM-03），
-                // 原始输出入账；accepted 标记该次是否通过严格解析。
-                let parsed = parse_member_output(&raw);
-                let accepted = parsed.is_ok();
-                append_member_manifest(
-                    pool,
-                    claimed,
-                    &member_meta,
-                    "member",
-                    Some(&row.member_key),
-                    &history,
-                    serde_json::json!({
-                        "assignment_id": row.id,
-                        "seq_no": row.seq_no,
-                        "upstream": row.depends_on,
-                        "attempt_no": attempts_used,
-                        "accepted": accepted,
-                        "raw_output": raw,
-                    }),
-                    call_usage.0,
-                    call_usage.1,
-                    member_latency,
-                )
-                .await?;
-                match parsed {
-                    Ok(out) => break MemberStep::Done(out),
-                    Err(reason) if attempts_used >= member::MAX_MEMBER_ATTEMPTS as usize => {
-                        break MemberStep::Unparseable(reason);
-                    }
-                    Err(reason) => {
-                        attempts_used += 1;
-                        member::bump_assignment_attempt(pool, &fence, row.id)
-                            .await
-                            .map_err(map_fencing)?;
-                        member_turns.push(ModelTurn {
-                            role: "assistant".to_string(),
-                            content: raw.clone(),
-                        });
-                        member_turns.push(ModelTurn {
-                            role: "user".to_string(),
-                            content: format!(
-                                "你上一次输出不是合法 JSON（解析错误：{reason}）。请重新只输出符合系统提示第 2 条结构的 JSON 对象，不要任何其他文字。"
-                            ),
-                        });
-                    }
-                }
-            }
-        };
-        match step {
-            MemberStep::Done(out) => {
-                member::complete_assignment(
-                    pool,
-                    &fence,
-                    row.id,
-                    &out.findings_markdown,
-                    &out.to_payload(),
-                    &member_meta.provider_name,
-                    &member_meta.model_name,
-                )
+            // pending → running（attempt+1；fenced + deadline 前置）。
+            member::start_assignment(pool, &fence, row.id)
                 .await
                 .map_err(map_fencing)?;
-            }
-            MemberStep::Unparseable(reason) => {
-                let mut tx = pool.begin().await?;
-                member::fail_assignment_tx(
-                    &mut tx,
-                    &fence,
-                    row.id,
-                    member::failure_code::LLM_OUTPUT_UNPARSEABLE,
-                    Some(&reason),
+
+            let task_pool = pool.clone();
+            let task_fence = fence.clone();
+            let task_claimed = claimed.clone();
+            let task_history = history.clone();
+            let task_rows_snapshot: Vec<member::MemberAssignmentRow> = rows
+                .iter()
+                .filter(|r| r.status == "completed")
+                .cloned()
+                .collect();
+            let task_catalog = catalog.clone();
+            let task_owner = owner;
+            let task_row = row.clone();
+            let task_model = member_model;
+            let task_meta = member_meta;
+            let task_alive = lease_alive.clone();
+            let permit = member_sem
+                .clone()
+                .acquire_owned()
+                .await
+                .expect("member semaphore closed");
+            joinset.spawn(async move {
+                let _permit = permit;
+                run_single_member_task(
+                    &task_pool,
+                    &task_fence,
+                    &task_claimed,
+                    task_owner,
+                    &task_history,
+                    &task_rows_snapshot,
+                    &task_catalog,
+                    &task_row,
+                    task_model.as_ref(),
+                    &task_meta,
+                    &task_alive,
                 )
                 .await
-                .map_err(map_fencing)?;
-                audit_member_tx(
-                    &mut tx,
-                    owner,
-                    "goal_chat_member_assignment_failed",
-                    "goal_chat_member_assignment",
-                    Some(row.id),
-                    Some(serde_json::json!({
-                        "member_key": row.member_key,
-                        "failure_code": member::failure_code::LLM_OUTPUT_UNPARSEABLE,
-                    })),
-                )
-                .await?;
-                loop {
-                    let n = member::skip_pending_dependents_tx(
-                        &mut tx,
-                        &fence,
-                        member::failure_code::UPSTREAM_FAILED,
-                    )
-                    .await
-                    .map_err(map_fencing)?;
-                    if n == 0 {
-                        break;
+            });
+        }
+        // 收割波次结果（任一任务 Err = fencing/db 级错误 → 上抛；成员级失败
+        // 已在任务内终态化）。
+        while let Some(res) = joinset.join_next().await {
+            match res {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => return Err(e),
+                Err(join_err) => {
+                    return Err(GoalChatError::Conflict("goal_chat_conflict"));
+                    #[allow(unreachable_code)]
+                    {
+                        let _ = join_err;
                     }
                 }
-                tx.commit().await?;
-            }
-            MemberStep::ModelFailed(f) => {
-                let code = member_failure_code_of(&f);
-                let detail = model_failure_detail_of(&f);
-                let mut tx = pool.begin().await?;
-                member::fail_assignment_tx(&mut tx, &fence, row.id, code, detail.as_deref())
-                    .await
-                    .map_err(map_fencing)?;
-                audit_member_tx(
-                    &mut tx,
-                    owner,
-                    "goal_chat_member_assignment_failed",
-                    "goal_chat_member_assignment",
-                    Some(row.id),
-                    Some(serde_json::json!({
-                        "member_key": row.member_key,
-                        "failure_code": code,
-                    })),
-                )
-                .await?;
-                loop {
-                    let n = member::skip_pending_dependents_tx(
-                        &mut tx,
-                        &fence,
-                        member::failure_code::UPSTREAM_FAILED,
-                    )
-                    .await
-                    .map_err(map_fencing)?;
-                    if n == 0 {
-                        break;
-                    }
-                }
-                tx.commit().await?;
             }
         }
     }
@@ -1612,4 +1446,239 @@ pub async fn run_member_execution(
         Err(FencingError::Superseded) => Ok(RunOutcome::Superseded),
         Err(e) => Err(map_fencing(e)),
     }
+}
+
+/// 单个成员分派的调用与收尾（波次并发任务体；T3/R-01）。
+/// fenced 写与审计均在任务内完成；返回 Err 仅表示 fencing/db 级错误
+///（成员级失败已就地终态化并返回 Ok）。
+#[allow(clippy::too_many_arguments)]
+async fn run_single_member_task(
+    pool: &PgPool,
+    fence: &member::Fence,
+    claimed: &super::execution::ClaimedExecution,
+    owner: member::OwnerContext,
+    history: &[MessageView],
+    completed_rows: &[member::MemberAssignmentRow],
+    catalog: &[member::MemberCatalogRow],
+    row: &member::MemberAssignmentRow,
+    member_model: &dyn TeamReplyModel,
+    member_meta: &ModelMeta,
+    lease_alive: &std::sync::atomic::AtomicBool,
+) -> Result<(), GoalChatError> {
+    // 成员调用（尝试 ≤2：解析失败修正重试；transient 退避 2s 后重试）。
+    let contract_row = catalog
+        .iter()
+        .find(|c| c.member_key == row.member_key)
+        .cloned();
+    let contract_text = contract_row
+        .as_ref()
+        .map(|c| serde_json::to_string(&c.role_contract).unwrap_or_default())
+        .unwrap_or_default();
+    let member_system = GOAL_CHAT_MEMBER_SYSTEM_PROMPT_TEMPLATE
+        .replace("{role_contract}", &contract_text)
+        .replace("{instruction}", &row.instruction);
+    let mut upstream_block = String::new();
+    if row.context_spec == "history+upstream" {
+        for dep in &row.depends_on {
+            let dep_seq = *dep;
+            if let Some(up) = completed_rows.iter().find(|r| r.seq_no == dep_seq) {
+                if up.status == "completed" {
+                    if let Some(findings) = &up.result_findings {
+                        let display = catalog
+                            .iter()
+                            .find(|c| c.member_key == up.member_key)
+                            .map(|c| c.display_name.clone())
+                            .unwrap_or_else(|| up.member_key.clone());
+                        upstream_block.push_str(&format!(
+                            "\n【上游成员 {}（{}）· findings】\n{}\n",
+                            display,
+                            up.member_key,
+                            truncate_chars(findings, MEMBER_FINDINGS_INJECT_CHARS)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let mut member_turns = vec![
+        ModelTurn {
+            role: "system".to_string(),
+            content: member_system,
+        },
+        ModelTurn {
+            role: "user".to_string(),
+            content: format!(
+                "当前讨论的可见历史如下（每行 [seq 序号][id uuid][发言人] 正文）。\n\n{}{upstream_block}\n请按系统提示输出 JSON。",
+                render_history_block(history)
+            ),
+        },
+    ];
+    let mut attempts_used = 1usize;
+    enum MemberStep {
+        Done(member::MemberOutputWire),
+        Unparseable(String),
+        ModelFailed(ModelFailure),
+    }
+    let step = loop {
+        let member_started = std::time::Instant::now();
+        let call = member_model
+            .complete(member_turns.clone(), member_meta.timeout)
+            .await;
+        let member_latency = Some(member_started.elapsed().as_millis() as i64);
+        if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
+        let (raw, call_usage) = match call {
+            Ok(c) => (
+                c.content,
+                (c.usage_prompt_tokens, c.usage_completion_tokens),
+            ),
+            Err(f) => {
+                let retryable = matches!(f, ModelFailure::Timeout | ModelFailure::Transient(_));
+                if retryable && attempts_used < member::MAX_MEMBER_ATTEMPTS as usize {
+                    attempts_used += 1;
+                    member::bump_assignment_attempt(pool, fence, row.id)
+                        .await
+                        .map_err(map_fencing)?;
+                    tokio::time::sleep(member::MEMBER_RETRY_BACKOFF_FIRST).await;
+                    continue;
+                }
+                break MemberStep::ModelFailed(f);
+            }
+        };
+        {
+            // R-01（T2 评审）：每次成功调用各落一行 Manifest（CM-03），
+            // 原始输出入账；accepted 标记该次是否通过严格解析。
+            let parsed = parse_member_output(&raw);
+            let accepted = parsed.is_ok();
+            append_member_manifest(
+                pool,
+                claimed,
+                member_meta,
+                "member",
+                Some(&row.member_key),
+                history,
+                serde_json::json!({
+                    "assignment_id": row.id,
+                    "seq_no": row.seq_no,
+                    "upstream": row.depends_on,
+                    "attempt_no": attempts_used,
+                    "accepted": accepted,
+                    "raw_output": raw,
+                }),
+                call_usage.0,
+                call_usage.1,
+                member_latency,
+            )
+            .await?;
+            match parsed {
+                Ok(out) => break MemberStep::Done(out),
+                Err(reason) if attempts_used >= member::MAX_MEMBER_ATTEMPTS as usize => {
+                    break MemberStep::Unparseable(reason);
+                }
+                Err(reason) => {
+                    attempts_used += 1;
+                    member::bump_assignment_attempt(pool, fence, row.id)
+                        .await
+                        .map_err(map_fencing)?;
+                    member_turns.push(ModelTurn {
+                        role: "assistant".to_string(),
+                        content: raw.clone(),
+                    });
+                    member_turns.push(ModelTurn {
+                        role: "user".to_string(),
+                        content: format!(
+                            "你上一次输出不是合法 JSON（解析错误：{reason}）。请重新只输出符合系统提示第 2 条结构的 JSON 对象，不要任何其他文字。"
+                        ),
+                    });
+                }
+            }
+        }
+    };
+    match step {
+        MemberStep::Done(out) => {
+            member::complete_assignment(
+                pool,
+                fence,
+                row.id,
+                &out.findings_markdown,
+                &out.to_payload(),
+                &member_meta.provider_name,
+                &member_meta.model_name,
+            )
+            .await
+            .map_err(map_fencing)?;
+        }
+        MemberStep::Unparseable(reason) => {
+            let mut tx = pool.begin().await?;
+            member::fail_assignment_tx(
+                &mut tx,
+                fence,
+                row.id,
+                member::failure_code::LLM_OUTPUT_UNPARSEABLE,
+                Some(&reason),
+            )
+            .await
+            .map_err(map_fencing)?;
+            audit_member_tx(
+                &mut tx,
+                owner,
+                "goal_chat_member_assignment_failed",
+                "goal_chat_member_assignment",
+                Some(row.id),
+                Some(serde_json::json!({
+                    "member_key": row.member_key,
+                    "failure_code": member::failure_code::LLM_OUTPUT_UNPARSEABLE,
+                })),
+            )
+            .await?;
+            loop {
+                let n = member::skip_pending_dependents_tx(
+                    &mut tx,
+                    fence,
+                    member::failure_code::UPSTREAM_FAILED,
+                )
+                .await
+                .map_err(map_fencing)?;
+                if n == 0 {
+                    break;
+                }
+            }
+            tx.commit().await?;
+        }
+        MemberStep::ModelFailed(f) => {
+            let code = member_failure_code_of(&f);
+            let detail = model_failure_detail_of(&f);
+            let mut tx = pool.begin().await?;
+            member::fail_assignment_tx(&mut tx, fence, row.id, code, detail.as_deref())
+                .await
+                .map_err(map_fencing)?;
+            audit_member_tx(
+                &mut tx,
+                owner,
+                "goal_chat_member_assignment_failed",
+                "goal_chat_member_assignment",
+                Some(row.id),
+                Some(serde_json::json!({
+                    "member_key": row.member_key,
+                    "failure_code": code,
+                })),
+            )
+            .await?;
+            loop {
+                let n = member::skip_pending_dependents_tx(
+                    &mut tx,
+                    fence,
+                    member::failure_code::UPSTREAM_FAILED,
+                )
+                .await
+                .map_err(map_fencing)?;
+                if n == 0 {
+                    break;
+                }
+            }
+            tx.commit().await?;
+        }
+    }
+    Ok(())
 }

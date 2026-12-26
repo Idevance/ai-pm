@@ -47,36 +47,38 @@ pub(crate) mod failure_code {
 pub(crate) const MAX_MEMBER_ATTEMPTS: i32 = 2;
 /// 单 Execution 成员 assignment 数上限（§7.2：应用层 + plan 提示词双重；无 DB 约束）。
 pub(crate) const MAX_MEMBER_ASSIGNMENTS: usize = 4;
+/// 成员段并发度（§7.1/OD-6：同一波次就绪成员并发执行上限；R-01 落地）。
+pub(crate) const MEMBER_CONCURRENCY: usize = 2;
 
 /// 父 Execution 的 fencing 身份（D5：assignment 写入以父租约为围栏）。
 #[derive(Clone, Debug)]
-pub(crate) struct Fence<'a> {
+pub(crate) struct Fence {
     pub tenant_id: Uuid,
     pub goal_chat_id: Uuid,
     pub execution_id: Uuid,
     pub claim_generation: i64,
-    pub lease_token: &'a str,
+    pub lease_token: String,
 }
 
-impl<'a> Fence<'a> {
+impl Fence {
     pub fn of(
         tenant_id: Uuid,
         goal_chat_id: Uuid,
         execution_id: Uuid,
         claim_generation: i64,
-        lease_token: &'a str,
+        lease_token: &str,
     ) -> Self {
         Self {
             tenant_id,
             goal_chat_id,
             execution_id,
             claim_generation,
-            lease_token,
+            lease_token: lease_token.to_string(),
         }
     }
 
     fn token_hash(&self) -> [u8; 32] {
-        hash_token(self.lease_token)
+        hash_token(&self.lease_token)
     }
 }
 
@@ -273,7 +275,7 @@ pub(crate) fn validate_plan(
 /// 返回是否实际写入（false = 重放）。
 pub(crate) async fn insert_plan_assignments_tx(
     tx: &mut sqlx::PgConnection,
-    fence: &Fence<'_>,
+    fence: &Fence,
     assignments: &[PlanAssignmentIn],
 ) -> Result<bool, FencingError> {
     let exists: bool = sqlx::query_scalar(
@@ -327,7 +329,7 @@ pub(crate) async fn insert_plan_assignments_tx(
 /// 租约且未过 deadline），随后 `running → pending` 与预算耗尽终态化。
 pub(crate) async fn resume_assignments_tx(
     tx: &mut sqlx::PgConnection,
-    fence: &Fence<'_>,
+    fence: &Fence,
 ) -> Result<(), FencingError> {
     let touched = sqlx::query(
         "UPDATE goal_chat.execution SET updated_at = now() \
@@ -383,7 +385,7 @@ pub(crate) async fn resume_assignments_tx(
 /// pending → running（attempt_count + 1）。前置：上游全部 completed（调用方已验）。
 pub(crate) async fn start_assignment(
     pool: &PgPool,
-    fence: &Fence<'_>,
+    fence: &Fence,
     assignment_id: Uuid,
 ) -> Result<(), FencingError> {
     let updated = sqlx::query(
@@ -418,7 +420,7 @@ pub(crate) async fn start_assignment(
 /// 同任务内重试的第二跳：attempt_count + 1（保持行状态为 running）。
 pub(crate) async fn bump_assignment_attempt(
     pool: &PgPool,
-    fence: &Fence<'_>,
+    fence: &Fence,
     assignment_id: Uuid,
 ) -> Result<(), FencingError> {
     let updated = sqlx::query(
@@ -454,7 +456,7 @@ pub(crate) async fn bump_assignment_attempt(
 /// 本层写 NULL）。
 pub(crate) async fn complete_assignment(
     pool: &PgPool,
-    fence: &Fence<'_>,
+    fence: &Fence,
     assignment_id: Uuid,
     findings: &str,
     payload: &Value,
@@ -498,7 +500,7 @@ pub(crate) async fn complete_assignment(
 /// running/pending → failed（同事务审计由调用方在 commit 前追加）。
 pub(crate) async fn fail_assignment_tx(
     tx: &mut sqlx::PgConnection,
-    fence: &Fence<'_>,
+    fence: &Fence,
     assignment_id: Uuid,
     failure_code: &str,
     failure_detail: Option<&str>,
@@ -538,7 +540,7 @@ pub(crate) async fn fail_assignment_tx(
 /// 调用方循环至零行（DAG 深度 ≤ 4，传递闭包最多 3 遍）。
 pub(crate) async fn skip_pending_dependents_tx(
     tx: &mut sqlx::PgConnection,
-    fence: &Fence<'_>,
+    fence: &Fence,
     failure_code: &str,
 ) -> Result<u64, FencingError> {
     let updated = sqlx::query(
@@ -577,7 +579,7 @@ pub(crate) async fn skip_pending_dependents_tx(
 /// 调用预算触发的批量跳过：全部剩余 pending → skipped。
 pub(crate) async fn skip_all_pending_tx(
     tx: &mut sqlx::PgConnection,
-    fence: &Fence<'_>,
+    fence: &Fence,
 ) -> Result<u64, FencingError> {
     let updated = sqlx::query(
         "UPDATE goal_chat.member_assignment m \
@@ -610,7 +612,7 @@ pub(crate) async fn skip_all_pending_tx(
 /// 按 seq_no 升序取该 Execution 的全部分派行。
 pub(crate) async fn fetch_assignments(
     pool: &PgPool,
-    fence: &Fence<'_>,
+    fence: &Fence,
 ) -> Result<Vec<MemberAssignmentRow>, super::GoalChatError> {
     sqlx::query_as(
         "SELECT id, member_key, seq_no, depends_on, context_spec, instruction, \
@@ -668,7 +670,7 @@ pub(crate) async fn fetch_owner_context(
 /// 生命周期账（member_team 专属总账）：是否已过期。
 pub(crate) async fn execution_deadline_passed(
     pool: &PgPool,
-    fence: &Fence<'_>,
+    fence: &Fence,
 ) -> Result<bool, super::GoalChatError> {
     let passed: bool = sqlx::query_scalar(
         "SELECT COALESCE(deadline_at <= now(), false) \
@@ -685,10 +687,7 @@ pub(crate) async fn execution_deadline_passed(
 }
 
 /// 生命周期调用预算口径（§7.2：call_no = 成功调用数）。
-pub(crate) async fn max_call_no(
-    pool: &PgPool,
-    fence: &Fence<'_>,
-) -> Result<i64, super::GoalChatError> {
+pub(crate) async fn max_call_no(pool: &PgPool, fence: &Fence) -> Result<i64, super::GoalChatError> {
     let max: Option<i64> = sqlx::query_scalar(
         "SELECT MAX(call_no)::bigint FROM goal_chat.context_manifest \
           WHERE tenant_id = $1 AND execution_id = $2",
