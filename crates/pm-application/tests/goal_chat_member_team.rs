@@ -811,3 +811,85 @@ async fn resume_reuses_completed_assignments_and_reruns_running(pool: PgPool) {
         "续跑 QA 必须看到上游既有 findings"
     );
 }
+
+/// RC-01（T2 复核）：plan 段预算 break 的空计划经 ③b 退化前必须收敛孤儿
+/// 分派——重领场景此前尝试遗留的 running/pending 行不得以 completed
+/// Execution 遗留（§8.4：Completed 的分派必为终态）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn budget_break_at_plan_terminalizes_orphan_assignments(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-ORPHAN").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    // 预置 11 条 Manifest（账本 ≥ plan 段预检阈值）+ 孤儿分派（上一次尝试遗留：
+    // #1 running attempt=1；#2 pending attempt=0）。
+    for call_no in 1..=11i32 {
+        sqlx::query(
+            "INSERT INTO goal_chat.context_manifest \
+               (tenant_id, goal_chat_id, execution_id, call_no, provider_name, model_name, \
+                member_key, status, manifest, fingerprint) \
+             VALUES ($1, $2, $3, $4, 'seed', 'seed-model', NULL, 'ok', \
+                     '{\"phase\":\"history_seed\"}'::jsonb, $5)",
+        )
+        .bind(pm_domain::SYSTEM_TENANT)
+        .bind(gc)
+        .bind(exec)
+        .bind(call_no)
+        .bind(vec![0u8; 32])
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO goal_chat.member_assignment \
+           (tenant_id, goal_chat_id, execution_id, member_key, seq_no, instruction, depends_on, \
+            context_spec, status, attempt_count, finished_at) \
+         VALUES ($1, $2, $3, 'goal_chat_member_pm', 1, '遗留指令', '{}', 'history', 'running', 1, NULL), \
+                ($1, $2, $3, 'goal_chat_member_qa', 2, '遗留指令', '{}', 'history', 'pending', 0, NULL)",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(gc)
+    .bind(exec)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let claimed = claim_one(&pool, exec).await;
+    // 预算 break 发生在 plan 调用之前 → lead 仅被 single_lead 调用一次。
+    let lead = Arc::new(ScriptedModel::new("lead").push("降级回复（纯文本 fail-open）"));
+    let ports = StubPorts::new();
+
+    let outcome = run_member_execution(&pool, &claimed, &meta("team-lead"), lead.as_ref(), &ports)
+        .await
+        .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(lead.calls(), 1, "预算 break 后不得有 plan 调用");
+
+    // 孤儿分派全部终态化（恢复步 + 批量 skip）。
+    let rows = assignment_rows(&pool, exec).await;
+    assert_eq!(rows.len(), 2);
+    for (member_key, status, _attempts, _findings, code) in &rows {
+        assert_eq!(status, "skipped", "分派 {member_key} 必须终态化");
+        assert_eq!(code.as_deref(), Some("call_budget_exhausted"));
+    }
+
+    // 完成事实：恰一条 team_reply + synthesis Manifest 记录 plan 段预算跳过。
+    let replies: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM goal_chat.message WHERE execution_id = $1 AND message_kind = 'team_reply'",
+    )
+    .bind(exec)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(replies, 1);
+    // RC-02 口径：③b 委托路径无 plan/member/synthesis Manifest 行（无调用即无行）；
+    // 预算 break 的持久化账本证据 = 孤儿分派行的 call_budget_exhausted
+    // （上方已断言）+ plan 行缺席。
+    let member_flow_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM goal_chat.context_manifest \
+          WHERE execution_id = $1 AND manifest->>'phase' IN ('plan', 'member', 'synthesis')",
+    )
+    .bind(exec)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(member_flow_rows, 0, "预算 break 后不得有任何成员流调用行");
+}

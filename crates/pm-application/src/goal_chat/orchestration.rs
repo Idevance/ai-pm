@@ -1053,7 +1053,6 @@ pub async fn run_member_execution(
         }
     };
     let need_members = wire.need_members;
-    let plan_reason = wire.reason.clone().unwrap_or_default();
 
     // ③ 计划落库 + 审计（同事务；幂等重放零插入则不重复审计）。
     if !plan_inputs.is_empty() {
@@ -1085,7 +1084,20 @@ pub async fn run_member_execution(
     }
 
     // ③b need_members=false → 退化单调用路径（现状含 discovery 行为；D8-1）。
+    // RC-01（T2 复核）：委托前必须先收敛遗留分派——重领场景下此前尝试可能
+    // 已落非终态 assignment（租约空窗链可达），若不处理会以 completed
+    // Execution 遗留 running/pending 行，违反 §8.4。同事务恢复步 + 批量
+    // skip：重放（plan 改判无成员）与预算空计划两条路径在此汇合，孤儿分派
+    // 统一终态化（fail-closed 方向与 §7.3 一致）。
     if !need_members {
+        let mut tx = pool.begin().await?;
+        member::resume_assignments_tx(&mut tx, &fence)
+            .await
+            .map_err(map_fencing)?;
+        member::skip_all_pending_tx(&mut tx, &fence)
+            .await
+            .map_err(map_fencing)?;
+        tx.commit().await?;
         return run_single_lead_execution(pool, claimed, lead_meta, lead_model).await;
     }
 
