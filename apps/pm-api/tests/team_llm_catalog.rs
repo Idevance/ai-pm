@@ -609,8 +609,8 @@ async fn team_policies_put_and_inheritance(pool: PgPool) {
     let items = body["items"].as_array().unwrap();
     assert_eq!(
         items.len(),
-        8,
-        "八 Role 全量返回（含 goal_chat_team_lead，HCI-01 S3）"
+        11,
+        "十一 Role 全量返回（含 goal_chat_team_lead 与三个 goal_chat_member_*，DEV-TASK-168 / 179）"
     );
     let general = items.iter().find(|r| r["role_key"] == "general").unwrap();
     assert_eq!(general["model_id"], json!(model_id));
@@ -720,7 +720,7 @@ async fn project_override_and_provider_constraint(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["provider_constraint"], Value::Null);
     assert_eq!(body["overrides"], json!([]));
-    assert_eq!(body["team_default"].as_array().unwrap().len(), 8);
+    assert_eq!(body["team_default"].as_array().unwrap().len(), 11);
 
     // 约束 = p1 + 覆盖 m1（同请求）
     let (status, body) = call(
@@ -876,4 +876,121 @@ async fn authorization_list_reflects_current_team_wide_rows(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+// ── DEV-TASK-179 WP-A：Goal-chat 成员 role_key 进入词表（G-01）────────────
+
+use pm_application::team_llm_catalog::{
+    resolve_model_for_role, resolve_model_for_role_tenant_scoped, ModelResolutionError,
+};
+
+/// 三个 `goal_chat_member_*` role_key：Team 策略可写可读、四级解析命中、
+/// 无策略落 general、项目覆盖优先、未知键仍被拒。
+///
+/// 修复前：DB CHECK（迁移 0083）已允许 11 值，但 Rust `ROLE_KEYS` 只有 8 个，
+/// `resolve_model_for_role*` 首行白名单即返回 `unknown role_key`——成员端在
+/// 发 provider 请求前就 `model_configuration` 失败。
+#[sqlx::test(migrations = "../../migrations")]
+async fn member_role_keys_configurable_and_resolvable(pool: PgPool) {
+    let w = world(pool).await;
+    let provider_id = create_enabled_provider(&w, "p-member").await;
+    let m_general = create_usable_model(&w, provider_id, "glm-4-flash").await;
+    let m_pm = create_usable_model(&w, provider_id, "glm-4-air").await;
+    let project_id = seed_project(&w, "P-MEMBER").await;
+    let base = format!("/v1/pm/teams/{}/llm-model-policies", w.team_id);
+
+    // 1) GET：全量 11 Role，三个成员键默认未配置且继承 general
+    let (status, body) = call(&w.app, "GET", &base, &w.admin_token, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 11, "{body}");
+    for key in ["goal_chat_member_pm", "goal_chat_member_architect", "goal_chat_member_qa"] {
+        let row = items
+            .iter()
+            .find(|r| r["role_key"] == key)
+            .unwrap_or_else(|| panic!("missing {key} in team policies view"));
+        assert_eq!(row["model_id"], Value::Null);
+        assert_eq!(row["inherit_general"], true);
+    }
+
+    // 2) PUT 成员键策略 → 200 并读回
+    let (status, body) = call(
+        &w.app,
+        "PUT",
+        &base,
+        &w.admin_token,
+        Some(json!({ "items": [
+            { "role_key": "general", "model_id": m_general },
+            { "role_key": "goal_chat_member_pm", "model_id": m_pm }
+        ] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["items"].as_array().unwrap();
+    let pm_row = items.iter().find(|r| r["role_key"] == "goal_chat_member_pm").unwrap();
+    assert_eq!(pm_row["model_id"], json!(m_pm));
+
+    // 3) 解析：成员键有专用策略 → 命中专用模型；无策略成员键 → 落 Team general
+    let pm = resolve_model_for_role(&w.pool, project_id, "goal_chat_member_pm")
+        .await
+        .unwrap();
+    assert_eq!(pm.model, "glm-4-air");
+    assert_eq!(pm.model_ref, Some(m_pm));
+    let architect = resolve_model_for_role(&w.pool, project_id, "goal_chat_member_architect")
+        .await
+        .unwrap();
+    assert_eq!(architect.model, "glm-4-flash");
+    assert_eq!(architect.model_ref, Some(m_general));
+
+    // 4) 租户级（无 Project 上下文的 Goal-chat 队列路径）：成员键同样通过白名单
+    let qa_key = "goal_chat_member_qa";
+    let qa_tenant = resolve_model_for_role_tenant_scoped(&w.pool, w.tenant_id, qa_key)
+        .await
+        .unwrap();
+    assert_eq!(qa_tenant.model, "glm-4-flash");
+
+    // 5) 项目覆盖优先于 Team 策略；租户级解析跳过项目覆盖
+    let uri = format!("/v1/pm/projects/{project_id}/ai-model-policies");
+    let (status, body) = call(
+        &w.app,
+        "PUT",
+        &uri,
+        &w.admin_token,
+        Some(json!({
+            "expected_revision": 1,
+            "overrides": [{ "role_key": "goal_chat_member_qa", "model_id": m_pm }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let qa_project = resolve_model_for_role(&w.pool, project_id, qa_key)
+        .await
+        .unwrap();
+    assert_eq!(qa_project.model, "glm-4-air");
+    let qa_tenant = resolve_model_for_role_tenant_scoped(&w.pool, w.tenant_id, qa_key)
+        .await
+        .unwrap();
+    assert_eq!(qa_tenant.model, "glm-4-flash", "租户级解析跳过项目覆盖");
+
+    // 6) 词表外 role_key 仍显式拒绝（严格校验不放松）
+    let err = resolve_model_for_role(&w.pool, project_id, "not_a_role")
+        .await
+        .unwrap_err();
+    match &err {
+        ModelResolutionError::Configuration { detail, .. } => {
+            assert!(detail.contains("unknown role_key"), "{detail}");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+    let (status, body) = call(
+        &w.app,
+        "PUT",
+        &base,
+        &w.admin_token,
+        Some(json!({ "items": [
+            { "role_key": "goal_chat_member_observer", "model_id": m_general }
+        ] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }

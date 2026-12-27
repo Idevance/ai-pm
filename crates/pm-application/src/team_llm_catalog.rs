@@ -29,7 +29,12 @@ use crate::team_llm::{decrypt_api_key_bytes, ResolvedProvider, TeamLlmError};
 /// snake_case；与项目执行职能词表 `ai_role.rs` 正交）。`goal_chat_team_lead`
 /// 为 HCI-01 Goal-chat 的专属编排 role（实现准备设计 V0.2 §5.6：不复用
 /// general、不把既有 analysis role 当团队编排 role）。
-pub const ROLE_KEYS: [&str; 8] = [
+///
+/// `goal_chat_member_pm` / `goal_chat_member_architect` / `goal_chat_member_qa`
+/// 为 Goal-chat `member_team` 协作模式的成员 role（DEV-TASK-168 / 迁移 0083
+/// `goal_chat.team_member.member_key` 同名；DEV-TASK-179 WP-A 补齐，此前 DB
+/// CHECK 已扩 11 值但本常量漏加，导致成员解析与策略写入被拒）。
+pub const ROLE_KEYS: [&str; 11] = [
     "general",
     "ai_pm_lead",
     "requirement_analysis",
@@ -38,6 +43,9 @@ pub const ROLE_KEYS: [&str; 8] = [
     "architecture_analysis",
     "knowledge_management",
     "goal_chat_team_lead",
+    "goal_chat_member_pm",
+    "goal_chat_member_architect",
+    "goal_chat_member_qa",
 ];
 
 /// 模型能力词表（设计稿 §8.2 六能力；未知能力 = 空数组，禁止编造）。
