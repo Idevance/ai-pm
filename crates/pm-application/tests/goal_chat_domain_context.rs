@@ -1032,7 +1032,9 @@ async fn activation_commits_before_public_terminal_transition_waiting_on_goal_ch
         object_type: "document".to_string(),
         object_id: Uuid::new_v4().to_string(),
     };
-    let existing = activate_domain_object(&pool, &acting, gc, subject, request).await.unwrap();
+    let existing = activate_domain_object(&pool, &acting, gc, subject, request)
+        .await
+        .unwrap();
 
     // 锁住既有 activation 行。第二次 activate 会先取得 GoalChat 锁，
     // 然后在 ON CONFLICT 更新该行时等待此 gate。
