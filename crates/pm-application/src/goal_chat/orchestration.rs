@@ -312,7 +312,14 @@ async fn run_single_lead_execution(
         40,
     )
     .await?;
-    let rendered = render_history_block(&history);
+    let rendered = super::discussion::render_discussion_context(
+        pool,
+        claimed.tenant_id,
+        claimed.goal_chat_id,
+        &claimed.source_discussion_kind,
+        claimed.source_discussion_id,
+        40,
+    ).await?;
     let turns = vec![
         ModelTurn {
             role: "system".to_string(),
@@ -1040,7 +1047,14 @@ pub async fn run_member_execution(
         40,
     )
     .await?;
-    let history_block = render_history_block(&history);
+    let history_block = super::discussion::render_discussion_context(
+        pool,
+        claimed.tenant_id,
+        claimed.goal_chat_id,
+        &claimed.source_discussion_kind,
+        claimed.source_discussion_id,
+        40,
+    ).await?;
     let owner = member::fetch_owner_context(pool, claimed.tenant_id, claimed.goal_chat_id).await?;
     let catalog = member::fetch_member_catalog(pool).await?;
 
