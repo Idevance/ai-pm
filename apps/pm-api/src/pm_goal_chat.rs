@@ -73,6 +73,67 @@ async fn list_subjects(
     Ok(Json(json!({ "subjects": subjects })))
 }
 
+async fn set_current_direction(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::discussion::SetSubjectPointerRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let pointers = goal_chat::discussion::set_subject_pointer(
+        &state.pool, &acting(&caller), goal_chat_id, subject_id,
+        body.child_subject_id, false,
+    ).await?;
+    Ok(Json(json!(pointers)))
+}
+
+async fn set_final_conclusion(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::discussion::SetSubjectPointerRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let pointers = goal_chat::discussion::set_subject_pointer(
+        &state.pool, &acting(&caller), goal_chat_id, subject_id,
+        body.child_subject_id, true,
+    ).await?;
+    Ok(Json(json!(pointers)))
+}
+
+async fn set_subject_name(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::discussion::SetSubjectNameRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let subject = goal_chat::discussion::set_subject_name(
+        &state.pool, &acting(&caller), goal_chat_id, subject_id, body,
+    ).await?;
+    Ok(Json(json!({ "subject": subject })))
+}
+
+async fn abolish_preview(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let preview = goal_chat::discussion::abolish_preview(
+        &state.pool, &acting(&caller), goal_chat_id, subject_id,
+    ).await?;
+    Ok(Json(json!(preview)))
+}
+
+async fn abolish_subject(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::discussion::AbolishSubjectRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let result = goal_chat::discussion::abolish_subject(
+        &state.pool, &acting(&caller), goal_chat_id, subject_id, body,
+    ).await?;
+    Ok(Json(json!(result)))
+}
+
 async fn get_discussion(
     State(state): State<AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
@@ -761,6 +822,26 @@ pub(crate) fn router() -> axum::Router<AppState> {
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/subjects",
             get(list_subjects).post(create_subject),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/current-direction",
+            put(set_current_direction),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/final-conclusion",
+            put(set_final_conclusion),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/name",
+            put(set_subject_name),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/abolish-preview",
+            get(abolish_preview),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/abolish",
+            post(abolish_subject),
         )
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/goals",
