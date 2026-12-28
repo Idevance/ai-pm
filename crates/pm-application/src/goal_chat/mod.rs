@@ -19,6 +19,7 @@ pub mod activation;
 pub mod cognition;
 pub mod discovery;
 pub mod domain_object;
+pub mod discussion;
 pub mod execution;
 pub mod fingerprint;
 pub mod lifecycle;
