@@ -907,7 +907,15 @@ async fn append_member_manifest(
     latency_ms: Option<i64>,
     budget_floor: Option<i64>,
 ) -> Result<Option<(Uuid, i32, chrono::DateTime<chrono::Utc>)>, GoalChatError> {
-    let manifest = member_manifest_json(claimed, history, &history_block, phase, extra);
+    let timeline_context = super::discussion::render_discussion_context(
+        pool,
+        claimed.tenant_id,
+        claimed.goal_chat_id,
+        &claimed.source_discussion_kind,
+        claimed.source_discussion_id,
+        40,
+    ).await?;
+    let manifest = member_manifest_json(claimed, history, &timeline_context, phase, extra);
     // N-01：budget_floor = Some(floor) 时走预算门控落账（member 任务体并发
     // 面）；Ok(None) = 预算止步，由调用方按 §10.4 call_budget_exhausted 处理。
     // plan（顺序段）/synthesis（豁免段）/single_lead 传 None，行为不变。
