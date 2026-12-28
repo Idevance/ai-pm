@@ -67,7 +67,7 @@ async fn list_subjects(
     Path(goal_chat_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let subjects = goal_chat::discussion::list_subjects_v04(&state.pool, &acting(&caller), goal_chat_id).await?;
-    Ok(Json(json!({ "subjects": subjects })))
+    Ok(Json(json!({ "items": subjects })))
 }
 
 async fn set_current_direction(
