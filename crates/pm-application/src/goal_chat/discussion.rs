@@ -891,7 +891,7 @@ pub async fn list_timeline(
         let payload: serde_json::Value = if entry_kind == "message" {
             sqlx::query_scalar(
                 "SELECT jsonb_build_object( \\
-                    'id', m.id, 'sequence', m.sequence, \\
+                    'id', m.id, 'sequence', m.sequence, 'subject_id', s.id, \\
                     'speaker', CASE WHEN m.speaker = 'assistant' THEN 'team' ELSE m.speaker END, \\
                     'message_kind', m.message_kind, 'content', m.content, \\
                     'metadata', m.metadata, 'attachments', m.attachments, \\
@@ -923,7 +923,7 @@ pub async fn list_timeline(
                             WHEN m.timeline_discussion_kind = 'subject' THEN 'active' \\
                             WHEN m.timeline_discussion_kind = 'goal' AND gc.status = 'active' THEN 'active' ELSE 'archived' END), \\
                     'source_message', jsonb_build_object( \\
-                        'id', m.id, 'sequence', m.sequence, \\
+                        'id', m.id, 'sequence', m.sequence, 'subject_id', s.id, \\
                         'speaker', CASE WHEN m.speaker = 'assistant' THEN 'team' ELSE m.speaker END, \\
                         'message_kind', m.message_kind, 'content', m.content, \\
                         'metadata', m.metadata, 'attachments', m.attachments, \\
