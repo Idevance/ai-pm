@@ -832,7 +832,6 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
     let child_b = child_b.id;
 
     // ③ Child A 上启动 Execution（queued → running）。
-    select_subject(&pool, &acting, gc, child_a).await.unwrap();
     let (ma1, e_a) = submit_message(&pool, &acting, gc, child_a).await;
     let claimed_a = execution::claim_next(&pool, "worker-a", 10).await.unwrap();
     assert_eq!(claimed_a.len(), 1);
@@ -841,21 +840,19 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
     // E-1：已启动 Execution 绑定原始 SourceSubjectId。
     assert_eq!(ca.source_subject_id, child_a);
 
-    // E-2：Execution 运行中用户切换 CurrentSubjectId → 合法且不影响执行上下文。
-    select_subject(&pool, &acting, gc, root).await.unwrap();
-    let current = sqlx::query_scalar::<_, Uuid>(
-        "SELECT current_subject_id FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
+    // E-2：V0.4 不存在 CurrentSubject 指针；Execution 固定绑定创建时的 SubjectDiscussion。
+    let child_a_discussion: Uuid = sqlx::query_scalar(
+        "SELECT subject_discussion_id FROM goal_chat.subject \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
     )
     .bind(acting.tenant_id)
     .bind(gc)
+    .bind(child_a)
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(current, root, "切换应生效");
-    assert_eq!(
-        ca.source_subject_id, child_a,
-        "切换不得改写已启动 Execution 的源 Subject"
-    );
+    assert_eq!(ca.source_subject_id, child_a);
+    assert_eq!(ca.source_discussion_id, child_a_discussion);
 
     // ④ finalize（此刻 current=root）：回复与 digest 仍归属源 Subject A；
     // 自然语言保留动作在该事务内创建+保留 A 的 Output。
@@ -930,7 +927,6 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
     assert_eq!(output_total, 1, "派生后全库仍只有 A 自己的成果，无复制");
 
     // D-3：兄弟 B 自己的 digest 写入不覆盖 A、不回写 Root。
-    select_subject(&pool, &acting, gc, child_b).await.unwrap();
     let (_mb1, _e_b) = submit_message(&pool, &acting, gc, child_b).await;
     let claimed_b = execution::claim_next(&pool, "worker-a", 10).await.unwrap();
     assert_eq!(claimed_b.len(), 1);
