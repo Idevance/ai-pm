@@ -175,11 +175,7 @@ async fn create_handler(
     Ok(Json(record_json(&rec)))
 }
 
-async fn load(
-    state: &AppState,
-    tenant: &str,
-    cut_id: &str,
-) -> ApiResult<CutRecord> {
+async fn load(state: &AppState, tenant: &str, cut_id: &str) -> ApiResult<CutRecord> {
     PgCutRepository::new(&state.pool)
         .get(tenant, cut_id)
         .await
@@ -260,12 +256,7 @@ async fn llm_review_handler(
     let mut guard = guard_of(&rec);
     record_llm_review(&mut guard);
     let updated = PgCutRepository::new(&state.pool)
-        .record_llm_review(
-            &tenant,
-            &cut_id.to_string(),
-            rec.draft_revision,
-            &now(),
-        )
+        .record_llm_review(&tenant, &cut_id.to_string(), rec.draft_revision, &now())
         .await
         .map_err(repo_err)?
         .ok_or(ApiError::Conflict("cut_revision_conflict"))?;
@@ -306,7 +297,10 @@ async fn confirm_handler(
     let mut service_state = json!({});
     for svc in CUT_SERVICES {
         if let Some(root) = service_state.as_object_mut() {
-            root.insert(svc.to_string(), json!({"submit_state": "pending_reservation"}));
+            root.insert(
+                svc.to_string(),
+                json!({"submit_state": "pending_reservation"}),
+            );
         }
     }
     rec.status = CutStatus::Confirmed;
@@ -381,11 +375,22 @@ async fn callback_handler(
         )
         .await
         .map_err(repo_err)?;
-    let name = match result { CallbackApplyResult::RecordedFirstTerminal => "recorded_first_terminal", CallbackApplyResult::DuplicateSameTerminal => "duplicate_same_terminal", CallbackApplyResult::ConflictDifferentTerminal => "conflict_different_terminal", CallbackApplyResult::UnknownRequest => "unknown_request", };
-    if matches!(result, pm_domain::cut_service_state::CallbackApplyResult::ConflictDifferentTerminal) {
+    let name = match result {
+        CallbackApplyResult::RecordedFirstTerminal => "recorded_first_terminal",
+        CallbackApplyResult::DuplicateSameTerminal => "duplicate_same_terminal",
+        CallbackApplyResult::ConflictDifferentTerminal => "conflict_different_terminal",
+        CallbackApplyResult::UnknownRequest => "unknown_request",
+    };
+    if matches!(
+        result,
+        pm_domain::cut_service_state::CallbackApplyResult::ConflictDifferentTerminal
+    ) {
         return Err(ApiError::Conflict("cut_callback_terminal_conflict"));
     }
-    if matches!(result, pm_domain::cut_service_state::CallbackApplyResult::UnknownRequest) {
+    if matches!(
+        result,
+        pm_domain::cut_service_state::CallbackApplyResult::UnknownRequest
+    ) {
         return Err(ApiError::NotFound("cut_callback_unknown_request"));
     }
     Ok(Json(json!({ "result": name })))

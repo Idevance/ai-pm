@@ -39,7 +39,12 @@ fn draft_payload() -> Value {
     })
 }
 
-async fn call(app: &axum::Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+async fn call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let res = app.clone().oneshot(req(method, uri, body)).await.unwrap();
     let status = res.status();
     (status, body_json(res).await)
@@ -77,7 +82,8 @@ async fn confirm_requires_llm_review_after_human_edit(pool: PgPool) {
     assert_eq!(status, StatusCode::CONFLICT);
 
     // Review then edit again → stale again.
-    let (status, reviewed) = call(&app, "POST", &format!("/v1/pm/cuts/{id}/llm-review"), None).await;
+    let (status, reviewed) =
+        call(&app, "POST", &format!("/v1/pm/cuts/{id}/llm-review"), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(reviewed["llm_reviewed_revision"], 2);
     let (status, edited3) = call(
@@ -95,14 +101,19 @@ async fn confirm_requires_llm_review_after_human_edit(pool: PgPool) {
     // Review at revision 3 → confirm succeeds and freezes.
     let (status, _) = call(&app, "POST", &format!("/v1/pm/cuts/{id}/llm-review"), None).await;
     assert_eq!(status, StatusCode::OK);
-    let (status, confirmed) =
-        call(&app, "POST", &format!("/v1/pm/cuts/{id}/confirm"), None).await;
+    let (status, confirmed) = call(&app, "POST", &format!("/v1/pm/cuts/{id}/confirm"), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(confirmed["status"], "confirmed");
-    assert!(confirmed["frozen_payload_digest"].as_str().unwrap().starts_with("sha256:"));
+    assert!(confirmed["frozen_payload_digest"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
     assert_eq!(confirmed["frozen_payload"]["cut_id"], id.as_str());
     for svc in ["kb", "pc", "projc"] {
-        assert_eq!(confirmed["service_state"][svc]["submit_state"], "pending_reservation");
+        assert_eq!(
+            confirmed["service_state"][svc]["submit_state"],
+            "pending_reservation"
+        );
     }
 
     // Confirmed is immutable.
@@ -118,7 +129,11 @@ async fn confirm_requires_llm_review_after_human_edit(pool: PgPool) {
     // List / get work.
     let (status, list) = call(&app, "GET", "/v1/pm/cuts?status=confirmed", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(list["items"].as_array().unwrap().iter().any(|c| c["id"] == id.as_str()));
+    assert!(list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["id"] == id.as_str()));
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -132,8 +147,7 @@ async fn callback_first_terminal_wins_and_unknown_request(pool: PgPool) {
     )
     .await;
     let id = created["id"].as_str().unwrap().to_string();
-    let (status, confirmed) =
-        call(&app, "POST", &format!("/v1/pm/cuts/{id}/confirm"), None).await;
+    let (status, confirmed) = call(&app, "POST", &format!("/v1/pm/cuts/{id}/confirm"), None).await;
     assert_eq!(status, StatusCode::OK);
     let tenant = confirmed["tenant_id"].as_str().unwrap().to_string();
 
@@ -193,8 +207,14 @@ async fn callback_first_terminal_wins_and_unknown_request(pool: PgPool) {
     assert_eq!(status, StatusCode::CONFLICT);
 
     let stored = repo.get(&tenant, &id).await.unwrap().unwrap();
-    assert_eq!(stored.service_state["pc"]["callback"]["outcome"], "accepted");
-    assert_eq!(stored.service_state["projc"]["submit_state"], "pending_reservation");
+    assert_eq!(
+        stored.service_state["pc"]["callback"]["outcome"],
+        "accepted"
+    );
+    assert_eq!(
+        stored.service_state["projc"]["submit_state"],
+        "pending_reservation"
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -208,8 +228,7 @@ async fn abandon_only_for_drafts(pool: PgPool) {
     )
     .await;
     let id = created["id"].as_str().unwrap();
-    let (status, abandoned) =
-        call(&app, "POST", &format!("/v1/pm/cuts/{id}/abandon"), None).await;
+    let (status, abandoned) = call(&app, "POST", &format!("/v1/pm/cuts/{id}/abandon"), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(abandoned["status"], "abandoned");
 

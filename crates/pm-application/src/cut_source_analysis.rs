@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pm_domain::cut_evidence::{
-    EvidenceState, EvidenceVerdict, VerifyReason, error_verdict, unverifiable_verdict,
-    verify_repo_file_quote,
+    error_verdict, unverifiable_verdict, verify_repo_file_quote, EvidenceState, EvidenceVerdict,
+    VerifyReason,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::cut::{CutRecord, CutUseCaseError, CutUseCases};
 

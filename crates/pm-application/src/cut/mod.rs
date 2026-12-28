@@ -11,14 +11,14 @@ use std::sync::Mutex;
 
 use pm_domain::cut_evidence::validate_amp1_payload;
 use pm_domain::cut_lifecycle::{
-    ConfirmReject, CutDraftGuardState, CutStatus, bump_draft_revision, check_confirm_guard,
-    record_llm_review,
+    bump_draft_revision, check_confirm_guard, record_llm_review, ConfirmReject, CutDraftGuardState,
+    CutStatus,
 };
 use pm_domain::cut_service_state::{
-    CUT_SERVICES, CallbackApplyResult, CallbackOutcomeKind, apply_callback, record_reservation,
-    record_submit_state,
+    apply_callback, record_reservation, record_submit_state, CallbackApplyResult,
+    CallbackOutcomeKind, CUT_SERVICES,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// Application-layer CUT errors.
 #[derive(Debug, Clone, PartialEq, Eq)]
