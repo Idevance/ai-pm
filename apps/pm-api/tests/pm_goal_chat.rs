@@ -266,7 +266,7 @@ async fn v04_discussions_references_and_subject_lifecycle(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body: {preview}");
-    assert_eq!(preview["will_clear_current_direction"], true);
+    assert_eq!(preview["will_clear_pointers"]["as_current_direction"], true);
     assert_eq!(preview["will_archive_discussion_id"], child_discussion_id.to_string());
 
     let (status, abolished) = send(
