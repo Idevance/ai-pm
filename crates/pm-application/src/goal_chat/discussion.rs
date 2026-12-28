@@ -1221,7 +1221,7 @@ pub async fn visible_discussion_history_rows(
              ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \\
             AND s.id = sd.subject_id \\
           WHERE m.tenant_id = $1 AND m.goal_chat_id = $2 \\
-            AND m.timeline_discussion_kind = $3 AND m.timeline_discussion_id = $4 \\
+            AND m.timeline_discussion_kind = $3 AND m.timeline_discussion_id = $4 AND m.sequence <= $5 \\
           ORDER BY m.sequence DESC LIMIT $6",
     )
     .bind(tenant_id)
