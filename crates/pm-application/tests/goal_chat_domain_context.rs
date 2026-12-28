@@ -18,10 +18,10 @@ use pm_application::goal_chat::cognition::{
     build_envelope, load_subject_cognition, read_digest_view, write_digest_bump_tx,
     write_digest_cas_tx,
 };
-use pm_application::goal_chat::lifecycle::{cancel_goal_chat, complete_goal_chat};
 use pm_application::goal_chat::domain_object::{
     get_domain_object, list_domain_objects, DomainObjectRef, DomainObjectScope, ResolverRegistry,
 };
+use pm_application::goal_chat::lifecycle::{cancel_goal_chat, complete_goal_chat};
 use pm_application::goal_chat::{
     create_goal_chat, ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
 };
@@ -862,8 +862,7 @@ async fn assert_activation_writes_rejected_after_terminal(
 async fn activation_writes_are_rejected_after_completed_and_cancelled(pool: PgPool) {
     assert_activation_writes_rejected_after_terminal(&pool, "GC-DC-ACT-COMPLETE", "completed")
         .await;
-    assert_activation_writes_rejected_after_terminal(&pool, "GC-DC-ACT-CANCEL", "cancelled")
-        .await;
+    assert_activation_writes_rejected_after_terminal(&pool, "GC-DC-ACT-CANCEL", "cancelled").await;
 }
 
 #[sqlx::test(migrations = "../../migrations")]
