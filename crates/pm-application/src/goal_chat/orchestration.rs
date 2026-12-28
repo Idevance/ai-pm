@@ -328,7 +328,7 @@ async fn run_single_lead_execution(
         ModelTurn {
             role: "user".to_string(),
             content: format!(
-                "当前讨论的可见历史如下（每行 [seq 序号][id uuid][发言人] 正文）。\n\n{rendered}\n请按系统提示输出 JSON envelope。"
+                "当前讨论统一时间线如下（包含消息和显式持久引用）。\n\n{rendered}\n请按系统提示输出 JSON envelope。"
             ),
         },
     ];
@@ -384,10 +384,11 @@ async fn run_single_lead_execution(
     let base_manifest =
         |phase: &'static str, discovery: Option<&Vec<super::discovery::DiscoveryItem>>| {
             serde_json::json!({
-                "context_source": "discussion_own_message_history",
+                "context_source": "discussion_timeline_with_persistent_references",
                 "discussion_kind": claimed.source_discussion_kind,
                 "discussion_id": claimed.source_discussion_id,
                 "subject_id": if claimed.source_subject_id.is_nil() { serde_json::Value::Null } else { serde_json::json!(claimed.source_subject_id) },
+                "rendered_timeline_context": rendered,
                 "visible_history": history.iter().map(|m| serde_json::json!({
                     "sequence": m.sequence,
                     "message_id": m.id,
@@ -869,12 +870,16 @@ async fn audit_member_tx(
 fn member_manifest_json(
     claimed: &super::execution::ClaimedExecution,
     history: &[MessageView],
+    timeline_context: &str,
     phase: &'static str,
     extra: serde_json::Value,
 ) -> serde_json::Value {
     serde_json::json!({
-        "context_source": "subject_visible_history_resolver",
-        "subject_id": claimed.source_subject_id,
+        "context_source": "discussion_timeline_with_persistent_references",
+        "discussion_kind": claimed.source_discussion_kind,
+        "discussion_id": claimed.source_discussion_id,
+        "subject_id": if claimed.source_subject_id.is_nil() { serde_json::Value::Null } else { serde_json::json!(claimed.source_subject_id) },
+        "rendered_timeline_context": timeline_context,
         "visible_history": history.iter().map(|m| serde_json::json!({
             "sequence": m.sequence,
             "message_id": m.id,
@@ -902,7 +907,7 @@ async fn append_member_manifest(
     latency_ms: Option<i64>,
     budget_floor: Option<i64>,
 ) -> Result<Option<(Uuid, i32, chrono::DateTime<chrono::Utc>)>, GoalChatError> {
-    let manifest = member_manifest_json(claimed, history, phase, extra);
+    let manifest = member_manifest_json(claimed, history, &history_block, phase, extra);
     // N-01：budget_floor = Some(floor) 时走预算门控落账（member 任务体并发
     // 面）；Ok(None) = 预算止步，由调用方按 §10.4 call_budget_exhausted 处理。
     // plan（顺序段）/synthesis（豁免段）/single_lead 传 None，行为不变。
@@ -1067,7 +1072,7 @@ pub async fn run_member_execution(
         ModelTurn {
             role: "user".to_string(),
             content: format!(
-                "当前讨论的可见历史如下（每行 [seq 序号][id uuid][发言人] 正文）。\n\n{history_block}\n请输出协作计划 JSON。"
+                "当前讨论统一时间线如下（包含消息和显式持久引用）。\n\n{history_block}\n请输出协作计划 JSON。"
             ),
         },
     ];
