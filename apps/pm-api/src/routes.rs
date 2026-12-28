@@ -386,6 +386,7 @@ fn build_router(
         // 开发环境目录（T-088）：设备登记 / 绑定 / 自检 / 撤销。
         .merge(crate::pm_devices::router())
         // S01-04 认知（Run/Item/Knowledge）：人工启动 + 逐项确认（identity-synthesis 已随旧 PC 提案管线退役）。
+        .merge(crate::cuts::router())
         .merge(crate::pm_cognition::router())
         .merge(crate::pm_requirements::router())
         .merge(crate::pm_work_packages::router())
