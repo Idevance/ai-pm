@@ -3,20 +3,20 @@
 //! GoalDiscussion and SubjectDiscussion are first-class, independent histories.
 //! GoalChat remains PostgreSQL-backed; this module does not publish to RabbitMQ.
 
-use chrono::{DateTime, Utc};
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{ensure_scope_access, ActingPrincipal, GoalChatError, OwnerScope};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct GoalDiscussionView {
     pub id: Uuid,
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct SubjectDiscussionView {
     pub id: Uuid,
     pub subject_id: Uuid,
@@ -235,14 +235,13 @@ pub async fn create_subject(
     let subject_id = Uuid::new_v4();
     let discussion_id = Uuid::new_v4();
     let confirmed_by = req.title.as_ref().map(|_| acting.principal_id);
-    let confirmed_at = req.title.as_ref().map(|_| Utc::now());
-
     let row: SubjectRow = sqlx::query_as(
         "INSERT INTO goal_chat.subject \
              (id, tenant_id, goal_chat_id, derived_from_subject_id, title, description, status, \
               subject_discussion_id, official_name_confirmed_by, official_name_confirmed_at, \
               client_request_id) \
-          VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10) \
+          VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, \
+                  CASE WHEN $8 IS NULL THEN NULL ELSE now() END, $9) \
           RETURNING id, derived_from_subject_id, title, description, status, abolished_at, \
                     official_name_confirmed_by, official_name_confirmed_at, \
                     current_direction_child_subject_id, final_conclusion_child_subject_id, \
@@ -256,7 +255,6 @@ pub async fn create_subject(
     .bind(req.description)
     .bind(discussion_id)
     .bind(confirmed_by)
-    .bind(confirmed_at)
     .bind(req.client_request_id)
     .fetch_one(&mut *tx)
     .await?;
