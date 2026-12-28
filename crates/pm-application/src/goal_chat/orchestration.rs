@@ -1031,14 +1031,13 @@ pub async fn run_member_execution(
     }
 
     // ① 可见历史 + 归属/目录（plan 与成员/汇总共用同一渲染）。
-    let history = super::visible_history_rows(
+    let history = super::discussion::visible_discussion_history_rows(
         pool,
         claimed.tenant_id,
         claimed.goal_chat_id,
-        claimed.source_subject_id,
-        None,
+        &claimed.source_discussion_kind,
+        claimed.source_discussion_id,
         40,
-        true,
     )
     .await?;
     let history_block = render_history_block(&history);
