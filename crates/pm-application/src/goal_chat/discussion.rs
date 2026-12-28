@@ -1415,7 +1415,7 @@ pub async fn set_subject_name(
 }
 
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct InFlightExecutionView {
     pub execution_id: Uuid,
     pub status: String,
