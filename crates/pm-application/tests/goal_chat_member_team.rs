@@ -69,7 +69,7 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
     )
     .await
     .unwrap();
-    (gc.id, gc.current_subject_id, acting)
+    (gc.id, gc.subject_id, acting)
 }
 
 async fn submit_message(
@@ -1358,7 +1358,7 @@ async fn product_fixture(
     )
     .await
     .unwrap();
-    (gc.id, gc.current_subject_id, product_id, acting)
+    (gc.id, gc.subject_id, product_id, acting)
 }
 
 /// R-07（矩阵 9）：stub 注入 usage → plan/member/synthesis 三行 manifest 与
