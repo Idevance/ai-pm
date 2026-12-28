@@ -1422,7 +1422,7 @@ pub async fn run_member_execution(
         ModelTurn {
             role: "user".to_string(),
             content: format!(
-                "当前讨论的可见历史如下（每行 [seq 序号][id uuid][发言人] 正文）。\n\n{history_block}\n\n成员协作结果如下（授权范围内；仅作你的汇总输入）：\n{results_block}\n请基于以上结果输出最终 JSON envelope（reply 必须非空）。"
+                "当前讨论统一时间线如下（包含消息和显式持久引用）。\n\n{history_block}\n\n成员协作结果如下（授权范围内；仅作你的汇总输入）：\n{results_block}\n请基于以上结果输出最终 JSON envelope（reply 必须非空）。"
             ),
         },
     ];
@@ -1521,6 +1521,14 @@ async fn run_single_member_task(
     lease_alive: &std::sync::atomic::AtomicBool,
 ) -> Result<(), GoalChatError> {
     // 成员调用（尝试 ≤2：解析失败修正重试；transient 退避 2s 后重试）。
+    let discussion_context = super::discussion::render_discussion_context(
+        pool,
+        claimed.tenant_id,
+        claimed.goal_chat_id,
+        &claimed.source_discussion_kind,
+        claimed.source_discussion_id,
+        40,
+    ).await?;
     let contract_row = catalog
         .iter()
         .find(|c| c.member_key == row.member_key)
@@ -1563,8 +1571,7 @@ async fn run_single_member_task(
         ModelTurn {
             role: "user".to_string(),
             content: format!(
-                "当前讨论的可见历史如下（每行 [seq 序号][id uuid][发言人] 正文）。\n\n{}{upstream_block}\n请按系统提示输出 JSON。",
-                render_history_block(history)
+                "当前讨论统一时间线如下（包含消息和显式持久引用）。\n\n{discussion_context}{upstream_block}\n请按系统提示输出 JSON。"
             ),
         },
     ];
