@@ -183,6 +183,20 @@ async fn list_context_references(
     ).await?;
     let references: Vec<serde_json::Value> = page.entries.into_iter()
         .filter_map(|entry| entry.get("reference").cloned())
+        .map(|mut reference| {
+            let source_message = reference["source_message"].clone();
+            let content = source_message["content"].as_str().unwrap_or_default();
+            let excerpt: String = content.chars().take(240).collect();
+            reference["source_message_id"] = source_message["id"].clone();
+            reference["source_message"] = json!({
+                "id": source_message["id"],
+                "sequence": source_message["sequence"],
+                "speaker": source_message["speaker"],
+                "content_excerpt": excerpt,
+                "created_at": source_message["created_at"]
+            });
+            reference
+        })
         .collect();
     Ok(Json(json!({ "references": references })))
 }
