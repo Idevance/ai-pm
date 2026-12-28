@@ -123,6 +123,89 @@ async fn authorized_goal_chat(
     Ok((status, scope))
 }
 
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GoalChatV04View {
+    pub id: Uuid,
+    pub owner_scope: super::OwnerScopeRef,
+    pub status: String,
+    pub goal_discussion_id: Uuid,
+    pub collaboration_mode: String,
+    pub revision: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Create a GoalChat with its single GoalDiscussion. V0.4 creates no Root Subject.
+pub async fn create_goal_chat_v04(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    req: super::CreateGoalChatRequest,
+) -> Result<GoalChatV04View, GoalChatError> {
+    ensure_scope_access(pool, acting, req.owner_scope).await?;
+    let collaboration_mode = match req.collaboration_mode.as_deref() {
+        None | Some("single_lead") => "single_lead",
+        Some("member_team") => "member_team",
+        Some(_) => return Err(GoalChatError::Validation("invalid_goal_chat_request")),
+    };
+    let (owner_project_id, owner_product_id) = match req.owner_scope {
+        OwnerScope::Project(id) => (Some(id), None),
+        OwnerScope::Product(id) => (None, Some(id)),
+    };
+
+    let goal_chat_id = Uuid::new_v4();
+    let discussion_id = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+
+    sqlx::query(
+        "INSERT INTO goal_chat.goal_chat \
+             (id, tenant_id, owner_project_id, owner_product_id, status, created_by, \
+              collaboration_mode, goal_discussion_id) \
+          VALUES ($1, $2, $3, $4, 'active', $5, $6, $7)",
+    )
+    .bind(goal_chat_id)
+    .bind(acting.tenant_id)
+    .bind(owner_project_id)
+    .bind(owner_product_id)
+    .bind(acting.principal_id)
+    .bind(collaboration_mode)
+    .bind(discussion_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let created_at: DateTime<Utc> = sqlx::query_scalar(
+        "INSERT INTO goal_chat.goal_discussion (id, tenant_id, goal_chat_id) \
+         VALUES ($1, $2, $3) RETURNING created_at",
+    )
+    .bind(discussion_id)
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let (revision, updated_at): (i64, DateTime<Utc>) = sqlx::query_as(
+        "SELECT revision, updated_at FROM goal_chat.goal_chat \
+          WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(GoalChatV04View {
+        id: goal_chat_id,
+        owner_scope: req.owner_scope.as_ref(),
+        status: "active".to_string(),
+        goal_discussion_id: discussion_id,
+        collaboration_mode: collaboration_mode.to_string(),
+        revision,
+        created_at,
+        updated_at,
+    })
+}
+
 /// Return the GoalChat's one GoalDiscussion and all SubjectDiscussion summaries.
 /// Archived histories remain readable; writability is decided by write operations.
 pub async fn list_discussions(
