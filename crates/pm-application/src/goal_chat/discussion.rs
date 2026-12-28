@@ -735,8 +735,8 @@ pub async fn append_discussion_message(
             "INSERT INTO goal_chat.execution \\
                  (id, tenant_id, goal_chat_id, source_message_id, source_message_kind, \\
                   source_discussion_kind, source_discussion_id, source_goal_discussion_id, \\
-                  source_subject_discussion_id, status) \\
-              VALUES ($1, $2, $3, $4, 'user', $5, $6, $7, $8, 'queued') \\
+                  source_subject_discussion_id, context_sequence, status) \\
+              VALUES ($1, $2, $3, $4, 'user', $5, $6, $7, $8, $9, 'queued') \\
               RETURNING created_at, updated_at",
         )
         .bind(execution_id)
