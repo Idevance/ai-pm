@@ -1,3 +1,5 @@
+pub mod goal_chat_v04;
+
 //! pm-application 集成测试共用夹具。
 //!
 //! 各测试文件是独立二进制，`mod common;` 引入后仅用到子集——整体豁免
