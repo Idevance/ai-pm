@@ -3,7 +3,7 @@
 //! GoalDiscussion and SubjectDiscussion are first-class, independent histories.
 //! GoalChat remains PostgreSQL-backed; this module does not publish to RabbitMQ.
 
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
