@@ -3,6 +3,7 @@
 pub mod ai_role;
 pub mod command;
 pub mod cut_evidence;
+pub mod cut_lifecycle;
 pub mod design;
 pub mod docproc;
 pub mod error;
