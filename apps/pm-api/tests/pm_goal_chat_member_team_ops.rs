@@ -189,20 +189,23 @@ async fn member_team_four_routes_http_contract_and_auth_matrix(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::CREATED, "create body: {body}");
     let gc: Uuid = body["goal_chat"]["id"].as_str().unwrap().parse().unwrap();
-    let subject: Uuid = body["goal_chat"]["current_subject_id"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
     assert_eq!(body["goal_chat"]["collaboration_mode"], "single_lead");
+    let (subject_status, subject_body) = call(
+        &app,
+        "POST",
+        &format!("/v1/pm/goal-chats/{gc}/subjects"),
+        &token,
+        Some(json!({"title": "Member team test subject"})),
+    ).await;
+    assert_eq!(subject_status, StatusCode::CREATED, "subject body: {subject_body}");
+    let discussion: Uuid = subject_body["subject_discussion_id"].as_str().unwrap().parse().unwrap();
 
     let (status, body) = call(
         &app,
         "POST",
-        &format!("/v1/pm/goal-chats/{gc}/messages"),
+        &format!("/v1/pm/goal-chats/{gc}/discussions/{discussion}/messages"),
         &token,
         Some(json!({
-            "subject_id": subject.to_string(),
             "client_submission_id": Uuid::new_v4().to_string(),
             "content": "触发四路由契约",
             "metadata": {},
