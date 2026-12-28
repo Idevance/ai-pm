@@ -26,6 +26,7 @@ use pm_application::goal_chat::{
     create_goal_chat, ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
 };
 use sqlx::PgPool;
+use std::time::Duration;
 use uuid::Uuid;
 
 /// 建项目 + 交互人类 principal（owning-Team 成员）+ Project-scoped Goal-chat。
@@ -863,6 +864,91 @@ async fn activation_writes_are_rejected_after_completed_and_cancelled(pool: PgPo
         .await;
     assert_activation_writes_rejected_after_terminal(&pool, "GC-DC-ACT-CANCEL", "cancelled")
         .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn activation_waiting_behind_terminal_transition_is_rejected(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-DC-ACT-RACE").await;
+
+    // 独立事务先取得 GoalChat 首锁，模拟终态转换已进入其串行化临界区。
+    let mut terminal_tx = pool.begin().await.unwrap();
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.goal_chat \
+          WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(gc)
+    .fetch_one(&mut *terminal_tx)
+    .await
+    .unwrap();
+    assert_eq!(status, "active");
+
+    // 另一独立 pool connection 走真实应用写路径；必须等待首锁。
+    let activation_pool = pool.clone();
+    let activation_task = tokio::spawn(async move {
+        activate_domain_object(
+            &activation_pool,
+            &acting,
+            gc,
+            subject,
+            ActivateDomainObjectRequest {
+                authority: "kb".to_string(),
+                object_type: "document".to_string(),
+                object_id: Uuid::new_v4().to_string(),
+            },
+        )
+        .await
+    });
+
+    // 等待 PostgreSQL 确认应用事务正在等待 GoalChat 行锁，避免用 sleep 猜竞态顺序。
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity \
+                  WHERE wait_event_type = 'Lock' \
+                    AND query LIKE 'SELECT status FROM goal_chat.goal_chat%'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("activation transaction must wait on the GoalChat row lock");
+
+    // 终态事务提交后，等待者取得锁并观察到 completed，必须拒绝写入。
+    sqlx::query(
+        "UPDATE goal_chat.goal_chat \
+            SET status = 'completed', finished_at = now(), revision = revision + 1, updated_at = now() \
+          WHERE tenant_id = $1 AND id = $2 AND status = 'active'",
+    )
+    .bind(acting.tenant_id)
+    .bind(gc)
+    .execute(&mut *terminal_tx)
+    .await
+    .unwrap();
+    terminal_tx.commit().await.unwrap();
+
+    let err = activation_task.await.unwrap().unwrap_err();
+    assert!(matches!(
+        err,
+        GoalChatError::Conflict("goal_chat_not_active")
+    ));
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM goal_chat.subject_domain_object_activation \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND subject_id = $3",
+    )
+    .bind(acting.tenant_id)
+    .bind(gc)
+    .bind(subject)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, 0, "终态提交后等待中的激活不得落库");
 }
 
 // ───────────────────────────── 列表（验收 1/12）
