@@ -1172,3 +1172,88 @@ pub async fn visible_discussion_history_rows(
     rows.reverse();
     Ok(rows)
 }
+
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscussionDetailView {
+    pub id: Uuid,
+    pub kind: String,
+    pub subject_id: Option<Uuid>,
+    pub subject_title: Option<String>,
+    pub status: String,
+    pub writable: bool,
+    pub created_at: DateTime<Utc>,
+    pub archived_at: Option<DateTime<Utc>>,
+}
+
+pub async fn get_discussion(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    goal_chat_id: Uuid,
+    discussion_id: Uuid,
+) -> Result<DiscussionDetailView, GoalChatError> {
+    let (goal_status, _) = authorized_goal_chat(pool, acting, goal_chat_id).await?;
+
+    let goal: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT created_at FROM goal_chat.goal_discussion \\
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(discussion_id)
+    .fetch_optional(pool)
+    .await?;
+
+    if let Some(created_at) = goal {
+        return Ok(DiscussionDetailView {
+            id: discussion_id,
+            kind: "goal".to_string(),
+            subject_id: None,
+            subject_title: None,
+            status: goal_status.clone(),
+            writable: goal_status == "active",
+            created_at,
+            archived_at: None,
+        });
+    }
+
+    let subject: Option<(Uuid, Option<String>, String, String, DateTime<Utc>, Option<DateTime<Utc>>)> =
+        sqlx::query_as(
+            "SELECT s.id, s.title, s.status, sd.status, sd.created_at, sd.archived_at \\
+               FROM goal_chat.subject_discussion sd \\
+               JOIN goal_chat.subject s \\
+                 ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \\
+                AND s.id = sd.subject_id \\
+              WHERE sd.tenant_id = $1 AND sd.goal_chat_id = $2 AND sd.id = $3",
+        )
+        .bind(acting.tenant_id)
+        .bind(goal_chat_id)
+        .bind(discussion_id)
+        .fetch_optional(pool)
+        .await?;
+
+    let Some((subject_id, title, subject_status, discussion_status, created_at, archived_at)) = subject else {
+        return Err(GoalChatError::NotFound("discussion_not_found"));
+    };
+
+    let status = if subject_status == "abolished" {
+        "abolished"
+    } else if discussion_status == "archived" {
+        "archived"
+    } else {
+        "active"
+    };
+
+    Ok(DiscussionDetailView {
+        id: discussion_id,
+        kind: "subject".to_string(),
+        subject_id: Some(subject_id),
+        subject_title: title,
+        status: status.to_string(),
+        writable: goal_status == "active"
+            && subject_status == "active"
+            && discussion_status == "active",
+        created_at,
+        archived_at,
+    })
+}
