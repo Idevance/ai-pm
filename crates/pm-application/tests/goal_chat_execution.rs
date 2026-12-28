@@ -15,8 +15,8 @@ use pm_application::goal_chat::workspace;
 use pm_application::goal_chat::{ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope};
 mod common;
 use common::goal_chat_v04::{
-    append_user_message, create_goal_chat, fork_subject, list_subject_messages,
-    AppendMessageRequest, ForkSubjectRequest,
+    append_user_message, create_goal_chat, create_derived_subject, list_subject_messages,
+    AppendMessageRequest, CreateDerivedSubjectRequest,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -805,13 +805,13 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
     .unwrap();
 
     // ② 同一 Parent 派生两个 Child（A、B 均 @M1）。
-    let child_a = fork_subject(
+    let child_a = create_derived_subject(
         &pool,
         &acting,
         gc,
-        ForkSubjectRequest {
+        CreateDerivedSubjectRequest {
             parent_subject_id: root,
-            fork_message_id: m1,
+            obsolete_anchor_message_id: m1,
             title: Some("方向A".to_string()),
             description: None,
         },
@@ -819,13 +819,13 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
     .await
     .unwrap();
     let child_a = child_a.id;
-    let child_b = fork_subject(
+    let child_b = create_derived_subject(
         &pool,
         &acting,
         gc,
-        ForkSubjectRequest {
+        CreateDerivedSubjectRequest {
             parent_subject_id: root,
-            fork_message_id: m1,
+            obsolete_anchor_message_id: m1,
             title: Some("方向B".to_string()),
             description: None,
         },
