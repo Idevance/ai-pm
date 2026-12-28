@@ -987,6 +987,8 @@ pub struct ContextReferenceCreated {
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,
     pub existing: bool,
+    pub source_discussion: serde_json::Value,
+    pub source_message: serde_json::Value,
 }
 
 /// Add a persistent reference to a message in another Discussion in the same GoalChat.
@@ -1075,11 +1077,34 @@ pub async fn create_context_reference(
     }
 
     let existing: Option<ContextReferenceCreated> = sqlx::query_as(
-        "SELECT id, sequence, source_message_id, created_by, created_at, true AS existing \\
-           FROM goal_chat.context_reference \\
-          WHERE tenant_id = $1 AND goal_chat_id = $2 \\
-            AND target_discussion_kind = $3 AND target_discussion_id = $4 \\
-            AND source_message_id = $5",
+        "SELECT cr.id, cr.sequence, cr.source_message_id, cr.created_by, cr.created_at, \
+                true AS existing, \
+                jsonb_build_object( \
+                    'id', m.timeline_discussion_id, 'kind', m.timeline_discussion_kind, \
+                    'subject_title', s.title, \
+                    'status', CASE \
+                        WHEN m.timeline_discussion_kind = 'subject' AND s.status = 'abolished' THEN 'abolished' \
+                        WHEN m.timeline_discussion_kind = 'subject' AND sd.status = 'archived' THEN 'archived' \
+                        WHEN m.timeline_discussion_kind = 'subject' THEN 'active' \
+                        ELSE gc.status END) AS source_discussion, \
+                jsonb_build_object( \
+                    'id', m.id, 'sequence', m.sequence, \
+                    'speaker', CASE WHEN m.speaker = 'assistant' THEN 'team' ELSE m.speaker END, \
+                    'message_kind', m.message_kind, 'content', m.content, \
+                    'metadata', m.metadata, 'attachments', m.attachments, \
+                    'actor_principal_id', m.actor_principal_id, 'created_at', m.created_at, \
+                    'execution_id', m.execution_id) AS source_message \
+           FROM goal_chat.context_reference cr \
+           JOIN goal_chat.message m ON m.tenant_id = cr.tenant_id \
+            AND m.goal_chat_id = cr.goal_chat_id AND m.id = cr.source_message_id \
+           JOIN goal_chat.goal_chat gc ON gc.tenant_id = m.tenant_id AND gc.id = m.goal_chat_id \
+           LEFT JOIN goal_chat.subject_discussion sd ON sd.tenant_id = m.tenant_id \
+            AND sd.goal_chat_id = m.goal_chat_id AND sd.id = m.subject_discussion_id \
+           LEFT JOIN goal_chat.subject s ON s.tenant_id = sd.tenant_id \
+            AND s.goal_chat_id = sd.goal_chat_id AND s.id = sd.subject_id \
+          WHERE cr.tenant_id = $1 AND cr.goal_chat_id = $2 \
+            AND cr.target_discussion_kind = $3 AND cr.target_discussion_id = $4 \
+            AND cr.source_message_id = $5",
     )
     .bind(acting.tenant_id)
     .bind(goal_chat_id)
@@ -1108,13 +1133,12 @@ pub async fn create_context_reference(
     .fetch_one(&mut *tx)
     .await?;
 
-    let created: ContextReferenceCreated = sqlx::query_as(
-        "INSERT INTO goal_chat.context_reference \\
-             (id, tenant_id, goal_chat_id, timeline_entry_id, target_discussion_kind, \\
-              target_discussion_id, target_goal_discussion_id, target_subject_discussion_id, \\
-              sequence, source_message_id, created_by) \\
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \\
-          RETURNING id, sequence, source_message_id, created_by, created_at, false AS existing",
+    sqlx::query(
+        "INSERT INTO goal_chat.context_reference \
+             (id, tenant_id, goal_chat_id, timeline_entry_id, target_discussion_kind, \
+              target_discussion_id, target_goal_discussion_id, target_subject_discussion_id, \
+              sequence, source_message_id, created_by) \
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(reference_id)
     .bind(acting.tenant_id)
@@ -1127,6 +1151,40 @@ pub async fn create_context_reference(
     .bind(sequence)
     .bind(req.source_message_id)
     .bind(acting.principal_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let created: ContextReferenceCreated = sqlx::query_as(
+        "SELECT cr.id, cr.sequence, cr.source_message_id, cr.created_by, cr.created_at, \
+                false AS existing, \
+                jsonb_build_object( \
+                    'id', m.timeline_discussion_id, 'kind', m.timeline_discussion_kind, \
+                    'subject_title', s.title, \
+                    'status', CASE \
+                        WHEN m.timeline_discussion_kind = 'subject' AND s.status = 'abolished' THEN 'abolished' \
+                        WHEN m.timeline_discussion_kind = 'subject' AND sd.status = 'archived' THEN 'archived' \
+                        WHEN m.timeline_discussion_kind = 'subject' THEN 'active' \
+                        ELSE gc.status END) AS source_discussion, \
+                jsonb_build_object( \
+                    'id', m.id, 'sequence', m.sequence, \
+                    'speaker', CASE WHEN m.speaker = 'assistant' THEN 'team' ELSE m.speaker END, \
+                    'message_kind', m.message_kind, 'content', m.content, \
+                    'metadata', m.metadata, 'attachments', m.attachments, \
+                    'actor_principal_id', m.actor_principal_id, 'created_at', m.created_at, \
+                    'execution_id', m.execution_id) AS source_message \
+           FROM goal_chat.context_reference cr \
+           JOIN goal_chat.message m ON m.tenant_id = cr.tenant_id \
+            AND m.goal_chat_id = cr.goal_chat_id AND m.id = cr.source_message_id \
+           JOIN goal_chat.goal_chat gc ON gc.tenant_id = m.tenant_id AND gc.id = m.goal_chat_id \
+           LEFT JOIN goal_chat.subject_discussion sd ON sd.tenant_id = m.tenant_id \
+            AND sd.goal_chat_id = m.goal_chat_id AND sd.id = m.subject_discussion_id \
+           LEFT JOIN goal_chat.subject s ON s.tenant_id = sd.tenant_id \
+            AND s.goal_chat_id = sd.goal_chat_id AND s.id = sd.subject_id \
+          WHERE cr.tenant_id = $1 AND cr.goal_chat_id = $2 AND cr.id = $3",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(reference_id)
     .fetch_one(&mut *tx)
     .await?;
 
