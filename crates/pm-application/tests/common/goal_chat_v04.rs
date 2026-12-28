@@ -50,7 +50,6 @@ pub struct AppendOutcome {
 
 pub struct CreateDerivedSubjectRequest {
     pub parent_subject_id: Uuid,
-    pub obsolete_anchor_message_id: Uuid,
     pub title: Option<String>,
     pub description: Option<String>,
 }
@@ -148,15 +147,13 @@ pub async fn append_user_message(
     })
 }
 
-/// Old test cases used obsolete_anchor_message_id to construct a branch. V0.4 preserves
-/// only explicit Subject derivation; the message is not implicitly inherited.
+/// Subject derivation is explicit; no Message history is implicitly inherited.
 pub async fn create_derived_subject(
     pool: &PgPool,
     acting: &ActingPrincipal<'_>,
     goal_chat_id: Uuid,
     req: CreateDerivedSubjectRequest,
 ) -> Result<SubjectView, GoalChatError> {
-    let _obsolete_anchor = req.obsolete_anchor_message_id;
     let (subject, _) = discussion::create_subject(
         pool,
         acting,
