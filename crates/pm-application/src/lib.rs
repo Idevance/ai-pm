@@ -20,6 +20,7 @@ pub mod command_executor;
 pub mod continuation;
 pub mod conversation_router;
 pub mod cut;
+pub mod cut_source_analysis;
 pub mod cut_wire;
 pub mod defect_triage;
 pub mod delivery;
@@ -109,129 +110,130 @@ pub mod worker_command;
 pub mod workspace_reclamation;
 
 pub use acceptance_overview::{
-    AcceptanceBadge, AcceptanceCounts, AcceptanceOverview, AcceptanceTask, ReviewStatus,
-    load_overview,
+    load_overview, AcceptanceBadge, AcceptanceCounts, AcceptanceOverview, AcceptanceTask,
+    ReviewStatus,
 };
 pub use actor::AuditActor;
 // 注意：append_message / list_messages 已被 discovery 占用（lib 级非限定名），
 // 对话域的同名函数走 `ai_conversations::` 限定路径（REST 侧即如此引用）。
 pub use ai_conversations::{
-    CONVERSATION_LIST_LIMIT, ConversationError, ConversationView, DEFAULT_MESSAGE_LIMIT,
-    MAX_CONTENT_CHARS, MAX_MESSAGE_LIMIT, MAX_TITLE_CHARS, MESSAGE_ROLES, MessageView,
-    create_conversation, list_conversations,
+    create_conversation, list_conversations, ConversationError, ConversationView, MessageView,
+    CONVERSATION_LIST_LIMIT, DEFAULT_MESSAGE_LIMIT, MAX_CONTENT_CHARS, MAX_MESSAGE_LIMIT,
+    MAX_TITLE_CHARS, MESSAGE_ROLES,
 };
 pub use ai_roles::{
-    AiRoleError, AiRoleVersionSummary, AiRoleVersionView, ProjectAiRoleView, list_project_roles,
-    list_role_versions, set_project_role_enabled,
+    list_project_roles, list_role_versions, set_project_role_enabled, AiRoleError,
+    AiRoleVersionSummary, AiRoleVersionView, ProjectAiRoleView,
 };
-pub use archive::{ArchiveError, ArchiveOutcome, close_project, reopen_project};
+pub use archive::{close_project, reopen_project, ArchiveError, ArchiveOutcome};
 pub use authz::{
-    AuthzError, CallerScope, ExecutorKind, ensure_active_human_team_member,
-    is_active_human_team_member, is_project_team_owner, project_visibility_predicate,
-    require_project_member, resolve_project_executor,
+    ensure_active_human_team_member, is_active_human_team_member, is_project_team_owner,
+    project_visibility_predicate, require_project_member, resolve_project_executor, AuthzError,
+    CallerScope, ExecutorKind,
 };
 pub use bootstrap::{
-    BootstrapError, BootstrapOutcome, BootstrapRequest, bootstrap_project,
-    bootstrap_project_for_customer, bootstrap_project_for_customer_owned, bootstrap_project_owned,
-    bootstrap_project_with_status, resolve_assignee,
+    bootstrap_project, bootstrap_project_for_customer, bootstrap_project_for_customer_owned,
+    bootstrap_project_owned, bootstrap_project_with_status, resolve_assignee, BootstrapError,
+    BootstrapOutcome, BootstrapRequest,
 };
 pub use caller::{CallerContext, DeviceClaim, DeviceClaimIgnoredReason, HumanActor};
 pub use command_executor::{
     ActorKind, CommandSource, CompensableTable, CompensationSpec, ExecutionContext,
-    ExecutionReceipt, MAX_BATCH_ITEMS, PgCommandExecutor, SnapshotEntry,
+    ExecutionReceipt, PgCommandExecutor, SnapshotEntry, MAX_BATCH_ITEMS,
 };
 pub use discovery::{
-    DiscoveryError, DiscoveryFindingView, DiscoveryMessageView, DiscoveryProposalView,
-    DiscoveryQuestionView, DiscoverySessionDetail, DiscoverySessionView, EvidenceInput, NewFinding,
-    NewProposal, add_finding, add_proposal, add_question, answer_question, append_message,
-    create_session, defer_question, get_session, get_session_detail, list_findings, list_messages,
-    list_questions, list_sessions, set_proposal_status, submit_evidence, transition_session,
+    add_finding, add_proposal, add_question, answer_question, append_message, create_session,
+    defer_question, get_session, get_session_detail, list_findings, list_messages, list_questions,
+    list_sessions, set_proposal_status, submit_evidence, transition_session, DiscoveryError,
+    DiscoveryFindingView, DiscoveryMessageView, DiscoveryProposalView, DiscoveryQuestionView,
+    DiscoverySessionDetail, DiscoverySessionView, EvidenceInput, NewFinding, NewProposal,
 };
-pub use ingestion::{IngestionError, SubmitEventRequest, SubmitOutcome, submit_event};
+pub use ingestion::{submit_event, IngestionError, SubmitEventRequest, SubmitOutcome};
 pub use knowledge::{
+    content_hash, create_document, delete_document, list_documents, read_document,
     CreateDocumentRequest, CreatedDocument, DocumentContent, DocumentSummary, KnowledgeError,
-    KnowledgeRoot, content_hash, create_document, delete_document, list_documents, read_document,
+    KnowledgeRoot,
 };
 pub use knowledge_index::{
-    MarkdownSection, SearchHit, doc_type_weight, parse_markdown_tree, raw_score,
-    scan_documents_direct, score_section,
+    doc_type_weight, parse_markdown_tree, raw_score, scan_documents_direct, score_section,
+    MarkdownSection, SearchHit,
 };
 pub use knowledge_indexer::{
-    DB_SECTION_INDEX_VERSION, DB_SECTION_PROVIDER, DbSectionIndexer, IndexOutcome, IndexStateRow,
-    KnowledgeIndexer, SearchPage, SectionRow, Transition, apply_transition, index_states,
-    mark_stale, rebuild_quietly,
+    apply_transition, index_states, mark_stale, rebuild_quietly, DbSectionIndexer, IndexOutcome,
+    IndexStateRow, KnowledgeIndexer, SearchPage, SectionRow, Transition, DB_SECTION_INDEX_VERSION,
+    DB_SECTION_PROVIDER,
 };
 pub use knowledge_migrate::{migrate_requirement_revision, rollback_requirement_migration};
 pub use knowledge_proposal::{
-    ProposalOutcome, ProposalRequest, ProposalRow, RevisionVetoOutcome, confirm_redline_proposal,
-    list_proposals, submit_proposal, veto_revision,
+    confirm_redline_proposal, list_proposals, submit_proposal, veto_revision, ProposalOutcome,
+    ProposalRequest, ProposalRow, RevisionVetoOutcome,
 };
 pub use knowledge_quality::{GateFailure, GateInput, QualityGateResult};
-pub use knowledge_reference::{AddReferenceRequest, ReferenceRow, add_reference, list_references};
+pub use knowledge_reference::{add_reference, list_references, AddReferenceRequest, ReferenceRow};
 pub use knowledge_search::{FallbackReason, FallbackSearchResult, KnowledgeSearchService};
 pub use knowledge_write_coordinator::{
-    OperationClaim, ProjectWriteGuard, WriteCommand, check_base_revision, claim_operation,
-    complete_operation, current_head, find_operation,
+    check_base_revision, claim_operation, complete_operation, current_head, find_operation,
+    OperationClaim, ProjectWriteGuard, WriteCommand,
 };
 pub use onboarding::{
-    API_KEY_PLACEHOLDER, Activation, BaseUrlSource, Catalog, CatalogItem, Guide, LeaseHint,
-    NextSteps, RUNNER_TOKEN_PLACEHOLDER, RunnerArtifact, RunnerCommands, RunnerGuide,
-    RunnerInstallPaths, SkillsPackageSummary, Step, ToolInfo, VerifyStep, install_guide,
-    install_guide_with_artifacts, recommended_adapter, tool_catalog,
+    install_guide, install_guide_with_artifacts, recommended_adapter, tool_catalog, Activation,
+    BaseUrlSource, Catalog, CatalogItem, Guide, LeaseHint, NextSteps, RunnerArtifact,
+    RunnerCommands, RunnerGuide, RunnerInstallPaths, SkillsPackageSummary, Step, ToolInfo,
+    VerifyStep, API_KEY_PLACEHOLDER, RUNNER_TOKEN_PLACEHOLDER,
 };
 pub use outbox::{OutboxAppend, OutboxEvent, PgOutboxAppend};
 pub use outbox_ops::{
-    DeadLetterListing, DeadLetterRow, EventTypeCounts, OutboxStats, ReplayError, ReplayOutcome,
-    StatusCounts, dead_letters, replay, stats,
+    dead_letters, replay, stats, DeadLetterListing, DeadLetterRow, EventTypeCounts, OutboxStats,
+    ReplayError, ReplayOutcome, StatusCounts,
 };
 pub use pm_domain::CommandError;
 pub use policy_engine::{PolicyContext, PolicyEngine, PolicyLoadError};
-pub use project_gate::{GateError, ProjectActivity, project_activity, project_activity_tx};
+pub use project_gate::{project_activity, project_activity_tx, GateError, ProjectActivity};
 pub use project_member::{
-    MemberChangeOutcome, MemberOp, MemberRow, ProjectMemberError, apply_member_change,
-    caller_can_see_members, is_project_manager, list_members, owned_project_ids,
-    revoke_principal_memberships,
+    apply_member_change, caller_can_see_members, is_project_manager, list_members,
+    owned_project_ids, revoke_principal_memberships, MemberChangeOutcome, MemberOp, MemberRow,
+    ProjectMemberError,
 };
-pub use read::{ReadError, TaskContextRow, task_context};
+pub use read::{task_context, ReadError, TaskContextRow};
 pub use repo_access::{
-    RepoAccessError, RepoAccessSnapshot, access_snapshot_hash, access_snapshot_json,
-    build_task_repo_access_tx, execution_allows, snapshot_allows,
+    access_snapshot_hash, access_snapshot_json, build_task_repo_access_tx, execution_allows,
+    snapshot_allows, RepoAccessError, RepoAccessSnapshot,
 };
 pub use repository::{
-    CreateRepositoryRequest, GitUrl, REPOSITORY_ROLES, RepositoryError, RepositoryRow, SshKeyView,
-    UpdateRepositoryRequest, VerifyOutcome, archive_repository, bind_repository_ssh_key,
-    create_repository, delete_repository, delete_ssh_key, ensure_ssh_key, fallback_key_ciphertext,
-    generate_ssh_key, import_ssh_key, key_ciphertext_by_id, list_repositories, list_ssh_keys,
-    open_ssh_private_key, rename_ssh_key, revoke_ssh_key, ssh_key_project_id, update_repository,
-    validate_git_url, verify_repository,
+    archive_repository, bind_repository_ssh_key, create_repository, delete_repository,
+    delete_ssh_key, ensure_ssh_key, fallback_key_ciphertext, generate_ssh_key, import_ssh_key,
+    key_ciphertext_by_id, list_repositories, list_ssh_keys, open_ssh_private_key, rename_ssh_key,
+    revoke_ssh_key, ssh_key_project_id, update_repository, validate_git_url, verify_repository,
+    CreateRepositoryRequest, GitUrl, RepositoryError, RepositoryRow, SshKeyView,
+    UpdateRepositoryRequest, VerifyOutcome, REPOSITORY_ROLES,
 };
 pub use review::{
-    ApprovalError, ApprovalOutcome, ArtifactProbe, CollectedReview, CompletionGate,
-    CriterionAnchor, CriterionOutcome, CriterionSnapshot, CriterionVerdict, EnqueueOutcome,
-    FailureJudgeReport, KnowledgeWriteback, RepositoryAnchor, ReviewConfig, ReviewDecisionRequest,
-    ReviewError, ReviewFinding, ReviewInput, ReviewOutcome, ReviewStep, ReviewVerdict,
-    ReviewedDelivery, Severity, TestEvidence, advance_after_review, collect_review_input,
-    decide_review_approval, enqueue_review, evaluate, input_manifest_hash, judge_delivery_failures,
-    review_policy_version, review_step, reviewed_manifest_hash,
+    advance_after_review, collect_review_input, decide_review_approval, enqueue_review, evaluate,
+    input_manifest_hash, judge_delivery_failures, review_policy_version, review_step,
+    reviewed_manifest_hash, ApprovalError, ApprovalOutcome, ArtifactProbe, CollectedReview,
+    CompletionGate, CriterionAnchor, CriterionOutcome, CriterionSnapshot, CriterionVerdict,
+    EnqueueOutcome, FailureJudgeReport, KnowledgeWriteback, RepositoryAnchor, ReviewConfig,
+    ReviewDecisionRequest, ReviewError, ReviewFinding, ReviewInput, ReviewOutcome, ReviewStep,
+    ReviewVerdict, ReviewedDelivery, Severity, TestEvidence,
 };
 pub use run_context::{
-    CONTRACT_VERSION, LeaseError, LeaseState, ProgressReport, RenewedLease, RunContract,
     get_run_context, get_run_context_with, hash_lease_token, renew_lease_by_token, report_progress,
+    LeaseError, LeaseState, ProgressReport, RenewedLease, RunContract, CONTRACT_VERSION,
 };
 pub use run_executor::cancel_run;
 pub use supervision::{
-    DecideRequest, Decision, DecisionOutcome, NotificationRow, SupervisionError, VetoOutcome,
-    VetoRequest, decide_approval, freeze, notifications_feed, unfreeze, veto,
+    decide_approval, freeze, notifications_feed, unfreeze, veto, DecideRequest, Decision,
+    DecisionOutcome, NotificationRow, SupervisionError, VetoOutcome, VetoRequest,
 };
 pub use task_dependency::{
-    DependencyEdge, DependencyError, DependencyGraph, add_dependency, list_dependencies,
-    remove_dependency,
+    add_dependency, list_dependencies, remove_dependency, DependencyEdge, DependencyError,
+    DependencyGraph,
 };
 pub use team_llm::{
-    CreateTeamProviderRequest, PROVIDER_TYPES, ProjectAiPolicyRow, ReplaceCredentialRequest,
+    create_team_provider, delete_team_provider, get_project_ai_policy, list_team_providers,
+    replace_team_credential, set_project_ai_policy, set_team_provider_status, test_team_provider,
+    update_team_provider, CreateTeamProviderRequest, ProjectAiPolicyRow, ReplaceCredentialRequest,
     ResolvedProvider, SetStatusRequest, TeamLlmError, TeamLlmProviderRow, TestResult,
-    UpdateTeamProviderRequest, create_team_provider, delete_team_provider, get_project_ai_policy,
-    list_team_providers, replace_team_credential, set_project_ai_policy, set_team_provider_status,
-    test_team_provider, update_team_provider,
+    UpdateTeamProviderRequest, PROVIDER_TYPES,
 };
-pub use team_llm_catalog::{ModelResolutionError, resolve_model_for_role};
+pub use team_llm_catalog::{resolve_model_for_role, ModelResolutionError};
