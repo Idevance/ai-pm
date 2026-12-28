@@ -520,7 +520,8 @@ pub async fn finalize_completed(
 ) -> Result<MessageView, FencingError> {
     let token_hash = hash_token(lease_token);
     let mut tx = pool.begin().await?;
-    // 锁序第一步：GoalChat 行；非 Active = 已被用户终态化取代。
+
+    // First lock: GoalChat lifecycle fence.
     let gc_status: Option<String> = sqlx::query_scalar(
         "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
     )
@@ -533,13 +534,15 @@ pub async fn finalize_completed(
         Some(_) => return Err(FencingError::Superseded),
         None => return Err(FencingError::StaleClaim),
     }
-    // 锁序第二步：Execution 行 + fencing 复验（DB 时钟）。
-    let source: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT source_subject_id, conversation_id FROM goal_chat.execution \
-          WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
-            AND status = 'running' AND claim_generation = $4 \
-            AND lease_token_hash = $5 AND lease_expires_at > now() \
-          FOR UPDATE",
+
+    // Read immutable source anchors, then lock in the domain order:
+    // GoalChat -> Subject (when applicable) -> Discussion -> Execution.
+    let source: Option<(String, Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT source_discussion_kind, source_discussion_id, source_subject_discussion_id \\
+           FROM goal_chat.execution \\
+          WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \\
+            AND status = 'running' AND claim_generation = $4 \\
+            AND lease_token_hash = $5 AND lease_expires_at > now()",
     )
     .bind(tenant_id)
     .bind(goal_chat_id)
@@ -548,24 +551,104 @@ pub async fn finalize_completed(
     .bind(token_hash.as_slice())
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((source_subject_id, conversation_id)) = source else {
+    let Some((discussion_kind, discussion_id, subject_discussion_id)) = source else {
         return Err(FencingError::StaleClaim);
     };
-    // sequence 分配（与用户消息同一 Conversation 计数器）。
-    let sequence: i64 = sqlx::query_scalar(
-        "UPDATE goal_chat.main_conversation \
-            SET next_sequence = next_sequence + 1 \
-          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 \
-          RETURNING next_sequence",
+
+    let source_subject_id = if let Some(sd_id) = subject_discussion_id {
+        let subject_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT s.id FROM goal_chat.subject s \\
+               JOIN goal_chat.subject_discussion sd \\
+                 ON sd.tenant_id = s.tenant_id AND sd.goal_chat_id = s.goal_chat_id \\
+                AND sd.subject_id = s.id \\
+              WHERE s.tenant_id = $1 AND s.goal_chat_id = $2 AND sd.id = $3 \\
+                AND s.status = 'active' AND sd.status = 'active' \\
+              FOR UPDATE OF s",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .bind(sd_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let subject_id = subject_id.ok_or(FencingError::Superseded)?;
+        sqlx::query(
+            "SELECT id FROM goal_chat.subject_discussion \\
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .bind(sd_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(FencingError::Superseded)?;
+        subject_id
+    } else {
+        sqlx::query(
+            "SELECT id FROM goal_chat.goal_discussion \\
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .bind(discussion_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(FencingError::StaleClaim)?;
+        Uuid::nil()
+    };
+
+    // Lock and revalidate Execution after the discussion anchor locks.
+    let locked: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM goal_chat.execution \\
+          WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \\
+            AND status = 'running' AND claim_generation = $4 \\
+            AND lease_token_hash = $5 AND lease_expires_at > now() FOR UPDATE",
     )
     .bind(tenant_id)
     .bind(goal_chat_id)
-    .bind(conversation_id)
-    .fetch_one(&mut *tx)
+    .bind(execution_id)
+    .bind(claim_generation)
+    .bind(token_hash.as_slice())
+    .fetch_optional(&mut *tx)
     .await?;
-    // 自然语言保留动作：逐条创建 + 保留；lineage 校验失败者记入
-    // metadata.retain_rejected（不覆盖、不静默丢弃语义——HCI-19/AC-19）。
+    if locked.is_none() {
+        return Err(FencingError::StaleClaim);
+    }
+
+    let sequence: i64 = if discussion_kind == "goal" {
+        sqlx::query_scalar(
+            "UPDATE goal_chat.goal_discussion SET next_sequence = next_sequence + 1 \\
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 \\
+              RETURNING next_sequence",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .bind(discussion_id)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "UPDATE goal_chat.subject_discussion SET next_sequence = next_sequence + 1 \\
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 AND status = 'active' \\
+              RETURNING next_sequence",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .bind(discussion_id)
+        .fetch_one(&mut *tx)
+        .await?
+    };
+
     let mut metadata = reply.metadata;
+    // GoalDiscussion does not own Subject-scoped cognition or Subject-provenance
+    // Output. Keep those effects out of this first worker slice rather than
+    // misattributing them to a synthetic Root Subject.
+    if discussion_kind == "goal"
+        && (!reply.retain_outputs.is_empty()
+            || matches!(&reply.cognition_digest, Some(value) if !value.is_null()))
+    {
+        return Err(FencingError::Db);
+    }
+
     if !reply.retain_outputs.is_empty() {
         let mut retained_ids = Vec::new();
         let mut rejected = Vec::new();
@@ -582,62 +665,81 @@ pub async fn finalize_completed(
                 Err(super::GoalChatError::Validation(code)) => {
                     rejected.push(serde_json::json!({"index": index, "reason": code}));
                 }
-                // DB/NotFound 不可能在此形态出现；fail-closed 终止本事务。
                 Err(_) => return Err(FencingError::Db),
             }
         }
         if let Some(obj) = metadata.as_object_mut() {
-            obj.insert(
-                "retained_output_ids".to_string(),
-                serde_json::json!(retained_ids),
-            );
+            obj.insert("retained_output_ids".to_string(), serde_json::json!(retained_ids));
             if !rejected.is_empty() {
                 obj.insert("retain_rejected".to_string(), serde_json::json!(rejected));
             }
         }
     }
-    // 工作认知摘要（同事务、fenced；HCI-24：不触碰任何权威领域对象）。
-    // DEV-TASK-119：写入走信封 v2 包装（服务端注入非权威标记/来源/时间）并 bump
-    // 认知版本（jsonb_set 原子注入 version 镜像，0078）。
-    let digest_is_present = matches!(&reply.cognition_digest, Some(v) if !v.is_null());
-    if digest_is_present {
+
+    if matches!(&reply.cognition_digest, Some(value) if !value.is_null()) {
         let digest = reply.cognition_digest.clone().unwrap_or_default();
         super::cognition::write_digest_bump_tx(
-            &mut tx,
-            tenant_id,
-            goal_chat_id,
-            source_subject_id,
-            &digest,
+            &mut tx, tenant_id, goal_chat_id, source_subject_id, &digest,
         )
         .await
         .map_err(|_| FencingError::Db)?;
     }
+
     let message_id = Uuid::new_v4();
+    let timeline_entry_id = Uuid::new_v4();
+    let (goal_discussion_id, subject_discussion_id) = if discussion_kind == "goal" {
+        (Some(discussion_id), None)
+    } else {
+        (None, Some(discussion_id))
+    };
+
+    sqlx::query(
+        "INSERT INTO goal_chat.discussion_timeline_entry \\
+             (id, tenant_id, goal_chat_id, discussion_kind, discussion_id, \\
+              goal_discussion_id, subject_discussion_id, sequence, entry_kind, message_id) \\
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'message', $9)",
+    )
+    .bind(timeline_entry_id)
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .bind(&discussion_kind)
+    .bind(discussion_id)
+    .bind(goal_discussion_id)
+    .bind(subject_discussion_id)
+    .bind(sequence)
+    .bind(message_id)
+    .execute(&mut *tx)
+    .await?;
+
     let created_at: DateTime<Utc> = sqlx::query_scalar(
-        "INSERT INTO goal_chat.message \
-             (id, tenant_id, goal_chat_id, conversation_id, subject_id, sequence, \
-              speaker, message_kind, content, metadata, execution_id) \
-          VALUES ($1, $2, $3, $4, $5, $6, 'assistant', 'team_reply', $7, $8, $9) \
+        "INSERT INTO goal_chat.message \\
+             (id, tenant_id, goal_chat_id, goal_discussion_id, subject_discussion_id, \\
+              timeline_discussion_kind, timeline_discussion_id, timeline_entry_id, sequence, \\
+              speaker, message_kind, content, metadata, attachments, execution_id) \\
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'assistant', 'team_reply', $10, $11, '[]'::jsonb, $12) \\
           RETURNING created_at",
     )
     .bind(message_id)
     .bind(tenant_id)
     .bind(goal_chat_id)
-    .bind(conversation_id)
-    .bind(source_subject_id)
+    .bind(goal_discussion_id)
+    .bind(subject_discussion_id)
+    .bind(&discussion_kind)
+    .bind(discussion_id)
+    .bind(timeline_entry_id)
     .bind(sequence)
     .bind(&reply.content)
     .bind(&metadata)
     .bind(execution_id)
     .fetch_one(&mut *tx)
     .await?;
-    // 同事务：Execution → completed（清租约；CHECK 矩阵由迁移保证）。
+
     let completed: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE goal_chat.execution \
-            SET status = 'completed', finished_at = now(), updated_at = now(), \
-                lease_token_hash = NULL, lease_owner = NULL, lease_expires_at = NULL \
-          WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
-            AND status = 'running' AND claim_generation = $4 AND lease_token_hash = $5 \
+        "UPDATE goal_chat.execution \\
+            SET status = 'completed', finished_at = now(), updated_at = now(), \\
+                lease_token_hash = NULL, lease_owner = NULL, lease_expires_at = NULL \\
+          WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \\
+            AND status = 'running' AND claim_generation = $4 AND lease_token_hash = $5 \\
           RETURNING id",
     )
     .bind(tenant_id)
@@ -648,9 +750,9 @@ pub async fn finalize_completed(
     .fetch_optional(&mut *tx)
     .await?;
     if completed.is_none() {
-        // 不可能路径（行已持有锁且复验通过），仍按 fail-closed 处理。
         return Err(FencingError::StaleClaim);
     }
+
     tx.commit().await?;
     Ok(MessageView {
         id: message_id,
