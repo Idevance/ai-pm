@@ -413,7 +413,8 @@ pub async fn create_subject(
 
     let subject_id = Uuid::new_v4();
     let discussion_id = Uuid::new_v4();
-    let confirmed_by = req.title.as_ref().map(|_| acting.principal_id);
+    let title = req.title.map(|value| value.trim().to_string());
+    let confirmed_by = title.as_ref().map(|_| acting.principal_id);
     let row: SubjectRow = sqlx::query_as(
         "INSERT INTO goal_chat.subject \
              (id, tenant_id, goal_chat_id, derived_from_subject_id, title, description, status, \
@@ -430,7 +431,7 @@ pub async fn create_subject(
     .bind(acting.tenant_id)
     .bind(goal_chat_id)
     .bind(req.derived_from_subject_id)
-    .bind(req.title)
+    .bind(title)
     .bind(req.description)
     .bind(discussion_id)
     .bind(confirmed_by)
