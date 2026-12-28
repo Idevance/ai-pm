@@ -20,6 +20,7 @@ pub mod command_executor;
 pub mod continuation;
 pub mod conversation_router;
 pub mod cut;
+pub mod cut_repo;
 pub mod cut_source_analysis;
 pub mod cut_wire;
 pub mod defect_triage;
