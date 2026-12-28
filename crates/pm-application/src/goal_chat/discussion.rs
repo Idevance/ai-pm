@@ -809,3 +809,192 @@ pub async fn append_discussion_message(
         replay: false,
     })
 }
+
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscussionTimelinePage {
+    pub entries: Vec<serde_json::Value>,
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct DiscussionTimelineCursor {
+    v: u8,
+    g: String,
+    d: String,
+    s: i64,
+    k: String,
+}
+
+/// Read one Discussion's unified Message + ContextReference timeline.
+/// Cursor is opaque to consumers and bound to GoalChat, Discussion and filter.
+pub async fn list_timeline(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    goal_chat_id: Uuid,
+    discussion_id: Uuid,
+    limit: Option<i64>,
+    cursor: Option<&str>,
+    requested_kind: Option<&str>,
+) -> Result<DiscussionTimelinePage, GoalChatError> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    authorized_goal_chat(pool, acting, goal_chat_id).await?;
+    let limit = limit.unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err(GoalChatError::Validation("invalid_limit"));
+    }
+
+    let mut after_sequence = 0_i64;
+    let mut effective_kind = requested_kind.unwrap_or("all").to_string();
+    if !matches!(effective_kind.as_str(), "all" | "message" | "context_reference") {
+        return Err(GoalChatError::Validation("invalid_cursor"));
+    }
+
+    if let Some(encoded) = cursor {
+        let decoded = URL_SAFE_NO_PAD
+            .decode(encoded)
+            .map_err(|_| GoalChatError::Validation("invalid_cursor"))?;
+        let parsed: DiscussionTimelineCursor = serde_json::from_slice(&decoded)
+            .map_err(|_| GoalChatError::Validation("invalid_cursor"))?;
+        let parsed_goal = Uuid::parse_str(&parsed.g)
+            .map_err(|_| GoalChatError::Validation("invalid_cursor"))?;
+        let parsed_discussion = Uuid::parse_str(&parsed.d)
+            .map_err(|_| GoalChatError::Validation("invalid_cursor"))?;
+        if parsed.v != 1
+            || parsed_goal != goal_chat_id
+            || parsed_discussion != discussion_id
+            || parsed.s < 1
+            || !matches!(parsed.k.as_str(), "all" | "message" | "context_reference")
+            || (requested_kind.is_some() && parsed.k != effective_kind)
+        {
+            return Err(GoalChatError::Validation("invalid_cursor"));
+        }
+        after_sequence = parsed.s;
+        effective_kind = parsed.k;
+    }
+
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM goal_chat.goal_discussion \\
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3) \\
+         OR EXISTS (SELECT 1 FROM goal_chat.subject_discussion \\
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3)",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(discussion_id)
+    .fetch_one(pool)
+    .await?;
+    if !exists {
+        return Err(GoalChatError::NotFound("discussion_not_found"));
+    }
+
+    let filter_kind = if effective_kind == "all" {
+        None
+    } else {
+        Some(effective_kind.as_str())
+    };
+    let rows: Vec<(Uuid, String, i64)> = sqlx::query_as(
+        "SELECT id, entry_kind, sequence \\
+           FROM goal_chat.discussion_timeline_entry \\
+          WHERE tenant_id = $1 AND goal_chat_id = $2 \\
+            AND discussion_id = $3 AND sequence > $4 \\
+            AND ($5::text IS NULL OR entry_kind = $5) \\
+          ORDER BY sequence ASC LIMIT $6",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(discussion_id)
+    .bind(after_sequence)
+    .bind(filter_kind)
+    .bind(limit + 1)
+    .fetch_all(pool)
+    .await?;
+
+    let has_more = rows.len() as i64 > limit;
+    let visible = rows.into_iter().take(limit as usize);
+    let mut entries = Vec::new();
+
+    for (entry_id, entry_kind, sequence) in visible {
+        let payload: serde_json::Value = if entry_kind == "message" {
+            sqlx::query_scalar(
+                "SELECT jsonb_build_object( \\
+                    'id', m.id, 'sequence', m.sequence, \\
+                    'speaker', CASE WHEN m.speaker = 'assistant' THEN 'team' ELSE m.speaker END, \\
+                    'message_kind', m.message_kind, 'content', m.content, \\
+                    'metadata', m.metadata, 'attachments', m.attachments, \\
+                    'actor_principal_id', m.actor_principal_id, 'created_at', m.created_at, \\
+                    'execution_id', m.execution_id) \\
+                   FROM goal_chat.message m WHERE m.timeline_entry_id = $1",
+            )
+            .bind(entry_id)
+            .fetch_one(pool)
+            .await?
+        } else {
+            sqlx::query_scalar(
+                "SELECT jsonb_build_object( \\
+                    'id', cr.id, 'sequence', cr.sequence, \\
+                    'created_by', cr.created_by, 'created_at', cr.created_at, \\
+                    'source_discussion', jsonb_build_object( \\
+                        'id', m.timeline_discussion_id, 'kind', m.timeline_discussion_kind, \\
+                        'subject_title', s.title, \\
+                        'status', CASE \\
+                            WHEN m.timeline_discussion_kind = 'subject' AND s.status = 'abolished' THEN 'abolished' \\
+                            WHEN m.timeline_discussion_kind = 'subject' AND sd.status = 'archived' THEN 'archived' \\
+                            WHEN m.timeline_discussion_kind = 'subject' THEN 'active' \\
+                            ELSE gc.status END), \\
+                    'source_message', jsonb_build_object( \\
+                        'id', m.id, 'sequence', m.sequence, \\
+                        'speaker', CASE WHEN m.speaker = 'assistant' THEN 'team' ELSE m.speaker END, \\
+                        'message_kind', m.message_kind, 'content', m.content, \\
+                        'metadata', m.metadata, 'attachments', m.attachments, \\
+                        'actor_principal_id', m.actor_principal_id, 'created_at', m.created_at, \\
+                        'execution_id', m.execution_id)) \\
+                   FROM goal_chat.context_reference cr \\
+                   JOIN goal_chat.message m \\
+                     ON m.tenant_id = cr.tenant_id AND m.goal_chat_id = cr.goal_chat_id \\
+                    AND m.id = cr.source_message_id \\
+                   JOIN goal_chat.goal_chat gc \\
+                     ON gc.tenant_id = m.tenant_id AND gc.id = m.goal_chat_id \\
+                   LEFT JOIN goal_chat.subject_discussion sd \\
+                     ON sd.tenant_id = m.tenant_id AND sd.goal_chat_id = m.goal_chat_id \\
+                    AND sd.id = m.subject_discussion_id \\
+                   LEFT JOIN goal_chat.subject s \\
+                     ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \\
+                    AND s.id = sd.subject_id \\
+                  WHERE cr.timeline_entry_id = $1",
+            )
+            .bind(entry_id)
+            .fetch_one(pool)
+            .await?
+        };
+
+        entries.push(serde_json::json!({
+            "entry_kind": entry_kind,
+            "sequence": sequence,
+            if entry_kind == "message" { "message" } else { "reference" }: payload
+        }));
+    }
+
+    let next_cursor = if has_more {
+        entries.last().and_then(|entry| entry.get("sequence")).and_then(|s| s.as_i64()).map(|sequence| {
+            let cursor = DiscussionTimelineCursor {
+                v: 1,
+                g: goal_chat_id.to_string(),
+                d: discussion_id.to_string(),
+                s: sequence,
+                k: effective_kind,
+            };
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor).expect("cursor serialization"))
+        })
+    } else {
+        None
+    };
+
+    Ok(DiscussionTimelinePage {
+        entries,
+        next_cursor,
+        has_more,
+    })
+}
