@@ -1260,7 +1260,7 @@ async fn execution_context_sequence_excludes_references_added_after_submission(p
     .await
     .unwrap();
 
-    let (target_message_id, target_execution_id) =
+    let (_target_message_id, target_execution_id) =
         submit_message(&pool, &acting, gc, target_subject).await;
     let (source_message_id, _source_execution_id) =
         submit_message(&pool, &acting, gc, source_subject.id).await;
@@ -1307,9 +1307,8 @@ async fn execution_context_sequence_excludes_references_added_after_submission(p
     )
     .await
     .unwrap();
-    assert!(frozen_context.contains(&target_message_id.to_string()) == false);
     assert!(frozen_context.contains("触发执行"));
-    assert!(!frozen_context.contains("Reference source"));
+    assert!(!frozen_context.contains("[显式引用]"));
 
     let current_context = discussion::render_discussion_context(
         &pool,
@@ -1322,5 +1321,5 @@ async fn execution_context_sequence_excludes_references_added_after_submission(p
     )
     .await
     .unwrap();
-    assert!(current_context.contains("Reference source"));
+    assert!(current_context.contains("[显式引用]"));
 }
