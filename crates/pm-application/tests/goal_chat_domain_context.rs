@@ -18,6 +18,7 @@ use pm_application::goal_chat::cognition::{
     build_envelope, load_subject_cognition, read_digest_view, write_digest_bump_tx,
     write_digest_cas_tx,
 };
+use pm_application::goal_chat::lifecycle::{cancel_goal_chat, complete_goal_chat};
 use pm_application::goal_chat::domain_object::{
     get_domain_object, list_domain_objects, DomainObjectRef, DomainObjectScope, ResolverRegistry,
 };
@@ -785,6 +786,83 @@ async fn activation_is_idempotent_and_deactivate_keeps_row(pool: PgPool) {
     assert_eq!(snapshot.records.len(), 1);
     assert_eq!(snapshot.records[0].state, "inactive");
     assert_eq!(snapshot.integrity, "complete");
+}
+
+/// 两种 GoalChat 终态都禁止 Domain Object activate/deactivate 写入，且不改变既有记录。
+async fn assert_activation_writes_rejected_after_terminal(
+    pool: &PgPool,
+    fixture_code: &str,
+    terminal_status: &str,
+) {
+    let (gc, subject, acting) = fixture(pool, fixture_code).await;
+    let existing = activate_domain_object(
+        pool,
+        &acting,
+        gc,
+        subject,
+        ActivateDomainObjectRequest {
+            authority: "kb".to_string(),
+            object_type: "document".to_string(),
+            object_id: Uuid::new_v4().to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    match terminal_status {
+        "completed" => complete_goal_chat(pool, &acting, gc).await.unwrap(),
+        "cancelled" => cancel_goal_chat(pool, &acting, gc).await.unwrap(),
+        other => panic!("unsupported terminal status: {other}"),
+    };
+
+    let activate_err = activate_domain_object(
+        pool,
+        &acting,
+        gc,
+        subject,
+        ActivateDomainObjectRequest {
+            authority: "kb".to_string(),
+            object_type: "document".to_string(),
+            object_id: Uuid::new_v4().to_string(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        activate_err,
+        GoalChatError::Conflict("goal_chat_not_active")
+    ));
+
+    let deactivate_err = deactivate_domain_object(
+        pool,
+        &acting,
+        gc,
+        subject,
+        ActivateDomainObjectRequest {
+            authority: existing.r#ref.authority.clone(),
+            object_type: existing.r#ref.object_type.clone(),
+            object_id: existing.r#ref.object_id.clone(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        deactivate_err,
+        GoalChatError::Conflict("goal_chat_not_active")
+    ));
+
+    // 终态读取仍开放；两次被拒写入均不得改变原有 active 记录。
+    let snapshot = list_activations(pool, &acting, gc, subject).await.unwrap();
+    assert_eq!(snapshot.records.len(), 1);
+    assert_eq!(snapshot.records[0].state, "active");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn activation_writes_are_rejected_after_completed_and_cancelled(pool: PgPool) {
+    assert_activation_writes_rejected_after_terminal(&pool, "GC-DC-ACT-COMPLETE", "completed")
+        .await;
+    assert_activation_writes_rejected_after_terminal(&pool, "GC-DC-ACT-CANCEL", "cancelled")
+        .await;
 }
 
 // ───────────────────────────── 列表（验收 1/12）
