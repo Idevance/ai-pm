@@ -34,8 +34,9 @@ quick-xml = "0.42"
 zip = { version = "3.0", default-features = false, features = ["deflate"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # CUT wire client SDK（DEV-TASK-180 WP-B / DEV-决策-034 D34-3）
-# 钉 congition 实现分支提交 3076832（WP-B 合并后改钉合并 SHA）
-cut-sdk = { git = "ssh://git@github.com/Idevance/congition", rev = "3076832412254608665b08f388840004601fb1fa" }
+# 源码随本仓 vendor（crates/cut-sdk），上游 Idevance/congition 提交 3076832；
+# 避免 CI 拉取私有仓库依赖。
+cut-sdk = { path = "crates/cut-sdk" }
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 # HTTP layer

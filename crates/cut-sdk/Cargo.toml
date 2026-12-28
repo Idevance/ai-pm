@@ -1,0 +1,19 @@
+[package]
+name = "cut-sdk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "Stateless CUT wire-protocol client SDK for AI-PM and the three cognition services (DEV-TASK-180 WP-B, IVP-AI-PM-PC-CUT-001 0.1.1 / PROJC-CUT 0.1.0 / KB-CUT 0.1.1)"
+
+# Dependency discipline (mirrors pc-service): no new external crate beyond the
+# workspace graph. sha2 resolves to the version already pinned by
+# cognition-fs; tokio is only a dev-dependency for tests (already in graph).
+[dependencies]
+sha2 = "0.10"
+getrandom = "0.4"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["sync", "rt", "macros"] }
+
+[lints.rust]
+unsafe_code = "deny"

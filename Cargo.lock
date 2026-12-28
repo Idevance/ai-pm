@@ -481,10 +481,10 @@ dependencies = [
 [[package]]
 name = "cut-sdk"
 version = "0.1.0"
-source = "git+ssh://git@github.com/Idevance/congition?rev=3076832412254608665b08f388840004601fb1fa#3076832412254608665b08f388840004601fb1fa"
 dependencies = [
  "getrandom 0.4.3",
  "sha2",
+ "tokio",
 ]
 
 [[package]]
