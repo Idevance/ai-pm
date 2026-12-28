@@ -1169,7 +1169,7 @@ pub async fn create_context_reference(
                         WHEN m.timeline_discussion_kind = 'subject' AND s.status = 'abolished' THEN 'abolished' \
                         WHEN m.timeline_discussion_kind = 'subject' AND sd.status = 'archived' THEN 'archived' \
                         WHEN m.timeline_discussion_kind = 'subject' THEN 'active' \
-                        ELSE gc.status END) AS source_discussion, \
+                        WHEN m.timeline_discussion_kind = 'goal' AND gc.status = 'active' THEN 'active' ELSE 'archived' END) AS source_discussion, \
                 jsonb_build_object( \
                     'id', m.id, 'sequence', m.sequence, \
                     'speaker', CASE WHEN m.speaker = 'assistant' THEN 'team' ELSE m.speaker END, \
