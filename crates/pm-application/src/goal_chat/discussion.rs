@@ -1680,3 +1680,75 @@ pub async fn abolish_subject(
         },
     })
 }
+
+
+/// Resolve the exact unified timeline for model context, including live source
+/// Message content for persistent ContextReference entries.
+pub async fn render_discussion_context(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    goal_chat_id: Uuid,
+    discussion_kind: &str,
+    discussion_id: Uuid,
+    limit: i64,
+) -> Result<String, GoalChatError> {
+    let rows: Vec<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>)> =
+        sqlx::query_as(
+            "SELECT e.sequence, e.entry_kind, \\
+                    CASE WHEN e.entry_kind = 'message' THEN own.speaker ELSE source.speaker END, \\
+                    CASE WHEN e.entry_kind = 'message' THEN own.content ELSE source.content END, \\
+                    CASE WHEN e.entry_kind = 'context_reference' THEN source.timeline_discussion_kind END, \\
+                    CASE WHEN e.entry_kind = 'context_reference' THEN \\
+                        CASE \\
+                            WHEN source.timeline_discussion_kind = 'subject' AND source_subject.status = 'abolished' THEN 'abolished' \\
+                            WHEN source.timeline_discussion_kind = 'subject' AND source_sd.status = 'archived' THEN 'archived' \\
+                            WHEN source.timeline_discussion_kind = 'subject' THEN 'active' \\
+                            ELSE source_gc.status \\
+                        END \\
+                    END \\
+               FROM goal_chat.discussion_timeline_entry e \\
+               LEFT JOIN goal_chat.message own ON own.id = e.message_id \\
+               LEFT JOIN goal_chat.context_reference cr ON cr.id = e.context_reference_id \\
+               LEFT JOIN goal_chat.message source ON source.id = cr.source_message_id \\
+               LEFT JOIN goal_chat.subject_discussion source_sd \\
+                 ON source_sd.tenant_id = source.tenant_id AND source_sd.goal_chat_id = source.goal_chat_id \\
+                AND source_sd.id = source.subject_discussion_id \\
+               LEFT JOIN goal_chat.subject source_subject \\
+                 ON source_subject.tenant_id = source_sd.tenant_id \\
+                AND source_subject.goal_chat_id = source_sd.goal_chat_id \\
+                AND source_subject.id = source_sd.subject_id \\
+               LEFT JOIN goal_chat.goal_chat source_gc \\
+                 ON source_gc.tenant_id = source.tenant_id AND source_gc.id = source.goal_chat_id \\
+              WHERE e.tenant_id = $1 AND e.goal_chat_id = $2 \\
+                AND e.discussion_kind = $3 AND e.discussion_id = $4 \\
+              ORDER BY e.sequence DESC LIMIT $5",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .bind(discussion_kind)
+        .bind(discussion_id)
+        .bind(limit.clamp(1, 100))
+        .fetch_all(pool)
+        .await?;
+
+    if rows.is_empty() {
+        return Ok("（该讨论尚无可见历史）".to_string());
+    }
+
+    let mut rendered = Vec::with_capacity(rows.len());
+    for (sequence, entry_kind, speaker, content, source_kind, source_status) in rows.into_iter().rev() {
+        let speaker = speaker.unwrap_or_else(|| "unknown".to_string());
+        let speaker = if speaker == "assistant" { "团队" } else if speaker == "user" { "用户" } else { "系统" };
+        let content = content.unwrap_or_default();
+        if entry_kind == "context_reference" {
+            rendered.push(format!(
+                "[seq {sequence}][显式引用][来源 {} / {}] {content}",
+                source_kind.unwrap_or_else(|| "unknown".to_string()),
+                source_status.unwrap_or_else(|| "unknown".to_string())
+            ));
+        } else {
+            rendered.push(format!("[seq {sequence}][{speaker}] {content}"));
+        }
+    }
+    Ok(rendered.join("\n"))
+}
