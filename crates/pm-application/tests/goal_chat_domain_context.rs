@@ -23,7 +23,8 @@ use pm_application::goal_chat::domain_object::{
 };
 use pm_application::goal_chat::lifecycle::{cancel_goal_chat, complete_goal_chat};
 use pm_application::goal_chat::{
-    create_goal_chat, ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
+    append_user_message, create_goal_chat, ActingPrincipal, AppendMessageRequest,
+    CreateGoalChatRequest, GoalChatError, OwnerScope,
 };
 use sqlx::PgPool;
 use std::time::Duration;
@@ -865,24 +866,95 @@ async fn activation_writes_are_rejected_after_completed_and_cancelled(pool: PgPo
     assert_activation_writes_rejected_after_terminal(&pool, "GC-DC-ACT-CANCEL", "cancelled").await;
 }
 
-#[sqlx::test(migrations = "../../migrations")]
-async fn activation_waiting_behind_terminal_transition_is_rejected(pool: PgPool) {
-    let (gc, subject, acting) = fixture(&pool, "GC-DC-ACT-RACE").await;
+/// 等待指定 PostgreSQL backend 持有的锁，检测限定当前测试数据库与真实阻塞关系。
+async fn wait_for_lock_waiter(pool: &PgPool, blocker_pid: i32) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity \\
+                  WHERE datname = current_database() AND pid <> pg_backend_pid() \\
+                    AND wait_event_type = 'Lock' \\
+                    AND $1 = ANY(pg_blocking_pids(pid))",
+            )
+            .bind(blocker_pid)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("background service must wait on the expected PostgreSQL lock");
+}
 
-    // 独立事务先取得 GoalChat 首锁，模拟终态转换已进入其串行化临界区。
-    let mut terminal_tx = pool.begin().await.unwrap();
-    let status: String = sqlx::query_scalar(
-        "SELECT status FROM goal_chat.goal_chat \
-          WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+/// 终态服务通过公开 lifecycle API 持有 GoalChat 首锁时，激活必须等待并被拒。
+async fn assert_activation_waiting_behind_public_terminal_transition(
+    pool: &PgPool,
+    fixture_code: &str,
+    terminal_status: &'static str,
+) {
+    let (gc, subject, acting) = fixture(pool, fixture_code).await;
+    let submitted = append_user_message(
+        pool,
+        &acting,
+        gc,
+        AppendMessageRequest {
+            subject_id: subject,
+            client_submission_id: Uuid::new_v4(),
+            content: "terminal-race fixture".to_string(),
+            metadata: serde_json::json!({}),
+            attachments: serde_json::json!([]),
+        },
+    )
+    .await
+    .unwrap();
+
+    // 锁住 queued Execution。公开 lifecycle 服务先取得 GoalChat 锁，
+    // 随后在 terminalize_for_goal_chat 的 execution UPDATE 上等待此锁。
+    let mut execution_gate = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT id FROM goal_chat.execution \\
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
     )
     .bind(acting.tenant_id)
     .bind(gc)
-    .fetch_one(&mut *terminal_tx)
+    .bind(submitted.execution.id)
+    .fetch_one(&mut *execution_gate)
     .await
     .unwrap();
-    assert_eq!(status, "active");
+    let gate_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *execution_gate)
+        .await
+        .unwrap();
 
-    // 另一独立 pool connection 走真实应用写路径；必须等待首锁。
+    let lifecycle_pool = pool.clone();
+    let lifecycle_acting = acting;
+    let lifecycle_task = tokio::spawn(async move {
+        match terminal_status {
+            "completed" => complete_goal_chat(&lifecycle_pool, &lifecycle_acting, gc).await,
+            "cancelled" => cancel_goal_chat(&lifecycle_pool, &lifecycle_acting, gc).await,
+            other => panic!("unsupported terminal status: {other}"),
+        }
+    });
+
+    // 公开 lifecycle 服务已取得 GoalChat 首锁，且确实被 execution gate 阻塞。
+    wait_for_lock_waiter(pool, gate_pid).await;
+    let lifecycle_pid: i32 = sqlx::query_scalar(
+        "SELECT pid FROM pg_stat_activity \\
+          WHERE datname = current_database() AND wait_event_type = 'Lock' \\
+            AND $1 = ANY(pg_blocking_pids(pid)) \\
+            AND query LIKE 'UPDATE goal_chat.execution%' \\
+          LIMIT 1",
+    )
+    .bind(gate_pid)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    // 激活走真实应用路径；它必须被公开 lifecycle 事务持有的 GoalChat 锁阻塞。
     let activation_pool = pool.clone();
     let activation_task = tokio::spawn(async move {
         activate_domain_object(
@@ -898,56 +970,55 @@ async fn activation_waiting_behind_terminal_transition_is_rejected(pool: PgPool)
         )
         .await
     });
+    wait_for_lock_waiter(pool, lifecycle_pid).await;
 
-    // 等待 PostgreSQL 确认应用事务正在等待 GoalChat 行锁，避免用 sleep 猜竞态顺序。
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_stat_activity \
-                  WHERE wait_event_type = 'Lock' \
-                    AND query LIKE 'SELECT status FROM goal_chat.goal_chat%'",
-            )
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            if waiting > 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("activation transaction must wait on the GoalChat row lock");
-
-    // 终态事务提交后，等待者取得锁并观察到 completed，必须拒绝写入。
-    sqlx::query(
-        "UPDATE goal_chat.goal_chat \
-            SET status = 'completed', finished_at = now(), revision = revision + 1, updated_at = now() \
-          WHERE tenant_id = $1 AND id = $2 AND status = 'active'",
-    )
-    .bind(acting.tenant_id)
-    .bind(gc)
-    .execute(&mut *terminal_tx)
-    .await
-    .unwrap();
-    terminal_tx.commit().await.unwrap();
-
+    // 释放 Execution gate：公开 lifecycle API 完成终态化并提交；
+    // 激活随后取得 GoalChat 锁，必须观察到终态并返回 409。
+    execution_gate.commit().await.unwrap();
+    lifecycle_task.await.unwrap().unwrap();
     let err = activation_task.await.unwrap().unwrap_err();
     assert!(matches!(
         err,
         GoalChatError::Conflict("goal_chat_not_active")
     ));
-    let rows: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM goal_chat.subject_domain_object_activation \
-          WHERE tenant_id = $1 AND goal_chat_id = $2 AND subject_id = $3",
+
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
     )
-    .bind(acting.tenant_id)
+    .bind(pm_domain::SYSTEM_TENANT)
     .bind(gc)
-    .bind(subject)
-    .fetch_one(&pool)
+    .fetch_one(pool)
     .await
     .unwrap();
-    assert_eq!(rows, 0, "终态提交后等待中的激活不得落库");
+    assert_eq!(status, terminal_status);
+
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM goal_chat.subject_domain_object_activation \\
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND subject_id = $3",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(gc)
+    .bind(subject)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, 0, "公开终态服务提交后等待中的激活不得落库");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn activation_waiting_behind_public_terminal_transition_is_rejected(pool: PgPool) {
+    assert_activation_waiting_behind_public_terminal_transition(
+        &pool,
+        "GC-DC-ACT-RACE-COMPLETE",
+        "completed",
+    )
+    .await;
+    assert_activation_waiting_behind_public_terminal_transition(
+        &pool,
+        "GC-DC-ACT-RACE-CANCEL",
+        "cancelled",
+    )
+    .await;
 }
 
 // ───────────────────────────── 列表（验收 1/12）
