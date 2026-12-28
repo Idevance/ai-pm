@@ -8,6 +8,7 @@ aes-gcm.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
+cut-sdk.workspace = true
 getrandom.workspace = true
 pm-domain = { path = "../pm-domain" }
 reqwest.workspace = true

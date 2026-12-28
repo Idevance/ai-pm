@@ -479,6 +479,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cut-sdk"
+version = "0.1.0"
+source = "git+ssh://git@github.com/Idevance/congition?rev=3076832412254608665b08f388840004601fb1fa#3076832412254608665b08f388840004601fb1fa"
+dependencies = [
+ "getrandom 0.4.3",
+ "sha2",
+]
+
+[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1921,6 +1930,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "cut-sdk",
  "flate2",
  "getrandom 0.3.4",
  "pm-ai",
