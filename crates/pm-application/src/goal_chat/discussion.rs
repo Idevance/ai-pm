@@ -812,10 +812,10 @@ pub async fn list_timeline(
     }
 
     let mut after_sequence = 0_i64;
-    let mut effective_kind = requested_kind.unwrap_or("all").to_string();
-    if !matches!(effective_kind.as_str(), "all" | "message" | "context_reference") {
+    if requested_kind.is_some_and(|kind| !matches!(kind, "message" | "context_reference")) {
         return Err(GoalChatError::Validation("invalid_cursor"));
     }
+    let mut effective_kind = requested_kind.unwrap_or("all").to_string();
 
     if let Some(encoded) = cursor {
         let decoded = URL_SAFE_NO_PAD
