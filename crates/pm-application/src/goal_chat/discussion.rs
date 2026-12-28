@@ -1422,12 +1422,22 @@ pub struct InFlightExecutionView {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct AbolishPreviewView {
-    pub subject_id: Uuid,
+pub struct AbolishPreviewSubjectView {
+    pub id: Uuid,
     pub title: Option<String>,
     pub status: String,
-    pub will_clear_current_direction: bool,
-    pub will_clear_final_conclusion: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WillClearSubjectPointersView {
+    pub as_current_direction: bool,
+    pub as_final_conclusion: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AbolishPreviewView {
+    pub subject: AbolishPreviewSubjectView,
+    pub will_clear_pointers: WillClearSubjectPointersView,
     pub in_flight_executions: Vec<InFlightExecutionView>,
     pub will_archive_discussion_id: Uuid,
 }
@@ -1501,11 +1511,15 @@ pub async fn abolish_preview(
     .await?;
 
     Ok(AbolishPreviewView {
-        subject_id,
-        title,
-        status,
-        will_clear_current_direction: pointers.0,
-        will_clear_final_conclusion: pointers.1,
+        subject: AbolishPreviewSubjectView {
+            id: subject_id,
+            title,
+            status,
+        },
+        will_clear_pointers: WillClearSubjectPointersView {
+            as_current_direction: pointers.0,
+            as_final_conclusion: pointers.1,
+        },
         in_flight_executions,
         will_archive_discussion_id: discussion_id,
     })
