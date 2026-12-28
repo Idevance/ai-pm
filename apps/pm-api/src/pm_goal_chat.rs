@@ -90,6 +90,25 @@ async fn create_subject(
     }))))
 }
 
+async fn list_discussion_timeline(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, discussion_id)): Path<(Uuid, Uuid)>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let limit = parse_i64_param(&params, "limit")?;
+    let cursor = params.get("cursor").map(String::as_str);
+    let kind = params.get("kind").map(String::as_str);
+    let page = goal_chat::discussion::list_timeline(
+        &state.pool, &acting(&caller), goal_chat_id, discussion_id, limit, cursor, kind,
+    ).await?;
+    Ok(Json(json!({
+        "entries": page.entries,
+        "next_cursor": page.next_cursor,
+        "has_more": page.has_more
+    })))
+}
+
 async fn append_discussion_message(
     State(state): State<AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
@@ -687,6 +706,10 @@ pub(crate) fn router() -> axum::Router<AppState> {
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/discussions/{discussion_id}/messages",
             post(append_discussion_message),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/discussions/{discussion_id}/timeline",
+            get(list_discussion_timeline),
         )
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/subjects",
