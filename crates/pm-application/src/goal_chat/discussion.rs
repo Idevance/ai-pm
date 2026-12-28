@@ -1094,48 +1094,19 @@ pub async fn create_context_reference(
         return Ok(existing);
     }
 
-    let sequence: i64 = if target_kind == "goal" {
-        sqlx::query_scalar(
-            "UPDATE goal_chat.goal_discussion SET next_sequence = next_sequence + 1 \\
-              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 \\
-              RETURNING next_sequence",
-        )
-        .bind(acting.tenant_id)
-        .bind(goal_chat_id)
-        .bind(target_discussion_id)
-        .fetch_one(&mut *tx)
-        .await?
-    } else {
-        sqlx::query_scalar(
-            "UPDATE goal_chat.subject_discussion SET next_sequence = next_sequence + 1 \\
-              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 AND status = 'active' \\
-              RETURNING next_sequence",
-        )
-        .bind(acting.tenant_id)
-        .bind(goal_chat_id)
-        .bind(target_discussion_id)
-        .fetch_one(&mut *tx)
-        .await?
-    };
-
     let reference_id = Uuid::new_v4();
     let entry_id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO goal_chat.discussion_timeline_entry \\
-             (id, tenant_id, goal_chat_id, discussion_kind, discussion_id, \\
-              goal_discussion_id, subject_discussion_id, sequence, entry_kind, context_reference_id) \\
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'context_reference', $9)",
+    let sequence: i64 = sqlx::query_scalar(
+        "SELECT goal_chat.append_discussion_timeline_entry( \
+            $1, $2, $3, $4, $5, 'context_reference', NULL, $6)",
     )
     .bind(entry_id)
     .bind(acting.tenant_id)
     .bind(goal_chat_id)
     .bind(target_kind)
     .bind(target_discussion_id)
-    .bind(target_goal_id)
-    .bind(target_subject_id)
-    .bind(sequence)
     .bind(reference_id)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
 
     let created: ContextReferenceCreated = sqlx::query_as(
