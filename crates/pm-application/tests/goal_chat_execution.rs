@@ -987,22 +987,42 @@ async fn insert_history_message(
     pool: &sqlx::PgPool,
     tenant_id: Uuid,
     goal_chat_id: Uuid,
-    conversation_id: Uuid,
+    discussion_id: Uuid,
     subject_id: Uuid,
     principal_id: Uuid,
     sequence: i64,
 ) {
-    sqlx::query(
-        "INSERT INTO goal_chat.message \
-           (tenant_id, goal_chat_id, conversation_id, subject_id, sequence, speaker, \
-            message_kind, content, metadata, attachments, actor_principal_id, \
-            client_submission_id, request_payload_fingerprint) \
-         VALUES ($1, $2, $3, $4, $5, 'user', 'user', $6, '{}'::jsonb, '[]'::jsonb, $7, $8, $9)",
+    let message_id = Uuid::new_v4();
+    let entry_id = Uuid::new_v4();
+    let allocated: i64 = sqlx::query_scalar(
+        "SELECT goal_chat.append_discussion_timeline_entry( \
+            $1, $2, $3, 'subject', $4, 'message', $5, NULL)",
     )
+    .bind(entry_id)
     .bind(tenant_id)
     .bind(goal_chat_id)
-    .bind(conversation_id)
-    .bind(subject_id)
+    .bind(discussion_id)
+    .bind(message_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(allocated, sequence);
+
+    sqlx::query(
+        "INSERT INTO goal_chat.message \
+           (id, tenant_id, goal_chat_id, subject_discussion_id, \
+            timeline_discussion_kind, timeline_discussion_id, timeline_entry_id, sequence, \
+            speaker, message_kind, content, metadata, attachments, actor_principal_id, \
+            client_submission_id, request_payload_fingerprint) \
+         VALUES ($1, $2, $3, $4, 'subject', $5, $6, $7, 'user', 'user', $8, \
+                 '{}'::jsonb, '[]'::jsonb, $9, $10, $11)",
+    )
+    .bind(message_id)
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .bind(discussion_id)
+    .bind(discussion_id)
+    .bind(entry_id)
     .bind(sequence)
     .bind(format!("历史消息 {sequence}"))
     .bind(principal_id)
@@ -1056,11 +1076,13 @@ impl pm_application::goal_chat::orchestration::TeamReplyModel for TurnCapturingM
 async fn visible_history_window_takes_latest_40(pool: sqlx::PgPool) {
     let (gc, subject, acting) = fixture(&pool, "GC-T0-WIN").await;
     let tenant = pm_domain::SYSTEM_TENANT;
-    let conversation_id: Uuid = sqlx::query_scalar(
-        "SELECT id FROM goal_chat.main_conversation WHERE tenant_id = $1 AND goal_chat_id = $2",
+    let discussion_id: Uuid = sqlx::query_scalar(
+        "SELECT subject_discussion_id FROM goal_chat.subject \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
     )
     .bind(tenant)
     .bind(gc)
+    .bind(subject)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -1069,21 +1091,13 @@ async fn visible_history_window_takes_latest_40(pool: sqlx::PgPool) {
             &pool,
             tenant,
             gc,
-            conversation_id,
+            discussion_id,
             subject,
             acting.principal_id,
             seq,
         )
         .await;
     }
-    // 直插绕过了服务层序列分配，同步 next_sequence 计数器（uq_message_sequence 以会话为界）。
-    sqlx::query("UPDATE goal_chat.main_conversation SET next_sequence = 45 WHERE tenant_id = $1 AND goal_chat_id = $2")
-        .bind(tenant)
-        .bind(gc)
-        .execute(&pool)
-        .await
-        .unwrap();
-
     let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let model = TurnCapturingModel {
         captured: captured.clone(),
