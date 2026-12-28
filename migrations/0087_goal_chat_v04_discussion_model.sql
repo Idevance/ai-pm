@@ -340,6 +340,7 @@ ALTER TABLE goal_chat.execution
     ADD COLUMN source_discussion_id uuid NOT NULL,
     ADD COLUMN source_goal_discussion_id uuid,
     ADD COLUMN source_subject_discussion_id uuid,
+    ADD COLUMN context_sequence bigint NOT NULL CHECK (context_sequence >= 0),
     ADD CONSTRAINT chk_execution_source_discussion_kind
         CHECK (source_discussion_kind IN ('goal', 'subject')),
     ADD CONSTRAINT chk_execution_source_discussion_shape CHECK (
