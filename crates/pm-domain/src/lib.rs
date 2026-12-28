@@ -4,6 +4,7 @@ pub mod ai_role;
 pub mod command;
 pub mod cut_evidence;
 pub mod cut_lifecycle;
+pub mod cut_service_state;
 pub mod design;
 pub mod docproc;
 pub mod error;
