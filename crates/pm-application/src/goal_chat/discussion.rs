@@ -979,6 +979,8 @@ pub struct CreateContextReferenceRequest {
     pub source_message_id: Uuid,
 }
 
+fn is_false(value: &bool) -> bool { !*value }
+
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct ContextReferenceCreated {
     pub id: Uuid,
@@ -986,6 +988,7 @@ pub struct ContextReferenceCreated {
     pub source_message_id: Uuid,
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "is_false")]
     pub existing: bool,
     pub source_discussion: serde_json::Value,
     pub source_message: serde_json::Value,
