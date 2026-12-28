@@ -1474,6 +1474,20 @@ pub async fn set_subject_name(
     if goal_status.as_deref() != Some("active") {
         return Err(GoalChatError::Conflict("goal_chat_not_active"));
     }
+    let subject_status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.subject \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(subject_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match subject_status.as_deref() {
+        None => return Err(GoalChatError::NotFound("subject_not_found")),
+        Some("active") => {}
+        Some(_) => return Err(GoalChatError::Conflict("subject_not_active")),
+    }
     let row: Option<SubjectRow> = sqlx::query_as(
         "UPDATE goal_chat.subject \\
             SET title = $4, official_name_confirmed_by = $5, \\
@@ -1491,7 +1505,7 @@ pub async fn set_subject_name(
     .bind(acting.principal_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let row = row.ok_or(GoalChatError::NotFound("subject_not_found"))?;
+    let row = row.ok_or(GoalChatError::Conflict("subject_not_active"))?;
     tx.commit().await?;
     Ok(row.into())
 }
