@@ -32,6 +32,11 @@ pub enum CutUseCaseError {
     Validation(Vec<String>),
 }
 
+/// Compute AMP-1 canonical payload digest (`sha256:<hex>`) for raw JSON bytes.
+pub fn payload_digest_bytes(bytes: &[u8]) -> Result<String, String> {
+    cut_sdk::payload_digest(bytes).map_err(|e| e.0)
+}
+
 /// One `cognition.cut` row (single-table CUT model, `0085_cognition_cut.sql`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CutRecord {
