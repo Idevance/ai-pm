@@ -452,3 +452,360 @@ pub async fn create_subject(
     tx.commit().await?;
     Ok((row.into(), false))
 }
+
+
+fn default_metadata() -> serde_json::Value {
+    serde_json::json!({})
+}
+
+fn default_attachments() -> serde_json::Value {
+    serde_json::json!([])
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AppendDiscussionMessageRequest {
+    pub client_submission_id: Uuid,
+    pub content: String,
+    #[serde(default = "default_metadata")]
+    pub metadata: serde_json::Value,
+    #[serde(default = "default_attachments")]
+    pub attachments: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscussionMessageView {
+    pub id: Uuid,
+    pub sequence: i64,
+    pub speaker: String,
+    pub message_kind: String,
+    pub content: String,
+    pub metadata: serde_json::Value,
+    pub attachments: serde_json::Value,
+    pub actor_principal_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub execution_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppendDiscussionOutcome {
+    pub message: DiscussionMessageView,
+    pub execution: Option<super::ExecutionView>,
+    pub replay: bool,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct DiscussionMessageRow {
+    id: Uuid,
+    sequence: i64,
+    speaker: String,
+    message_kind: String,
+    content: String,
+    metadata: serde_json::Value,
+    attachments: serde_json::Value,
+    actor_principal_id: Option<Uuid>,
+    created_at: DateTime<Utc>,
+    request_payload_fingerprint: Vec<u8>,
+    execution_id: Option<Uuid>,
+    execution_status: Option<String>,
+    execution_attempt_count: Option<i32>,
+    execution_created_at: Option<DateTime<Utc>>,
+    execution_updated_at: Option<DateTime<Utc>>,
+}
+
+impl DiscussionMessageRow {
+    fn message_view(&self) -> DiscussionMessageView {
+        DiscussionMessageView {
+            id: self.id,
+            sequence: self.sequence,
+            speaker: self.speaker.clone(),
+            message_kind: self.message_kind.clone(),
+            content: self.content.clone(),
+            metadata: self.metadata.clone(),
+            attachments: self.attachments.clone(),
+            actor_principal_id: self.actor_principal_id,
+            created_at: self.created_at,
+            execution_id: self.execution_id,
+        }
+    }
+
+    fn execution_view(&self) -> Option<super::ExecutionView> {
+        Some(super::ExecutionView {
+            id: self.execution_id?,
+            status: self.execution_status.clone()?,
+            attempt_count: self.execution_attempt_count?,
+            created_at: self.execution_created_at?,
+            updated_at: self.execution_updated_at?,
+        })
+    }
+}
+
+/// Append a user message to the exact Discussion identified by the route.
+/// Message, timeline entry and PostgreSQL-backed Execution are committed together.
+pub async fn append_discussion_message(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    goal_chat_id: Uuid,
+    discussion_id: Uuid,
+    req: AppendDiscussionMessageRequest,
+) -> Result<AppendDiscussionOutcome, GoalChatError> {
+    if req.content.trim().is_empty() || req.content.len() > 100_000 {
+        return Err(GoalChatError::Validation("invalid_message"));
+    }
+    if !req.metadata.is_object() || !req.attachments.is_array() {
+        return Err(GoalChatError::Validation("invalid_message"));
+    }
+    if !req.attachments.as_array().is_some_and(|items| items.is_empty()) {
+        return Err(GoalChatError::Validation("attachments_not_supported_yet"));
+    }
+
+    authorized_goal_chat(pool, acting, goal_chat_id).await?;
+
+    let mut tx = pool.begin().await?;
+    let goal_status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.goal_chat \\
+          WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if goal_status.as_deref() != Some("active") {
+        return Err(GoalChatError::Conflict("goal_chat_not_active"));
+    }
+
+    let goal_discussion: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM goal_chat.goal_discussion \\
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(discussion_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let (discussion_kind, subject_id, goal_discussion_id, subject_discussion_id) =
+        if goal_discussion.is_some() {
+            ("goal", None, Some(discussion_id), None)
+        } else {
+            let subject_row: Option<(Uuid, String)> = sqlx::query_as(
+                "SELECT s.id, s.status \\
+                   FROM goal_chat.subject_discussion sd \\
+                   JOIN goal_chat.subject s \\
+                     ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \\
+                    AND s.id = sd.subject_id \\
+                  WHERE sd.tenant_id = $1 AND sd.goal_chat_id = $2 AND sd.id = $3 \\
+                  FOR UPDATE OF s",
+            )
+            .bind(acting.tenant_id)
+            .bind(goal_chat_id)
+            .bind(discussion_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            let (subject_id, subject_status) =
+                subject_row.ok_or(GoalChatError::NotFound("discussion_not_found"))?;
+
+            let sd_status: Option<String> = sqlx::query_scalar(
+                "SELECT status FROM goal_chat.subject_discussion \\
+                  WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
+            )
+            .bind(acting.tenant_id)
+            .bind(goal_chat_id)
+            .bind(discussion_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            if subject_status != "active" || sd_status.as_deref() != Some("active") {
+                return Err(GoalChatError::Conflict("discussion_archived"));
+            }
+            ("subject", Some(subject_id), None, Some(discussion_id))
+        };
+
+    let fingerprint = super::submit_fingerprint(&super::SubmitFingerprintInput {
+        tenant_id: acting.tenant_id,
+        goal_chat_id,
+        // V0.4 binds idempotency to the target Discussion identity.
+        conversation_id: discussion_id,
+        subject_id: subject_id.unwrap_or(Uuid::nil()),
+        actor_principal_id: acting.principal_id,
+        content: &req.content,
+        metadata: &req.metadata,
+        attachments: &req.attachments,
+    })
+    .map_err(|_| GoalChatError::Validation("invalid_message"))?;
+
+    let existing: Option<DiscussionMessageRow> = sqlx::query_as(
+        "SELECT m.id, m.sequence, m.speaker, m.message_kind, m.content, m.metadata, \\
+                m.attachments, m.actor_principal_id, m.created_at, \\
+                m.request_payload_fingerprint, e.id AS execution_id, \\
+                e.status AS execution_status, e.attempt_count AS execution_attempt_count, \\
+                e.created_at AS execution_created_at, e.updated_at AS execution_updated_at \\
+           FROM goal_chat.message m \\
+           LEFT JOIN goal_chat.execution e \\
+             ON e.tenant_id = m.tenant_id AND e.goal_chat_id = m.goal_chat_id \\
+            AND e.source_message_id = m.id \\
+          WHERE m.tenant_id = $1 AND m.goal_chat_id = $2 \\
+            AND m.timeline_discussion_kind = $3 AND m.timeline_discussion_id = $4 \\
+            AND m.client_submission_id = $5 AND m.message_kind = 'user'",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(discussion_kind)
+    .bind(discussion_id)
+    .bind(req.client_submission_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if let Some(row) = existing {
+        let replay = row.actor_principal_id == Some(acting.principal_id)
+            && row.speaker == "user"
+            && row.request_payload_fingerprint == fingerprint;
+        if !replay {
+            return Err(GoalChatError::Conflict("idempotency_conflict"));
+        }
+        let execution = row
+            .execution_view()
+            .ok_or(GoalChatError::Conflict("goal_chat_integrity_violation"))?;
+        let message = row.message_view();
+        tx.commit().await?;
+        return Ok(AppendDiscussionOutcome {
+            message,
+            execution: Some(execution),
+            replay: true,
+        });
+    }
+
+    let in_flight: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM goal_chat.execution \\
+          WHERE tenant_id = $1 AND goal_chat_id = $2 \\
+            AND source_discussion_kind = $3 AND source_discussion_id = $4 \\
+            AND status IN ('queued', 'running'))",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(discussion_kind)
+    .bind(discussion_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if in_flight {
+        return Err(GoalChatError::Conflict("discussion_execution_conflict"));
+    }
+
+    let sequence: i64 = if discussion_kind == "goal" {
+        sqlx::query_scalar(
+            "UPDATE goal_chat.goal_discussion SET next_sequence = next_sequence + 1 \\
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 \\
+              RETURNING next_sequence",
+        )
+        .bind(acting.tenant_id)
+        .bind(goal_chat_id)
+        .bind(discussion_id)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "UPDATE goal_chat.subject_discussion SET next_sequence = next_sequence + 1 \\
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 AND status = 'active' \\
+              RETURNING next_sequence",
+        )
+        .bind(acting.tenant_id)
+        .bind(goal_chat_id)
+        .bind(discussion_id)
+        .fetch_one(&mut *tx)
+        .await?
+    };
+
+    let message_id = Uuid::new_v4();
+    let execution_id = Uuid::new_v4();
+    let timeline_entry_id = Uuid::new_v4();
+
+    sqlx::query(
+        "INSERT INTO goal_chat.discussion_timeline_entry \\
+             (id, tenant_id, goal_chat_id, discussion_kind, discussion_id, \\
+              goal_discussion_id, subject_discussion_id, sequence, entry_kind, message_id) \\
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'message', $9)",
+    )
+    .bind(timeline_entry_id)
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(discussion_kind)
+    .bind(discussion_id)
+    .bind(goal_discussion_id)
+    .bind(subject_discussion_id)
+    .bind(sequence)
+    .bind(message_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let created_at: DateTime<Utc> = sqlx::query_scalar(
+        "INSERT INTO goal_chat.message \\
+             (id, tenant_id, goal_chat_id, goal_discussion_id, subject_discussion_id, \\
+              timeline_discussion_kind, timeline_discussion_id, timeline_entry_id, sequence, \\
+              speaker, message_kind, content, metadata, attachments, actor_principal_id, \\
+              client_submission_id, request_payload_fingerprint) \\
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'user', 'user', $10, $11, $12, $13, $14, $15) \\
+          RETURNING created_at",
+    )
+    .bind(message_id)
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(goal_discussion_id)
+    .bind(subject_discussion_id)
+    .bind(discussion_kind)
+    .bind(discussion_id)
+    .bind(timeline_entry_id)
+    .bind(sequence)
+    .bind(&req.content)
+    .bind(&req.metadata)
+    .bind(&req.attachments)
+    .bind(acting.principal_id)
+    .bind(req.client_submission_id)
+    .bind(&fingerprint[..])
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let (execution_created_at, execution_updated_at): (DateTime<Utc>, DateTime<Utc>) =
+        sqlx::query_as(
+            "INSERT INTO goal_chat.execution \\
+                 (id, tenant_id, goal_chat_id, source_message_id, source_message_kind, \\
+                  source_discussion_kind, source_discussion_id, source_goal_discussion_id, \\
+                  source_subject_discussion_id, status) \\
+              VALUES ($1, $2, $3, $4, 'user', $5, $6, $7, $8, 'queued') \\
+              RETURNING created_at, updated_at",
+        )
+        .bind(execution_id)
+        .bind(acting.tenant_id)
+        .bind(goal_chat_id)
+        .bind(message_id)
+        .bind(discussion_kind)
+        .bind(discussion_id)
+        .bind(goal_discussion_id)
+        .bind(subject_discussion_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+
+    Ok(AppendDiscussionOutcome {
+        message: DiscussionMessageView {
+            id: message_id,
+            sequence,
+            speaker: "user".to_string(),
+            message_kind: "user".to_string(),
+            content: req.content,
+            metadata: req.metadata,
+            attachments: req.attachments,
+            actor_principal_id: Some(acting.principal_id),
+            created_at,
+            execution_id: Some(execution_id),
+        },
+        execution: Some(super::ExecutionView {
+            id: execution_id,
+            status: "queued".to_string(),
+            attempt_count: 0,
+            created_at: execution_created_at,
+            updated_at: execution_updated_at,
+        }),
+        replay: false,
+    })
+}
