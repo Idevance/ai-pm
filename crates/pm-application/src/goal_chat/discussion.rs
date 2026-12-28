@@ -1439,10 +1439,16 @@ pub struct AbolishSubjectRequest {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ClearedSubjectPointersView {
+    pub current_direction: bool,
+    pub final_conclusion: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct AbolishSubjectResult {
     pub subject: SubjectView,
     pub subject_discussion: SubjectDiscussionView,
-    pub cleared_pointers: SubjectPointersView,
+    pub cleared_pointers: ClearedSubjectPointersView,
 }
 
 pub async fn abolish_preview(
@@ -1531,7 +1537,7 @@ pub async fn abolish_subject(
     }
 
     let parent_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT derived_from_subject_id FROM goal_chat.subject \\
+        "SELECT derived_from_subject_id FROM goal_chat.subject \
           WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
     )
     .bind(acting.tenant_id)
@@ -1541,24 +1547,28 @@ pub async fn abolish_subject(
     .await?
     .ok_or(GoalChatError::NotFound("subject_not_found"))?;
 
-    if let Some(parent_id) = parent_id {
-        sqlx::query(
-            "SELECT id FROM goal_chat.subject \\
+    let parent_pointers = if let Some(parent_id) = parent_id {
+        sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>)>(
+            "SELECT current_direction_child_subject_id, final_conclusion_child_subject_id \
+               FROM goal_chat.subject \
               WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
         )
         .bind(acting.tenant_id)
         .bind(goal_chat_id)
         .bind(parent_id)
         .fetch_optional(&mut *tx)
-        .await?;
-    }
+        .await?
+        .ok_or(GoalChatError::NotFound("subject_not_found"))?
+    } else {
+        (None, None)
+    };
 
     let subject: Option<SubjectRow> = sqlx::query_as(
-        "SELECT id, derived_from_subject_id, title, description, status, abolished_at, \\
-                official_name_confirmed_by, official_name_confirmed_at, \\
-                current_direction_child_subject_id, final_conclusion_child_subject_id, \\
-                subject_discussion_id, created_at, updated_at \\
-           FROM goal_chat.subject \\
+        "SELECT id, derived_from_subject_id, title, description, status, abolished_at, \
+                official_name_confirmed_by, official_name_confirmed_at, \
+                current_direction_child_subject_id, final_conclusion_child_subject_id, \
+                subject_discussion_id, created_at, updated_at \
+           FROM goal_chat.subject \
           WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
     )
     .bind(acting.tenant_id)
@@ -1572,7 +1582,7 @@ pub async fn abolish_subject(
     }
 
     sqlx::query(
-        "SELECT id FROM goal_chat.subject_discussion \\
+        "SELECT id FROM goal_chat.subject_discussion \
           WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
     )
     .bind(acting.tenant_id)
@@ -1583,8 +1593,8 @@ pub async fn abolish_subject(
     .ok_or(GoalChatError::NotFound("discussion_not_found"))?;
 
     let in_flight: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM goal_chat.execution \\
-          WHERE tenant_id = $1 AND goal_chat_id = $2 \\
+        "SELECT EXISTS (SELECT 1 FROM goal_chat.execution \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 \
             AND source_subject_discussion_id = $3 AND status IN ('queued', 'running'))",
     )
     .bind(acting.tenant_id)
@@ -1597,12 +1607,12 @@ pub async fn abolish_subject(
     }
 
     let updated_subject: SubjectRow = sqlx::query_as(
-        "UPDATE goal_chat.subject \\
-            SET status = 'abolished', abolished_at = now(), updated_at = now() \\
-          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 \\
-          RETURNING id, derived_from_subject_id, title, description, status, abolished_at, \\
-                    official_name_confirmed_by, official_name_confirmed_at, \\
-                    current_direction_child_subject_id, final_conclusion_child_subject_id, \\
+        "UPDATE goal_chat.subject \
+            SET status = 'abolished', abolished_at = now(), updated_at = now() \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 \
+          RETURNING id, derived_from_subject_id, title, description, status, abolished_at, \
+                    official_name_confirmed_by, official_name_confirmed_at, \
+                    current_direction_child_subject_id, final_conclusion_child_subject_id, \
                     subject_discussion_id, created_at, updated_at",
     )
     .bind(acting.tenant_id)
@@ -1611,59 +1621,47 @@ pub async fn abolish_subject(
     .fetch_one(&mut *tx)
     .await?;
 
-    let (cleared_current, cleared_final) = if let Some(parent_id) = parent_id {
-        let parent: (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
-            "UPDATE goal_chat.subject \\
-                SET current_direction_child_subject_id = CASE \\
-                        WHEN current_direction_child_subject_id = $4 THEN NULL \\
-                        ELSE current_direction_child_subject_id END, \\
-                    final_conclusion_child_subject_id = CASE \\
-                        WHEN final_conclusion_child_subject_id = $4 THEN NULL \\
-                        ELSE final_conclusion_child_subject_id END, \\
-                    updated_at = now() \\
-              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 \\
-              RETURNING current_direction_child_subject_id, final_conclusion_child_subject_id",
+    if let Some(parent_id) = parent_id {
+        sqlx::query(
+            "UPDATE goal_chat.subject \
+                SET current_direction_child_subject_id = CASE \
+                        WHEN current_direction_child_subject_id = $4 THEN NULL \
+                        ELSE current_direction_child_subject_id END, \
+                    final_conclusion_child_subject_id = CASE \
+                        WHEN final_conclusion_child_subject_id = $4 THEN NULL \
+                        ELSE final_conclusion_child_subject_id END, \
+                    updated_at = now() \
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
         )
         .bind(acting.tenant_id)
         .bind(goal_chat_id)
         .bind(parent_id)
         .bind(subject_id)
-        .fetch_one(&mut *tx)
+        .execute(&mut *tx)
         .await?;
-        // Return booleans describing only the two pointers that were cleared.
-        let _ = parent;
-        let before: (bool, bool) = sqlx::query_as(
-            "SELECT current_direction_child_subject_id IS NULL, \\
-                    final_conclusion_child_subject_id IS NULL \\
-               FROM goal_chat.subject WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
-        )
-        .bind(acting.tenant_id)
-        .bind(goal_chat_id)
-        .bind(parent_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        (before.0, before.1)
-    } else {
-        (false, false)
-    };
+    }
 
-    sqlx::query(
-        "UPDATE goal_chat.subject_discussion \\
-            SET status = 'archived', archived_at = now() \\
+    let archived = sqlx::query(
+        "UPDATE goal_chat.subject_discussion \
+            SET status = 'archived', archived_at = now() \
           WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 AND status = 'active'",
     )
     .bind(acting.tenant_id)
     .bind(goal_chat_id)
     .bind(subject.subject_discussion_id)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
+    if archived != 1 {
+        return Err(GoalChatError::Conflict("discussion_archived"));
+    }
 
     let discussion: SubjectDiscussionView = sqlx::query_as(
-        "SELECT sd.id, sd.subject_id, s.title AS subject_title, sd.status, \\
-                s.status AS abolished_subject_status, sd.archived_at \\
-           FROM goal_chat.subject_discussion sd \\
-           JOIN goal_chat.subject s ON s.tenant_id = sd.tenant_id \\
-            AND s.goal_chat_id = sd.goal_chat_id AND s.id = sd.subject_id \\
+        "SELECT sd.id, sd.subject_id, s.title AS subject_title, sd.status, \
+                s.status AS abolished_subject_status, sd.archived_at \
+           FROM goal_chat.subject_discussion sd \
+           JOIN goal_chat.subject s ON s.tenant_id = sd.tenant_id \
+            AND s.goal_chat_id = sd.goal_chat_id AND s.id = sd.subject_id \
           WHERE sd.tenant_id = $1 AND sd.goal_chat_id = $2 AND sd.id = $3",
     )
     .bind(acting.tenant_id)
@@ -1676,9 +1674,9 @@ pub async fn abolish_subject(
     Ok(AbolishSubjectResult {
         subject: updated_subject.into(),
         subject_discussion: discussion,
-        cleared_pointers: SubjectPointersView {
-            current_direction_child_subject_id: if cleared_current { None } else { updated_subject.current_direction_child_subject_id },
-            final_conclusion_child_subject_id: if cleared_final { None } else { updated_subject.final_conclusion_child_subject_id },
+        cleared_pointers: ClearedSubjectPointersView {
+            current_direction: parent_pointers.0 == Some(subject_id),
+            final_conclusion: parent_pointers.1 == Some(subject_id),
         },
     })
 }
