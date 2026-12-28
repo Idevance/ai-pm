@@ -89,17 +89,30 @@ async fn member_role_keys_are_writable_and_others_still_rejected(pool: PgPool) {
         .unwrap();
     }
 
-    // 词表外键仍被拒绝（CHECK 未被整体放宽）。
-    let rejected = sqlx::query(
-        "INSERT INTO ai.team_llm_model_policy (tenant_id, role_key, model_id, updated_by) \
-         VALUES ($1, 'goal_chat_member_nonexistent', $2, $3)",
-    )
-    .bind(tenant)
-    .bind(model)
-    .bind(author)
-    .execute(&pool)
-    .await;
-    assert!(rejected.is_err(), "词表外 role_key 必须被 CHECK 拒绝");
+    // 词表外键与已退役旧 Role 均被拒绝（CHECK 已收缩）。
+    for role_key in [
+        "goal_chat_member_nonexistent",
+        "ai_pm_lead",
+        "requirement_analysis",
+        "task_analysis",
+        "risk_analysis",
+        "architecture_analysis",
+    ] {
+        let rejected = sqlx::query(
+            "INSERT INTO ai.team_llm_model_policy (tenant_id, role_key, model_id, updated_by) \
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(tenant)
+        .bind(role_key)
+        .bind(model)
+        .bind(author)
+        .execute(&pool)
+        .await;
+        assert!(
+            rejected.is_err(),
+            "词表外或已退役 role_key 必须被 CHECK 拒绝: {role_key}"
+        );
+    }
 }
 
 #[sqlx::test(migrations = "../../migrations")]

@@ -9,7 +9,7 @@
 //!   `status='analyzing'` row whose `attempt_count` is the old row's
 //!   `attempt_count + 1` (0 when there is no old row), with
 //!   `started_at = now()`; `model_name` / `config_snapshot` come from the
-//!   Phase 3A role chain (`ai_pm_lead`; fake mode records `'fake'`,
+//!   Phase 3A role chain (`general`; fake mode records `'fake'`,
 //!   unresolved records `'unresolved'`), `policy_version` still from
 //!   `ai.project_ai_config`; `project_id` comes from the
 //!   inbound event. A missing config row surfaces as
@@ -32,9 +32,7 @@
 //! * `fail_run` is terminal for its row: retries happen as fresh rows
 //!   from `start_run` (ruling above), decoupled from job-level backoff.
 
-use crate::analysis_model::{
-    select_model_for_role, AnalysisModelMode, ModelSelection, ANALYSIS_ROLE_AI_PM_LEAD,
-};
+use crate::analysis_model::{select_model_for_role, AnalysisModelMode, ModelSelection};
 use crate::model::AnalysisContext;
 use pm_domain::{EventId, ProjectId, RunId};
 
@@ -119,7 +117,7 @@ pub async fn start_run(pool: &sqlx::PgPool, event_id: EventId) -> Result<RunId, 
     .await?;
 
     // 模型记账与执行侧（RoutedAnalysisModel）同链同角色：Phase 3A 四级链
-    // （ai_pm_lead）。原实现照抄 bootstrap 的 ai.project_ai_config.model_name
+    // （general）。原实现照抄 bootstrap 的 ai.project_ai_config.model_name
     // ——该行恒 'fake'，导致 analysis_run.model_name 与实际执行模型脱钩
     // （P1-05 TC-02 首跑实测：走已注册 provider 完成却记 'fake'）。
     // Fake 模式（显式钉夹具，仅开发/测试）如实记 'fake'；解析失败记
@@ -128,7 +126,7 @@ pub async fn start_run(pool: &sqlx::PgPool, event_id: EventId) -> Result<RunId, 
         if matches!(AnalysisModelMode::from_env(), AnalysisModelMode::Fake) {
             ("fake".to_string(), legacy_model_config)
         } else {
-            match select_model_for_role(pool, project_id, ANALYSIS_ROLE_AI_PM_LEAD).await {
+            match select_model_for_role(pool, project_id, "general").await {
                 ModelSelection::Provider(cfg) => (
                     cfg.model.clone(),
                     serde_json::json!({
