@@ -303,14 +303,13 @@ async fn run_single_lead_execution(
     // 不使用任何"UI 当前 Subject"）。历史截断：最近 40 条（T0-2 修复后语义），
     // 符合 Alpha 上下文纪律（设计基线 §2.6：讨论历史是来源记录，不要求全部
     // 历史进上下文）。
-    let history = super::visible_history_rows(
+    let history = super::discussion::visible_discussion_history_rows(
         pool,
         claimed.tenant_id,
         claimed.goal_chat_id,
-        claimed.source_subject_id,
-        None,
+        &claimed.source_discussion_kind,
+        claimed.source_discussion_id,
         40,
-        true,
     )
     .await?;
     let rendered = render_history_block(&history);
@@ -378,8 +377,10 @@ async fn run_single_lead_execution(
     let base_manifest =
         |phase: &'static str, discovery: Option<&Vec<super::discovery::DiscoveryItem>>| {
             serde_json::json!({
-                "context_source": "subject_visible_history_resolver",
-                "subject_id": claimed.source_subject_id,
+                "context_source": "discussion_own_message_history",
+                "discussion_kind": claimed.source_discussion_kind,
+                "discussion_id": claimed.source_discussion_id,
+                "subject_id": if claimed.source_subject_id.is_nil() { serde_json::Value::Null } else { serde_json::json!(claimed.source_subject_id) },
                 "visible_history": history.iter().map(|m| serde_json::json!({
                     "sequence": m.sequence,
                     "message_id": m.id,
@@ -427,6 +428,12 @@ async fn run_single_lead_execution(
             .await
             .map_err(map_fencing)?;
             let mut envelope = parse_envelope(&raw, claimed.source_subject_id);
+            if claimed.source_discussion_kind == "goal" {
+                // GoalDiscussion has no Subject owner; Subject-only cognition and
+                // Subject-provenance Output actions are not applied to this history.
+                envelope.retain_action = None;
+                envelope.cognition_digest = None;
+            }
 
             // ④b 受控发现轮（至多一轮）：reply 为空且 discovery_query 非空时，
             // 以消息主体的当前资格执行授权发现（OUT-03 同口径请求时检查），
@@ -516,6 +523,10 @@ async fn run_single_lead_execution(
                     .await
                     .map_err(map_fencing)?;
                     envelope = parse_envelope(&raw2, claimed.source_subject_id);
+                    if claimed.source_discussion_kind == "goal" {
+                        envelope.retain_action = None;
+                        envelope.cognition_digest = None;
+                    }
                 }
             }
             if envelope.reply.trim().is_empty() {
