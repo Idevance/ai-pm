@@ -518,7 +518,7 @@ async fn overview_counts_roles_runs_tasks_and_provider(pool: PgPool) {
     seed_project_member(&pool, tenant, project, alice).await;
     let task = seed_task(&pool, project, tenant, "T").await;
 
-    // roles：1 启用 + 1 停用；模板 5（迁移种子）
+    // roles：1 启用 + 1 停用；模板 6（迁移种子）
     let template_ids: Vec<Uuid> =
         sqlx::query_scalar("SELECT id FROM ai.ai_role_template ORDER BY created_at LIMIT 2")
             .fetch_all(&pool)
@@ -623,7 +623,7 @@ async fn overview_counts_roles_runs_tasks_and_provider(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["roles"]["enabled"], json!(1));
     assert_eq!(body["roles"]["disabled"], json!(1));
-    assert_eq!(body["roles"]["templates"], json!(5));
+    assert_eq!(body["roles"]["templates"], json!(6));
     assert_eq!(body["runs"]["active"], json!(1));
     assert_eq!(body["runs"]["succeeded_24h"], json!(1));
     assert_eq!(body["runs"]["failed_24h"], json!(1));
@@ -651,7 +651,7 @@ async fn overview_empty_project_zero_and_unbound(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body["roles"],
-        json!({ "enabled": 0, "disabled": 0, "templates": 5 })
+        json!({ "enabled": 0, "disabled": 0, "templates": 6 })
     );
     assert_eq!(
         body["runs"],
