@@ -70,34 +70,14 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
     (gc.id, gc.subject_id, acting)
 }
 
-/// Parent → (ChildA, ChildB)：先在 Parent 追加一条用户消息作 Subject 派生依据。
-async fn create_two_derived_subjects(
-    pool: &PgPool,
-    acting: &ActingPrincipal<'_>,
-    gc: Uuid,
-    parent: Uuid,
-) -> (Uuid, Uuid) {
-    let anchor = append_user_message(
-        pool,
-        acting,
-        gc,
-        AppendMessageRequest {
-            subject_id: parent,
-            client_submission_id: Uuid::new_v4(),
-            content: "父主题讨论锚点".to_string(),
-            metadata: serde_json::json!({}),
-            attachments: serde_json::json!([]),
-        },
-    )
-    .await
-    .unwrap();
+/// Parent → (ChildA, ChildB)：只建立 Subject 派生关系，不复制历史消息。
     let child_a = create_derived_subject(
         pool,
         acting,
         gc,
         CreateDerivedSubjectRequest {
             parent_subject_id: parent,
-                        title: Some("ChildA".to_string()),
+            title: Some("ChildA".to_string()),
             description: None,
         },
     )
@@ -109,7 +89,7 @@ async fn create_two_derived_subjects(
         gc,
         CreateDerivedSubjectRequest {
             parent_subject_id: parent,
-                        title: Some("ChildB".to_string()),
+            title: Some("ChildB".to_string()),
             description: None,
         },
     )
