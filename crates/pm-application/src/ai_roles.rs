@@ -257,7 +257,8 @@ pub(crate) async fn create_project_role_with_initial_version(
     Ok(row_id)
 }
 
-/// bootstrap 种子：为项目补齐 Catalog 首批 5 个 Role（幂等；缺哪行补哪行）。
+/// bootstrap 种子：为项目补齐 Catalog 种子 Role（幂等；缺哪行补哪行，
+/// 含 DEV-TASK-181 WP-C 新增的 project_cognition）。
 pub(crate) async fn ensure_project_ai_roles(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     tenant_id: Uuid,

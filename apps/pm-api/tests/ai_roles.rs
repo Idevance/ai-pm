@@ -1,7 +1,7 @@
 //! 项目 AI Role 目录与启停 REST 契约（V2 D-1=A，迁移 0058；
 //! `docs/project-ai-team-v2/ai-pm-ai-team-kickoff-adjudication-pack-v1.md` §二）。
 //!
-//! 覆盖：bootstrap 种子（5 角色、全 enabled、版本 1.0）、developer 启停往返、
+//! 覆盖：bootstrap 种子（6 角色、全 enabled、版本 1.0）、developer 启停往返、
 //! `project_manager` 禁用 409（AT-D12）、非授权成员 403、存量项目懒生效视图
 //! （无项目行 → 模板全 false + 无版本）。
 //!
@@ -178,7 +178,7 @@ async fn seed_project(pool: &PgPool, tenant_id: Uuid, code: &str) -> Uuid {
     .unwrap()
 }
 
-/// bootstrap 建项（走 0058 后的完整种子链，含 5 个 AI Role）。
+/// bootstrap 建项（走 0058 后的完整种子链，含 6 个 AI Role）。
 async fn bootstrapped_project(pool: &PgPool, tenant_id: Uuid, code: &str) -> Uuid {
     // TEAM-COLLAB：每租户解析 fixture-team（铺 dev-off 资格锚）。
     let team = ensure_fixture_team(pool, tenant_id).await;
@@ -256,9 +256,9 @@ fn role_id_of(roles: &[Value], role_key: &str) -> Uuid {
     Uuid::parse_str(row["role_id"].as_str().unwrap()).unwrap()
 }
 
-/// bootstrap 建项 → 目录 5 角色全 enabled，pm 有 v1.0 版本锚。
+/// bootstrap 建项 → 目录 6 角色全 enabled，pm 有 v1.0 版本锚。
 #[sqlx::test(migrations = "../../migrations")]
-async fn bootstrap_seeds_five_roles_with_pm_enabled(pool: PgPool) {
+async fn bootstrap_seeds_six_roles_with_pm_enabled(pool: PgPool) {
     let tenant_id = seed_tenant(&pool, "21").await;
     let owner = seed_tenant_member(&pool, tenant_id, "usr-owner", "owner").await;
     let project_id = bootstrapped_project(&pool, tenant_id, "AR-1").await;
@@ -268,13 +268,14 @@ async fn bootstrap_seeds_five_roles_with_pm_enabled(pool: PgPool) {
     let token = token_for("usr-owner", 21);
     let roles = roles_of(&a, &token, project_id).await;
 
-    assert_eq!(roles.len(), 5, "{roles:?}");
+    assert_eq!(roles.len(), 6, "{roles:?}");
     for key in [
         "project_manager",
         "requirement_analyst",
         "architect",
         "developer",
         "tester",
+        "project_cognition",
     ] {
         let row = roles.iter().find(|r| r["role_key"] == key).unwrap();
         assert_eq!(row["enabled"], true, "{key}");
@@ -402,7 +403,7 @@ async fn plain_member_cannot_toggle(pool: PgPool) {
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
-/// 存量项目（无项目行）→ 目录呈现懒生效视图：5 模板全 false、无版本。
+/// 存量项目（无项目行）→ 目录呈现懒生效视图：6 模板全 false、无版本。
 #[sqlx::test(migrations = "../../migrations")]
 async fn legacy_project_lazy_view(pool: PgPool) {
     let tenant_id = seed_tenant(&pool, "25").await;
@@ -414,7 +415,7 @@ async fn legacy_project_lazy_view(pool: PgPool) {
     let token = token_for("usr-owner", 25);
     let roles = roles_of(&a, &token, project_id).await;
 
-    assert_eq!(roles.len(), 5, "{roles:?}");
+    assert_eq!(roles.len(), 6, "{roles:?}");
     for row in &roles {
         assert_eq!(row["enabled"], false, "{}", row["role_key"]);
         assert!(row["current_version"].is_null(), "{}", row["role_key"]);

@@ -83,7 +83,7 @@ pub(crate) struct AiTeamRolesSummary {
     pub enabled: i64,
     /// 项目启用行中 enabled=false 的数量（未启用的模板不计入）
     pub disabled: i64,
-    /// 全局模板总数（ai.ai_role_template；V1 固定 5）
+    /// 全局模板总数（ai.ai_role_template；含 project_cognition 共 6）
     pub templates: i64,
 }
 

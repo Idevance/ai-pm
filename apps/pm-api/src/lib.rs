@@ -30,6 +30,7 @@ pub mod onboarding;
 pub mod outbox_ops;
 pub mod pm_acceptance;
 pub mod pm_artifacts;
+pub mod cuts;
 pub mod pm_cognition;
 pub mod pm_defect_triage;
 pub mod pm_delivery;

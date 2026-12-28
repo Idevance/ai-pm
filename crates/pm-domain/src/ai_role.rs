@@ -54,14 +54,15 @@ impl AiRoleCategory {
     }
 }
 
-/// Catalog 首批 5 个预置 role_key（与 0058 迁移种子同一份清单；13 角色目录
-/// 按稿 §3.3 分批启用，V1 只播与现有域对齐的这批）。
-pub const AI_ROLE_TEMPLATE_SEED_KEYS: [&str; 5] = [
+/// Catalog 预置 role_key 种子清单（与迁移种子同一份清单；13 角色目录按稿
+/// §3.3 分批启用：首批 5 个 + DEV-TASK-181 WP-C 启用的 project_cognition）。
+pub const AI_ROLE_TEMPLATE_SEED_KEYS: [&str; 6] = [
     "project_manager",
     "requirement_analyst",
     "architect",
     "developer",
     "tester",
+    "project_cognition",
 ];
 
 /// 不允许项目禁用的 role_key（稿 §3.3 / AT-D12：AI Project Manager 是管理
@@ -103,5 +104,10 @@ mod tests {
                 "undisableable key `{key}` must exist in the seed catalog"
             );
         }
+    }
+
+    #[test]
+    fn seed_keys_include_project_cognition() {
+        assert!(AI_ROLE_TEMPLATE_SEED_KEYS.contains(&"project_cognition"));
     }
 }
