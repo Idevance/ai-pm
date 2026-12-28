@@ -270,6 +270,7 @@ CREATE INDEX idx_context_reference_target_sequence
 ALTER TABLE goal_chat.message
     DROP CONSTRAINT fk_message_execution_same_conversation_subject,
     DROP CONSTRAINT fk_message_conversation,
+    DROP CONSTRAINT uq_message_sequence,
     DROP CONSTRAINT fk_message_subject,
     DROP CONSTRAINT uq_message_source_binding;
 
