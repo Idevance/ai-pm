@@ -6,7 +6,7 @@
 //! - 手动登记 + 重名拒绝 + 能力词表校验（AC-04）；
 //! - CAS 乐观锁 409；
 //! - 策略写入严格校验（enabled ∧ team_wide ∧ provider enabled，AC-07 API 面）；
-//! - Team 策略七 Role + 继承语义（AC-06）；
+//! - Team 策略 Role 全量视图 + 继承语义（AC-06）；
 //! - 授权 grant/revoke + 撤销影响面只报告（AC-05）；
 //! - 项目覆盖 + Provider 约束严格校验 + 恢复继承（AC-08）；
 //! - 审计四列 + target_type='llm_model'。
@@ -574,19 +574,21 @@ async fn policy_write_requires_usable_model(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // 4) 未知 role_key → 400
-    let (status, body) = call(
-        &w.app,
-        "PUT",
-        &base,
-        &w.admin_token,
-        Some(json!({ "items": [{ "role_key": "product_manager", "model_id": disabled_id }] })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    // 4) 未知/已退役 role_key → 400
+    for role_key in ["product_manager", "ai_pm_lead", "risk_analysis"] {
+        let (status, body) = call(
+            &w.app,
+            "PUT",
+            &base,
+            &w.admin_token,
+            Some(json!({ "items": [{ "role_key": role_key, "model_id": disabled_id }] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
 }
 
-/// Team 策略七 Role 全量视图 + 继承语义（AC-06）。
+/// Team 策略全量视图 + 继承语义（AC-06）。
 #[sqlx::test(migrations = "../../migrations")]
 async fn team_policies_put_and_inheritance(pool: PgPool) {
     let w = world(pool).await;
@@ -601,7 +603,7 @@ async fn team_policies_put_and_inheritance(pool: PgPool) {
         &w.admin_token,
         Some(json!({ "items": [
             { "role_key": "general", "model_id": model_id },
-            { "role_key": "ai_pm_lead", "model_id": model_id }
+            { "role_key": "goal_chat_team_lead", "model_id": model_id }
         ] })),
     )
     .await;
@@ -609,17 +611,26 @@ async fn team_policies_put_and_inheritance(pool: PgPool) {
     let items = body["items"].as_array().unwrap();
     assert_eq!(
         items.len(),
-        11,
-        "十一 Role 全量返回（含 goal_chat_team_lead 与三个 goal_chat_member_*，DEV-TASK-168 / 179）"
+        7,
+        "七 Role 全量返回（general + knowledge_management + 4 个 Goal-chat Role + project_cognition）"
     );
     let general = items.iter().find(|r| r["role_key"] == "general").unwrap();
     assert_eq!(general["model_id"], json!(model_id));
-    let risk = items
+    let knowledge = items
         .iter()
-        .find(|r| r["role_key"] == "risk_analysis")
+        .find(|r| r["role_key"] == "knowledge_management")
         .unwrap();
-    assert_eq!(risk["model_id"], Value::Null);
-    assert_eq!(risk["inherit_general"], true, "未配置 Role 继承 general");
+    assert_eq!(knowledge["model_id"], Value::Null);
+    assert_eq!(
+        knowledge["inherit_general"], true,
+        "未配置 Role 继承 general"
+    );
+    let cognition = items
+        .iter()
+        .find(|r| r["role_key"] == "project_cognition")
+        .unwrap();
+    assert_eq!(cognition["model_id"], Value::Null);
+    assert_eq!(cognition["inherit_general"], true);
 
     // 删行恢复继承
     let (status, body) = call(
@@ -627,7 +638,7 @@ async fn team_policies_put_and_inheritance(pool: PgPool) {
         "PUT",
         &base,
         &w.admin_token,
-        Some(json!({ "items": [{ "role_key": "ai_pm_lead", "model_id": null }] })),
+        Some(json!({ "items": [{ "role_key": "goal_chat_team_lead", "model_id": null }] })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -635,7 +646,7 @@ async fn team_policies_put_and_inheritance(pool: PgPool) {
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["role_key"] == "ai_pm_lead")
+        .find(|r| r["role_key"] == "goal_chat_team_lead")
         .unwrap();
     assert_eq!(lead["model_id"], Value::Null);
     assert_eq!(lead["inherit_general"], true);
@@ -697,7 +708,7 @@ async fn authorization_revoke_reports_impact(pool: PgPool) {
         "PUT",
         &format!("/v1/pm/teams/{}/llm-model-policies", w.team_id),
         &w.admin_token,
-        Some(json!({ "items": [{ "role_key": "ai_pm_lead", "model_id": model_id }] })),
+        Some(json!({ "items": [{ "role_key": "goal_chat_member_pm", "model_id": model_id }] })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -720,7 +731,7 @@ async fn project_override_and_provider_constraint(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["provider_constraint"], Value::Null);
     assert_eq!(body["overrides"], json!([]));
-    assert_eq!(body["team_default"].as_array().unwrap().len(), 11);
+    assert_eq!(body["team_default"].as_array().unwrap().len(), 7);
 
     // 约束 = p1 + 覆盖 m1（同请求）
     let (status, body) = call(
@@ -731,7 +742,7 @@ async fn project_override_and_provider_constraint(pool: PgPool) {
         Some(json!({
             "provider_id": p1,
             "expected_revision": 1,
-            "overrides": [{ "role_key": "ai_pm_lead", "model_id": m1 }]
+            "overrides": [{ "role_key": "goal_chat_team_lead", "model_id": m1 }]
         })),
     )
     .await;
@@ -771,7 +782,7 @@ async fn project_override_and_provider_constraint(pool: PgPool) {
         Some(json!({
             "provider_id": p1,
             "expected_revision": constraint_revision,
-            "overrides": [{ "role_key": "ai_pm_lead", "model_id": null }]
+            "overrides": [{ "role_key": "goal_chat_team_lead", "model_id": null }]
         })),
     )
     .await;
@@ -899,11 +910,11 @@ async fn member_role_keys_configurable_and_resolvable(pool: PgPool) {
     let project_id = seed_project(&w, "P-MEMBER").await;
     let base = format!("/v1/pm/teams/{}/llm-model-policies", w.team_id);
 
-    // 1) GET：全量 11 Role，三个成员键默认未配置且继承 general
+    // 1) GET：全量 7 Role，三个成员键默认未配置且继承 general
     let (status, body) = call(&w.app, "GET", &base, &w.admin_token, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let items = body["items"].as_array().unwrap();
-    assert_eq!(items.len(), 11, "{body}");
+    assert_eq!(items.len(), 7, "{body}");
     for key in [
         "goal_chat_member_pm",
         "goal_chat_member_architect",

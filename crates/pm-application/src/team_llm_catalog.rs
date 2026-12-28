@@ -8,7 +8,8 @@
 //!   adapter `discover_models`，本模块只承载 upsert 面；
 //! - 授权（AC-05）：`team_wide`/`revoked` 两态，一模型一行；撤销不删目录、
 //!   不改 enabled、不静默改写项目配置（设计稿 §9），响应携带影响面计数；
-//! - Team 按 Role 默认策略（AC-06）：七 Role（D-P3-1 词表，general 兜底）；
+//! - Team 按 Role 默认策略（AC-06）：七 Role（Goal-chat 团队角色 +
+//!   knowledge_management + project_cognition + general 兜底）；
 //! - 项目 Role 覆盖（AC-08）：删行 = 恢复继承 Team；现
 //!   `project_ai_model_policy`（Provider 约束）语义零改动（见 team_llm.rs）。
 //!
@@ -25,27 +26,23 @@ use uuid::Uuid;
 use crate::actor::AuditActor;
 use crate::team_llm::{decrypt_api_key_bytes, ResolvedProvider, TeamLlmError};
 
-/// 模型策略 Role 词表（任务书 §3 裁决 D-P3-1：设计稿 §10.1 七 Role 的
-/// snake_case；与项目执行职能词表 `ai_role.rs` 正交）。`goal_chat_team_lead`
-/// 为 HCI-01 Goal-chat 的专属编排 role（实现准备设计 V0.2 §5.6：不复用
-/// general、不把既有 analysis role 当团队编排 role）。
+/// 模型策略 Role 词表（与项目执行职能词表 `ai_role.rs` 正交）。
 ///
-/// `goal_chat_member_pm` / `goal_chat_member_architect` / `goal_chat_member_qa`
-/// 为 Goal-chat `member_team` 协作模式的成员 role（DEV-TASK-168 / 迁移 0083
-/// `goal_chat.team_member.member_key` 同名；DEV-TASK-179 WP-A 补齐，此前 DB
-/// CHECK 已扩 11 值但本常量漏加，导致成员解析与策略写入被拒）。
-pub const ROLE_KEYS: [&str; 11] = [
+/// Goal-chat 成为需求/Bug 讨论唯一入口后，旧通用分析 Role 已退役；保留：
+/// - `general`：选模末级兜底；
+/// - `goal_chat_team_lead` / `goal_chat_member_pm` /
+///   `goal_chat_member_architect` / `goal_chat_member_qa`：HCI-01
+///   Goal-chat 编排与成员协作；
+/// - `knowledge_management`：外部提交分析等知识同步链路仍消费；
+/// - `project_cognition`：项目认知分析角色（迁移 0084 引入）。
+pub const ROLE_KEYS: [&str; 7] = [
     "general",
-    "ai_pm_lead",
-    "requirement_analysis",
-    "task_analysis",
-    "risk_analysis",
-    "architecture_analysis",
     "knowledge_management",
     "goal_chat_team_lead",
     "goal_chat_member_pm",
     "goal_chat_member_architect",
     "goal_chat_member_qa",
+    "project_cognition",
 ];
 
 /// 模型能力词表（设计稿 §8.2 六能力；未知能力 = 空数组，禁止编造）。

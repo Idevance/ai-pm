@@ -1544,15 +1544,9 @@ impl DiscoveryOrchestratorWorker {
             turns
         };
 
-        // Phase 3B role chain（任务书 §6.3）：编排轮 = requirement_analysis
-        // 用途；ConfigurationFailed 的 reason 直接透传词表值。
-        let cfg = match select_model_for_role(
-            &self.pool,
-            session.project_id,
-            "requirement_analysis",
-        )
-        .await
-        {
+        // 旧 Discovery 编排轮使用 general 兜底 role（历史分析 Role 已退役）；
+        // ConfigurationFailed 的 reason 直接透传词表值。
+        let cfg = match select_model_for_role(&self.pool, session.project_id, "general").await {
             crate::analysis_model::ModelSelection::Provider(cfg) => cfg,
             crate::analysis_model::ModelSelection::ConfigurationFailed { reason, detail } => {
                 tracing::warn!(

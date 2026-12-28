@@ -25,9 +25,6 @@ use crate::model::{AnalysisContext, AnalysisModel, ModelError};
 use crate::openai_adapter::OpenAiCompatibleModel;
 use crate::skill_router::SkillId;
 
-/// 主分析链的调用用途 Role（任务书 §6.3 九链映射表）。
-pub const ANALYSIS_ROLE_AI_PM_LEAD: &str = "ai_pm_lead";
-
 /// How the worker picks the analysis model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnalysisModelMode {
@@ -123,13 +120,12 @@ impl RoutedAnalysisModel {
         match self.mode {
             AnalysisModelMode::Fake => Ok(Arc::new(FakeModel::from_fixtures())),
             AnalysisModelMode::Auto => {
-                match select_model_for_role(&self.pool, project_id, ANALYSIS_ROLE_AI_PM_LEAD).await
-                {
+                match select_model_for_role(&self.pool, project_id, "general").await {
                     ModelSelection::Provider(cfg) => {
                         tracing::info!(
                             provider_id = %cfg.provider_id,
                             model = %cfg.model,
-                            "analysis model resolved via role chain (ai_pm_lead)"
+                            "analysis model resolved via role chain (general)"
                         );
                         // The DB CHECK keeps timeout_secs >= 1; the clamp only
                         // guards raw-seeded rows against the adapter's panic.
@@ -329,7 +325,7 @@ mod tests {
     async fn auto_resolves_the_tenant_enabled_provider(pool: sqlx::PgPool) {
         let project_id = seed_project(&pool).await;
         let provider_id = seed_enabled_provider(&pool, "http://127.0.0.1:9").await;
-        match select_model_for_role(&pool, project_id, ANALYSIS_ROLE_AI_PM_LEAD).await {
+        match select_model_for_role(&pool, project_id, "general").await {
             ModelSelection::Provider(cfg) => {
                 assert_eq!(cfg.provider_id, provider_id);
                 assert_eq!(cfg.model, "glm-4-flash");
@@ -344,7 +340,7 @@ mod tests {
         // 四级链走完无任何配置 → general_policy_missing（§6.1）；消费层
         // （model_for）产出显式 ModelError::Configuration（无 fake 回退）。
         assert!(matches!(
-            select_model_for_role(&pool, project_id, ANALYSIS_ROLE_AI_PM_LEAD).await,
+            select_model_for_role(&pool, project_id, "general").await,
             ModelSelection::ConfigurationFailed {
                 reason: "general_policy_missing",
                 ..
@@ -355,7 +351,7 @@ mod tests {
     #[sqlx::test(migrations = "../../migrations")]
     async fn unknown_project_is_an_explicit_configuration_failure(pool: sqlx::PgPool) {
         assert!(matches!(
-            select_model_for_role(&pool, Uuid::new_v4(), ANALYSIS_ROLE_AI_PM_LEAD).await,
+            select_model_for_role(&pool, Uuid::new_v4(), "general").await,
             ModelSelection::ConfigurationFailed {
                 reason: "no_model_for_role",
                 ..
