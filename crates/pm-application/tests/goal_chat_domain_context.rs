@@ -871,9 +871,9 @@ async fn wait_for_lock_waiter(pool: &PgPool, blocker_pid: i32) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_stat_activity \\
-                  WHERE datname = current_database() AND pid <> pg_backend_pid() \\
-                    AND wait_event_type = 'Lock' \\
+                "SELECT count(*) FROM pg_stat_activity \
+                  WHERE datname = current_database() AND pid <> pg_backend_pid() \
+                    AND wait_event_type = 'Lock' \
                     AND $1 = ANY(pg_blocking_pids(pid))",
             )
             .bind(blocker_pid)
@@ -916,7 +916,7 @@ async fn assert_activation_waiting_behind_public_terminal_transition(
     // 随后在 terminalize_for_goal_chat 的 execution UPDATE 上等待此锁。
     let mut execution_gate = pool.begin().await.unwrap();
     sqlx::query(
-        "SELECT id FROM goal_chat.execution \\
+        "SELECT id FROM goal_chat.execution \
           WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
     )
     .bind(acting.tenant_id)
@@ -943,10 +943,10 @@ async fn assert_activation_waiting_behind_public_terminal_transition(
     // 公开 lifecycle 服务已取得 GoalChat 首锁，且确实被 execution gate 阻塞。
     wait_for_lock_waiter(pool, gate_pid).await;
     let lifecycle_pid: i32 = sqlx::query_scalar(
-        "SELECT pid FROM pg_stat_activity \\
-          WHERE datname = current_database() AND wait_event_type = 'Lock' \\
-            AND $1 = ANY(pg_blocking_pids(pid)) \\
-            AND query LIKE 'UPDATE goal_chat.execution%' \\
+        "SELECT pid FROM pg_stat_activity \
+          WHERE datname = current_database() AND wait_event_type = 'Lock' \
+            AND $1 = ANY(pg_blocking_pids(pid)) \
+            AND query LIKE 'UPDATE goal_chat.execution%' \
           LIMIT 1",
     )
     .bind(gate_pid)
@@ -993,7 +993,7 @@ async fn assert_activation_waiting_behind_public_terminal_transition(
     assert_eq!(status, terminal_status);
 
     let rows: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM goal_chat.subject_domain_object_activation \\
+        "SELECT count(*) FROM goal_chat.subject_domain_object_activation \
           WHERE tenant_id = $1 AND goal_chat_id = $2 AND subject_id = $3",
     )
     .bind(pm_domain::SYSTEM_TENANT)
@@ -1040,8 +1040,8 @@ async fn activation_commits_before_public_terminal_transition_waiting_on_goal_ch
     // 然后在 ON CONFLICT 更新该行时等待此 gate。
     let mut activation_gate = pool.begin().await.unwrap();
     sqlx::query(
-        "SELECT authority FROM goal_chat.subject_domain_object_activation \\
-          WHERE tenant_id = $1 AND goal_chat_id = $2 AND subject_id = $3 \\
+        "SELECT authority FROM goal_chat.subject_domain_object_activation \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND subject_id = $3 \
             AND authority = $4 AND object_type = $5 AND object_id = $6 FOR UPDATE",
     )
     .bind(acting.tenant_id)
@@ -1077,10 +1077,10 @@ async fn activation_commits_before_public_terminal_transition_waiting_on_goal_ch
     });
     wait_for_lock_waiter(&pool, gate_pid).await;
     let activation_pid: i32 = sqlx::query_scalar(
-        "SELECT pid FROM pg_stat_activity \\
-          WHERE datname = current_database() AND wait_event_type = 'Lock' \\
-            AND $1 = ANY(pg_blocking_pids(pid)) \\
-            AND query LIKE 'INSERT INTO goal_chat.subject_domain_object_activation%' \\
+        "SELECT pid FROM pg_stat_activity \
+          WHERE datname = current_database() AND wait_event_type = 'Lock' \
+            AND $1 = ANY(pg_blocking_pids(pid)) \
+            AND query LIKE 'INSERT INTO goal_chat.subject_domain_object_activation%' \
           LIMIT 1",
     )
     .bind(gate_pid)
