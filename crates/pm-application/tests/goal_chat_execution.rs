@@ -12,7 +12,7 @@ use pm_application::goal_chat::workspace;
 use pm_application::goal_chat::{ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope};
 mod common;
 use common::goal_chat_v04::{
-    append_user_message, create_goal_chat, fork_subject, list_subject_messages, select_subject,
+    append_user_message, create_goal_chat, fork_subject, list_subject_messages,
     AppendMessageRequest, ForkSubjectRequest,
 };
 use sqlx::PgPool;
