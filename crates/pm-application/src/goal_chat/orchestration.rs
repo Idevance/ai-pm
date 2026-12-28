@@ -861,6 +861,7 @@ fn member_manifest_json(
         "context_source": "discussion_timeline_with_persistent_references",
         "discussion_kind": claimed.source_discussion_kind,
         "discussion_id": claimed.source_discussion_id,
+        "context_sequence": claimed.context_sequence,
         "subject_id": if claimed.source_subject_id.is_nil() { serde_json::Value::Null } else { serde_json::json!(claimed.source_subject_id) },
         "rendered_timeline_context": timeline_context,
         "visible_history": history.iter().map(|m| serde_json::json!({
