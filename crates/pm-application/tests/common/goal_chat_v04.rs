@@ -17,7 +17,7 @@ use uuid::Uuid;
 pub struct TestGoalChatView {
     pub id: Uuid,
     /// Existing tests use this field as the ID of the ordinary Subject fixture.
-    pub current_subject_id: Uuid,
+    pub subject_id: Uuid,
     pub goal_discussion_id: Uuid,
 }
 
@@ -93,7 +93,7 @@ pub async fn create_goal_chat(
     .await?;
     Ok(TestGoalChatView {
         id: goal_chat.id,
-        current_subject_id: subject.id,
+        subject_id: subject.id,
         goal_discussion_id: goal_chat.goal_discussion_id,
     })
 }
