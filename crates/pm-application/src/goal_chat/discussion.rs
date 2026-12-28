@@ -617,12 +617,11 @@ pub async fn append_discussion_message(
             ("subject", Some(subject_id), None, Some(discussion_id))
         };
 
-    let fingerprint = super::submit_fingerprint(&super::SubmitFingerprintInput {
+    let fingerprint = super::discussion_submit_fingerprint(&super::DiscussionSubmitFingerprintInput {
         tenant_id: acting.tenant_id,
         goal_chat_id,
-        // V0.4 binds idempotency to the target Discussion identity.
-        conversation_id: discussion_id,
-        subject_id: subject_id.unwrap_or(Uuid::nil()),
+        discussion_kind,
+        discussion_id,
         actor_principal_id: acting.principal_id,
         content: &req.content,
         metadata: &req.metadata,
