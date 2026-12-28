@@ -206,6 +206,102 @@ pub async fn create_goal_chat_v04(
     })
 }
 
+
+pub async fn load_goal_chat_v04(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    goal_chat_id: Uuid,
+) -> Result<GoalChatV04View, GoalChatError> {
+    let (status, scope) = authorized_goal_chat(pool, acting, goal_chat_id).await?;
+    let row: Option<(Uuid, String, i64, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT gc.goal_discussion_id, gc.collaboration_mode, gc.revision, \
+                gd.created_at, gc.updated_at \
+           FROM goal_chat.goal_chat gc \
+           JOIN goal_chat.goal_discussion gd \
+             ON gd.tenant_id = gc.tenant_id AND gd.goal_chat_id = gc.id \
+            AND gd.id = gc.goal_discussion_id \
+          WHERE gc.tenant_id = $1 AND gc.id = $2",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .fetch_optional(pool)
+    .await?;
+    let (discussion_id, collaboration_mode, revision, created_at, updated_at) =
+        row.ok_or(GoalChatError::NotFound("goal_chat_not_found"))?;
+    Ok(GoalChatV04View {
+        id: goal_chat_id,
+        owner_scope: scope.as_ref(),
+        status,
+        goal_discussion_id: discussion_id,
+        collaboration_mode,
+        revision,
+        created_at,
+        updated_at,
+    })
+}
+
+pub async fn list_goal_chats_v04(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    scope: OwnerScope,
+) -> Result<Vec<GoalChatV04View>, GoalChatError> {
+    ensure_scope_access(pool, acting, scope).await?;
+    let (project_id, product_id) = match scope {
+        OwnerScope::Project(id) => (Some(id), None),
+        OwnerScope::Product(id) => (None, Some(id)),
+    };
+    let rows: Vec<(Uuid, String, Uuid, i64, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT gc.id, gc.status, gc.goal_discussion_id, gc.revision, gd.created_at, gc.updated_at \
+           FROM goal_chat.goal_chat gc \
+           JOIN goal_chat.goal_discussion gd \
+             ON gd.tenant_id = gc.tenant_id AND gd.goal_chat_id = gc.id \
+            AND gd.id = gc.goal_discussion_id \
+          WHERE gc.tenant_id = $1 \
+            AND gc.owner_project_id IS NOT DISTINCT FROM $2 \
+            AND gc.owner_product_id IS NOT DISTINCT FROM $3 \
+          ORDER BY gc.updated_at DESC, gc.id DESC LIMIT 200",
+    )
+    .bind(acting.tenant_id)
+    .bind(project_id)
+    .bind(product_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(id,status,did,revision,created_at,updated_at)| {
+        GoalChatV04View {
+            id,
+            owner_scope: scope.as_ref(),
+            status,
+            goal_discussion_id: did,
+            collaboration_mode: "single_lead".to_string(),
+            revision,
+            created_at,
+            updated_at,
+        }
+    }).collect())
+}
+
+pub async fn list_subjects_v04(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    goal_chat_id: Uuid,
+) -> Result<Vec<SubjectView>, GoalChatError> {
+    authorized_goal_chat(pool, acting, goal_chat_id).await?;
+    let rows: Vec<SubjectRow> = sqlx::query_as(
+        "SELECT id, derived_from_subject_id, title, description, status, abolished_at, \
+                official_name_confirmed_by, official_name_confirmed_at, \
+                current_direction_child_subject_id, final_conclusion_child_subject_id, \
+                subject_discussion_id, created_at, updated_at \
+           FROM goal_chat.subject \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 \
+          ORDER BY created_at, id",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(Into::into).collect())
+}
+
 /// Return the GoalChat's one GoalDiscussion and all SubjectDiscussion summaries.
 /// Archived histories remain readable; writability is decided by write operations.
 pub async fn list_discussions(
