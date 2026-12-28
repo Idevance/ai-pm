@@ -1206,6 +1206,7 @@ pub async fn visible_discussion_history_rows(
     goal_chat_id: Uuid,
     discussion_kind: &str,
     discussion_id: Uuid,
+    through_sequence: i64,
     limit: i64,
 ) -> Result<Vec<super::MessageView>, GoalChatError> {
     let rows: Vec<super::MessageView> = sqlx::query_as(
@@ -1227,6 +1228,7 @@ pub async fn visible_discussion_history_rows(
     .bind(goal_chat_id)
     .bind(discussion_kind)
     .bind(discussion_id)
+    .bind(through_sequence)
     .bind(limit)
     .fetch_all(pool)
     .await?;
@@ -1766,6 +1768,7 @@ pub async fn render_discussion_context(
     goal_chat_id: Uuid,
     discussion_kind: &str,
     discussion_id: Uuid,
+    through_sequence: i64,
     limit: i64,
 ) -> Result<String, GoalChatError> {
     let rows: Vec<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>)> =
@@ -1803,6 +1806,7 @@ pub async fn render_discussion_context(
         .bind(goal_chat_id)
         .bind(discussion_kind)
         .bind(discussion_id)
+        .bind(through_sequence)
         .bind(limit.clamp(1, 100))
         .fetch_all(pool)
         .await?;
