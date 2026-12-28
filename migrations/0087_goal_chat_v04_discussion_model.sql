@@ -355,7 +355,13 @@ ALTER TABLE goal_chat.execution
         REFERENCES goal_chat.goal_discussion (tenant_id, goal_chat_id, id),
     ADD CONSTRAINT fk_execution_source_subject_discussion
         FOREIGN KEY (tenant_id, goal_chat_id, source_subject_discussion_id)
-        REFERENCES goal_chat.subject_discussion (tenant_id, goal_chat_id, id);
+        REFERENCES goal_chat.subject_discussion (tenant_id, goal_chat_id, id),
+    ADD CONSTRAINT fk_execution_source_message
+        FOREIGN KEY (tenant_id, goal_chat_id, source_discussion_kind, source_discussion_id,
+                     source_message_id, source_message_kind)
+        REFERENCES goal_chat.message
+            (tenant_id, goal_chat_id, timeline_discussion_kind, timeline_discussion_id,
+             id, message_kind);
 
 ALTER TABLE goal_chat.message
     ADD CONSTRAINT fk_message_execution_same_discussion
