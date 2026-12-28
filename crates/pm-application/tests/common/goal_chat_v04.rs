@@ -195,7 +195,7 @@ pub async fn list_subject_messages(
         acting,
         goal_chat_id,
         discussion_id,
-        limit,
+        Some(100),
         None,
         Some("message"),
     )
@@ -220,6 +220,9 @@ pub async fn list_subject_messages(
                 });
             }
         }
+    }
+    if let Some(limit) = limit {
+        items.truncate(limit.max(0) as usize);
     }
     Ok(MessagesPage {
         items,
