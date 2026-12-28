@@ -68,7 +68,7 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
     )
     .await
     .unwrap();
-    (gc.id, gc.current_subject_id, acting)
+    (gc.id, gc.subject_id, acting)
 }
 
 /// 种子一条真实 delivery.requirement（验收 1/2 的权威来源）。
@@ -266,7 +266,7 @@ async fn cross_scope_fixture(pool: &PgPool, code: &str) -> CrossScopeFixture {
     .await;
     CrossScopeFixture {
         goal_chat_id: gc.id,
-        subject_id: gc.current_subject_id,
+        subject_id: gc.subject_id,
         acting,
         project_a: boot_a.project_id,
         requirement_a,
@@ -516,7 +516,7 @@ async fn product_scope_resolves_only_formally_linked_projects(pool: PgPool) {
         &pool,
         &f.acting,
         gc.id,
-        gc.current_subject_id,
+        gc.subject_id,
         &ref_of("delivery", "requirement", &f.requirement_a.to_string()),
     )
     .await;
@@ -524,11 +524,11 @@ async fn product_scope_resolves_only_formally_linked_projects(pool: PgPool) {
         &pool,
         &f.acting,
         gc.id,
-        gc.current_subject_id,
+        gc.subject_id,
         &ref_of("delivery", "requirement", &f.requirement_b.to_string()),
     )
     .await;
-    let view = list_domain_objects(&pool, &f.acting, gc.id, gc.current_subject_id, &registry)
+    let view = list_domain_objects(&pool, &f.acting, gc.id, gc.subject_id, &registry)
         .await
         .unwrap();
     for entry in &view.objects {
@@ -554,7 +554,7 @@ async fn product_scope_resolves_only_formally_linked_projects(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let view = list_domain_objects(&pool, &f.acting, gc.id, gc.current_subject_id, &registry)
+    let view = list_domain_objects(&pool, &f.acting, gc.id, gc.subject_id, &registry)
         .await
         .unwrap();
     let a_entry = view
