@@ -912,7 +912,7 @@ pub async fn list_timeline(
                             WHEN m.timeline_discussion_kind = 'subject' AND s.status = 'abolished' THEN 'abolished' \\
                             WHEN m.timeline_discussion_kind = 'subject' AND sd.status = 'archived' THEN 'archived' \\
                             WHEN m.timeline_discussion_kind = 'subject' THEN 'active' \\
-                            ELSE gc.status END), \\
+                            WHEN m.timeline_discussion_kind = 'goal' AND gc.status = 'active' THEN 'active' ELSE 'archived' END), \\
                     'source_message', jsonb_build_object( \\
                         'id', m.id, 'sequence', m.sequence, \\
                         'speaker', CASE WHEN m.speaker = 'assistant' THEN 'team' ELSE m.speaker END, \\
@@ -1777,7 +1777,7 @@ pub async fn render_discussion_context(
                             WHEN source.timeline_discussion_kind = 'subject' AND source_subject.status = 'abolished' THEN 'abolished' \\
                             WHEN source.timeline_discussion_kind = 'subject' AND source_sd.status = 'archived' THEN 'archived' \\
                             WHEN source.timeline_discussion_kind = 'subject' THEN 'active' \\
-                            ELSE source_gc.status \\
+                            WHEN source_gc.status = 'active' THEN 'active' ELSE 'archived' \\
                         END \\
                     END \\
                FROM goal_chat.discussion_timeline_entry e \\
