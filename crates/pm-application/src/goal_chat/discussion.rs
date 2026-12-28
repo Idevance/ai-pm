@@ -1197,3 +1197,41 @@ pub async fn create_context_reference(
     tx.commit().await?;
     Ok(created)
 }
+
+
+/// Resolve a Discussion's own messages for Worker context. Subject lineage does
+/// not imply history inheritance in V0.4; explicit references are separate entries.
+pub async fn visible_discussion_history_rows(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    goal_chat_id: Uuid,
+    discussion_kind: &str,
+    discussion_id: Uuid,
+    limit: i64,
+) -> Result<Vec<super::MessageView>, GoalChatError> {
+    let rows: Vec<super::MessageView> = sqlx::query_as(
+        "SELECT m.id, m.sequence, COALESCE(s.id, '00000000-0000-0000-0000-000000000000'::uuid) AS subject_id, \\
+                m.speaker, m.message_kind, m.content, m.metadata, m.attachments, \\
+                m.actor_principal_id, m.created_at \\
+           FROM goal_chat.message m \\
+           LEFT JOIN goal_chat.subject_discussion sd \\
+             ON sd.tenant_id = m.tenant_id AND sd.goal_chat_id = m.goal_chat_id \\
+            AND sd.id = m.subject_discussion_id \\
+           LEFT JOIN goal_chat.subject s \\
+             ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \\
+            AND s.id = sd.subject_id \\
+          WHERE m.tenant_id = $1 AND m.goal_chat_id = $2 \\
+            AND m.timeline_discussion_kind = $3 AND m.timeline_discussion_id = $4 \\
+          ORDER BY m.sequence DESC LIMIT $5",
+    )
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .bind(discussion_kind)
+    .bind(discussion_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    let mut rows = rows;
+    rows.reverse();
+    Ok(rows)
+}
