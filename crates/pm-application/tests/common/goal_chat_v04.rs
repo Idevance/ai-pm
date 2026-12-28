@@ -226,3 +226,15 @@ pub async fn list_subject_messages(
         next_cursor: page.next_cursor,
     })
 }
+
+
+/// V0.4 has no GoalChat current-subject pointer. Kept only to make older tests
+/// explicit about their former selection step while their assertions are migrated.
+pub async fn select_subject(
+    _pool: &PgPool,
+    _acting: &ActingPrincipal<'_>,
+    _goal_chat_id: Uuid,
+    _subject_id: Uuid,
+) -> Result<(), GoalChatError> {
+    Ok(())
+}
