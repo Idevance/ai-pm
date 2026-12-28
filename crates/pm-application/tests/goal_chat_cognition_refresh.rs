@@ -76,7 +76,7 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
         acting,
         gc,
         CreateDerivedSubjectRequest {
-            parent_subject_id: parent,
+            derived_from_subject_id: parent,
             title: Some("ChildA".to_string()),
             description: None,
         },
@@ -88,7 +88,7 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
         acting,
         gc,
         CreateDerivedSubjectRequest {
-            parent_subject_id: parent,
+            derived_from_subject_id: parent,
             title: Some("ChildB".to_string()),
             description: None,
         },
