@@ -554,10 +554,6 @@ pub async fn append_discussion_message(
     if !req.metadata.is_object() || !req.attachments.is_array() {
         return Err(GoalChatError::Validation("invalid_message"));
     }
-    if !req.attachments.as_array().is_some_and(|items| items.is_empty()) {
-        return Err(GoalChatError::Validation("attachments_not_supported_yet"));
-    }
-
     authorized_goal_chat(pool, acting, goal_chat_id).await?;
 
     let mut tx = pool.begin().await?;
