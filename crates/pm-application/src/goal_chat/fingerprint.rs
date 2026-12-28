@@ -57,6 +57,54 @@ impl core::fmt::Display for FingerprintError {
     }
 }
 
+/// V0.4 message submission binds idempotency to a Discussion, not a legacy Conversation/Subject pair.
+pub const DISCUSSION_SUBMIT_CONTRACT: &str = "goal-chat-discussion-submit-v1";
+
+pub struct DiscussionSubmitFingerprintInput<'a> {
+    pub tenant_id: Uuid,
+    pub goal_chat_id: Uuid,
+    pub discussion_kind: &'a str,
+    pub discussion_id: Uuid,
+    pub actor_principal_id: Uuid,
+    pub content: &'a str,
+    pub metadata: &'a Value,
+    pub attachments: &'a Value,
+}
+
+pub fn discussion_submit_fingerprint(
+    input: &DiscussionSubmitFingerprintInput<'_>,
+) -> Result<[u8; 32], FingerprintError> {
+    if !matches!(input.discussion_kind, "goal" | "subject") {
+        return Err(FingerprintError::Canonicalization);
+    }
+    if !input.metadata.is_object() {
+        return Err(FingerprintError::MetadataNotObject);
+    }
+    if !input.attachments.is_array() {
+        return Err(FingerprintError::AttachmentsNotArray);
+    }
+    reject_out_of_range_numbers(input.metadata)?;
+    reject_out_of_range_numbers(input.attachments)?;
+
+    let envelope = serde_json::json!({
+        "contract": DISCUSSION_SUBMIT_CONTRACT,
+        "tenant_id": input.tenant_id.to_string(),
+        "goal_chat_id": input.goal_chat_id.to_string(),
+        "discussion_kind": input.discussion_kind,
+        "discussion_id": input.discussion_id.to_string(),
+        "actor_principal_id": input.actor_principal_id.to_string(),
+        "message_kind": "user",
+        "content": input.content,
+        "metadata": input.metadata,
+        "attachments": input.attachments,
+    });
+    let canonical = serde_json_canonicalizer::to_string(&envelope)
+        .map_err(|_| FingerprintError::Canonicalization)?;
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.as_bytes());
+    Ok(hasher.finalize().into())
+}
+
 /// 计算 `goal-chat-submit-v1` 提交指纹（SHA-256 32 字节）。
 ///
 /// 相同语义 envelope 必须得到相同 digest；任一绑定字段变化必须得到不同
