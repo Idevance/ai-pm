@@ -693,10 +693,6 @@ pub(crate) fn router() -> axum::Router<AppState> {
             get(list_subjects).post(create_subject),
         )
         .route(
-            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/select",
-            post(select_subject),
-        )
-        .route(
             "/v1/pm/goal-chats/{goal_chat_id}/goals",
             get(list_goals).post(create_goal),
         )
@@ -789,12 +785,4 @@ pub(crate) fn router() -> axum::Router<AppState> {
             post(mark_handoff_submitted),
         )
         .route("/v1/pm/goal-chat-outputs/discover", get(discover_outputs))
-        .route(
-            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/messages",
-            get(list_subject_messages),
-        )
-        .route(
-            "/v1/pm/goal-chats/{goal_chat_id}/messages",
-            post(append_message),
-        )
 }
