@@ -1257,3 +1257,143 @@ pub async fn get_discussion(
         archived_at,
     })
 }
+
+
+#[derive(Debug, Deserialize)]
+pub struct SetSubjectPointerRequest {
+    pub child_subject_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SubjectPointersView {
+    pub current_direction_child_subject_id: Option<Uuid>,
+    pub final_conclusion_child_subject_id: Option<Uuid>,
+}
+
+pub async fn set_subject_pointer(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    goal_chat_id: Uuid,
+    subject_id: Uuid,
+    child_subject_id: Option<Uuid>,
+    final_conclusion: bool,
+) -> Result<SubjectPointersView, GoalChatError> {
+    let (goal_status, _) = authorized_goal_chat(pool, acting, goal_chat_id).await?;
+    if goal_status != "active" {
+        return Err(GoalChatError::Conflict("goal_chat_not_active"));
+    }
+
+    let mut tx = pool.begin().await?;
+    let parent_status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.subject \\
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(subject_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match parent_status.as_deref() {
+        None => return Err(GoalChatError::NotFound("subject_not_found")),
+        Some("active") => {}
+        Some(_) => return Err(GoalChatError::Conflict("subject_not_active")),
+    }
+
+    if let Some(child_id) = child_subject_id {
+        let child: Option<(Option<Uuid>, String)> = sqlx::query_as(
+            "SELECT derived_from_subject_id, status FROM goal_chat.subject \\
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
+        )
+        .bind(acting.tenant_id)
+        .bind(goal_chat_id)
+        .bind(child_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((derived_from, child_status)) = child else {
+            return Err(GoalChatError::NotFound("subject_not_found"));
+        };
+        if derived_from != Some(subject_id) {
+            return Err(GoalChatError::Validation("pointer_target_not_direct_child"));
+        }
+        if child_status != "active" {
+            return Err(GoalChatError::Conflict("pointer_target_not_active"));
+        }
+    }
+
+    if final_conclusion {
+        sqlx::query(
+            "UPDATE goal_chat.subject SET final_conclusion_child_subject_id = $4, updated_at = now() \\
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+        )
+        .bind(acting.tenant_id)
+        .bind(goal_chat_id)
+        .bind(subject_id)
+        .bind(child_subject_id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query(
+            "UPDATE goal_chat.subject SET current_direction_child_subject_id = $4, updated_at = now() \\
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+        )
+        .bind(acting.tenant_id)
+        .bind(goal_chat_id)
+        .bind(subject_id)
+        .bind(child_subject_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let pointers: SubjectPointersView = sqlx::query_as(
+        "SELECT current_direction_child_subject_id, final_conclusion_child_subject_id \\
+           FROM goal_chat.subject WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(subject_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(pointers)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetSubjectNameRequest {
+    pub title: String,
+}
+
+pub async fn set_subject_name(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    goal_chat_id: Uuid,
+    subject_id: Uuid,
+    req: SetSubjectNameRequest,
+) -> Result<SubjectView, GoalChatError> {
+    let title = req.title.trim();
+    if title.is_empty() {
+        return Err(GoalChatError::Validation("invalid_subject"));
+    }
+    let (goal_status, _) = authorized_goal_chat(pool, acting, goal_chat_id).await?;
+    if goal_status != "active" {
+        return Err(GoalChatError::Conflict("goal_chat_not_active"));
+    }
+    let row: Option<SubjectRow> = sqlx::query_as(
+        "UPDATE goal_chat.subject \\
+            SET title = $4, official_name_confirmed_by = $5, \\
+                official_name_confirmed_at = now(), updated_at = now() \\
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 AND status = 'active' \\
+          RETURNING id, derived_from_subject_id, title, description, status, abolished_at, \\
+                    official_name_confirmed_by, official_name_confirmed_at, \\
+                    current_direction_child_subject_id, final_conclusion_child_subject_id, \\
+                    subject_discussion_id, created_at, updated_at",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(subject_id)
+    .bind(title)
+    .bind(acting.principal_id)
+    .fetch_optional(pool)
+    .await?;
+    row.map(Into::into)
+        .ok_or(GoalChatError::NotFound("subject_not_found"))
+}
