@@ -811,8 +811,7 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
         gc,
         CreateDerivedSubjectRequest {
             parent_subject_id: root,
-            obsolete_anchor_message_id: m1,
-            title: Some("方向A".to_string()),
+                        title: Some("方向A".to_string()),
             description: None,
         },
     )
@@ -825,8 +824,7 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
         gc,
         CreateDerivedSubjectRequest {
             parent_subject_id: root,
-            obsolete_anchor_message_id: m1,
-            title: Some("方向B".to_string()),
+                        title: Some("方向B".to_string()),
             description: None,
         },
     )
