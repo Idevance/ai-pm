@@ -450,7 +450,7 @@ async fn cancel_preserves_history_and_outputs(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(msgs["items"].as_array().unwrap().len(), 1);
+    assert_eq!(msgs["entries"].as_array().unwrap().len(), 1);
     let (status, out) = send(
         &pool,
         get(&format!("/v1/pm/goal-chats/{gc}/outputs/{output}")),
