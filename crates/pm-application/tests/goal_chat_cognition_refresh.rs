@@ -18,9 +18,10 @@ use pm_application::goal_chat::orchestration::{ModelMeta, TeamReplyModel};
 use pm_application::goal_chat::refresh::{
     claim_next_cognition_refresh, request_cognition_refresh, run_cognition_refresh,
 };
-use pm_application::goal_chat::{
-    append_user_message, create_goal_chat, fork_subject, ActingPrincipal, AppendMessageRequest,
-    CreateGoalChatRequest, ForkSubjectRequest, GoalChatError, OwnerScope,
+use pm_application::goal_chat::{ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope};
+mod common;
+use common::goal_chat_v04::{
+    append_user_message, create_goal_chat, fork_subject, AppendMessageRequest, ForkSubjectRequest,
 };
 use sqlx::{Acquire, PgPool};
 use uuid::Uuid;
