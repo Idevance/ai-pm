@@ -242,21 +242,21 @@ pub(crate) async fn create_output_tx(
     if !matches!(maturity, "draft" | "confirmed") {
         return Err(GoalChatError::Validation("invalid_output_maturity"));
     }
-    // 来源 Subject 必须属于同一 Goal-chat（复合 FK 兜底，这里给出可辨识错误）。
-    let subject_ok: Option<bool> = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM goal_chat.subject \
-              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3)",
+    // Output provenance is the SubjectDiscussion owned by the selected Subject.
+    let subject_discussion_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT subject_discussion_id FROM goal_chat.subject \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 AND status = 'active'",
     )
     .bind(tenant_id)
     .bind(goal_chat_id)
     .bind(req.source_subject_id)
-    .fetch_one(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
-    if !subject_ok.unwrap_or(false) {
-        return Err(GoalChatError::Validation("output_source_subject_not_found"));
-    }
-    // 每条来源消息：同 Goal-chat + 在 source Subject 可见 lineage 内（OUT-05）。
-    // 引用去重并保持入参顺序（ordinal）。
+    let subject_discussion_id =
+        subject_discussion_id.ok_or(GoalChatError::Validation("output_source_subject_not_found"))?;
+
+    // Sources must be owned by this SubjectDiscussion. Cross-Discussion content
+    // enters context only through explicit ContextReference entries.
     let mut seen = std::collections::HashSet::new();
     let mut ordered = Vec::new();
     for message_id in &req.source_message_ids {
@@ -265,42 +265,32 @@ pub(crate) async fn create_output_tx(
         }
     }
     for message_id in &ordered {
-        let exists: Option<bool> = sqlx::query_scalar(
+        let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM goal_chat.message \
-                  WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3)",
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 \
+                AND timeline_discussion_kind = 'subject' \
+                AND timeline_discussion_id = $4)",
         )
         .bind(tenant_id)
         .bind(goal_chat_id)
         .bind(message_id)
+        .bind(subject_discussion_id)
         .fetch_one(&mut *conn)
         .await?;
-        if !exists.unwrap_or(false) {
-            return Err(GoalChatError::Validation("output_source_message_not_found"));
-        }
-        if !message_visible_in_subject(
-            conn,
-            tenant_id,
-            goal_chat_id,
-            req.source_subject_id,
-            *message_id,
-        )
-        .await?
-        {
-            return Err(GoalChatError::Validation(
-                "output_source_message_not_visible",
-            ));
+        if !exists {
+            return Err(GoalChatError::Validation("output_source_message_not_visible"));
         }
     }
     let output_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO goal_chat.output \
-             (id, tenant_id, goal_chat_id, source_subject_id, title, content, maturity) \
+             (id, tenant_id, goal_chat_id, provenance_subject_discussion_id, title, content, maturity) \
           VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(output_id)
     .bind(tenant_id)
     .bind(goal_chat_id)
-    .bind(req.source_subject_id)
+    .bind(subject_discussion_id)
     .bind(title)
     .bind(content)
     .bind(maturity)
@@ -469,9 +459,16 @@ pub async fn get_output(
 ) -> Result<OutputView, GoalChatError> {
     load_goal_chat(pool, acting, goal_chat_id).await?;
     let row: OutputRow = sqlx::query_as(
-        "SELECT id, source_subject_id, title, content, maturity, retained_at, revision, \
-                created_at, updated_at \
-           FROM goal_chat.output WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+        "SELECT o.id, COALESCE(s.id, '00000000-0000-0000-0000-000000000000'::uuid) AS source_subject_id, \
+                o.title, o.content, o.maturity, o.retained_at, o.revision, o.created_at, o.updated_at \
+           FROM goal_chat.output o \
+           LEFT JOIN goal_chat.subject_discussion sd \
+             ON sd.tenant_id = o.tenant_id AND sd.goal_chat_id = o.goal_chat_id \
+            AND sd.id = o.provenance_subject_discussion_id \
+           LEFT JOIN goal_chat.subject s \
+             ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \
+            AND s.id = sd.subject_id \
+          WHERE o.tenant_id = $1 AND o.goal_chat_id = $2 AND o.id = $3",
     )
     .bind(acting.tenant_id)
     .bind(goal_chat_id)
@@ -526,12 +523,18 @@ pub async fn get_workspace(
         return Err(GoalChatError::NotFound("subject_not_found"));
     }
     let rows: Vec<OutputRow> = sqlx::query_as(
-        "SELECT id, source_subject_id, title, content, maturity, retained_at, revision, \
-                created_at, updated_at \
-           FROM goal_chat.output \
-          WHERE tenant_id = $1 AND goal_chat_id = $2 AND source_subject_id = $3 \
-            AND retained_at IS NOT NULL \
-          ORDER BY retained_at DESC, id DESC",
+        "SELECT o.id, s.id AS source_subject_id, o.title, o.content, o.maturity, o.retained_at, \
+                o.revision, o.created_at, o.updated_at \
+           FROM goal_chat.output o \
+           JOIN goal_chat.subject_discussion sd \
+             ON sd.tenant_id = o.tenant_id AND sd.goal_chat_id = o.goal_chat_id \
+            AND sd.id = o.provenance_subject_discussion_id \
+           JOIN goal_chat.subject s \
+             ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \
+            AND s.id = sd.subject_id \
+          WHERE o.tenant_id = $1 AND o.goal_chat_id = $2 AND s.id = $3 \
+            AND o.retained_at IS NOT NULL \
+          ORDER BY o.retained_at DESC, o.id DESC",
     )
     .bind(acting.tenant_id)
     .bind(goal_chat_id)
