@@ -273,25 +273,6 @@ pub async fn run_execution(
     run_single_lead_execution(pool, claimed, meta, model).await
 }
 
-/// 可见历史渲染（single_lead 与成员流共用同一格式；空历史占位一致）。
-fn render_history_block(history: &[MessageView]) -> String {
-    let mut rendered = String::with_capacity(4_096);
-    for message in history {
-        let speaker = if message.speaker == "user" {
-            "用户"
-        } else {
-            "团队"
-        };
-        rendered.push_str(&format!(
-            "[seq {}][id {}][{}] {}\n",
-            message.sequence, message.id, speaker, message.content
-        ));
-    }
-    if rendered.is_empty() {
-        rendered.push_str("（该主题尚无可见历史）\n");
-    }
-    rendered
-}
 
 async fn run_single_lead_execution(
     pool: &PgPool,
