@@ -67,7 +67,7 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
     )
     .await
     .unwrap();
-    (gc.id, gc.current_subject_id, acting)
+    (gc.id, gc.subject_id, acting)
 }
 
 /// Parent → (ChildA, ChildB)：先在 Parent 追加一条用户消息作 fork 锚点。
@@ -1262,7 +1262,7 @@ async fn cross_project_object_never_leaks_into_refresh_payload(pool: PgPool) {
     .await
     .unwrap();
     let gc = gc_view.id;
-    let subject = gc_view.current_subject_id;
+    let subject = gc_view.subject_id;
     seed_digest(&pool, acting.tenant_id, gc, subject, "base").await;
 
     let req_a = Uuid::new_v4();
@@ -1466,7 +1466,7 @@ async fn stale_leaked_previous_version_is_never_propagated(pool: PgPool) {
     .await
     .unwrap();
     let gc = gc_view.id;
-    let subject = gc_view.current_subject_id;
+    let subject = gc_view.subject_id;
     seed_digest(&pool, acting.tenant_id, gc, subject, "base").await;
 
     let req_a = Uuid::new_v4();
