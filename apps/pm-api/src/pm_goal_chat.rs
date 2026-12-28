@@ -90,6 +90,34 @@ async fn create_subject(
     }))))
 }
 
+async fn create_context_reference(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, discussion_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::discussion::CreateContextReferenceRequest>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let reference = goal_chat::discussion::create_context_reference(
+        &state.pool, &acting(&caller), goal_chat_id, discussion_id, body,
+    ).await?;
+    let status = if reference.existing { StatusCode::OK } else { StatusCode::CREATED };
+    Ok((status, Json(json!({ "reference": reference }))))
+}
+
+async fn list_context_references(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, discussion_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let page = goal_chat::discussion::list_timeline(
+        &state.pool, &acting(&caller), goal_chat_id, discussion_id,
+        Some(100), None, Some("context_reference"),
+    ).await?;
+    let references: Vec<serde_json::Value> = page.entries.into_iter()
+        .filter_map(|entry| entry.get("reference").cloned())
+        .collect();
+    Ok(Json(json!({ "references": references })))
+}
+
 async fn list_discussion_timeline(
     State(state): State<AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
@@ -710,6 +738,10 @@ pub(crate) fn router() -> axum::Router<AppState> {
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/discussions/{discussion_id}/timeline",
             get(list_discussion_timeline),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/discussions/{discussion_id}/context-references",
+            get(list_context_references).post(create_context_reference),
         )
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/subjects",
