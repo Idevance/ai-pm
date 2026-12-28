@@ -1777,6 +1777,7 @@ pub async fn render_discussion_context(
                     CASE WHEN e.entry_kind = 'message' THEN own.speaker ELSE source.speaker END, \\
                     CASE WHEN e.entry_kind = 'message' THEN own.content ELSE source.content END, \\
                     CASE WHEN e.entry_kind = 'context_reference' THEN source.timeline_discussion_kind END, \\
+                    CASE WHEN e.entry_kind = 'context_reference' THEN source_subject.title END, \\
                     CASE WHEN e.entry_kind = 'context_reference' THEN \\
                         CASE \\
                             WHEN source.timeline_discussion_kind = 'subject' AND source_subject.status = 'abolished' THEN 'abolished' \\
