@@ -73,6 +73,17 @@ async fn list_subjects(
     Ok(Json(json!({ "subjects": subjects })))
 }
 
+async fn get_discussion(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, discussion_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = goal_chat::discussion::get_discussion(
+        &state.pool, &acting(&caller), goal_chat_id, discussion_id,
+    ).await?;
+    Ok(Json(json!({ "discussion": view })))
+}
+
 async fn create_subject(
     State(state): State<AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
@@ -730,6 +741,10 @@ pub(crate) fn router() -> axum::Router<AppState> {
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/discussions",
             get(list_discussions),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/discussions/{discussion_id}",
+            get(get_discussion),
         )
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/discussions/{discussion_id}/messages",
