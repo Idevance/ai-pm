@@ -70,8 +70,8 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
     (gc.id, gc.subject_id, acting)
 }
 
-/// Parent → (ChildA, ChildB)：先在 Parent 追加一条用户消息作 fork 锚点。
-async fn fork_two_children(
+/// Parent → (ChildA, ChildB)：先在 Parent 追加一条用户消息作 Subject 派生依据。
+async fn create_two_derived_subjects(
     pool: &PgPool,
     acting: &ActingPrincipal<'_>,
     gc: Uuid,
@@ -97,8 +97,7 @@ async fn fork_two_children(
         gc,
         CreateDerivedSubjectRequest {
             parent_subject_id: parent,
-            obsolete_anchor_message_id: anchor.message.id,
-            title: Some("ChildA".to_string()),
+                        title: Some("ChildA".to_string()),
             description: None,
         },
     )
@@ -110,8 +109,7 @@ async fn fork_two_children(
         gc,
         CreateDerivedSubjectRequest {
             parent_subject_id: parent,
-            obsolete_anchor_message_id: anchor.message.id,
-            title: Some("ChildB".to_string()),
+                        title: Some("ChildB".to_string()),
             description: None,
         },
     )
@@ -255,7 +253,7 @@ async fn refresh_record(
 #[sqlx::test(migrations = "../../migrations")]
 async fn refresh_updates_only_current_subject(pool: PgPool) {
     let (gc, parent, acting) = fixture(&pool, "GC-CR-ISO").await;
-    let (child_a, child_b) = fork_two_children(&pool, &acting, gc, parent).await;
+    let (child_a, child_b) = create_two_derived_subjects(&pool, &acting, gc, parent).await;
     let parent_v = seed_digest(&pool, acting.tenant_id, gc, parent, "parent").await;
     let child_a_v = seed_digest(&pool, acting.tenant_id, gc, child_a, "childA").await;
     let child_b_v = seed_digest(&pool, acting.tenant_id, gc, child_b, "childB").await;
