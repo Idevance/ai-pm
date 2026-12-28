@@ -44,12 +44,15 @@ pub fn check_confirm_guard(state: &CutDraftGuardState) -> Result<(), ConfirmReje
             return Err(ConfirmReject::InvalidRevisionState);
         }
     }
-    // Design V0.2 §2.2 / AI-MAJOR-3: strict equality to the current draft
-    // revision is required whenever the draft was user-edited (also rejects
-    // stale reviews after any later edit/refresh/import).
-    if state.user_edited_revision.is_some()
-        && state.llm_reviewed_revision != Some(state.draft_revision)
-    {
+    // A recorded review binds to the exact draft revision it reviewed; any
+    // later content change invalidates it. User-edited drafts additionally
+    // require a review to exist at all.
+    let stale_review = state
+        .llm_reviewed_revision
+        .is_some_and(|reviewed| reviewed != state.draft_revision);
+    let missing_review_for_edited = state.user_edited_revision.is_some()
+        && state.llm_reviewed_revision != Some(state.draft_revision);
+    if stale_review || missing_review_for_edited {
         return Err(ConfirmReject::StaleLlmReview);
     }
     Ok(())
