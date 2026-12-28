@@ -655,7 +655,7 @@ pub async fn append_discussion_message(
     if let Some(row) = existing {
         let replay = row.actor_principal_id == Some(acting.principal_id)
             && row.speaker == "user"
-            && row.request_payload_fingerprint == fingerprint;
+            && row.request_payload_fingerprint.as_slice() == fingerprint.as_slice();
         if !replay {
             return Err(GoalChatError::Conflict("idempotency_conflict"));
         }
