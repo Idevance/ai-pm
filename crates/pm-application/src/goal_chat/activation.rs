@@ -9,7 +9,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::domain_object::{ensure_subject_in_goal_chat, DomainObjectRef};
@@ -54,7 +54,7 @@ impl ActivateDomainObjectRequest {
 }
 
 async fn upsert_activation(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     goal_chat_id: Uuid,
     subject_id: Uuid,
@@ -80,7 +80,7 @@ async fn upsert_activation(
     .bind(&r#ref.object_id)
     .bind(state)
     .bind(created_by)
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await?;
     Ok(ActivationView {
         r#ref: r#ref.clone(),
@@ -90,7 +90,64 @@ async fn upsert_activation(
     })
 }
 
-/// 绑定 DomainObjectRef 到 Subject（幂等 upsert 为 active）。
+/// 所有用户激活写入先锁 GoalChat，再检查 active 并在同一事务写入。
+/// 与 lifecycle::transition_to_terminal 共用 GoalChat 首锁，确保终态转换与
+/// activate/deactivate 串行化：终态先提交则写入 409；激活先提交则终态随后完成。
+async fn write_activation(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    goal_chat_id: Uuid,
+    subject_id: Uuid,
+    r#ref: &DomainObjectRef,
+    state: &str,
+) -> Result<ActivationView, GoalChatError> {
+    // 保留 OwnerScope / tenant 授权与统一不存在语义。
+    load_goal_chat(pool, acting, goal_chat_id).await?;
+
+    let mut tx = pool.begin().await?;
+    let goal_chat_status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.goal_chat \
+          WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(goal_chat_status) = goal_chat_status else {
+        return Err(GoalChatError::NotFound("goal_chat_not_found"));
+    };
+    if goal_chat_status != "active" {
+        return Err(GoalChatError::Conflict("goal_chat_not_active"));
+    }
+
+    let subject_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM goal_chat.subject \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3)",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(subject_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !subject_exists {
+        return Err(GoalChatError::NotFound("subject_not_found"));
+    }
+
+    let view = upsert_activation(
+        &mut tx,
+        acting.tenant_id,
+        goal_chat_id,
+        subject_id,
+        r#ref,
+        state,
+        acting.principal_id,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(view)
+}
+
+/// 绑定 DomainObjectRef 到 Subject（幂等 upsert 为 active；仅 active GoalChat 可写）。
 pub async fn activate_domain_object(
     pool: &PgPool,
     acting: &ActingPrincipal<'_>,
@@ -99,21 +156,10 @@ pub async fn activate_domain_object(
     body: ActivateDomainObjectRequest,
 ) -> Result<ActivationView, GoalChatError> {
     let r#ref = body.into_ref()?;
-    load_goal_chat(pool, acting, goal_chat_id).await?;
-    ensure_subject_in_goal_chat(pool, acting.tenant_id, goal_chat_id, subject_id).await?;
-    upsert_activation(
-        pool,
-        acting.tenant_id,
-        goal_chat_id,
-        subject_id,
-        &r#ref,
-        "active",
-        acting.principal_id,
-    )
-    .await
+    write_activation(pool, acting, goal_chat_id, subject_id, &r#ref, "active").await
 }
 
-/// 解绑（幂等 upsert 为 inactive；显式保留行，不删历史）。
+/// 解绑（幂等 upsert 为 inactive；显式保留行，不删历史；仅 active GoalChat 可写）。
 pub async fn deactivate_domain_object(
     pool: &PgPool,
     acting: &ActingPrincipal<'_>,
@@ -122,18 +168,7 @@ pub async fn deactivate_domain_object(
     body: ActivateDomainObjectRequest,
 ) -> Result<ActivationView, GoalChatError> {
     let r#ref = body.into_ref()?;
-    load_goal_chat(pool, acting, goal_chat_id).await?;
-    ensure_subject_in_goal_chat(pool, acting.tenant_id, goal_chat_id, subject_id).await?;
-    upsert_activation(
-        pool,
-        acting.tenant_id,
-        goal_chat_id,
-        subject_id,
-        &r#ref,
-        "inactive",
-        acting.principal_id,
-    )
-    .await
+    write_activation(pool, acting, goal_chat_id, subject_id, &r#ref, "inactive").await
 }
 
 /// 快照查询行（authority, object_type, object_id, state, created_at, updated_at）。
