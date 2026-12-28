@@ -96,6 +96,9 @@ pub(crate) struct PlanAssignmentIn {
 pub(crate) struct PlanWire {
     #[serde(rename = "need_members", alias = "needMembers")]
     pub need_members: bool,
+    /// 附录 A.1 的契约线字段（模型被要求输出的一句话理由）；解析期宽容保留，
+    /// 当前不落库、不参与校验（WP-F：显式标注未读，避免 dead_code 告警）。
+    #[allow(dead_code)]
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
@@ -174,7 +177,6 @@ pub(crate) struct MemberAssignmentRow {
 pub(crate) struct MemberCatalogRow {
     pub member_key: String,
     pub display_name: String,
-    pub display_name_en: String,
     pub role_contract: Value,
     pub enabled: bool,
 }
@@ -183,7 +185,6 @@ pub(crate) struct MemberCatalogRow {
 pub(crate) struct OwnerContext {
     pub tenant_id: Uuid,
     pub project_id: Option<Uuid>,
-    pub product_id: Option<Uuid>,
     pub created_by: Uuid,
 }
 
@@ -642,7 +643,7 @@ pub(crate) async fn fetch_member_catalog(
     pool: &PgPool,
 ) -> Result<Vec<MemberCatalogRow>, super::GoalChatError> {
     sqlx::query_as(
-        "SELECT member_key, display_name, display_name_en, role_contract, enabled \
+        "SELECT member_key, display_name, role_contract, enabled \
            FROM goal_chat.team_member \
           ORDER BY member_key",
     )
@@ -657,8 +658,8 @@ pub(crate) async fn fetch_owner_context(
     tenant_id: Uuid,
     goal_chat_id: Uuid,
 ) -> Result<OwnerContext, super::GoalChatError> {
-    let row: Option<(Option<Uuid>, Option<Uuid>, Uuid)> = sqlx::query_as(
-        "SELECT owner_project_id, owner_product_id, created_by \
+    let row: Option<(Option<Uuid>, Uuid)> = sqlx::query_as(
+        "SELECT owner_project_id, created_by \
            FROM goal_chat.goal_chat \
           WHERE tenant_id = $1 AND id = $2",
     )
@@ -666,10 +667,9 @@ pub(crate) async fn fetch_owner_context(
     .bind(goal_chat_id)
     .fetch_optional(pool)
     .await?;
-    row.map(|(project_id, product_id, created_by)| OwnerContext {
+    row.map(|(project_id, created_by)| OwnerContext {
         tenant_id,
         project_id,
-        product_id,
         created_by,
     })
     .ok_or(super::GoalChatError::NotFound("goal_chat_not_found"))

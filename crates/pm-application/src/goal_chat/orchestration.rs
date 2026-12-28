@@ -661,6 +661,11 @@ pub(crate) const MEMBER_LIFETIME_CALL_BUDGET: i64 = 12;
 /// 非 synthesis 调用发起前的预检阈值：`MAX(call_no) >= 11` → 不发起该调用
 ///（synthesis 豁免预检，保证 D7 最终回复）。
 pub(crate) const MEMBER_NON_SYNTHESIS_BUDGET_FLOOR: i64 = 11;
+/// 预算不变式：非 synthesis 门限必须小于生命周期总预算（差额留给 synthesis）。
+const _: () = assert!(
+    MEMBER_NON_SYNTHESIS_BUDGET_FLOOR < MEMBER_LIFETIME_CALL_BUDGET,
+    "MEMBER_NON_SYNTHESIS_BUDGET_FLOOR must leave room for synthesis within MEMBER_LIFETIME_CALL_BUDGET"
+);
 /// member_team Execution 总账（§10.1：首 claim 写入、重领不重置——T3 claim 扩展）。
 pub(crate) const EXECUTION_DEADLINE_SECS: i64 = 900;
 /// plan 每 claim 尝试上限（§7.2：≤2，含 1 次修正）。
