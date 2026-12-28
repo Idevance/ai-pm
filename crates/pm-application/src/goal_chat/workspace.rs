@@ -193,6 +193,8 @@ async fn get_goal(
 pub struct OutputRow {
     pub id: Uuid,
     pub source_subject_id: Uuid,
+    pub provenance_goal_discussion_id: Option<Uuid>,
+    pub provenance_subject_discussion_id: Option<Uuid>,
     pub title: String,
     pub content: String,
     pub maturity: String,
@@ -460,6 +462,7 @@ pub async fn get_output(
     load_goal_chat(pool, acting, goal_chat_id).await?;
     let row: OutputRow = sqlx::query_as(
         "SELECT o.id, COALESCE(s.id, '00000000-0000-0000-0000-000000000000'::uuid) AS source_subject_id, \
+                o.provenance_goal_discussion_id, o.provenance_subject_discussion_id, \
                 o.title, o.content, o.maturity, o.retained_at, o.revision, o.created_at, o.updated_at \
            FROM goal_chat.output o \
            LEFT JOIN goal_chat.subject_discussion sd \
@@ -523,7 +526,8 @@ pub async fn get_workspace(
         return Err(GoalChatError::NotFound("subject_not_found"));
     }
     let rows: Vec<OutputRow> = sqlx::query_as(
-        "SELECT o.id, s.id AS source_subject_id, o.title, o.content, o.maturity, o.retained_at, \
+        "SELECT o.id, s.id AS source_subject_id, o.provenance_goal_discussion_id, \
+                o.provenance_subject_discussion_id, o.title, o.content, o.maturity, o.retained_at, \
                 o.revision, o.created_at, o.updated_at \
            FROM goal_chat.output o \
            JOIN goal_chat.subject_discussion sd \
