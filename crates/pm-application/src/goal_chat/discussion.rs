@@ -250,8 +250,8 @@ pub async fn list_goal_chats_v04(
         OwnerScope::Project(id) => (Some(id), None),
         OwnerScope::Product(id) => (None, Some(id)),
     };
-    let rows: Vec<(Uuid, String, Uuid, i64, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT gc.id, gc.status, gc.goal_discussion_id, gc.revision, gd.created_at, gc.updated_at \
+    let rows: Vec<(Uuid, String, Uuid, String, i64, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT gc.id, gc.status, gc.goal_discussion_id, gc.collaboration_mode, gc.revision, gd.created_at, gc.updated_at \
            FROM goal_chat.goal_chat gc \
            JOIN goal_chat.goal_discussion gd \
              ON gd.tenant_id = gc.tenant_id AND gd.goal_chat_id = gc.id \
@@ -266,13 +266,13 @@ pub async fn list_goal_chats_v04(
     .bind(product_id)
     .fetch_all(pool)
     .await?;
-    Ok(rows.into_iter().map(|(id,status,did,revision,created_at,updated_at)| {
+    Ok(rows.into_iter().map(|(id,status,did,collaboration_mode,revision,created_at,updated_at)| {
         GoalChatV04View {
             id,
             owner_scope: scope.as_ref(),
             status,
             goal_discussion_id: did,
-            collaboration_mode: "single_lead".to_string(),
+            collaboration_mode,
             revision,
             created_at,
             updated_at,
