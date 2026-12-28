@@ -810,7 +810,7 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
         &acting,
         gc,
         CreateDerivedSubjectRequest {
-            parent_subject_id: root,
+            derived_from_subject_id: root,
                         title: Some("方向A".to_string()),
             description: None,
         },
@@ -823,7 +823,7 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
         &acting,
         gc,
         CreateDerivedSubjectRequest {
-            parent_subject_id: root,
+            derived_from_subject_id: root,
                         title: Some("方向B".to_string()),
             description: None,
         },
