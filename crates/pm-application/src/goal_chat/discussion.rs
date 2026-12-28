@@ -970,11 +970,16 @@ pub async fn list_timeline(
             .await?
         };
 
-        entries.push(serde_json::json!({
+        let mut item = serde_json::json!({
             "entry_kind": entry_kind,
-            "sequence": sequence,
-            if entry_kind == "message" { "message" } else { "reference" }: payload
-        }));
+            "sequence": sequence
+        });
+        if entry_kind == "message" {
+            item["message"] = payload;
+        } else {
+            item["reference"] = payload;
+        }
+        entries.push(item);
     }
 
     let next_cursor = if has_more {
