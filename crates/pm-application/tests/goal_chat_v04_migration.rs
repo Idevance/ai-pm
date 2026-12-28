@@ -99,4 +99,27 @@ async fn migration_0087_installs_v04_discussion_schema(pool: PgPool) {
         execution_source_binding,
         "Execution must remain bound to its source Message and Discussion"
     );
+    let timeline_append_function: bool = sqlx::query_scalar(
+        "SELECT to_regprocedure( \
+           'goal_chat.append_discussion_timeline_entry(uuid,uuid,uuid,text,uuid,text,uuid,uuid)' \
+         ) IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(timeline_append_function, "all timeline writes must use the shared append function");
+
+    let immutable_history_triggers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_trigger \
+          WHERE NOT tgisinternal \
+            AND tgname IN ( \
+              'trg_discussion_timeline_entry_immutable', \
+              'trg_context_reference_immutable', \
+              'trg_discussion_message_immutable')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(immutable_history_triggers, 3, "discussion history must be append-only");
+
 }
