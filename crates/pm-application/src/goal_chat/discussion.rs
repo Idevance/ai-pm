@@ -747,6 +747,7 @@ pub async fn append_discussion_message(
         .bind(discussion_id)
         .bind(goal_discussion_id)
         .bind(subject_discussion_id)
+        .bind(sequence)
         .fetch_one(&mut *tx)
         .await?;
 
