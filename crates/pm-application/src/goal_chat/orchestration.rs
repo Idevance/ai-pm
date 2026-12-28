@@ -1512,7 +1512,7 @@ async fn run_single_member_task(
     fence: &member::Fence,
     claimed: &super::execution::ClaimedExecution,
     owner: member::OwnerContext,
-    history: &[MessageView],
+    _history: &[MessageView],
     completed_rows: &[member::MemberAssignmentRow],
     catalog: &[member::MemberCatalogRow],
     row: &member::MemberAssignmentRow,
