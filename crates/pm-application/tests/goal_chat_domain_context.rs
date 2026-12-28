@@ -21,9 +21,9 @@ use pm_application::goal_chat::cognition::{
 use pm_application::goal_chat::domain_object::{
     get_domain_object, list_domain_objects, DomainObjectRef, DomainObjectScope, ResolverRegistry,
 };
-use pm_application::goal_chat::{
-    create_goal_chat, ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
-};
+use pm_application::goal_chat::{ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope};
+mod common;
+use common::goal_chat_v04::create_goal_chat;
 use sqlx::PgPool;
 use uuid::Uuid;
 
