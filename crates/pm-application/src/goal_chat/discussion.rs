@@ -897,7 +897,14 @@ pub async fn list_timeline(
                     'metadata', m.metadata, 'attachments', m.attachments, \\
                     'actor_principal_id', m.actor_principal_id, 'created_at', m.created_at, \\
                     'execution_id', m.execution_id) \\
-                   FROM goal_chat.message m WHERE m.timeline_entry_id = $1",
+                   FROM goal_chat.message m \
+                   LEFT JOIN goal_chat.subject_discussion sd \
+                     ON sd.tenant_id = m.tenant_id AND sd.goal_chat_id = m.goal_chat_id \
+                    AND sd.id = m.subject_discussion_id \
+                   LEFT JOIN goal_chat.subject s \
+                     ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \
+                    AND s.id = sd.subject_id \
+                  WHERE m.timeline_entry_id = $1",
             )
             .bind(entry_id)
             .fetch_one(pool)
@@ -1093,7 +1100,7 @@ pub async fn create_context_reference(
                         WHEN m.timeline_discussion_kind = 'subject' THEN 'active' \
                         WHEN m.timeline_discussion_kind = 'goal' AND gc.status = 'active' THEN 'active' ELSE 'archived' END) AS source_discussion, \
                 jsonb_build_object( \
-                    'id', m.id, 'sequence', m.sequence, \
+                    'id', m.id, 'sequence', m.sequence, 'subject_id', s.id, \
                     'speaker', CASE WHEN m.speaker = 'assistant' THEN 'team' ELSE m.speaker END, \
                     'message_kind', m.message_kind, 'content', m.content, \
                     'metadata', m.metadata, 'attachments', m.attachments, \
@@ -1171,7 +1178,7 @@ pub async fn create_context_reference(
                         WHEN m.timeline_discussion_kind = 'subject' THEN 'active' \
                         WHEN m.timeline_discussion_kind = 'goal' AND gc.status = 'active' THEN 'active' ELSE 'archived' END) AS source_discussion, \
                 jsonb_build_object( \
-                    'id', m.id, 'sequence', m.sequence, \
+                    'id', m.id, 'sequence', m.sequence, 'subject_id', s.id, \
                     'speaker', CASE WHEN m.speaker = 'assistant' THEN 'team' ELSE m.speaker END, \
                     'message_kind', m.message_kind, 'content', m.content, \
                     'metadata', m.metadata, 'attachments', m.attachments, \
