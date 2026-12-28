@@ -99,6 +99,19 @@ async fn migration_0087_installs_v04_discussion_schema(pool: PgPool) {
         execution_source_binding,
         "Execution must remain bound to its source Message and Discussion"
     );
+    let execution_context_snapshot: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
+          WHERE table_schema = 'goal_chat' AND table_name = 'execution' \
+            AND column_name = 'context_sequence' AND is_nullable = 'NO')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        execution_context_snapshot,
+        "Execution must persist its submission-time Discussion context boundary"
+    );
+
     let timeline_append_function: bool = sqlx::query_scalar(
         "SELECT to_regprocedure( \
            'goal_chat.append_discussion_timeline_entry(uuid,uuid,uuid,text,uuid,text,uuid,uuid)' \
