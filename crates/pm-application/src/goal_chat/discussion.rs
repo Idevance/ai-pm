@@ -641,7 +641,7 @@ pub async fn append_discussion_message(
              ON e.tenant_id = m.tenant_id AND e.goal_chat_id = m.goal_chat_id \\
             AND e.source_message_id = m.id \\
           WHERE m.tenant_id = $1 AND m.goal_chat_id = $2 \\
-            AND m.timeline_discussion_kind = $3 AND m.timeline_discussion_id = $4 \\
+            AND m.timeline_discussion_kind = $3 AND m.timeline_discussion_id = $4 AND m.sequence <= $5 \\
             AND m.client_submission_id = $5 AND m.message_kind = 'user'",
     )
     .bind(acting.tenant_id)
@@ -1222,7 +1222,7 @@ pub async fn visible_discussion_history_rows(
             AND s.id = sd.subject_id \\
           WHERE m.tenant_id = $1 AND m.goal_chat_id = $2 \\
             AND m.timeline_discussion_kind = $3 AND m.timeline_discussion_id = $4 \\
-          ORDER BY m.sequence DESC LIMIT $5",
+          ORDER BY m.sequence DESC LIMIT $6",
     )
     .bind(tenant_id)
     .bind(goal_chat_id)
@@ -1799,8 +1799,8 @@ pub async fn render_discussion_context(
                LEFT JOIN goal_chat.goal_chat source_gc \\
                  ON source_gc.tenant_id = source.tenant_id AND source_gc.id = source.goal_chat_id \\
               WHERE e.tenant_id = $1 AND e.goal_chat_id = $2 \\
-                AND e.discussion_kind = $3 AND e.discussion_id = $4 \\
-              ORDER BY e.sequence DESC LIMIT $5",
+                AND e.discussion_kind = $3 AND e.discussion_id = $4 AND e.sequence <= $5 \\
+              ORDER BY e.sequence DESC LIMIT $6",
         )
         .bind(tenant_id)
         .bind(goal_chat_id)
