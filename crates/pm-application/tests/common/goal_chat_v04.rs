@@ -49,7 +49,7 @@ pub struct AppendOutcome {
 }
 
 pub struct CreateDerivedSubjectRequest {
-    pub parent_subject_id: Uuid,
+    pub derived_from_subject_id: Uuid,
     pub title: Option<String>,
     pub description: Option<String>,
 }
@@ -159,7 +159,7 @@ pub async fn create_derived_subject(
         acting,
         goal_chat_id,
         CreateSubjectRequest {
-            derived_from_subject_id: Some(req.parent_subject_id),
+            derived_from_subject_id: Some(req.derived_from_subject_id),
             title: req.title,
             description: req.description,
             client_request_id: None,
