@@ -314,7 +314,7 @@ pub async fn load_goal_chat(
     goal_chat_id: Uuid,
 ) -> Result<GoalChatRecord, GoalChatError> {
     let record: GoalChatRecord = sqlx::query_as(
-        "SELECT id, owner_project_id, owner_product_id, status, current_subject_id, \
+        "SELECT id, owner_project_id, owner_product_id, status, goal_discussion_id AS current_subject_id, \
                 collaboration_mode, revision, created_at, updated_at \
            FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
     )
