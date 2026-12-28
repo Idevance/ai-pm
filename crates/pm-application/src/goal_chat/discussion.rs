@@ -1003,3 +1003,193 @@ pub async fn list_timeline(
         has_more,
     })
 }
+
+
+#[derive(Debug, Deserialize)]
+pub struct CreateContextReferenceRequest {
+    pub source_message_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ContextReferenceCreated {
+    pub id: Uuid,
+    pub sequence: i64,
+    pub source_message_id: Uuid,
+    pub created_by: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub existing: bool,
+}
+
+/// Add a persistent reference to a message in another Discussion in the same GoalChat.
+/// The source Message remains owned by its original Discussion and is never copied.
+pub async fn create_context_reference(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    goal_chat_id: Uuid,
+    target_discussion_id: Uuid,
+    req: CreateContextReferenceRequest,
+) -> Result<ContextReferenceCreated, GoalChatError> {
+    authorized_goal_chat(pool, acting, goal_chat_id).await?;
+
+    let mut tx = pool.begin().await?;
+    let goal_status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.goal_chat \\
+          WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if goal_status.as_deref() != Some("active") {
+        return Err(GoalChatError::Conflict("goal_chat_not_active"));
+    }
+
+    let (target_kind, target_goal_id, target_subject_id) =
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM goal_chat.goal_discussion \\
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE)",
+        )
+        .bind(acting.tenant_id)
+        .bind(goal_chat_id)
+        .bind(target_discussion_id)
+        .fetch_one(&mut *tx)
+        .await?
+        {
+            ("goal", Some(target_discussion_id), None)
+        } else {
+            let target: Option<(Uuid, String)> = sqlx::query_as(
+                "SELECT s.id, s.status \\
+                   FROM goal_chat.subject_discussion sd \\
+                   JOIN goal_chat.subject s \\
+                     ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \\
+                    AND s.id = sd.subject_id \\
+                  WHERE sd.tenant_id = $1 AND sd.goal_chat_id = $2 AND sd.id = $3 \\
+                  FOR UPDATE OF s",
+            )
+            .bind(acting.tenant_id)
+            .bind(goal_chat_id)
+            .bind(target_discussion_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let (subject_id, subject_status) =
+                target.ok_or(GoalChatError::NotFound("discussion_not_found"))?;
+            let sd_status: Option<String> = sqlx::query_scalar(
+                "SELECT status FROM goal_chat.subject_discussion \\
+                  WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
+            )
+            .bind(acting.tenant_id)
+            .bind(goal_chat_id)
+            .bind(target_discussion_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if subject_status != "active" || sd_status.as_deref() != Some("active") {
+                return Err(GoalChatError::Conflict("discussion_archived"));
+            }
+            ("subject", None, Some(target_discussion_id))
+        };
+
+    let source: Option<(String, Uuid)> = sqlx::query_as(
+        "SELECT timeline_discussion_kind, timeline_discussion_id \\
+           FROM goal_chat.message \\
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(req.source_message_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (source_kind, source_discussion_id) =
+        source.ok_or(GoalChatError::NotFound("message_not_found"))?;
+
+    if source_kind == target_kind && source_discussion_id == target_discussion_id {
+        return Err(GoalChatError::Validation("invalid_context_reference"));
+    }
+
+    let existing: Option<ContextReferenceCreated> = sqlx::query_as(
+        "SELECT id, sequence, source_message_id, created_by, created_at, true AS existing \\
+           FROM goal_chat.context_reference \\
+          WHERE tenant_id = $1 AND goal_chat_id = $2 \\
+            AND target_discussion_kind = $3 AND target_discussion_id = $4 \\
+            AND source_message_id = $5",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(target_kind)
+    .bind(target_discussion_id)
+    .bind(req.source_message_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(existing) = existing {
+        tx.commit().await?;
+        return Ok(existing);
+    }
+
+    let sequence: i64 = if target_kind == "goal" {
+        sqlx::query_scalar(
+            "UPDATE goal_chat.goal_discussion SET next_sequence = next_sequence + 1 \\
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 \\
+              RETURNING next_sequence",
+        )
+        .bind(acting.tenant_id)
+        .bind(goal_chat_id)
+        .bind(target_discussion_id)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "UPDATE goal_chat.subject_discussion SET next_sequence = next_sequence + 1 \\
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 AND status = 'active' \\
+              RETURNING next_sequence",
+        )
+        .bind(acting.tenant_id)
+        .bind(goal_chat_id)
+        .bind(target_discussion_id)
+        .fetch_one(&mut *tx)
+        .await?
+    };
+
+    let reference_id = Uuid::new_v4();
+    let entry_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO goal_chat.discussion_timeline_entry \\
+             (id, tenant_id, goal_chat_id, discussion_kind, discussion_id, \\
+              goal_discussion_id, subject_discussion_id, sequence, entry_kind, context_reference_id) \\
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'context_reference', $9)",
+    )
+    .bind(entry_id)
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(target_kind)
+    .bind(target_discussion_id)
+    .bind(target_goal_id)
+    .bind(target_subject_id)
+    .bind(sequence)
+    .bind(reference_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let created: ContextReferenceCreated = sqlx::query_as(
+        "INSERT INTO goal_chat.context_reference \\
+             (id, tenant_id, goal_chat_id, timeline_entry_id, target_discussion_kind, \\
+              target_discussion_id, target_goal_discussion_id, target_subject_discussion_id, \\
+              sequence, source_message_id, created_by) \\
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \\
+          RETURNING id, sequence, source_message_id, created_by, created_at, false AS existing",
+    )
+    .bind(reference_id)
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(entry_id)
+    .bind(target_kind)
+    .bind(target_discussion_id)
+    .bind(target_goal_id)
+    .bind(target_subject_id)
+    .bind(sequence)
+    .bind(req.source_message_id)
+    .bind(acting.principal_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(created)
+}
