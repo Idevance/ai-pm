@@ -902,9 +902,9 @@ pub async fn list_timeline(
         "SELECT id, entry_kind, sequence \\
            FROM goal_chat.discussion_timeline_entry \\
           WHERE tenant_id = $1 AND goal_chat_id = $2 \\
-            AND discussion_id = $3 AND sequence > $4 \\
-            AND ($5::text IS NULL OR entry_kind = $5) \\
-          ORDER BY sequence ASC LIMIT $6",
+            AND discussion_kind = $3 AND discussion_id = $4 AND sequence > $5 \\
+            AND ($6::text IS NULL OR entry_kind = $6) \\
+          ORDER BY sequence ASC LIMIT $7",
     )
     .bind(acting.tenant_id)
     .bind(goal_chat_id)
