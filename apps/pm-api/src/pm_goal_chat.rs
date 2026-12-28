@@ -90,6 +90,23 @@ async fn create_subject(
     }))))
 }
 
+async fn append_discussion_message(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, discussion_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::discussion::AppendDiscussionMessageRequest>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let outcome = goal_chat::discussion::append_discussion_message(
+        &state.pool, &acting(&caller), goal_chat_id, discussion_id, body,
+    ).await?;
+    let status = if outcome.replay { StatusCode::OK } else { StatusCode::CREATED };
+    Ok((status, Json(json!({
+        "message": outcome.message,
+        "execution": outcome.execution,
+        "replay": outcome.replay
+    }))))
+}
+
 async fn list_discussions(
     State(state): State<AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
@@ -666,6 +683,10 @@ pub(crate) fn router() -> axum::Router<AppState> {
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/discussions",
             get(list_discussions),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/discussions/{discussion_id}/messages",
+            post(append_discussion_message),
         )
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/subjects",
