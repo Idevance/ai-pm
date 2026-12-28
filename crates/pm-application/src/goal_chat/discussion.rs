@@ -875,20 +875,23 @@ pub async fn list_timeline(
         effective_kind = parsed.k;
     }
 
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM goal_chat.goal_discussion \\
-          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3) \\
-         OR EXISTS (SELECT 1 FROM goal_chat.subject_discussion \\
-          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3)",
+    let discussion_kind: Option<String> = sqlx::query_scalar(
+        "SELECT 'goal'::text WHERE EXISTS ( \
+             SELECT 1 FROM goal_chat.goal_discussion \
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3) \
+         UNION ALL \
+         SELECT 'subject'::text WHERE EXISTS ( \
+             SELECT 1 FROM goal_chat.subject_discussion \
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3) \
+         LIMIT 1",
     )
     .bind(acting.tenant_id)
     .bind(goal_chat_id)
     .bind(discussion_id)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await?;
-    if !exists {
-        return Err(GoalChatError::NotFound("discussion_not_found"));
-    }
+    let discussion_kind = discussion_kind
+        .ok_or(GoalChatError::NotFound("discussion_not_found"))?;
 
     let filter_kind = if effective_kind == "all" {
         None
@@ -905,6 +908,7 @@ pub async fn list_timeline(
     )
     .bind(acting.tenant_id)
     .bind(goal_chat_id)
+    .bind(&discussion_kind)
     .bind(discussion_id)
     .bind(after_sequence)
     .bind(filter_kind)
