@@ -203,7 +203,7 @@ async fn v04_discussions_references_and_subject_lifecycle(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "body: {reference}");
-    assert_eq!(reference["reference"]["source_message_id"], source_message_id.to_string());
+    assert_eq!(reference["reference"]["source_message"]["id"], source_message_id.to_string());
 
     let (status, reference_replay) = send(
         &pool,
