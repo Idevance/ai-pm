@@ -79,6 +79,8 @@ pub struct ClaimedExecution {
     /// Discussion that owns the source Message.
     pub source_discussion_kind: String,
     pub source_discussion_id: Uuid,
+    /// Sequence boundary captured atomically with the source user Message.
+    pub context_sequence: i64,
     /// Nil for GoalDiscussion; populated for SubjectDiscussion.
     pub source_subject_id: Uuid,
     pub source_message_id: Uuid,
@@ -259,7 +261,7 @@ async fn try_claim_one(
     let token_hash = hash_token(&lease_token);
     // collaboration_mode 属于 goal_chat.goal_chat（上方 SELECT 已读入本地变量）；
     // 本 UPDATE 目标是 goal_chat.execution，其上无该列，不得进入 RETURNING。
-    let updated: Option<(i64, DateTime<Utc>, String, Uuid, Option<Uuid>, Uuid, i32)> = sqlx::query_as(
+    let updated: Option<(i64, DateTime<Utc>, String, Uuid, i64, Option<Uuid>, Uuid, i32)> = sqlx::query_as(
         "UPDATE goal_chat.execution \
             SET status = 'running', \
                 claim_generation = claim_generation + 1, \
@@ -276,7 +278,7 @@ async fn try_claim_one(
           WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
             AND status IN ('queued', 'running') \
           RETURNING claim_generation, lease_expires_at, source_discussion_kind, \
-                    source_discussion_id, source_subject_discussion_id, \
+                    source_discussion_id, context_sequence, source_subject_discussion_id, \
                     source_message_id, attempt_count",
     )
     .bind(tenant_id)
@@ -289,7 +291,7 @@ async fn try_claim_one(
     .bind(i64::from(EXECUTION_DEADLINE_SECS))
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((generation, expires_at, discussion_kind, discussion_id, subject_discussion_id, message_id, attempt)) = updated else {
+    let Some((generation, expires_at, discussion_kind, discussion_id, context_sequence, subject_discussion_id, message_id, attempt)) = updated else {
         return Ok(None);
     };
     let source_subject_id = if let Some(subject_discussion_id) = subject_discussion_id {
@@ -315,6 +317,7 @@ async fn try_claim_one(
         lease_expires_at: expires_at,
         source_discussion_kind: discussion_kind.clone(),
         source_discussion_id: discussion_id,
+        context_sequence,
         source_subject_id,
         source_message_id: message_id,
         attempt_count: attempt,
