@@ -8,6 +8,9 @@ use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::goal_chat::execution::{
     self, FailureDisposition, FencingError, FinalReply, LEASE_SECS,
 };
+use pm_application::goal_chat::discussion::{
+    self, CreateContextReferenceRequest, CreateSubjectRequest,
+};
 use pm_application::goal_chat::workspace;
 use pm_application::goal_chat::{ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope};
 mod common;
@@ -1237,4 +1240,87 @@ async fn fail_execution_rejects_expired_lease(pool: sqlx::PgPool) {
     assert_eq!(status, "running");
     assert_eq!(code, None);
     assert!(has_hash);
+}
+
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn execution_context_sequence_excludes_references_added_after_submission(pool: PgPool) {
+    let (gc, target_subject, acting) = fixture(&pool, "GC-EXEC-CONTEXT-SNAPSHOT").await;
+    let (source_subject, _) = discussion::create_subject(
+        &pool,
+        &acting,
+        gc,
+        CreateSubjectRequest {
+            derived_from_subject_id: Some(target_subject),
+            title: Some("Reference source".to_string()),
+            description: None,
+            client_request_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let (target_message_id, target_execution_id) =
+        submit_message(&pool, &acting, gc, target_subject).await;
+    let (source_message_id, _source_execution_id) =
+        submit_message(&pool, &acting, gc, source_subject.id).await;
+
+    let target_discussion_id: Uuid = sqlx::query_scalar(
+        "SELECT subject_discussion_id FROM goal_chat.subject \\
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+    )
+    .bind(acting.tenant_id)
+    .bind(gc)
+    .bind(target_subject)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let reference = discussion::create_context_reference(
+        &pool,
+        &acting,
+        gc,
+        target_discussion_id,
+        CreateContextReferenceRequest {
+            source_message_id,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(reference.sequence, 2, "reference follows the submitted user message");
+
+    let claimed = execution::claim_next(&pool, "snapshot-worker", 10).await.unwrap();
+    let target_claim = claimed
+        .iter()
+        .find(|item| item.execution_id == target_execution_id)
+        .expect("target execution should be claimable");
+    assert_eq!(target_claim.context_sequence, 1);
+
+    let frozen_context = discussion::render_discussion_context(
+        &pool,
+        acting.tenant_id,
+        gc,
+        "subject",
+        target_discussion_id,
+        target_claim.context_sequence,
+        40,
+    )
+    .await
+    .unwrap();
+    assert!(frozen_context.contains(&target_message_id.to_string()) == false);
+    assert!(frozen_context.contains("触发执行"));
+    assert!(!frozen_context.contains("Reference source"));
+
+    let current_context = discussion::render_discussion_context(
+        &pool,
+        acting.tenant_id,
+        gc,
+        "subject",
+        target_discussion_id,
+        reference.sequence,
+        40,
+    )
+    .await
+    .unwrap();
+    assert!(current_context.contains("Reference source"));
 }
