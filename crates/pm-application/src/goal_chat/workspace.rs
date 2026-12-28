@@ -12,7 +12,7 @@
 //!   LLM 维护的最新摘要，不是权威 Domain Object（HCI-24）。
 //! - 写操作要求 Goal-chat Active（终态保护 HCI-23）；授权同 S1 口径。
 
-use super::{load_goal_chat, message_visible_in_subject, ActingPrincipal, GoalChatError};
+use super::{load_goal_chat, ActingPrincipal, GoalChatError};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
