@@ -687,50 +687,20 @@ pub async fn append_discussion_message(
         return Err(GoalChatError::Conflict("discussion_execution_conflict"));
     }
 
-    let sequence: i64 = if discussion_kind == "goal" {
-        sqlx::query_scalar(
-            "UPDATE goal_chat.goal_discussion SET next_sequence = next_sequence + 1 \\
-              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 \\
-              RETURNING next_sequence",
-        )
-        .bind(acting.tenant_id)
-        .bind(goal_chat_id)
-        .bind(discussion_id)
-        .fetch_one(&mut *tx)
-        .await?
-    } else {
-        sqlx::query_scalar(
-            "UPDATE goal_chat.subject_discussion SET next_sequence = next_sequence + 1 \\
-              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 AND status = 'active' \\
-              RETURNING next_sequence",
-        )
-        .bind(acting.tenant_id)
-        .bind(goal_chat_id)
-        .bind(discussion_id)
-        .fetch_one(&mut *tx)
-        .await?
-    };
-
     let message_id = Uuid::new_v4();
     let execution_id = Uuid::new_v4();
     let timeline_entry_id = Uuid::new_v4();
-
-    sqlx::query(
-        "INSERT INTO goal_chat.discussion_timeline_entry \\
-             (id, tenant_id, goal_chat_id, discussion_kind, discussion_id, \\
-              goal_discussion_id, subject_discussion_id, sequence, entry_kind, message_id) \\
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'message', $9)",
+    let sequence: i64 = sqlx::query_scalar(
+        "SELECT goal_chat.append_discussion_timeline_entry( \
+            $1, $2, $3, $4, $5, 'message', $6, NULL)",
     )
     .bind(timeline_entry_id)
     .bind(acting.tenant_id)
     .bind(goal_chat_id)
     .bind(discussion_kind)
     .bind(discussion_id)
-    .bind(goal_discussion_id)
-    .bind(subject_discussion_id)
-    .bind(sequence)
     .bind(message_id)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
 
     let created_at: DateTime<Utc> = sqlx::query_scalar(
