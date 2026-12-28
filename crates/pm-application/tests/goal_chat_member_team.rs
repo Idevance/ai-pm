@@ -24,6 +24,7 @@ use pm_application::goal_chat::{
 };
 use sqlx::PgPool;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
@@ -110,6 +111,7 @@ struct ScriptedModel {
     responses: Arc<Mutex<Vec<String>>>,
     failures: Arc<Mutex<Vec<ModelFailure>>>,
     captured: Arc<Mutex<Vec<Vec<String>>>>,
+    usage: Arc<Mutex<(Option<i64>, Option<i64>)>>,
 }
 
 impl ScriptedModel {
@@ -119,7 +121,14 @@ impl ScriptedModel {
             responses: Arc::new(Mutex::new(Vec::new())),
             failures: Arc::new(Mutex::new(Vec::new())),
             captured: Arc::new(Mutex::new(Vec::new())),
+            usage: Arc::new(Mutex::new((None, None))),
         }
+    }
+
+    /// 注入每次成功调用的 usage（None = 保持既有的「不返回 usage」语义）。
+    fn with_usage(mut self, prompt_tokens: i64, completion_tokens: i64) -> Self {
+        *self.usage.lock().unwrap() = (Some(prompt_tokens), Some(completion_tokens));
+        self
     }
 
     fn push(mut self, response: &str) -> Self {
@@ -165,8 +174,96 @@ impl TeamReplyModel for ScriptedModel {
         if responses.is_empty() {
             panic!("[{}] 脚本耗尽：出现未预期的模型调用", self.label);
         }
+        let (usage_prompt_tokens, usage_completion_tokens) = *self.usage.lock().unwrap();
         Ok(pm_application::goal_chat::orchestration::ModelCompletion {
             content: responses.remove(0),
+            usage_prompt_tokens,
+            usage_completion_tokens,
+        })
+    }
+}
+
+/// 并发观测模型（N-05 矩阵 2）：记录进入/退出事件的全局顺序与同时在飞峰值，
+/// 用短暂 sleep 让同一波次内并发调用的重叠可观测（当前线程 runtime 下也会让出）。
+#[derive(Clone, Default)]
+struct ConcurrencyTracker {
+    in_flight: Arc<AtomicUsize>,
+    max_in_flight: Arc<AtomicUsize>,
+    events: Arc<Mutex<Vec<String>>>,
+}
+
+impl ConcurrencyTracker {
+    fn enter(&self, label: &str) {
+        let current = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_in_flight.fetch_max(current, Ordering::SeqCst);
+        self.events.lock().unwrap().push(format!("enter:{label}"));
+    }
+
+    fn leave(&self, label: &str) {
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        self.events.lock().unwrap().push(format!("leave:{label}"));
+    }
+
+    fn max(&self) -> usize {
+        self.max_in_flight.load(Ordering::SeqCst)
+    }
+
+    fn events_snapshot(&self) -> Vec<String> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+#[derive(Clone)]
+struct ProbeModel {
+    label: &'static str,
+    output: String,
+    delay: Duration,
+    tracker: ConcurrencyTracker,
+    captured: Arc<Mutex<Vec<Vec<String>>>>,
+}
+
+impl ProbeModel {
+    fn new(
+        label: &'static str,
+        conclusion: &str,
+        delay: Duration,
+        tracker: ConcurrencyTracker,
+    ) -> Self {
+        Self {
+            label,
+            output: default_member_output(conclusion),
+            delay,
+            tracker,
+            captured: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn last_user_turn(&self) -> String {
+        self.captured
+            .lock()
+            .unwrap()
+            .last()
+            .and_then(|t| t.get(1).cloned())
+            .unwrap_or_default()
+    }
+}
+
+#[async_trait::async_trait]
+impl TeamReplyModel for ProbeModel {
+    async fn complete(
+        &self,
+        turns: Vec<ModelTurn>,
+        _timeout: Duration,
+    ) -> Result<pm_application::goal_chat::orchestration::ModelCompletion, ModelFailure> {
+        self.captured
+            .lock()
+            .unwrap()
+            .push(turns.iter().map(|t| t.content.clone()).collect());
+        self.tracker.enter(self.label);
+        tokio::time::sleep(self.delay).await;
+        self.tracker.leave(self.label);
+        Ok(pm_application::goal_chat::orchestration::ModelCompletion {
+            content: self.output.clone(),
             usage_prompt_tokens: None,
             usage_completion_tokens: None,
         })
@@ -176,7 +273,7 @@ impl TeamReplyModel for ScriptedModel {
 /// 成员端口 stub：按 member_key 出队脚本化成员模型；可注入 resolve 失败。
 #[derive(Clone)]
 struct StubPorts {
-    member_models: Arc<Mutex<HashMap<String, Arc<ScriptedModel>>>>,
+    member_models: Arc<Mutex<HashMap<String, Arc<dyn TeamReplyModel>>>>,
     resolve_failures: Arc<Mutex<HashMap<String, ModelFailure>>>,
     resolved: Arc<Mutex<Vec<String>>>,
 }
@@ -195,6 +292,14 @@ impl StubPorts {
             .lock()
             .unwrap()
             .insert(member_key.to_string(), Arc::new(model));
+        self
+    }
+
+    fn member_arc(mut self, member_key: &str, model: Arc<dyn TeamReplyModel>) -> Self {
+        self.member_models
+            .lock()
+            .unwrap()
+            .insert(member_key.to_string(), model);
         self
     }
 
@@ -1171,4 +1276,558 @@ async fn ops_access_fail_closed(pool: PgPool) {
             .await
             .is_err()
     );
+}
+
+// ───────────────────────── WP-B（DEV-TASK-179）：T4-b 测试残差 ─────────────────────────
+
+/// 测试专用第四名成员（Alpha 目录仅 3 员，矩阵 2 菱形需要 4 个不同 member_key）。
+async fn seed_extra_member(pool: &PgPool, member_key: &str, display_name: &str) {
+    sqlx::query(
+        "INSERT INTO goal_chat.team_member \
+           (member_key, display_name, display_name_en, role_category, role_contract) \
+         VALUES ($1, $2, $3, 'engineering', '{\"identity\":{}}'::jsonb) \
+         ON CONFLICT (member_key) DO NOTHING",
+    )
+    .bind(member_key)
+    .bind(display_name)
+    .bind(display_name)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Product-scoped Goal-chat（owner_project_id = NULL）：用于 R-09 的 Product 审计分支。
+async fn product_fixture(
+    pool: &PgPool,
+    code: &str,
+) -> (Uuid, Uuid, Uuid, ActingPrincipal<'static>) {
+    let principal = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO core.principal (id, kind, display_name, is_active) \
+         VALUES ($1, 'human', 'product-member-test', true)",
+    )
+    .bind(principal)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(pm_domain::FIXTURE_TEAM)
+    .bind(principal)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .execute(pool)
+    .await
+    .unwrap();
+    let acting = ActingPrincipal {
+        tenant_id: pm_domain::SYSTEM_TENANT,
+        principal_id: principal,
+        auth_mode: "interactive",
+    };
+    let product_id = Uuid::new_v4();
+    let product_key = product_id.simple().to_string()[..12].to_uppercase();
+    sqlx::query(
+        "INSERT INTO core.product (id, team_id, tenant_id, name, key, status) \
+         VALUES ($1, $2, $3, $4, $5, 'normal')",
+    )
+    .bind(product_id)
+    .bind(pm_domain::FIXTURE_TEAM)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(code)
+    .bind(&product_key)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.product_member (product_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(product_id)
+    .bind(principal)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .execute(pool)
+    .await
+    .unwrap();
+    let gc = create_goal_chat(
+        pool,
+        &acting,
+        CreateGoalChatRequest {
+            owner_scope: OwnerScope::Product(product_id),
+            collaboration_mode: None,
+        },
+    )
+    .await
+    .unwrap();
+    (gc.id, gc.current_subject_id, product_id, acting)
+}
+
+/// R-07（矩阵 9）：stub 注入 usage → plan/member/synthesis 三行 manifest 与
+/// completed assignment 行的 usage/latency/provider/model 均落账非空。
+#[sqlx::test(migrations = "../../migrations")]
+async fn matrix9_usage_and_latency_persisted_for_all_member_team_calls(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-USAGE").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .with_usage(100, 20)
+            .push(&plan_json(&[("goal_chat_member_pm", vec![], "分析")]))
+            .push(&envelope_json("usage 落账回复", None)),
+    );
+    let ports = StubPorts::new().member(
+        "goal_chat_member_pm",
+        ScriptedModel::new("pm")
+            .with_usage(50, 10)
+            .push(&default_member_output("PM usage 结论")),
+    );
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        Arc::new(ports),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+
+    type ManifestUsageRow = (
+        i32,
+        Option<String>,
+        String,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        String,
+        String,
+    );
+    let rows: Vec<ManifestUsageRow> = sqlx::query_as(
+        "SELECT call_no, member_key, manifest->>'phase', usage_prompt_tokens, \
+                usage_completion_tokens, latency_ms, provider_name, model_name \
+           FROM goal_chat.context_manifest \
+          WHERE execution_id = $1 ORDER BY call_no",
+    )
+    .bind(exec)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 3, "矩阵 9：plan / member / synthesis 各一行");
+
+    let expected = [
+        (
+            "plan",
+            "goal_chat_team_lead",
+            100,
+            20,
+            "team-lead",
+            "team-lead-model",
+        ),
+        (
+            "member",
+            "goal_chat_member_pm",
+            50,
+            10,
+            "member",
+            "member-model",
+        ),
+        (
+            "synthesis",
+            "goal_chat_team_lead",
+            100,
+            20,
+            "team-lead",
+            "team-lead-model",
+        ),
+    ];
+    for (idx, (phase, member_key, prompt, completion, provider, model)) in
+        expected.iter().enumerate()
+    {
+        let row = &rows[idx];
+        assert_eq!(row.0, (idx + 1) as i32);
+        assert_eq!(row.1.as_deref(), Some(*member_key), "{phase} member_key");
+        assert_eq!(row.2, *phase);
+        assert_eq!(row.3, Some(*prompt), "{phase} prompt usage 非空且一致");
+        assert_eq!(
+            row.4,
+            Some(*completion),
+            "{phase} completion usage 非空且一致"
+        );
+        assert!(
+            row.5.is_some_and(|ms| ms >= 0),
+            "{phase} latency_ms 必须非空且非负: {:?}",
+            row.5
+        );
+        assert_eq!(row.6, *provider);
+        assert_eq!(row.7, *model);
+    }
+
+    let (prompt, completion, latency, provider, model): (
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT usage_prompt_tokens, usage_completion_tokens, latency_ms, \
+                provider_name, model_name \
+           FROM goal_chat.member_assignment WHERE execution_id = $1",
+    )
+    .bind(exec)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(prompt, Some(50), "assignment prompt usage 透视");
+    assert_eq!(completion, Some(10), "assignment completion usage 透视");
+    assert!(
+        latency.is_some_and(|ms| ms >= 0),
+        "assignment latency_ms 必须非空且非负: {latency:?}"
+    );
+    assert_eq!(provider.as_deref(), Some("member"));
+    assert_eq!(model.as_deref(), Some("member-model"));
+}
+
+/// R-09（矩阵 10 Product 侧）：Product-scoped Goal-chat 的取消审计与成员计划
+/// 审计走 `append_audit_product*`：project_id 为 NULL、tenant_id 显式落租户。
+#[sqlx::test(migrations = "../../migrations")]
+async fn product_scope_cancel_and_member_plan_audits_are_tenant_scoped(pool: PgPool) {
+    let (gc, subject, product_id, acting) = product_fixture(&pool, "GC-MT-PROD-AUDIT").await;
+    let owner_scope: (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT owner_project_id, owner_product_id FROM goal_chat.goal_chat WHERE id = $1",
+    )
+    .bind(gc)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(owner_scope, (None, Some(product_id)));
+
+    // ① Execution 级取消 → goal_chat_execution_cancelled（Product 审计分支）。
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = claim_one(&pool, exec).await;
+    let actor = pm_application::actor::AuditActor::principal(acting.principal_id);
+    let cancelled = ops::cancel_execution(&pool, &acting, &actor, gc, exec)
+        .await
+        .unwrap();
+    assert_eq!(cancelled.status, "cancelled");
+    let _ = claimed;
+
+    let cancel_audit: (Option<Uuid>, Uuid, Uuid, Option<Uuid>) = sqlx::query_as(
+        "SELECT project_id, tenant_id, actor_id, target_id FROM governance.audit_log \
+          WHERE action = 'goal_chat_execution_cancelled' AND target_id = $1",
+    )
+    .bind(exec)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(cancel_audit.0, None, "Product 审计 project_id 必须为 NULL");
+    assert_eq!(cancel_audit.1, pm_domain::SYSTEM_TENANT);
+    assert_eq!(cancel_audit.2, acting.principal_id);
+    assert_eq!(cancel_audit.3, Some(exec));
+
+    // ② 第二次执行跑 member_team 计划 → goal_chat_member_plan_created 同走
+    //    Product 审计分支（append_audit_product_with_after）。
+    let (_m2, exec2) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed2 = claim_one(&pool, exec2).await;
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_json(&[("goal_chat_member_pm", vec![], "产品域分析")]))
+            .push(&envelope_json("产品域成员协作回复", None)),
+    );
+    let ports = StubPorts::new().member(
+        "goal_chat_member_pm",
+        ScriptedModel::new("pm").push(&default_member_output("产品域结论")),
+    );
+    let outcome = run_member_execution(
+        &pool,
+        &claimed2,
+        &meta("team-lead"),
+        lead.as_ref(),
+        Arc::new(ports),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+
+    let plan_audit: (Option<Uuid>, Uuid, Option<serde_json::Value>) = sqlx::query_as(
+        "SELECT project_id, tenant_id, after_data FROM governance.audit_log \
+          WHERE action = 'goal_chat_member_plan_created' AND target_id = $1",
+    )
+    .bind(exec2)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(plan_audit.0, None, "Product 审计 project_id 必须为 NULL");
+    assert_eq!(plan_audit.1, pm_domain::SYSTEM_TENANT);
+    assert!(plan_audit.2.is_some(), "计划审计 after_data 快照必须落账");
+}
+
+/// N-05（矩阵 2）：菱形 1→{2,3}→4 —— 中间两支真实重叠并发（峰值=2，≤2），
+/// 汇合成员在两支全部完成之后才启动，并同时收到两支 findings 注入。
+#[sqlx::test(migrations = "../../migrations")]
+async fn matrix2_diamond_runs_middle_branches_in_parallel_and_joins_upstream(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-DIAMOND").await;
+    seed_extra_member(&pool, "goal_chat_member_extra", "交付经理").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_json(&[
+                ("goal_chat_member_pm", vec![], "根任务"),
+                ("goal_chat_member_architect", vec![1], "架构分支"),
+                ("goal_chat_member_qa", vec![1], "测试分支"),
+                ("goal_chat_member_extra", vec![2, 3], "汇合任务"),
+            ]))
+            .push(&envelope_json("菱形汇合回复", None)),
+    );
+    let tracker = ConcurrencyTracker::default();
+    let branch_delay = Duration::from_millis(150);
+    let join_probe = ProbeModel::new("join", "汇合结论", Duration::ZERO, tracker.clone());
+    let join_handle = join_probe.clone();
+    let ports = StubPorts::new()
+        .member_arc(
+            "goal_chat_member_pm",
+            Arc::new(ProbeModel::new(
+                "pm",
+                "根结论",
+                Duration::ZERO,
+                tracker.clone(),
+            )),
+        )
+        .member_arc(
+            "goal_chat_member_architect",
+            Arc::new(ProbeModel::new(
+                "architect",
+                "架构分支结论",
+                branch_delay,
+                tracker.clone(),
+            )),
+        )
+        .member_arc(
+            "goal_chat_member_qa",
+            Arc::new(ProbeModel::new(
+                "qa",
+                "测试分支结论",
+                branch_delay,
+                tracker.clone(),
+            )),
+        )
+        .member_arc("goal_chat_member_extra", Arc::new(join_probe));
+
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        Arc::new(ports),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+
+    assert_eq!(
+        tracker.max(),
+        2,
+        "菱形中间两支必须并发（峰值 2）且受 GOAL_CHAT_MEMBER_CONCURRENCY=2 约束"
+    );
+    let events = tracker.events_snapshot();
+    let pos = |needle: &str| {
+        events
+            .iter()
+            .position(|e| e == needle)
+            .unwrap_or_else(|| panic!("缺失事件 {needle}: {events:?}"))
+    };
+    assert!(pos("leave:architect") < pos("enter:join"));
+    assert!(pos("leave:qa") < pos("enter:join"));
+    assert!(pos("enter:pm") < pos("enter:architect"));
+    assert!(pos("enter:pm") < pos("enter:qa"));
+    assert!(pos("leave:pm") < pos("enter:architect"));
+    assert!(pos("leave:pm") < pos("enter:qa"));
+
+    let join_turn = join_handle.last_user_turn();
+    assert!(
+        join_turn.contains("架构分支结论"),
+        "汇合成员必须收到架构分支 findings: {join_turn}"
+    );
+    assert!(
+        join_turn.contains("测试分支结论"),
+        "汇合成员必须收到测试分支 findings: {join_turn}"
+    );
+
+    let rows = assignment_rows(&pool, exec).await;
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|r| r.1 == "completed"), "rows: {rows:?}");
+    let phases = manifest_phases(&pool, exec).await;
+    assert_eq!(
+        phases.iter().filter(|p| p.2 == "member").count(),
+        4,
+        "4 个成员各落一行 member manifest"
+    );
+    assert_eq!(phases.last().unwrap().2, "synthesis");
+}
+
+/// N-05（矩阵 2）：3 个同波就绪成员时信号量硬上限 = 2 —— 并发峰值恰为 2，
+/// 绝不超过 2；三根全部完成后汇合成员才启动并收到三根 findings。
+#[sqlx::test(migrations = "../../migrations")]
+async fn matrix2_three_ready_members_capped_at_two_concurrent_calls(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-CAP2").await;
+    seed_extra_member(&pool, "goal_chat_member_extra", "交付经理").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_json(&[
+                ("goal_chat_member_pm", vec![], "根一"),
+                ("goal_chat_member_architect", vec![], "根二"),
+                ("goal_chat_member_qa", vec![], "根三"),
+                ("goal_chat_member_extra", vec![1, 2, 3], "汇合"),
+            ]))
+            .push(&envelope_json("并发上限回复", None)),
+    );
+    let tracker = ConcurrencyTracker::default();
+    let root_delay = Duration::from_millis(180);
+    let join_probe = ProbeModel::new("join", "汇合结论", Duration::ZERO, tracker.clone());
+    let join_handle = join_probe.clone();
+    let ports = StubPorts::new()
+        .member_arc(
+            "goal_chat_member_pm",
+            Arc::new(ProbeModel::new(
+                "pm",
+                "根一结论",
+                root_delay,
+                tracker.clone(),
+            )),
+        )
+        .member_arc(
+            "goal_chat_member_architect",
+            Arc::new(ProbeModel::new(
+                "architect",
+                "根二结论",
+                root_delay,
+                tracker.clone(),
+            )),
+        )
+        .member_arc(
+            "goal_chat_member_qa",
+            Arc::new(ProbeModel::new(
+                "qa",
+                "根三结论",
+                root_delay,
+                tracker.clone(),
+            )),
+        )
+        .member_arc("goal_chat_member_extra", Arc::new(join_probe));
+
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        Arc::new(ports),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+
+    assert_eq!(
+        tracker.max(),
+        2,
+        "3 个就绪成员的同波并发峰值必须恰为信号量上限 2（不得为 3）"
+    );
+    let events = tracker.events_snapshot();
+    let pos = |needle: &str| {
+        events
+            .iter()
+            .position(|e| e == needle)
+            .unwrap_or_else(|| panic!("缺失事件 {needle}: {events:?}"))
+    };
+    for label in ["pm", "architect", "qa"] {
+        assert!(
+            pos(&format!("leave:{label}")) < pos("enter:join"),
+            "{label} 必须在汇合成员启动前完成: {events:?}"
+        );
+    }
+    let join_turn = join_handle.last_user_turn();
+    for finding in ["根一结论", "根二结论", "根三结论"] {
+        assert!(
+            join_turn.contains(finding),
+            "汇合成员必须收到 {finding}: {join_turn}"
+        );
+    }
+    let rows = assignment_rows(&pool, exec).await;
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|r| r.1 == "completed"), "rows: {rows:?}");
+}
+
+/// N-05（RC-03）：任务体内「调用前预算预检」就地 skip 分支专项用例。
+/// 种 9 行 → plan 落第 10 行 → 成员首次调用返回不可解析 JSON 落第 11 行 →
+/// 修正重试进入循环顶部时 MAX=11 ≥ 11 → 不再发起第二次调用，分派就地
+/// skipped(call_budget_exhausted)，synthesis 照常（D7）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn member_retry_pre_call_budget_exhausted_skips_in_place(pool: PgPool) {
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-RETRY-BUDGET").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    for call_no in 1..=9i32 {
+        sqlx::query(
+            "INSERT INTO goal_chat.context_manifest \
+               (tenant_id, goal_chat_id, execution_id, call_no, provider_name, model_name, \
+                member_key, status, manifest, fingerprint) \
+             VALUES ($1, $2, $3, $4, 'seed', 'seed-model', NULL, 'ok', '{\"phase\":\"history_seed\"}'::jsonb, $5)",
+        )
+        .bind(pm_domain::SYSTEM_TENANT)
+        .bind(gc)
+        .bind(exec)
+        .bind(call_no)
+        .bind(vec![0u8; 32])
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let claimed = claim_one(&pool, exec).await;
+
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_json(&[("goal_chat_member_pm", vec![], "分析")]))
+            .push(&envelope_json("重试预算耗尽后的降级回复", None)),
+    );
+    let member = ScriptedModel::new("pm").push("这不是合法 JSON");
+    let member_handle = member.clone();
+    let ports = StubPorts::new().member("goal_chat_member_pm", member);
+
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        Arc::new(ports),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed, "D7：synthesis 豁免预检");
+
+    assert_eq!(
+        member_handle.calls(),
+        1,
+        "预算耗尽后修正重试不得再发起第二次成员模型调用"
+    );
+    let rows = assignment_rows(&pool, exec).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, "skipped");
+    assert_eq!(
+        rows[0].4.as_deref(),
+        Some("call_budget_exhausted"),
+        "任务体内就地 skip 必须带诚实原因码"
+    );
+    let phases = manifest_phases(&pool, exec).await;
+    let member_rows = phases.iter().filter(|p| p.2 == "member").count();
+    assert_eq!(member_rows, 1, "只落首次调用一行 member manifest");
+    let non_synthesis = phases.iter().filter(|p| p.2 != "synthesis").count();
+    assert_eq!(
+        non_synthesis, 11,
+        "非合成总账恒为 11（9 seed + 1 plan + 1 member）"
+    );
+    assert_eq!(phases.len(), 12, "synthesis 追加第 12 行");
+    assert_eq!(phases.last().unwrap().2, "synthesis");
 }
