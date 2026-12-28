@@ -391,6 +391,112 @@ ALTER TABLE goal_chat.output
         FOREIGN KEY (tenant_id, goal_chat_id, provenance_subject_discussion_id)
         REFERENCES goal_chat.subject_discussion (tenant_id, goal_chat_id, id);
 
+-- Single sequence allocator for Message and ContextReference entries.
+-- Callers create the child row in the same transaction; deferred FKs bind the pair.
+CREATE FUNCTION goal_chat.append_discussion_timeline_entry(
+    p_entry_id uuid,
+    p_tenant_id uuid,
+    p_goal_chat_id uuid,
+    p_discussion_kind text,
+    p_discussion_id uuid,
+    p_entry_kind text,
+    p_message_id uuid,
+    p_context_reference_id uuid
+) RETURNS bigint
+LANGUAGE plpgsql
+AS $
+DECLARE
+    v_goal_status text;
+    v_subject_status text;
+    v_discussion_status text;
+    v_sequence bigint;
+BEGIN
+    SELECT status INTO v_goal_status
+      FROM goal_chat.goal_chat
+     WHERE tenant_id = p_tenant_id AND id = p_goal_chat_id
+     FOR UPDATE;
+    IF NOT FOUND OR v_goal_status <> 'active' THEN
+        RAISE EXCEPTION 'goal_chat_not_active' USING ERRCODE = 'P0001';
+    END IF;
+
+    IF p_discussion_kind = 'goal' THEN
+        UPDATE goal_chat.goal_discussion
+           SET next_sequence = next_sequence + 1
+         WHERE tenant_id = p_tenant_id AND goal_chat_id = p_goal_chat_id
+           AND id = p_discussion_id
+         RETURNING next_sequence INTO v_sequence;
+    ELSIF p_discussion_kind = 'subject' THEN
+        SELECT status INTO v_subject_status
+          FROM goal_chat.subject
+         WHERE tenant_id = p_tenant_id AND goal_chat_id = p_goal_chat_id
+           AND id = (
+               SELECT subject_id FROM goal_chat.subject_discussion
+                WHERE tenant_id = p_tenant_id AND goal_chat_id = p_goal_chat_id
+                  AND id = p_discussion_id
+           )
+         FOR UPDATE;
+        IF NOT FOUND OR v_subject_status <> 'active' THEN
+            RAISE EXCEPTION 'discussion_archived' USING ERRCODE = 'P0001';
+        END IF;
+
+        SELECT status INTO v_discussion_status
+          FROM goal_chat.subject_discussion
+         WHERE tenant_id = p_tenant_id AND goal_chat_id = p_goal_chat_id
+           AND id = p_discussion_id
+         FOR UPDATE;
+        IF NOT FOUND OR v_discussion_status <> 'active' THEN
+            RAISE EXCEPTION 'discussion_archived' USING ERRCODE = 'P0001';
+        END IF;
+
+        UPDATE goal_chat.subject_discussion
+           SET next_sequence = next_sequence + 1
+         WHERE tenant_id = p_tenant_id AND goal_chat_id = p_goal_chat_id
+           AND id = p_discussion_id AND status = 'active'
+         RETURNING next_sequence INTO v_sequence;
+    ELSE
+        RAISE EXCEPTION 'invalid_discussion_kind' USING ERRCODE = 'P0001';
+    END IF;
+
+    IF v_sequence IS NULL THEN
+        RAISE EXCEPTION 'discussion_not_found' USING ERRCODE = 'P0001';
+    END IF;
+
+    INSERT INTO goal_chat.discussion_timeline_entry (
+        id, tenant_id, goal_chat_id, discussion_kind, discussion_id,
+        goal_discussion_id, subject_discussion_id, sequence, entry_kind,
+        message_id, context_reference_id
+    ) VALUES (
+        p_entry_id, p_tenant_id, p_goal_chat_id, p_discussion_kind, p_discussion_id,
+        CASE WHEN p_discussion_kind = 'goal' THEN p_discussion_id END,
+        CASE WHEN p_discussion_kind = 'subject' THEN p_discussion_id END,
+        v_sequence, p_entry_kind, p_message_id, p_context_reference_id
+    );
+
+    RETURN v_sequence;
+END;
+$;
+
+CREATE FUNCTION goal_chat.reject_discussion_history_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $
+BEGIN
+    RAISE EXCEPTION 'discussion_history_is_append_only' USING ERRCODE = 'P0001';
+END;
+$;
+
+CREATE TRIGGER trg_discussion_timeline_entry_immutable
+    BEFORE UPDATE OR DELETE ON goal_chat.discussion_timeline_entry
+    FOR EACH ROW EXECUTE FUNCTION goal_chat.reject_discussion_history_mutation();
+
+CREATE TRIGGER trg_context_reference_immutable
+    BEFORE UPDATE OR DELETE ON goal_chat.context_reference
+    FOR EACH ROW EXECUTE FUNCTION goal_chat.reject_discussion_history_mutation();
+
+CREATE TRIGGER trg_discussion_message_immutable
+    BEFORE UPDATE OR DELETE ON goal_chat.message
+    FOR EACH ROW EXECUTE FUNCTION goal_chat.reject_discussion_history_mutation();
+
 -- The former MainConversation table is no longer part of the model.
 DROP TABLE goal_chat.main_conversation;
 
