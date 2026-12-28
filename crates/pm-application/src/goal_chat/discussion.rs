@@ -1771,7 +1771,7 @@ pub async fn render_discussion_context(
     through_sequence: i64,
     limit: i64,
 ) -> Result<String, GoalChatError> {
-    let rows: Vec<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>)> =
+    let rows: Vec<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> =
         sqlx::query_as(
             "SELECT e.sequence, e.entry_kind, \\
                     CASE WHEN e.entry_kind = 'message' THEN own.speaker ELSE source.speaker END, \\
@@ -1816,15 +1816,16 @@ pub async fn render_discussion_context(
     }
 
     let mut rendered = Vec::with_capacity(rows.len());
-    for (sequence, entry_kind, speaker, content, source_kind, source_status) in rows.into_iter().rev() {
+    for (sequence, entry_kind, speaker, content, source_kind, source_title, source_status) in rows.into_iter().rev() {
         let speaker = speaker.unwrap_or_else(|| "unknown".to_string());
         let speaker = if speaker == "assistant" { "团队" } else if speaker == "user" { "用户" } else { "系统" };
         let content = content.unwrap_or_default();
         if entry_kind == "context_reference" {
             rendered.push(format!(
-                "[seq {sequence}][显式引用][来源 {} / {}] {content}",
+                "[seq {sequence}][显式引用][来源 {} / {} / {}] {content}",
                 source_kind.unwrap_or_else(|| "unknown".to_string()),
-                source_status.unwrap_or_else(|| "unknown".to_string())
+                source_status.unwrap_or_else(|| "unknown".to_string()),
+                source_title.unwrap_or_else(|| "GoalDiscussion".to_string())
             ));
         } else {
             rendered.push(format!("[seq {sequence}][{speaker}] {content}"));
