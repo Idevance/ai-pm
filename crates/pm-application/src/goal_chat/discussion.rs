@@ -1407,7 +1407,7 @@ pub async fn set_subject_name(
     .bind(subject_id)
     .bind(title)
     .bind(acting.principal_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
     let row = row.ok_or(GoalChatError::NotFound("subject_not_found"))?;
     tx.commit().await?;
