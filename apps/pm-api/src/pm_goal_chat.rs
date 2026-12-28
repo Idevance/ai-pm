@@ -19,10 +19,7 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::{ApiError, ApiResult};
-use pm_application::goal_chat::{
-    self, ActingPrincipal, AppendMessageRequest, CreateGoalChatRequest, ForkSubjectRequest,
-    OwnerScope,
-};
+use pm_application::goal_chat::{self, ActingPrincipal, CreateGoalChatRequest, OwnerScope};
 
 /// 服务层调用方上下文（principal/tenant/auth_mode 全部来自服务端鉴权结果）。
 fn acting(caller: &AuthedPrincipal) -> ActingPrincipal<'_> {
@@ -240,71 +237,6 @@ async fn list_discussions(
     })))
 }
 
-async fn fork_subject(
-    State(state): State<AppState>,
-    Extension(caller): Extension<AuthedPrincipal>,
-    Path(goal_chat_id): Path<Uuid>,
-    Json(body): Json<ForkSubjectRequest>,
-) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
-    let view = goal_chat::fork_subject(&state.pool, &acting(&caller), goal_chat_id, body).await?;
-    Ok((StatusCode::CREATED, Json(json!({ "subject": view }))))
-}
-
-async fn select_subject(
-    State(state): State<AppState>,
-    Extension(caller): Extension<AuthedPrincipal>,
-    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let view =
-        goal_chat::select_subject(&state.pool, &acting(&caller), goal_chat_id, subject_id).await?;
-    Ok(Json(json!({ "goal_chat": view })))
-}
-
-/// `GET …/subjects/{subject_id}/messages?after_sequence=&limit=`——服务端解析
-/// 可见集后分页；游标仅是 sequence 位置，不是授权凭据。
-async fn list_subject_messages(
-    State(state): State<AppState>,
-    Extension(caller): Extension<AuthedPrincipal>,
-    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
-    Query(params): Query<HashMap<String, String>>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let after_sequence = parse_i64_param(&params, "after_sequence")?;
-    let limit = parse_i64_param(&params, "limit")?;
-    let page = goal_chat::list_subject_messages(
-        &state.pool,
-        &acting(&caller),
-        goal_chat_id,
-        subject_id,
-        after_sequence,
-        limit,
-    )
-    .await?;
-    Ok(Json(
-        json!({ "items": page.items, "next_cursor": page.next_cursor }),
-    ))
-}
-
-/// 新接受 201；幂等重放 200（同 message/execution）。
-async fn append_message(
-    State(state): State<AppState>,
-    Extension(caller): Extension<AuthedPrincipal>,
-    Path(goal_chat_id): Path<Uuid>,
-    Json(body): Json<AppendMessageRequest>,
-) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
-    let outcome =
-        goal_chat::append_user_message(&state.pool, &acting(&caller), goal_chat_id, body).await?;
-    let status = if outcome.replay {
-        StatusCode::OK
-    } else {
-        StatusCode::CREATED
-    };
-    Ok((
-        status,
-        Json(json!({ "message": outcome.message, "execution": outcome.execution })),
-    ))
-}
-
-/// `owner_scope_kind` + `owner_scope_id` → [`OwnerScope`]；缺失/非法 → 400。
 fn parse_owner_scope(params: &HashMap<String, String>) -> Result<OwnerScope, ApiError> {
     let kind = params
         .get("owner_scope_kind")
