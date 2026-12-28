@@ -23,6 +23,7 @@ BEGIN
         EXISTS (SELECT 1 FROM goal_chat.goal) OR
         EXISTS (SELECT 1 FROM goal_chat.output) OR
         EXISTS (SELECT 1 FROM goal_chat.output_source) OR
+        EXISTS (SELECT 1 FROM goal_chat.context_manifest) OR
         EXISTS (SELECT 1 FROM goal_chat.handoff) OR
         EXISTS (SELECT 1 FROM goal_chat.subject_domain_object_activation) OR
         EXISTS (SELECT 1 FROM goal_chat.cognition_refresh) OR
