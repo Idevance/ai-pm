@@ -477,6 +477,7 @@ pub struct AppendDiscussionMessageRequest {
 pub struct DiscussionMessageView {
     pub id: Uuid,
     pub sequence: i64,
+    pub subject_id: Option<Uuid>,
     pub speaker: String,
     pub message_kind: String,
     pub content: String,
@@ -498,6 +499,7 @@ pub struct AppendDiscussionOutcome {
 struct DiscussionMessageRow {
     id: Uuid,
     sequence: i64,
+    subject_id: Option<Uuid>,
     speaker: String,
     message_kind: String,
     content: String,
@@ -518,6 +520,7 @@ impl DiscussionMessageRow {
         DiscussionMessageView {
             id: self.id,
             sequence: self.sequence,
+            subject_id: self.subject_id,
             speaker: self.speaker.clone(),
             message_kind: self.message_kind.clone(),
             content: self.content.clone(),
@@ -631,17 +634,23 @@ pub async fn append_discussion_message(
     .map_err(|_| GoalChatError::Validation("invalid_message"))?;
 
     let existing: Option<DiscussionMessageRow> = sqlx::query_as(
-        "SELECT m.id, m.sequence, m.speaker, m.message_kind, m.content, m.metadata, \\
+        "SELECT m.id, m.sequence, s.id AS subject_id, m.speaker, m.message_kind, m.content, m.metadata, \\
                 m.attachments, m.actor_principal_id, m.created_at, \\
                 m.request_payload_fingerprint, e.id AS execution_id, \\
                 e.status AS execution_status, e.attempt_count AS execution_attempt_count, \\
                 e.created_at AS execution_created_at, e.updated_at AS execution_updated_at \\
            FROM goal_chat.message m \\
+           LEFT JOIN goal_chat.subject_discussion sd \
+             ON sd.tenant_id = m.tenant_id AND sd.goal_chat_id = m.goal_chat_id \
+            AND sd.id = m.subject_discussion_id \
+           LEFT JOIN goal_chat.subject s \
+             ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \
+            AND s.id = sd.subject_id \
            LEFT JOIN goal_chat.execution e \\
              ON e.tenant_id = m.tenant_id AND e.goal_chat_id = m.goal_chat_id \\
             AND e.source_message_id = m.id \\
           WHERE m.tenant_id = $1 AND m.goal_chat_id = $2 \\
-            AND m.timeline_discussion_kind = $3 AND m.timeline_discussion_id = $4 AND m.sequence <= $5 \\
+            AND m.timeline_discussion_kind = $3 AND m.timeline_discussion_id = $4 \\
             AND m.client_submission_id = $5 AND m.message_kind = 'user'",
     )
     .bind(acting.tenant_id)
@@ -757,6 +766,7 @@ pub async fn append_discussion_message(
         message: DiscussionMessageView {
             id: message_id,
             sequence,
+            subject_id,
             speaker: "user".to_string(),
             message_kind: "user".to_string(),
             content: req.content,
