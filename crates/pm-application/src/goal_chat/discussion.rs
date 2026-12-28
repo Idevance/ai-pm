@@ -1010,7 +1010,7 @@ pub struct CreateContextReferenceRequest {
     pub source_message_id: Uuid,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct ContextReferenceCreated {
     pub id: Uuid,
     pub sequence: i64,
