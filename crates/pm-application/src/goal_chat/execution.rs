@@ -206,7 +206,7 @@ async fn try_claim_one(
     // 复验 1（T3 / §10.1）：member_team 总账过期 → 不授租约，直接终态化
     //（行锁在手；queued/running 两态统一收敛，重领不重置总账）。
     let deadline_passed: bool = sqlx::query_scalar(
-        "SELECT COALESCE(deadline_at <= now(), false) FROM goal_chat.execution \
+        "SELECT COALESCE(source_discussion_kind = 'subject' AND deadline_at <= now(), false) FROM goal_chat.execution \
           WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2",
     )
     .bind(tenant_id)
@@ -269,7 +269,7 @@ async fn try_claim_one(
                 attempt_count = attempt_count + 1, \
                 deadline_at = COALESCE( \
                     deadline_at, \
-                    CASE WHEN $7 = 'member_team' \
+                    CASE WHEN $7 = 'member_team' AND source_discussion_kind = 'subject' \
                          THEN now() + make_interval(secs => $8) \
                          ELSE NULL END), \
                 updated_at = now() \
