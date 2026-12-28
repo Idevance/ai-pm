@@ -904,7 +904,11 @@ async fn member_role_keys_configurable_and_resolvable(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{body}");
     let items = body["items"].as_array().unwrap();
     assert_eq!(items.len(), 11, "{body}");
-    for key in ["goal_chat_member_pm", "goal_chat_member_architect", "goal_chat_member_qa"] {
+    for key in [
+        "goal_chat_member_pm",
+        "goal_chat_member_architect",
+        "goal_chat_member_qa",
+    ] {
         let row = items
             .iter()
             .find(|r| r["role_key"] == key)
@@ -927,7 +931,10 @@ async fn member_role_keys_configurable_and_resolvable(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let items = body["items"].as_array().unwrap();
-    let pm_row = items.iter().find(|r| r["role_key"] == "goal_chat_member_pm").unwrap();
+    let pm_row = items
+        .iter()
+        .find(|r| r["role_key"] == "goal_chat_member_pm")
+        .unwrap();
     assert_eq!(pm_row["model_id"], json!(m_pm));
 
     // 3) 解析：成员键有专用策略 → 命中专用模型；无策略成员键 → 落 Team general
