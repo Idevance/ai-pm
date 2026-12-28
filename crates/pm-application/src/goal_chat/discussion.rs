@@ -994,6 +994,7 @@ fn is_false(value: &bool) -> bool { !*value }
 pub struct ContextReferenceCreated {
     pub id: Uuid,
     pub sequence: i64,
+    #[serde(skip_serializing)]
     pub source_message_id: Uuid,
     pub created_by: Uuid,
     pub created_at: DateTime<Utc>,
