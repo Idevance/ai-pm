@@ -76,6 +76,10 @@ pub struct ClaimedExecution {
     /// 明文租约 token（64 hex）；仅存在于本返回值，不落库/日志。
     pub lease_token: String,
     pub lease_expires_at: DateTime<Utc>,
+    /// Discussion that owns the source Message.
+    pub source_discussion_kind: String,
+    pub source_discussion_id: Uuid,
+    /// Nil for GoalDiscussion; populated for SubjectDiscussion.
     pub source_subject_id: Uuid,
     pub source_message_id: Uuid,
     pub attempt_count: i32,
@@ -255,7 +259,7 @@ async fn try_claim_one(
     let token_hash = hash_token(&lease_token);
     // collaboration_mode 属于 goal_chat.goal_chat（上方 SELECT 已读入本地变量）；
     // 本 UPDATE 目标是 goal_chat.execution，其上无该列，不得进入 RETURNING。
-    let updated: Option<(i64, DateTime<Utc>, Uuid, Uuid, i32)> = sqlx::query_as(
+    let updated: Option<(i64, DateTime<Utc>, String, Uuid, Option<Uuid>, Uuid, i32)> = sqlx::query_as(
         "UPDATE goal_chat.execution \
             SET status = 'running', \
                 claim_generation = claim_generation + 1, \
@@ -271,7 +275,8 @@ async fn try_claim_one(
                 updated_at = now() \
           WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
             AND status IN ('queued', 'running') \
-          RETURNING claim_generation, lease_expires_at, source_subject_id, \
+          RETURNING claim_generation, lease_expires_at, source_discussion_kind, \
+                    source_discussion_id, source_subject_discussion_id, \
                     source_message_id, attempt_count",
     )
     .bind(tenant_id)
@@ -284,8 +289,21 @@ async fn try_claim_one(
     .bind(i64::from(EXECUTION_DEADLINE_SECS))
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((generation, expires_at, subject_id, message_id, attempt)) = updated else {
+    let Some((generation, expires_at, discussion_kind, discussion_id, subject_discussion_id, message_id, attempt)) = updated else {
         return Ok(None);
+    };
+    let source_subject_id = if let Some(subject_discussion_id) = subject_discussion_id {
+        sqlx::query_scalar(
+            "SELECT subject_id FROM goal_chat.subject_discussion \
+              WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .bind(subject_discussion_id)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        Uuid::nil()
     };
     tx.commit().await?;
     Ok(Some(ClaimedExecution {
@@ -295,10 +313,16 @@ async fn try_claim_one(
         claim_generation: generation,
         lease_token,
         lease_expires_at: expires_at,
-        source_subject_id: subject_id,
+        source_discussion_kind: discussion_kind.clone(),
+        source_discussion_id: discussion_id,
+        source_subject_id,
         source_message_id: message_id,
         attempt_count: attempt,
-        collaboration_mode: collaboration_mode.clone(),
+        collaboration_mode: if discussion_kind == "goal" {
+            "single_lead".to_string()
+        } else {
+            collaboration_mode.clone()
+        },
     }))
 }
 
