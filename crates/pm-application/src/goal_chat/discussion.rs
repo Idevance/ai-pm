@@ -1264,7 +1264,7 @@ pub struct SetSubjectPointerRequest {
     pub child_subject_id: Option<Uuid>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct SubjectPointersView {
     pub current_direction_child_subject_id: Option<Uuid>,
     pub final_conclusion_child_subject_id: Option<Uuid>,
@@ -1278,12 +1278,19 @@ pub async fn set_subject_pointer(
     child_subject_id: Option<Uuid>,
     final_conclusion: bool,
 ) -> Result<SubjectPointersView, GoalChatError> {
-    let (goal_status, _) = authorized_goal_chat(pool, acting, goal_chat_id).await?;
-    if goal_status != "active" {
+    authorized_goal_chat(pool, acting, goal_chat_id).await?;
+    let mut tx = pool.begin().await?;
+    let goal_status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if goal_status.as_deref() != Some("active") {
         return Err(GoalChatError::Conflict("goal_chat_not_active"));
     }
 
-    let mut tx = pool.begin().await?;
     let parent_status: Option<String> = sqlx::query_scalar(
         "SELECT status FROM goal_chat.subject \\
           WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
@@ -1373,8 +1380,16 @@ pub async fn set_subject_name(
     if title.is_empty() {
         return Err(GoalChatError::Validation("invalid_subject"));
     }
-    let (goal_status, _) = authorized_goal_chat(pool, acting, goal_chat_id).await?;
-    if goal_status != "active" {
+    authorized_goal_chat(pool, acting, goal_chat_id).await?;
+    let mut tx = pool.begin().await?;
+    let goal_status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if goal_status.as_deref() != Some("active") {
         return Err(GoalChatError::Conflict("goal_chat_not_active"));
     }
     let row: Option<SubjectRow> = sqlx::query_as(
@@ -1394,6 +1409,7 @@ pub async fn set_subject_name(
     .bind(acting.principal_id)
     .fetch_optional(pool)
     .await?;
-    row.map(Into::into)
-        .ok_or(GoalChatError::NotFound("subject_not_found"))
+    let row = row.ok_or(GoalChatError::NotFound("subject_not_found"))?;
+    tx.commit().await?;
+    Ok(row.into())
 }
