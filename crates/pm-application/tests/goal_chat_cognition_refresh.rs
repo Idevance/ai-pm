@@ -21,7 +21,7 @@ use pm_application::goal_chat::refresh::{
 use pm_application::goal_chat::{ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope};
 mod common;
 use common::goal_chat_v04::{
-    append_user_message, create_goal_chat, fork_subject, AppendMessageRequest, ForkSubjectRequest,
+    append_user_message, create_goal_chat, create_derived_subject, AppendMessageRequest, CreateDerivedSubjectRequest,
 };
 use sqlx::{Acquire, PgPool};
 use uuid::Uuid;
@@ -91,26 +91,26 @@ async fn fork_two_children(
     )
     .await
     .unwrap();
-    let child_a = fork_subject(
+    let child_a = create_derived_subject(
         pool,
         acting,
         gc,
-        ForkSubjectRequest {
+        CreateDerivedSubjectRequest {
             parent_subject_id: parent,
-            fork_message_id: anchor.message.id,
+            obsolete_anchor_message_id: anchor.message.id,
             title: Some("ChildA".to_string()),
             description: None,
         },
     )
     .await
     .unwrap();
-    let child_b = fork_subject(
+    let child_b = create_derived_subject(
         pool,
         acting,
         gc,
-        ForkSubjectRequest {
+        CreateDerivedSubjectRequest {
             parent_subject_id: parent,
-            fork_message_id: anchor.message.id,
+            obsolete_anchor_message_id: anchor.message.id,
             title: Some("ChildB".to_string()),
             description: None,
         },
@@ -691,7 +691,7 @@ async fn refresh_on_completed_goal_chat_fails_cleanly(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    // 建单在终态聚合上直接拒绝（fork_subject 同款 409 语义；不产生滞留单）。
+    // 建单在终态聚合上直接拒绝（create_derived_subject 同款 409 语义；不产生滞留单）。
     let err = request_cognition_refresh(&pool, &acting, gc, subject)
         .await
         .unwrap_err();
