@@ -48,9 +48,9 @@ pub struct AppendOutcome {
     pub replay: bool,
 }
 
-pub struct ForkSubjectRequest {
+pub struct CreateDerivedSubjectRequest {
     pub parent_subject_id: Uuid,
-    pub fork_message_id: Uuid,
+    pub obsolete_anchor_message_id: Uuid,
     pub title: Option<String>,
     pub description: Option<String>,
 }
@@ -148,15 +148,15 @@ pub async fn append_user_message(
     })
 }
 
-/// Old test cases used fork_message_id to construct a branch. V0.4 preserves
+/// Old test cases used obsolete_anchor_message_id to construct a branch. V0.4 preserves
 /// only explicit Subject derivation; the message is not implicitly inherited.
-pub async fn fork_subject(
+pub async fn create_derived_subject(
     pool: &PgPool,
     acting: &ActingPrincipal<'_>,
     goal_chat_id: Uuid,
-    req: ForkSubjectRequest,
+    req: CreateDerivedSubjectRequest,
 ) -> Result<SubjectView, GoalChatError> {
-    let _obsolete_anchor = req.fork_message_id;
+    let _obsolete_anchor = req.obsolete_anchor_message_id;
     let (subject, _) = discussion::create_subject(
         pool,
         acting,
