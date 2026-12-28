@@ -290,6 +290,7 @@ async fn run_single_lead_execution(
         claimed.goal_chat_id,
         &claimed.source_discussion_kind,
         claimed.source_discussion_id,
+        claimed.context_sequence,
         40,
     )
     .await?;
@@ -299,6 +300,7 @@ async fn run_single_lead_execution(
         claimed.goal_chat_id,
         &claimed.source_discussion_kind,
         claimed.source_discussion_id,
+        claimed.context_sequence,
         40,
     ).await?;
     let turns = vec![
@@ -894,6 +896,7 @@ async fn append_member_manifest(
         claimed.goal_chat_id,
         &claimed.source_discussion_kind,
         claimed.source_discussion_id,
+        claimed.context_sequence,
         40,
     ).await?;
     let manifest = member_manifest_json(claimed, history, &timeline_context, phase, extra);
@@ -1038,6 +1041,7 @@ pub async fn run_member_execution(
         claimed.goal_chat_id,
         &claimed.source_discussion_kind,
         claimed.source_discussion_id,
+        claimed.context_sequence,
         40,
     )
     .await?;
@@ -1047,6 +1051,7 @@ pub async fn run_member_execution(
         claimed.goal_chat_id,
         &claimed.source_discussion_kind,
         claimed.source_discussion_id,
+        claimed.context_sequence,
         40,
     ).await?;
     let owner = member::fetch_owner_context(pool, claimed.tenant_id, claimed.goal_chat_id).await?;
@@ -1516,6 +1521,7 @@ async fn run_single_member_task(
         claimed.goal_chat_id,
         &claimed.source_discussion_kind,
         claimed.source_discussion_id,
+        claimed.context_sequence,
         40,
     ).await?;
     let contract_row = catalog
