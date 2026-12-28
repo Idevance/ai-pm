@@ -246,7 +246,7 @@ async fn v04_discussions_references_and_subject_lifecycle(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body: {renamed}");
-    assert_eq!(renamed["subject"]["title"], "正式研究主题");
+    assert_eq!(renamed["title"], "正式研究主题");
 
     let (status, pointers) = send(
         &pool,
