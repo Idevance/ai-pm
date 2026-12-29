@@ -560,10 +560,10 @@ pub async fn finalize_completed(
     // Read immutable source anchors, then lock in the domain order:
     // GoalChat -> Subject (when applicable) -> Discussion -> Execution.
     let source: Option<(String, Uuid, Option<Uuid>)> = sqlx::query_as(
-        "SELECT source_discussion_kind, source_discussion_id, source_subject_discussion_id \\
-           FROM goal_chat.execution \\
-          WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \\
-            AND status = 'running' AND claim_generation = $4 \\
+        "SELECT source_discussion_kind, source_discussion_id, source_subject_discussion_id \
+           FROM goal_chat.execution \
+          WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
+            AND status = 'running' AND claim_generation = $4 \
             AND lease_token_hash = $5 AND lease_expires_at > now()",
     )
     .bind(tenant_id)
@@ -579,12 +579,12 @@ pub async fn finalize_completed(
 
     let source_subject_id = if let Some(sd_id) = subject_discussion_id {
         let subject_id: Option<Uuid> = sqlx::query_scalar(
-            "SELECT s.id FROM goal_chat.subject s \\
-               JOIN goal_chat.subject_discussion sd \\
-                 ON sd.tenant_id = s.tenant_id AND sd.goal_chat_id = s.goal_chat_id \\
-                AND sd.subject_id = s.id \\
-              WHERE s.tenant_id = $1 AND s.goal_chat_id = $2 AND sd.id = $3 \\
-                AND s.status = 'active' AND sd.status = 'active' \\
+            "SELECT s.id FROM goal_chat.subject s \
+               JOIN goal_chat.subject_discussion sd \
+                 ON sd.tenant_id = s.tenant_id AND sd.goal_chat_id = s.goal_chat_id \
+                AND sd.subject_id = s.id \
+              WHERE s.tenant_id = $1 AND s.goal_chat_id = $2 AND sd.id = $3 \
+                AND s.status = 'active' AND sd.status = 'active' \
               FOR UPDATE OF s",
         )
         .bind(tenant_id)
@@ -594,7 +594,7 @@ pub async fn finalize_completed(
         .await?;
         let subject_id = subject_id.ok_or(FencingError::Superseded)?;
         sqlx::query(
-            "SELECT id FROM goal_chat.subject_discussion \\
+            "SELECT id FROM goal_chat.subject_discussion \
               WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
         )
         .bind(tenant_id)
@@ -606,7 +606,7 @@ pub async fn finalize_completed(
         subject_id
     } else {
         sqlx::query(
-            "SELECT id FROM goal_chat.goal_discussion \\
+            "SELECT id FROM goal_chat.goal_discussion \
               WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
         )
         .bind(tenant_id)
@@ -620,9 +620,9 @@ pub async fn finalize_completed(
 
     // Lock and revalidate Execution after the discussion anchor locks.
     let locked: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM goal_chat.execution \\
-          WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \\
-            AND status = 'running' AND claim_generation = $4 \\
+        "SELECT id FROM goal_chat.execution \
+          WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
+            AND status = 'running' AND claim_generation = $4 \
             AND lease_token_hash = $5 AND lease_expires_at > now() FOR UPDATE",
     )
     .bind(tenant_id)
@@ -712,11 +712,11 @@ pub async fn finalize_completed(
     };
 
     let created_at: DateTime<Utc> = sqlx::query_scalar(
-        "INSERT INTO goal_chat.message \\
-             (id, tenant_id, goal_chat_id, goal_discussion_id, subject_discussion_id, \\
-              timeline_discussion_kind, timeline_discussion_id, timeline_entry_id, sequence, \\
-              speaker, message_kind, content, metadata, attachments, execution_id) \\
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'assistant', 'team_reply', $10, $11, '[]'::jsonb, $12) \\
+        "INSERT INTO goal_chat.message \
+             (id, tenant_id, goal_chat_id, goal_discussion_id, subject_discussion_id, \
+              timeline_discussion_kind, timeline_discussion_id, timeline_entry_id, sequence, \
+              speaker, message_kind, content, metadata, attachments, execution_id) \
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'assistant', 'team_reply', $10, $11, '[]'::jsonb, $12) \
           RETURNING created_at",
     )
     .bind(message_id)
@@ -735,11 +735,11 @@ pub async fn finalize_completed(
     .await?;
 
     let completed: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE goal_chat.execution \\
-            SET status = 'completed', finished_at = now(), updated_at = now(), \\
-                lease_token_hash = NULL, lease_owner = NULL, lease_expires_at = NULL \\
-          WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \\
-            AND status = 'running' AND claim_generation = $4 AND lease_token_hash = $5 \\
+        "UPDATE goal_chat.execution \
+            SET status = 'completed', finished_at = now(), updated_at = now(), \
+                lease_token_hash = NULL, lease_owner = NULL, lease_expires_at = NULL \
+          WHERE id = $3 AND tenant_id = $1 AND goal_chat_id = $2 \
+            AND status = 'running' AND claim_generation = $4 AND lease_token_hash = $5 \
           RETURNING id",
     )
     .bind(tenant_id)

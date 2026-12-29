@@ -993,6 +993,8 @@ async fn insert_history_message(
 ) {
     let message_id = Uuid::new_v4();
     let entry_id = Uuid::new_v4();
+    // timeline -> message 的外键为 INITIALLY DEFERRED，两条写入必须在同一事务内提交。
+    let mut tx = pool.begin().await.unwrap();
     let allocated: i64 = sqlx::query_scalar(
         "SELECT goal_chat.append_discussion_timeline_entry( \
             $1, $2, $3, 'subject', $4, 'message', $5, NULL)",
@@ -1002,7 +1004,7 @@ async fn insert_history_message(
     .bind(goal_chat_id)
     .bind(discussion_id)
     .bind(message_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
     .unwrap();
     assert_eq!(allocated, sequence);
@@ -1027,9 +1029,10 @@ async fn insert_history_message(
     .bind(principal_id)
     .bind(Uuid::new_v4())
     .bind(vec![0u8; 32])
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .unwrap();
+    tx.commit().await.unwrap();
 }
 
 fn stub_meta() -> pm_application::goal_chat::orchestration::ModelMeta {
@@ -1265,7 +1268,7 @@ async fn execution_context_sequence_excludes_references_added_after_submission(p
         submit_message(&pool, &acting, gc, source_subject.id).await;
 
     let target_discussion_id: Uuid = sqlx::query_scalar(
-        "SELECT subject_discussion_id FROM goal_chat.subject \\
+        "SELECT subject_discussion_id FROM goal_chat.subject \
           WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
     )
     .bind(acting.tenant_id)

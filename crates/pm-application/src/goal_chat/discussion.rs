@@ -568,7 +568,7 @@ pub async fn append_discussion_message(
 
     let mut tx = pool.begin().await?;
     let goal_status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM goal_chat.goal_chat \\
+        "SELECT status FROM goal_chat.goal_chat \
           WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
     )
     .bind(acting.tenant_id)
@@ -580,7 +580,7 @@ pub async fn append_discussion_message(
     }
 
     let goal_discussion: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM goal_chat.goal_discussion \\
+        "SELECT id FROM goal_chat.goal_discussion \
           WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
     )
     .bind(acting.tenant_id)
@@ -594,12 +594,12 @@ pub async fn append_discussion_message(
             ("goal", None, Some(discussion_id), None)
         } else {
             let subject_row: Option<(Uuid, String)> = sqlx::query_as(
-                "SELECT s.id, s.status \\
-                   FROM goal_chat.subject_discussion sd \\
-                   JOIN goal_chat.subject s \\
-                     ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \\
-                    AND s.id = sd.subject_id \\
-                  WHERE sd.tenant_id = $1 AND sd.goal_chat_id = $2 AND sd.id = $3 \\
+                "SELECT s.id, s.status \
+                   FROM goal_chat.subject_discussion sd \
+                   JOIN goal_chat.subject s \
+                     ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \
+                    AND s.id = sd.subject_id \
+                  WHERE sd.tenant_id = $1 AND sd.goal_chat_id = $2 AND sd.id = $3 \
                   FOR UPDATE OF s",
             )
             .bind(acting.tenant_id)
@@ -612,7 +612,7 @@ pub async fn append_discussion_message(
                 subject_row.ok_or(GoalChatError::NotFound("discussion_not_found"))?;
 
             let sd_status: Option<String> = sqlx::query_scalar(
-                "SELECT status FROM goal_chat.subject_discussion \\
+                "SELECT status FROM goal_chat.subject_discussion \
                   WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
             )
             .bind(acting.tenant_id)
@@ -641,23 +641,23 @@ pub async fn append_discussion_message(
         .map_err(|_| GoalChatError::Validation("invalid_message"))?;
 
     let existing: Option<DiscussionMessageRow> = sqlx::query_as(
-        "SELECT m.id, m.sequence, s.id AS subject_id, m.speaker, m.message_kind, m.content, m.metadata, \\
-                m.attachments, m.actor_principal_id, m.created_at, \\
-                m.request_payload_fingerprint, e.id AS execution_id, \\
-                e.status AS execution_status, e.attempt_count AS execution_attempt_count, \\
-                e.created_at AS execution_created_at, e.updated_at AS execution_updated_at \\
-           FROM goal_chat.message m \\
+        "SELECT m.id, m.sequence, s.id AS subject_id, m.speaker, m.message_kind, m.content, m.metadata, \
+                m.attachments, m.actor_principal_id, m.created_at, \
+                m.request_payload_fingerprint, e.id AS execution_id, \
+                e.status AS execution_status, e.attempt_count AS execution_attempt_count, \
+                e.created_at AS execution_created_at, e.updated_at AS execution_updated_at \
+           FROM goal_chat.message m \
            LEFT JOIN goal_chat.subject_discussion sd \
              ON sd.tenant_id = m.tenant_id AND sd.goal_chat_id = m.goal_chat_id \
             AND sd.id = m.subject_discussion_id \
            LEFT JOIN goal_chat.subject s \
              ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \
             AND s.id = sd.subject_id \
-           LEFT JOIN goal_chat.execution e \\
-             ON e.tenant_id = m.tenant_id AND e.goal_chat_id = m.goal_chat_id \\
-            AND e.source_message_id = m.id \\
-          WHERE m.tenant_id = $1 AND m.goal_chat_id = $2 \\
-            AND m.timeline_discussion_kind = $3 AND m.timeline_discussion_id = $4 \\
+           LEFT JOIN goal_chat.execution e \
+             ON e.tenant_id = m.tenant_id AND e.goal_chat_id = m.goal_chat_id \
+            AND e.source_message_id = m.id \
+          WHERE m.tenant_id = $1 AND m.goal_chat_id = $2 \
+            AND m.timeline_discussion_kind = $3 AND m.timeline_discussion_id = $4 \
             AND m.client_submission_id = $5 AND m.message_kind = 'user'",
     )
     .bind(acting.tenant_id)
@@ -688,9 +688,9 @@ pub async fn append_discussion_message(
     }
 
     let in_flight: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM goal_chat.execution \\
-          WHERE tenant_id = $1 AND goal_chat_id = $2 \\
-            AND source_discussion_kind = $3 AND source_discussion_id = $4 \\
+        "SELECT EXISTS (SELECT 1 FROM goal_chat.execution \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 \
+            AND source_discussion_kind = $3 AND source_discussion_id = $4 \
             AND status IN ('queued', 'running'))",
     )
     .bind(acting.tenant_id)
@@ -720,12 +720,12 @@ pub async fn append_discussion_message(
     .await?;
 
     let created_at: DateTime<Utc> = sqlx::query_scalar(
-        "INSERT INTO goal_chat.message \\
-             (id, tenant_id, goal_chat_id, goal_discussion_id, subject_discussion_id, \\
-              timeline_discussion_kind, timeline_discussion_id, timeline_entry_id, sequence, \\
-              speaker, message_kind, content, metadata, attachments, actor_principal_id, \\
-              client_submission_id, request_payload_fingerprint) \\
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'user', 'user', $10, $11, $12, $13, $14, $15) \\
+        "INSERT INTO goal_chat.message \
+             (id, tenant_id, goal_chat_id, goal_discussion_id, subject_discussion_id, \
+              timeline_discussion_kind, timeline_discussion_id, timeline_entry_id, sequence, \
+              speaker, message_kind, content, metadata, attachments, actor_principal_id, \
+              client_submission_id, request_payload_fingerprint) \
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'user', 'user', $10, $11, $12, $13, $14, $15) \
           RETURNING created_at",
     )
     .bind(message_id)
@@ -748,11 +748,11 @@ pub async fn append_discussion_message(
 
     let (execution_created_at, execution_updated_at): (DateTime<Utc>, DateTime<Utc>) =
         sqlx::query_as(
-            "INSERT INTO goal_chat.execution \\
-                 (id, tenant_id, goal_chat_id, source_message_id, source_message_kind, \\
-                  source_discussion_kind, source_discussion_id, source_goal_discussion_id, \\
-                  source_subject_discussion_id, context_sequence, status) \\
-              VALUES ($1, $2, $3, $4, 'user', $5, $6, $7, $8, $9, 'queued') \\
+            "INSERT INTO goal_chat.execution \
+                 (id, tenant_id, goal_chat_id, source_message_id, source_message_kind, \
+                  source_discussion_kind, source_discussion_id, source_goal_discussion_id, \
+                  source_subject_discussion_id, context_sequence, status) \
+              VALUES ($1, $2, $3, $4, 'user', $5, $6, $7, $8, $9, 'queued') \
               RETURNING created_at, updated_at",
         )
         .bind(execution_id)
@@ -881,11 +881,11 @@ pub async fn list_timeline(
         Some(effective_kind.as_str())
     };
     let rows: Vec<(Uuid, String, i64)> = sqlx::query_as(
-        "SELECT id, entry_kind, sequence \\
-           FROM goal_chat.discussion_timeline_entry \\
-          WHERE tenant_id = $1 AND goal_chat_id = $2 \\
-            AND discussion_kind = $3 AND discussion_id = $4 AND sequence > $5 \\
-            AND ($6::text IS NULL OR entry_kind = $6) \\
+        "SELECT id, entry_kind, sequence \
+           FROM goal_chat.discussion_timeline_entry \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 \
+            AND discussion_kind = $3 AND discussion_id = $4 AND sequence > $5 \
+            AND ($6::text IS NULL OR entry_kind = $6) \
           ORDER BY sequence ASC LIMIT $7",
     )
     .bind(acting.tenant_id)
@@ -905,13 +905,13 @@ pub async fn list_timeline(
     for (entry_id, entry_kind, sequence) in visible {
         let payload: serde_json::Value = if entry_kind == "message" {
             sqlx::query_scalar(
-                "SELECT jsonb_build_object( \\
-                    'id', m.id, 'sequence', m.sequence, 'subject_id', s.id, \\
-                    'speaker', CASE WHEN m.speaker = 'assistant' THEN 'team' ELSE m.speaker END, \\
-                    'message_kind', m.message_kind, 'content', m.content, \\
-                    'metadata', m.metadata, 'attachments', m.attachments, \\
-                    'actor_principal_id', m.actor_principal_id, 'created_at', m.created_at, \\
-                    'execution_id', m.execution_id) \\
+                "SELECT jsonb_build_object( \
+                    'id', m.id, 'sequence', m.sequence, 'subject_id', s.id, \
+                    'speaker', CASE WHEN m.speaker = 'assistant' THEN 'team' ELSE m.speaker END, \
+                    'message_kind', m.message_kind, 'content', m.content, \
+                    'metadata', m.metadata, 'attachments', m.attachments, \
+                    'actor_principal_id', m.actor_principal_id, 'created_at', m.created_at, \
+                    'execution_id', m.execution_id) \
                    FROM goal_chat.message m \
                    LEFT JOIN goal_chat.subject_discussion sd \
                      ON sd.tenant_id = m.tenant_id AND sd.goal_chat_id = m.goal_chat_id \
@@ -926,36 +926,36 @@ pub async fn list_timeline(
             .await?
         } else {
             sqlx::query_scalar(
-                "SELECT jsonb_build_object( \\
-                    'id', cr.id, 'sequence', cr.sequence, \\
-                    'created_by', cr.created_by, 'created_at', cr.created_at, \\
-                    'source_discussion', jsonb_build_object( \\
-                        'id', m.timeline_discussion_id, 'kind', m.timeline_discussion_kind, \\
-                        'subject_title', s.title, \\
-                        'status', CASE \\
-                            WHEN m.timeline_discussion_kind = 'subject' AND s.status = 'abolished' THEN 'abolished' \\
-                            WHEN m.timeline_discussion_kind = 'subject' AND sd.status = 'archived' THEN 'archived' \\
-                            WHEN m.timeline_discussion_kind = 'subject' THEN 'active' \\
-                            WHEN m.timeline_discussion_kind = 'goal' AND gc.status = 'active' THEN 'active' ELSE 'archived' END), \\
-                    'source_message', jsonb_build_object( \\
-                        'id', m.id, 'sequence', m.sequence, 'subject_id', s.id, \\
-                        'speaker', CASE WHEN m.speaker = 'assistant' THEN 'team' ELSE m.speaker END, \\
-                        'message_kind', m.message_kind, 'content', m.content, \\
-                        'metadata', m.metadata, 'attachments', m.attachments, \\
-                        'actor_principal_id', m.actor_principal_id, 'created_at', m.created_at, \\
-                        'execution_id', m.execution_id)) \\
-                   FROM goal_chat.context_reference cr \\
-                   JOIN goal_chat.message m \\
-                     ON m.tenant_id = cr.tenant_id AND m.goal_chat_id = cr.goal_chat_id \\
-                    AND m.id = cr.source_message_id \\
-                   JOIN goal_chat.goal_chat gc \\
-                     ON gc.tenant_id = m.tenant_id AND gc.id = m.goal_chat_id \\
-                   LEFT JOIN goal_chat.subject_discussion sd \\
-                     ON sd.tenant_id = m.tenant_id AND sd.goal_chat_id = m.goal_chat_id \\
-                    AND sd.id = m.subject_discussion_id \\
-                   LEFT JOIN goal_chat.subject s \\
-                     ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \\
-                    AND s.id = sd.subject_id \\
+                "SELECT jsonb_build_object( \
+                    'id', cr.id, 'sequence', cr.sequence, \
+                    'created_by', cr.created_by, 'created_at', cr.created_at, \
+                    'source_discussion', jsonb_build_object( \
+                        'id', m.timeline_discussion_id, 'kind', m.timeline_discussion_kind, \
+                        'subject_title', s.title, \
+                        'status', CASE \
+                            WHEN m.timeline_discussion_kind = 'subject' AND s.status = 'abolished' THEN 'abolished' \
+                            WHEN m.timeline_discussion_kind = 'subject' AND sd.status = 'archived' THEN 'archived' \
+                            WHEN m.timeline_discussion_kind = 'subject' THEN 'active' \
+                            WHEN m.timeline_discussion_kind = 'goal' AND gc.status = 'active' THEN 'active' ELSE 'archived' END), \
+                    'source_message', jsonb_build_object( \
+                        'id', m.id, 'sequence', m.sequence, 'subject_id', s.id, \
+                        'speaker', CASE WHEN m.speaker = 'assistant' THEN 'team' ELSE m.speaker END, \
+                        'message_kind', m.message_kind, 'content', m.content, \
+                        'metadata', m.metadata, 'attachments', m.attachments, \
+                        'actor_principal_id', m.actor_principal_id, 'created_at', m.created_at, \
+                        'execution_id', m.execution_id)) \
+                   FROM goal_chat.context_reference cr \
+                   JOIN goal_chat.message m \
+                     ON m.tenant_id = cr.tenant_id AND m.goal_chat_id = cr.goal_chat_id \
+                    AND m.id = cr.source_message_id \
+                   JOIN goal_chat.goal_chat gc \
+                     ON gc.tenant_id = m.tenant_id AND gc.id = m.goal_chat_id \
+                   LEFT JOIN goal_chat.subject_discussion sd \
+                     ON sd.tenant_id = m.tenant_id AND sd.goal_chat_id = m.goal_chat_id \
+                    AND sd.id = m.subject_discussion_id \
+                   LEFT JOIN goal_chat.subject s \
+                     ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \
+                    AND s.id = sd.subject_id \
                   WHERE cr.timeline_entry_id = $1",
             )
             .bind(entry_id)
@@ -1037,7 +1037,7 @@ pub async fn create_context_reference(
 
     let mut tx = pool.begin().await?;
     let goal_status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM goal_chat.goal_chat \\
+        "SELECT status FROM goal_chat.goal_chat \
           WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
     )
     .bind(acting.tenant_id)
@@ -1049,7 +1049,7 @@ pub async fn create_context_reference(
     }
 
     let (target_kind, target_goal_id, target_subject_id) = if sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM goal_chat.goal_discussion \\
+        "SELECT EXISTS (SELECT 1 FROM goal_chat.goal_discussion \
               WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE)",
     )
     .bind(acting.tenant_id)
@@ -1061,12 +1061,12 @@ pub async fn create_context_reference(
         ("goal", Some(target_discussion_id), None)
     } else {
         let target: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT s.id, s.status \\
-                   FROM goal_chat.subject_discussion sd \\
-                   JOIN goal_chat.subject s \\
-                     ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \\
-                    AND s.id = sd.subject_id \\
-                  WHERE sd.tenant_id = $1 AND sd.goal_chat_id = $2 AND sd.id = $3 \\
+            "SELECT s.id, s.status \
+                   FROM goal_chat.subject_discussion sd \
+                   JOIN goal_chat.subject s \
+                     ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \
+                    AND s.id = sd.subject_id \
+                  WHERE sd.tenant_id = $1 AND sd.goal_chat_id = $2 AND sd.id = $3 \
                   FOR UPDATE OF s",
         )
         .bind(acting.tenant_id)
@@ -1077,7 +1077,7 @@ pub async fn create_context_reference(
         let (_subject_id, subject_status) =
             target.ok_or(GoalChatError::NotFound("discussion_not_found"))?;
         let sd_status: Option<String> = sqlx::query_scalar(
-            "SELECT status FROM goal_chat.subject_discussion \\
+            "SELECT status FROM goal_chat.subject_discussion \
                   WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
         )
         .bind(acting.tenant_id)
@@ -1092,8 +1092,8 @@ pub async fn create_context_reference(
     };
 
     let source: Option<(String, Uuid)> = sqlx::query_as(
-        "SELECT timeline_discussion_kind, timeline_discussion_id \\
-           FROM goal_chat.message \\
+        "SELECT timeline_discussion_kind, timeline_discussion_id \
+           FROM goal_chat.message \
           WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
     )
     .bind(acting.tenant_id)
@@ -1236,18 +1236,18 @@ pub async fn visible_discussion_history_rows(
     limit: i64,
 ) -> Result<Vec<super::MessageView>, GoalChatError> {
     let rows: Vec<super::MessageView> = sqlx::query_as(
-        "SELECT m.id, m.sequence, COALESCE(s.id, '00000000-0000-0000-0000-000000000000'::uuid) AS subject_id, \\
-                m.speaker, m.message_kind, m.content, m.metadata, m.attachments, \\
-                m.actor_principal_id, m.created_at \\
-           FROM goal_chat.message m \\
-           LEFT JOIN goal_chat.subject_discussion sd \\
-             ON sd.tenant_id = m.tenant_id AND sd.goal_chat_id = m.goal_chat_id \\
-            AND sd.id = m.subject_discussion_id \\
-           LEFT JOIN goal_chat.subject s \\
-             ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \\
-            AND s.id = sd.subject_id \\
-          WHERE m.tenant_id = $1 AND m.goal_chat_id = $2 \\
-            AND m.timeline_discussion_kind = $3 AND m.timeline_discussion_id = $4 AND m.sequence <= $5 \\
+        "SELECT m.id, m.sequence, COALESCE(s.id, '00000000-0000-0000-0000-000000000000'::uuid) AS subject_id, \
+                m.speaker, m.message_kind, m.content, m.metadata, m.attachments, \
+                m.actor_principal_id, m.created_at \
+           FROM goal_chat.message m \
+           LEFT JOIN goal_chat.subject_discussion sd \
+             ON sd.tenant_id = m.tenant_id AND sd.goal_chat_id = m.goal_chat_id \
+            AND sd.id = m.subject_discussion_id \
+           LEFT JOIN goal_chat.subject s \
+             ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \
+            AND s.id = sd.subject_id \
+          WHERE m.tenant_id = $1 AND m.goal_chat_id = $2 \
+            AND m.timeline_discussion_kind = $3 AND m.timeline_discussion_id = $4 AND m.sequence <= $5 \
           ORDER BY m.sequence DESC LIMIT $6",
     )
     .bind(tenant_id)
@@ -1284,7 +1284,7 @@ pub async fn get_discussion(
     let (goal_status, _) = authorized_goal_chat(pool, acting, goal_chat_id).await?;
 
     let goal: Option<DateTime<Utc>> = sqlx::query_scalar(
-        "SELECT created_at FROM goal_chat.goal_discussion \\
+        "SELECT created_at FROM goal_chat.goal_discussion \
           WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
     )
     .bind(acting.tenant_id)
@@ -1314,11 +1314,11 @@ pub async fn get_discussion(
         DateTime<Utc>,
         Option<DateTime<Utc>>,
     )> = sqlx::query_as(
-        "SELECT s.id, s.title, s.status, sd.status, sd.created_at, sd.archived_at \\
-               FROM goal_chat.subject_discussion sd \\
-               JOIN goal_chat.subject s \\
-                 ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \\
-                AND s.id = sd.subject_id \\
+        "SELECT s.id, s.title, s.status, sd.status, sd.created_at, sd.archived_at \
+               FROM goal_chat.subject_discussion sd \
+               JOIN goal_chat.subject s \
+                 ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \
+                AND s.id = sd.subject_id \
               WHERE sd.tenant_id = $1 AND sd.goal_chat_id = $2 AND sd.id = $3",
     )
     .bind(acting.tenant_id)
@@ -1388,7 +1388,7 @@ pub async fn set_subject_pointer(
     }
 
     let parent_status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM goal_chat.subject \\
+        "SELECT status FROM goal_chat.subject \
           WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
     )
     .bind(acting.tenant_id)
@@ -1404,7 +1404,7 @@ pub async fn set_subject_pointer(
 
     if let Some(child_id) = child_subject_id {
         let child: Option<(Option<Uuid>, String)> = sqlx::query_as(
-            "SELECT derived_from_subject_id, status FROM goal_chat.subject \\
+            "SELECT derived_from_subject_id, status FROM goal_chat.subject \
               WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
         )
         .bind(acting.tenant_id)
@@ -1425,7 +1425,7 @@ pub async fn set_subject_pointer(
 
     if final_conclusion {
         sqlx::query(
-            "UPDATE goal_chat.subject SET final_conclusion_child_subject_id = $4, updated_at = now() \\
+            "UPDATE goal_chat.subject SET final_conclusion_child_subject_id = $4, updated_at = now() \
               WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
         )
         .bind(acting.tenant_id)
@@ -1436,7 +1436,7 @@ pub async fn set_subject_pointer(
         .await?;
     } else {
         sqlx::query(
-            "UPDATE goal_chat.subject SET current_direction_child_subject_id = $4, updated_at = now() \\
+            "UPDATE goal_chat.subject SET current_direction_child_subject_id = $4, updated_at = now() \
               WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
         )
         .bind(acting.tenant_id)
@@ -1448,7 +1448,7 @@ pub async fn set_subject_pointer(
     }
 
     let pointers: SubjectPointersView = sqlx::query_as(
-        "SELECT current_direction_child_subject_id, final_conclusion_child_subject_id \\
+        "SELECT current_direction_child_subject_id, final_conclusion_child_subject_id \
            FROM goal_chat.subject WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
     )
     .bind(acting.tenant_id)
@@ -1503,13 +1503,13 @@ pub async fn set_subject_name(
         Some(_) => return Err(GoalChatError::Conflict("subject_not_active")),
     }
     let row: Option<SubjectRow> = sqlx::query_as(
-        "UPDATE goal_chat.subject \\
-            SET title = $4, official_name_confirmed_by = $5, \\
-                official_name_confirmed_at = now(), updated_at = now() \\
-          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 AND status = 'active' \\
-          RETURNING id, derived_from_subject_id, title, description, status, abolished_at, \\
-                    official_name_confirmed_by, official_name_confirmed_at, \\
-                    current_direction_child_subject_id, final_conclusion_child_subject_id, \\
+        "UPDATE goal_chat.subject \
+            SET title = $4, official_name_confirmed_by = $5, \
+                official_name_confirmed_at = now(), updated_at = now() \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 AND status = 'active' \
+          RETURNING id, derived_from_subject_id, title, description, status, abolished_at, \
+                    official_name_confirmed_by, official_name_confirmed_at, \
+                    current_direction_child_subject_id, final_conclusion_child_subject_id, \
                     subject_discussion_id, created_at, updated_at",
     )
     .bind(acting.tenant_id)
@@ -1578,8 +1578,8 @@ pub async fn abolish_preview(
 ) -> Result<AbolishPreviewView, GoalChatError> {
     authorized_goal_chat(pool, acting, goal_chat_id).await?;
     let row: Option<(Option<String>, String, Uuid, Option<Uuid>)> = sqlx::query_as(
-        "SELECT s.title, s.status, s.subject_discussion_id, s.derived_from_subject_id \\
-           FROM goal_chat.subject s \\
+        "SELECT s.title, s.status, s.subject_discussion_id, s.derived_from_subject_id \
+           FROM goal_chat.subject s \
           WHERE s.tenant_id = $1 AND s.goal_chat_id = $2 AND s.id = $3",
     )
     .bind(acting.tenant_id)
@@ -1592,9 +1592,9 @@ pub async fn abolish_preview(
 
     let pointers = if let Some(parent_id) = parent_id {
         sqlx::query_as::<_, (bool, bool)>(
-            "SELECT current_direction_child_subject_id = $4, \\
-                    final_conclusion_child_subject_id = $4 \\
-               FROM goal_chat.subject \\
+            "SELECT COALESCE(current_direction_child_subject_id = $4, FALSE), \
+                    COALESCE(final_conclusion_child_subject_id = $4, FALSE) \
+               FROM goal_chat.subject \
               WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
         )
         .bind(acting.tenant_id)
@@ -1609,9 +1609,9 @@ pub async fn abolish_preview(
     };
 
     let in_flight_executions: Vec<InFlightExecutionView> = sqlx::query_as(
-        "SELECT id AS execution_id, status, created_at FROM goal_chat.execution \\
-          WHERE tenant_id = $1 AND goal_chat_id = $2 \\
-            AND source_subject_discussion_id = $3 AND status IN ('queued', 'running') \\
+        "SELECT id AS execution_id, status, created_at FROM goal_chat.execution \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 \
+            AND source_subject_discussion_id = $3 AND status IN ('queued', 'running') \
           ORDER BY created_at, id",
     )
     .bind(acting.tenant_id)
@@ -1817,34 +1817,34 @@ pub async fn render_discussion_context(
 ) -> Result<String, GoalChatError> {
     let rows: Vec<(i64, String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> =
         sqlx::query_as(
-            "SELECT e.sequence, e.entry_kind, \\
-                    CASE WHEN e.entry_kind = 'message' THEN own.speaker ELSE source.speaker END, \\
-                    CASE WHEN e.entry_kind = 'message' THEN own.content ELSE source.content END, \\
-                    CASE WHEN e.entry_kind = 'context_reference' THEN source.timeline_discussion_kind END, \\
-                    CASE WHEN e.entry_kind = 'context_reference' THEN source_subject.title END, \\
-                    CASE WHEN e.entry_kind = 'context_reference' THEN \\
-                        CASE \\
-                            WHEN source.timeline_discussion_kind = 'subject' AND source_subject.status = 'abolished' THEN 'abolished' \\
-                            WHEN source.timeline_discussion_kind = 'subject' AND source_sd.status = 'archived' THEN 'archived' \\
-                            WHEN source.timeline_discussion_kind = 'subject' THEN 'active' \\
-                            WHEN source_gc.status = 'active' THEN 'active' ELSE 'archived' \\
-                        END \\
-                    END \\
-               FROM goal_chat.discussion_timeline_entry e \\
-               LEFT JOIN goal_chat.message own ON own.id = e.message_id \\
-               LEFT JOIN goal_chat.context_reference cr ON cr.id = e.context_reference_id \\
-               LEFT JOIN goal_chat.message source ON source.id = cr.source_message_id \\
-               LEFT JOIN goal_chat.subject_discussion source_sd \\
-                 ON source_sd.tenant_id = source.tenant_id AND source_sd.goal_chat_id = source.goal_chat_id \\
-                AND source_sd.id = source.subject_discussion_id \\
-               LEFT JOIN goal_chat.subject source_subject \\
-                 ON source_subject.tenant_id = source_sd.tenant_id \\
-                AND source_subject.goal_chat_id = source_sd.goal_chat_id \\
-                AND source_subject.id = source_sd.subject_id \\
-               LEFT JOIN goal_chat.goal_chat source_gc \\
-                 ON source_gc.tenant_id = source.tenant_id AND source_gc.id = source.goal_chat_id \\
-              WHERE e.tenant_id = $1 AND e.goal_chat_id = $2 \\
-                AND e.discussion_kind = $3 AND e.discussion_id = $4 AND e.sequence <= $5 \\
+            "SELECT e.sequence, e.entry_kind, \
+                    CASE WHEN e.entry_kind = 'message' THEN own.speaker ELSE source.speaker END, \
+                    CASE WHEN e.entry_kind = 'message' THEN own.content ELSE source.content END, \
+                    CASE WHEN e.entry_kind = 'context_reference' THEN source.timeline_discussion_kind END, \
+                    CASE WHEN e.entry_kind = 'context_reference' THEN source_subject.title END, \
+                    CASE WHEN e.entry_kind = 'context_reference' THEN \
+                        CASE \
+                            WHEN source.timeline_discussion_kind = 'subject' AND source_subject.status = 'abolished' THEN 'abolished' \
+                            WHEN source.timeline_discussion_kind = 'subject' AND source_sd.status = 'archived' THEN 'archived' \
+                            WHEN source.timeline_discussion_kind = 'subject' THEN 'active' \
+                            WHEN source_gc.status = 'active' THEN 'active' ELSE 'archived' \
+                        END \
+                    END \
+               FROM goal_chat.discussion_timeline_entry e \
+               LEFT JOIN goal_chat.message own ON own.id = e.message_id \
+               LEFT JOIN goal_chat.context_reference cr ON cr.id = e.context_reference_id \
+               LEFT JOIN goal_chat.message source ON source.id = cr.source_message_id \
+               LEFT JOIN goal_chat.subject_discussion source_sd \
+                 ON source_sd.tenant_id = source.tenant_id AND source_sd.goal_chat_id = source.goal_chat_id \
+                AND source_sd.id = source.subject_discussion_id \
+               LEFT JOIN goal_chat.subject source_subject \
+                 ON source_subject.tenant_id = source_sd.tenant_id \
+                AND source_subject.goal_chat_id = source_sd.goal_chat_id \
+                AND source_subject.id = source_sd.subject_id \
+               LEFT JOIN goal_chat.goal_chat source_gc \
+                 ON source_gc.tenant_id = source.tenant_id AND source_gc.id = source.goal_chat_id \
+              WHERE e.tenant_id = $1 AND e.goal_chat_id = $2 \
+                AND e.discussion_kind = $3 AND e.discussion_id = $4 AND e.sequence <= $5 \
               ORDER BY e.sequence DESC LIMIT $6",
         )
         .bind(tenant_id)
