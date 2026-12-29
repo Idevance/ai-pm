@@ -34,7 +34,9 @@ impl core::fmt::Display for FingerprintError {
         let message = match self {
             Self::MetadataNotObject => "metadata must be a JSON object",
             Self::AttachmentsNotArray => "attachments must be a JSON array",
-            Self::UnsupportedNumber => "metadata/attachments contain a number outside the RFC 8785 safe integer range",
+            Self::UnsupportedNumber => {
+                "metadata/attachments contain a number outside the RFC 8785 safe integer range"
+            }
             Self::Canonicalization => "canonical serialization failed",
         };
         f.write_str(message)
@@ -114,7 +116,12 @@ mod tests {
     const SUBJECT_DISCUSSION: &str = "00000000-0000-0000-0000-000000000004";
     const ACTOR: &str = "00000000-0000-0000-0000-000000000005";
 
-    fn fingerprint(kind: &str, discussion: &str, metadata: &Value, attachments: &Value) -> [u8; 32] {
+    fn fingerprint(
+        kind: &str,
+        discussion: &str,
+        metadata: &Value,
+        attachments: &Value,
+    ) -> [u8; 32] {
         discussion_submit_fingerprint(&DiscussionSubmitFingerprintInput {
             tenant_id: Uuid::parse_str(TENANT).unwrap(),
             goal_chat_id: Uuid::parse_str(GOAL_CHAT).unwrap(),
@@ -130,8 +137,18 @@ mod tests {
 
     #[test]
     fn deterministic_and_object_key_order_independent() {
-        let a = fingerprint("goal", GOAL_DISCUSSION, &json!({"b": 1, "a": 2}), &json!([]));
-        let b = fingerprint("goal", GOAL_DISCUSSION, &json!({"a": 2, "b": 1}), &json!([]));
+        let a = fingerprint(
+            "goal",
+            GOAL_DISCUSSION,
+            &json!({"b": 1, "a": 2}),
+            &json!([]),
+        );
+        let b = fingerprint(
+            "goal",
+            GOAL_DISCUSSION,
+            &json!({"a": 2, "b": 1}),
+            &json!([]),
+        );
         assert_eq!(a, b);
     }
 
@@ -162,7 +179,12 @@ mod tests {
     #[test]
     fn rejects_numbers_outside_jcs_safe_integer_range() {
         let too_large = json!({"nested": [{"value": 9_007_199_254_740_992u64}]});
-        let accepted = fingerprint("goal", GOAL_DISCUSSION, &json!({"value": 9_007_199_254_740_991u64}), &json!([]));
+        let accepted = fingerprint(
+            "goal",
+            GOAL_DISCUSSION,
+            &json!({"value": 9_007_199_254_740_991u64}),
+            &json!([]),
+        );
         assert_ne!(accepted, [0; 32]);
         assert_eq!(
             discussion_submit_fingerprint(&DiscussionSubmitFingerprintInput {

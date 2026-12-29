@@ -261,7 +261,16 @@ async fn try_claim_one(
     let token_hash = hash_token(&lease_token);
     // collaboration_mode 属于 goal_chat.goal_chat（上方 SELECT 已读入本地变量）；
     // 本 UPDATE 目标是 goal_chat.execution，其上无该列，不得进入 RETURNING。
-    let updated: Option<(i64, DateTime<Utc>, String, Uuid, i64, Option<Uuid>, Uuid, i32)> = sqlx::query_as(
+    let updated: Option<(
+        i64,
+        DateTime<Utc>,
+        String,
+        Uuid,
+        i64,
+        Option<Uuid>,
+        Uuid,
+        i32,
+    )> = sqlx::query_as(
         "UPDATE goal_chat.execution \
             SET status = 'running', \
                 claim_generation = claim_generation + 1, \
@@ -291,7 +300,17 @@ async fn try_claim_one(
     .bind(i64::from(EXECUTION_DEADLINE_SECS))
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((generation, expires_at, discussion_kind, discussion_id, context_sequence, subject_discussion_id, message_id, attempt)) = updated else {
+    let Some((
+        generation,
+        expires_at,
+        discussion_kind,
+        discussion_id,
+        context_sequence,
+        subject_discussion_id,
+        message_id,
+        attempt,
+    )) = updated
+    else {
         return Ok(None);
     };
     let source_subject_id = if let Some(subject_discussion_id) = subject_discussion_id {
@@ -663,7 +682,10 @@ pub async fn finalize_completed(
             }
         }
         if let Some(obj) = metadata.as_object_mut() {
-            obj.insert("retained_output_ids".to_string(), serde_json::json!(retained_ids));
+            obj.insert(
+                "retained_output_ids".to_string(),
+                serde_json::json!(retained_ids),
+            );
             if !rejected.is_empty() {
                 obj.insert("retain_rejected".to_string(), serde_json::json!(rejected));
             }
@@ -673,7 +695,11 @@ pub async fn finalize_completed(
     if matches!(&reply.cognition_digest, Some(value) if !value.is_null()) {
         let digest = reply.cognition_digest.clone().unwrap_or_default();
         super::cognition::write_digest_bump_tx(
-            &mut tx, tenant_id, goal_chat_id, source_subject_id, &digest,
+            &mut tx,
+            tenant_id,
+            goal_chat_id,
+            source_subject_id,
+            &digest,
         )
         .await
         .map_err(|_| FencingError::Db)?;

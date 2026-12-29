@@ -119,14 +119,17 @@ async fn create_subject(
     assert_eq!(status, StatusCode::CREATED, "body: {body}");
     (
         body["subject"]["id"].as_str().unwrap().parse().unwrap(),
-        body["subject_discussion_id"].as_str().unwrap().parse().unwrap(),
+        body["subject_discussion_id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap(),
     )
 }
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn v04_discussions_references_and_subject_lifecycle(pool: PgPool) {
-    let (goal_chat_id, goal_discussion_id, _project_id) =
-        fixture(&pool, "GC-V04-HTTP").await;
+    let (goal_chat_id, goal_discussion_id, _project_id) = fixture(&pool, "GC-V04-HTTP").await;
 
     // GoalChat starts with one GoalDiscussion and no synthetic Root Subject.
     let (status, discussions) = send(
@@ -141,7 +144,10 @@ async fn v04_discussions_references_and_subject_lifecycle(pool: PgPool) {
         discussions["goal_discussion"]["id"],
         goal_discussion_id.to_string()
     );
-    assert_eq!(discussions["subject_discussions"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        discussions["subject_discussions"].as_array().unwrap().len(),
+        0
+    );
 
     let (subject_id, subject_discussion_id) =
         create_subject(&pool, goal_chat_id, "研究主题", None).await;
@@ -203,7 +209,10 @@ async fn v04_discussions_references_and_subject_lifecycle(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "body: {reference}");
-    assert_eq!(reference["reference"]["source_message"]["id"], source_message_id.to_string());
+    assert_eq!(
+        reference["reference"]["source_message"]["id"],
+        source_message_id.to_string()
+    );
 
     let (status, reference_replay) = send(
         &pool,
@@ -213,7 +222,10 @@ async fn v04_discussions_references_and_subject_lifecycle(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body: {reference_replay}");
-    assert_eq!(reference_replay["reference"]["id"], reference["reference"]["id"]);
+    assert_eq!(
+        reference_replay["reference"]["id"],
+        reference["reference"]["id"]
+    );
 
     let (status, timeline) = send(
         &pool,
@@ -224,7 +236,9 @@ async fn v04_discussions_references_and_subject_lifecycle(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "body: {timeline}");
     let entries = timeline["entries"].as_array().unwrap();
-    assert!(entries.iter().any(|entry| entry["entry_kind"] == "context_reference"));
+    assert!(entries
+        .iter()
+        .any(|entry| entry["entry_kind"] == "context_reference"));
     assert!(entries.iter().any(|entry| entry["entry_kind"] == "message"));
 
     let (status, references) = send(
@@ -256,7 +270,10 @@ async fn v04_discussions_references_and_subject_lifecycle(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body: {pointers}");
-    assert_eq!(pointers["current_direction_child_subject_id"], child_id.to_string());
+    assert_eq!(
+        pointers["current_direction_child_subject_id"],
+        child_id.to_string()
+    );
 
     let (status, preview) = send(
         &pool,
@@ -267,7 +284,10 @@ async fn v04_discussions_references_and_subject_lifecycle(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::OK, "body: {preview}");
     assert_eq!(preview["will_clear_pointers"]["as_current_direction"], true);
-    assert_eq!(preview["will_archive_discussion_id"], child_discussion_id.to_string());
+    assert_eq!(
+        preview["will_archive_discussion_id"],
+        child_discussion_id.to_string()
+    );
 
     let (status, abolished) = send(
         &pool,

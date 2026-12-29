@@ -123,7 +123,6 @@ async fn authorized_goal_chat(
     Ok((status, scope))
 }
 
-
 #[derive(Debug, Clone, Serialize)]
 pub struct GoalChatV04View {
     pub id: Uuid,
@@ -206,7 +205,6 @@ pub async fn create_goal_chat_v04(
     })
 }
 
-
 pub async fn load_goal_chat_v04(
     pool: &PgPool,
     acting: &ActingPrincipal<'_>,
@@ -266,18 +264,23 @@ pub async fn list_goal_chats_v04(
     .bind(product_id)
     .fetch_all(pool)
     .await?;
-    Ok(rows.into_iter().map(|(id,status,did,collaboration_mode,revision,created_at,updated_at)| {
-        GoalChatV04View {
-            id,
-            owner_scope: scope.as_ref(),
-            status,
-            goal_discussion_id: did,
-            collaboration_mode,
-            revision,
-            created_at,
-            updated_at,
-        }
-    }).collect())
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, status, did, collaboration_mode, revision, created_at, updated_at)| {
+                GoalChatV04View {
+                    id,
+                    owner_scope: scope.as_ref(),
+                    status,
+                    goal_discussion_id: did,
+                    collaboration_mode,
+                    revision,
+                    created_at,
+                    updated_at,
+                }
+            },
+        )
+        .collect())
 }
 
 pub async fn list_subjects_v04(
@@ -352,7 +355,11 @@ pub async fn create_subject(
     goal_chat_id: Uuid,
     req: CreateSubjectRequest,
 ) -> Result<(SubjectView, bool), GoalChatError> {
-    if req.title.as_ref().is_some_and(|title| title.trim().is_empty()) {
+    if req
+        .title
+        .as_ref()
+        .is_some_and(|title| title.trim().is_empty())
+    {
         return Err(GoalChatError::Validation("invalid_subject"));
     }
 
@@ -453,7 +460,6 @@ pub async fn create_subject(
     tx.commit().await?;
     Ok((row.into(), false))
 }
-
 
 fn default_metadata() -> serde_json::Value {
     serde_json::json!({})
@@ -621,17 +627,18 @@ pub async fn append_discussion_message(
             ("subject", Some(subject_id), None, Some(discussion_id))
         };
 
-    let fingerprint = super::discussion_submit_fingerprint(&super::DiscussionSubmitFingerprintInput {
-        tenant_id: acting.tenant_id,
-        goal_chat_id,
-        discussion_kind,
-        discussion_id,
-        actor_principal_id: acting.principal_id,
-        content: &req.content,
-        metadata: &req.metadata,
-        attachments: &req.attachments,
-    })
-    .map_err(|_| GoalChatError::Validation("invalid_message"))?;
+    let fingerprint =
+        super::discussion_submit_fingerprint(&super::DiscussionSubmitFingerprintInput {
+            tenant_id: acting.tenant_id,
+            goal_chat_id,
+            discussion_kind,
+            discussion_id,
+            actor_principal_id: acting.principal_id,
+            content: &req.content,
+            metadata: &req.metadata,
+            attachments: &req.attachments,
+        })
+        .map_err(|_| GoalChatError::Validation("invalid_message"))?;
 
     let existing: Option<DiscussionMessageRow> = sqlx::query_as(
         "SELECT m.id, m.sequence, s.id AS subject_id, m.speaker, m.message_kind, m.content, m.metadata, \\
@@ -787,7 +794,6 @@ pub async fn append_discussion_message(
     })
 }
 
-
 #[derive(Debug, Clone, Serialize)]
 pub struct DiscussionTimelinePage {
     pub entries: Vec<serde_json::Value>,
@@ -835,10 +841,10 @@ pub async fn list_timeline(
             .map_err(|_| GoalChatError::Validation("invalid_cursor"))?;
         let parsed: DiscussionTimelineCursor = serde_json::from_slice(&decoded)
             .map_err(|_| GoalChatError::Validation("invalid_cursor"))?;
-        let parsed_goal = Uuid::parse_str(&parsed.g)
-            .map_err(|_| GoalChatError::Validation("invalid_cursor"))?;
-        let parsed_discussion = Uuid::parse_str(&parsed.d)
-            .map_err(|_| GoalChatError::Validation("invalid_cursor"))?;
+        let parsed_goal =
+            Uuid::parse_str(&parsed.g).map_err(|_| GoalChatError::Validation("invalid_cursor"))?;
+        let parsed_discussion =
+            Uuid::parse_str(&parsed.d).map_err(|_| GoalChatError::Validation("invalid_cursor"))?;
         if parsed.v != 1
             || parsed_goal != goal_chat_id
             || parsed_discussion != discussion_id
@@ -867,8 +873,7 @@ pub async fn list_timeline(
     .bind(discussion_id)
     .fetch_optional(pool)
     .await?;
-    let discussion_kind = discussion_kind
-        .ok_or(GoalChatError::NotFound("discussion_not_found"))?;
+    let discussion_kind = discussion_kind.ok_or(GoalChatError::NotFound("discussion_not_found"))?;
 
     let filter_kind = if effective_kind == "all" {
         None
@@ -971,16 +976,20 @@ pub async fn list_timeline(
     }
 
     let next_cursor = if has_more {
-        entries.last().and_then(|entry| entry.get("sequence")).and_then(|s| s.as_i64()).map(|sequence| {
-            let cursor = DiscussionTimelineCursor {
-                v: 1,
-                g: goal_chat_id.to_string(),
-                d: discussion_id.to_string(),
-                s: sequence,
-                k: effective_kind,
-            };
-            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor).expect("cursor serialization"))
-        })
+        entries
+            .last()
+            .and_then(|entry| entry.get("sequence"))
+            .and_then(|s| s.as_i64())
+            .map(|sequence| {
+                let cursor = DiscussionTimelineCursor {
+                    v: 1,
+                    g: goal_chat_id.to_string(),
+                    d: discussion_id.to_string(),
+                    s: sequence,
+                    k: effective_kind,
+                };
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor).expect("cursor serialization"))
+            })
     } else {
         None
     };
@@ -992,13 +1001,14 @@ pub async fn list_timeline(
     })
 }
 
-
 #[derive(Debug, Deserialize)]
 pub struct CreateContextReferenceRequest {
     pub source_message_id: Uuid,
 }
 
-fn is_false(value: &bool) -> bool { !*value }
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct ContextReferenceCreated {
@@ -1038,49 +1048,48 @@ pub async fn create_context_reference(
         return Err(GoalChatError::Conflict("goal_chat_not_active"));
     }
 
-    let (target_kind, target_goal_id, target_subject_id) =
-        if sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM goal_chat.goal_discussion \\
+    let (target_kind, target_goal_id, target_subject_id) = if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM goal_chat.goal_discussion \\
               WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE)",
-        )
-        .bind(acting.tenant_id)
-        .bind(goal_chat_id)
-        .bind(target_discussion_id)
-        .fetch_one(&mut *tx)
-        .await?
-        {
-            ("goal", Some(target_discussion_id), None)
-        } else {
-            let target: Option<(Uuid, String)> = sqlx::query_as(
-                "SELECT s.id, s.status \\
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(target_discussion_id)
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        ("goal", Some(target_discussion_id), None)
+    } else {
+        let target: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT s.id, s.status \\
                    FROM goal_chat.subject_discussion sd \\
                    JOIN goal_chat.subject s \\
                      ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \\
                     AND s.id = sd.subject_id \\
                   WHERE sd.tenant_id = $1 AND sd.goal_chat_id = $2 AND sd.id = $3 \\
                   FOR UPDATE OF s",
-            )
-            .bind(acting.tenant_id)
-            .bind(goal_chat_id)
-            .bind(target_discussion_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            let (_subject_id, subject_status) =
-                target.ok_or(GoalChatError::NotFound("discussion_not_found"))?;
-            let sd_status: Option<String> = sqlx::query_scalar(
-                "SELECT status FROM goal_chat.subject_discussion \\
+        )
+        .bind(acting.tenant_id)
+        .bind(goal_chat_id)
+        .bind(target_discussion_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (_subject_id, subject_status) =
+            target.ok_or(GoalChatError::NotFound("discussion_not_found"))?;
+        let sd_status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM goal_chat.subject_discussion \\
                   WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
-            )
-            .bind(acting.tenant_id)
-            .bind(goal_chat_id)
-            .bind(target_discussion_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if subject_status != "active" || sd_status.as_deref() != Some("active") {
-                return Err(GoalChatError::Conflict("discussion_archived"));
-            }
-            ("subject", None, Some(target_discussion_id))
-        };
+        )
+        .bind(acting.tenant_id)
+        .bind(goal_chat_id)
+        .bind(target_discussion_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if subject_status != "active" || sd_status.as_deref() != Some("active") {
+            return Err(GoalChatError::Conflict("discussion_archived"));
+        }
+        ("subject", None, Some(target_discussion_id))
+    };
 
     let source: Option<(String, Uuid)> = sqlx::query_as(
         "SELECT timeline_discussion_kind, timeline_discussion_id \\
@@ -1215,7 +1224,6 @@ pub async fn create_context_reference(
     Ok(created)
 }
 
-
 /// Resolve a Discussion's own messages for Worker context. Subject lineage does
 /// not imply history inheritance in V0.4; explicit references are separate entries.
 pub async fn visible_discussion_history_rows(
@@ -1254,7 +1262,6 @@ pub async fn visible_discussion_history_rows(
     rows.reverse();
     Ok(rows)
 }
-
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DiscussionDetailView {
@@ -1299,22 +1306,30 @@ pub async fn get_discussion(
         });
     }
 
-    let subject: Option<(Uuid, Option<String>, String, String, DateTime<Utc>, Option<DateTime<Utc>>)> =
-        sqlx::query_as(
-            "SELECT s.id, s.title, s.status, sd.status, sd.created_at, sd.archived_at \\
+    let subject: Option<(
+        Uuid,
+        Option<String>,
+        String,
+        String,
+        DateTime<Utc>,
+        Option<DateTime<Utc>>,
+    )> = sqlx::query_as(
+        "SELECT s.id, s.title, s.status, sd.status, sd.created_at, sd.archived_at \\
                FROM goal_chat.subject_discussion sd \\
                JOIN goal_chat.subject s \\
                  ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \\
                 AND s.id = sd.subject_id \\
               WHERE sd.tenant_id = $1 AND sd.goal_chat_id = $2 AND sd.id = $3",
-        )
-        .bind(acting.tenant_id)
-        .bind(goal_chat_id)
-        .bind(discussion_id)
-        .fetch_optional(pool)
-        .await?;
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(discussion_id)
+    .fetch_optional(pool)
+    .await?;
 
-    let Some((subject_id, title, subject_status, discussion_status, created_at, archived_at)) = subject else {
+    let Some((subject_id, title, subject_status, discussion_status, created_at, archived_at)) =
+        subject
+    else {
         return Err(GoalChatError::NotFound("discussion_not_found"));
     };
 
@@ -1339,7 +1354,6 @@ pub async fn get_discussion(
         archived_at,
     })
 }
-
 
 #[derive(Debug, Deserialize)]
 pub struct SetSubjectPointerRequest {
@@ -1509,7 +1523,6 @@ pub async fn set_subject_name(
     tx.commit().await?;
     Ok(row.into())
 }
-
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct InFlightExecutionView {
@@ -1791,7 +1804,6 @@ pub async fn abolish_subject(
     })
 }
 
-
 /// Resolve the exact unified timeline for model context, including live source
 /// Message content for persistent ContextReference entries.
 pub async fn render_discussion_context(
@@ -1849,9 +1861,17 @@ pub async fn render_discussion_context(
     }
 
     let mut rendered = Vec::with_capacity(rows.len());
-    for (sequence, entry_kind, speaker, content, source_kind, source_title, source_status) in rows.into_iter().rev() {
+    for (sequence, entry_kind, speaker, content, source_kind, source_title, source_status) in
+        rows.into_iter().rev()
+    {
         let speaker = speaker.unwrap_or_else(|| "unknown".to_string());
-        let speaker = if speaker == "assistant" { "团队" } else if speaker == "user" { "用户" } else { "系统" };
+        let speaker = if speaker == "assistant" {
+            "团队"
+        } else if speaker == "user" {
+            "用户"
+        } else {
+            "系统"
+        };
         let content = content.unwrap_or_default();
         if entry_kind == "context_reference" {
             rendered.push(format!(

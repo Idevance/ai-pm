@@ -60,8 +60,14 @@ pub enum OwnerScope {
 impl OwnerScope {
     pub fn as_ref(&self) -> OwnerScopeRef {
         match *self {
-            Self::Project(id) => OwnerScopeRef { kind: "project", id },
-            Self::Product(id) => OwnerScopeRef { kind: "product", id },
+            Self::Project(id) => OwnerScopeRef {
+                kind: "project",
+                id,
+            },
+            Self::Product(id) => OwnerScopeRef {
+                kind: "product",
+                id,
+            },
         }
     }
 }
@@ -123,7 +129,8 @@ impl GoalChatRecord {
             OwnerScope::Project(id)
         } else {
             OwnerScope::Product(
-                self.owner_product_id.expect("owner-scope XOR is enforced by the database"),
+                self.owner_product_id
+                    .expect("owner-scope XOR is enforced by the database"),
             )
         }
     }

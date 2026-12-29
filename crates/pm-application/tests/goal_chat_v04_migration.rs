@@ -59,13 +59,14 @@ async fn migration_0087_installs_v04_discussion_schema(pool: PgPool) {
 
     // 0083 installs three static team-member catalog rows. They are not
     // historical GoalChat business data and must not block the Greenfield reset.
-    let team_member_count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM goal_chat.team_member",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(team_member_count, 3, "the static team-member catalog must survive 0087");
+    let team_member_count: i64 = sqlx::query_scalar("SELECT count(*) FROM goal_chat.team_member")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        team_member_count, 3,
+        "the static team-member catalog must survive 0087"
+    );
 
     let old_columns: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM information_schema.columns \
@@ -130,7 +131,10 @@ async fn migration_0087_installs_v04_discussion_schema(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(timeline_append_function, "all timeline writes must use the shared append function");
+    assert!(
+        timeline_append_function,
+        "all timeline writes must use the shared append function"
+    );
 
     let immutable_history_triggers: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_trigger \
@@ -143,6 +147,8 @@ async fn migration_0087_installs_v04_discussion_schema(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(immutable_history_triggers, 3, "discussion history must be append-only");
-
+    assert_eq!(
+        immutable_history_triggers, 3,
+        "discussion history must be append-only"
+    );
 }

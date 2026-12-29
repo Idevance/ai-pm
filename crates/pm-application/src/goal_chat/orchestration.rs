@@ -273,7 +273,6 @@ pub async fn run_execution(
     run_single_lead_execution(pool, claimed, meta, model).await
 }
 
-
 async fn run_single_lead_execution(
     pool: &PgPool,
     claimed: &super::execution::ClaimedExecution,
@@ -302,7 +301,8 @@ async fn run_single_lead_execution(
         claimed.source_discussion_id,
         claimed.context_sequence,
         40,
-    ).await?;
+    )
+    .await?;
     let turns = vec![
         ModelTurn {
             role: "system".to_string(),
@@ -899,7 +899,8 @@ async fn append_member_manifest(
         claimed.source_discussion_id,
         claimed.context_sequence,
         40,
-    ).await?;
+    )
+    .await?;
     let manifest = member_manifest_json(claimed, history, &timeline_context, phase, extra);
     // N-01：budget_floor = Some(floor) 时走预算门控落账（member 任务体并发
     // 面）；Ok(None) = 预算止步，由调用方按 §10.4 call_budget_exhausted 处理。
@@ -1054,7 +1055,8 @@ pub async fn run_member_execution(
         claimed.source_discussion_id,
         claimed.context_sequence,
         40,
-    ).await?;
+    )
+    .await?;
     let owner = member::fetch_owner_context(pool, claimed.tenant_id, claimed.goal_chat_id).await?;
     let catalog = member::fetch_member_catalog(pool).await?;
 
@@ -1524,7 +1526,8 @@ async fn run_single_member_task(
         claimed.source_discussion_id,
         claimed.context_sequence,
         40,
-    ).await?;
+    )
+    .await?;
     let contract_row = catalog
         .iter()
         .find(|c| c.member_key == row.member_key)

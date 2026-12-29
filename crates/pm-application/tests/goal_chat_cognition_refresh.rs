@@ -18,10 +18,13 @@ use pm_application::goal_chat::orchestration::{ModelMeta, TeamReplyModel};
 use pm_application::goal_chat::refresh::{
     claim_next_cognition_refresh, request_cognition_refresh, run_cognition_refresh,
 };
-use pm_application::goal_chat::{ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope};
+use pm_application::goal_chat::{
+    ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
+};
 mod common;
 use common::goal_chat_v04::{
-    append_user_message, create_goal_chat, create_derived_subject, AppendMessageRequest, CreateDerivedSubjectRequest,
+    append_user_message, create_derived_subject, create_goal_chat, AppendMessageRequest,
+    CreateDerivedSubjectRequest,
 };
 use sqlx::{Acquire, PgPool};
 use uuid::Uuid;

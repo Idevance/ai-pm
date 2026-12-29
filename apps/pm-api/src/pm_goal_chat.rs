@@ -35,7 +35,8 @@ async fn create_goal_chat(
     Extension(caller): Extension<AuthedPrincipal>,
     Json(body): Json<CreateGoalChatRequest>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
-    let view = goal_chat::discussion::create_goal_chat_v04(&state.pool, &acting(&caller), body).await?;
+    let view =
+        goal_chat::discussion::create_goal_chat_v04(&state.pool, &acting(&caller), body).await?;
     Ok((StatusCode::CREATED, Json(json!({ "goal_chat": view }))))
 }
 
@@ -47,7 +48,8 @@ async fn list_goal_chats(
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let scope = parse_owner_scope(&params)?;
-    let items = goal_chat::discussion::list_goal_chats_v04(&state.pool, &acting(&caller), scope).await?;
+    let items =
+        goal_chat::discussion::list_goal_chats_v04(&state.pool, &acting(&caller), scope).await?;
     Ok(Json(json!({ "items": items })))
 }
 
@@ -56,8 +58,9 @@ async fn get_goal_chat(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(goal_chat_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let view = goal_chat::discussion::load_goal_chat_v04(&state.pool, &acting(&caller), goal_chat_id)
-        .await?;
+    let view =
+        goal_chat::discussion::load_goal_chat_v04(&state.pool, &acting(&caller), goal_chat_id)
+            .await?;
     Ok(Json(json!({ "goal_chat": view })))
 }
 
@@ -66,7 +69,9 @@ async fn list_subjects(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(goal_chat_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let subjects = goal_chat::discussion::list_subjects_v04(&state.pool, &acting(&caller), goal_chat_id).await?;
+    let subjects =
+        goal_chat::discussion::list_subjects_v04(&state.pool, &acting(&caller), goal_chat_id)
+            .await?;
     Ok(Json(json!({ "subjects": subjects })))
 }
 
@@ -77,9 +82,14 @@ async fn set_current_direction(
     Json(body): Json<goal_chat::discussion::SetSubjectPointerRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let pointers = goal_chat::discussion::set_subject_pointer(
-        &state.pool, &acting(&caller), goal_chat_id, subject_id,
-        body.child_subject_id, false,
-    ).await?;
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+        body.child_subject_id,
+        false,
+    )
+    .await?;
     Ok(Json(json!(pointers)))
 }
 
@@ -90,9 +100,14 @@ async fn set_final_conclusion(
     Json(body): Json<goal_chat::discussion::SetSubjectPointerRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let pointers = goal_chat::discussion::set_subject_pointer(
-        &state.pool, &acting(&caller), goal_chat_id, subject_id,
-        body.child_subject_id, true,
-    ).await?;
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+        body.child_subject_id,
+        true,
+    )
+    .await?;
     Ok(Json(json!(pointers)))
 }
 
@@ -103,8 +118,13 @@ async fn set_subject_name(
     Json(body): Json<goal_chat::discussion::SetSubjectNameRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let subject = goal_chat::discussion::set_subject_name(
-        &state.pool, &acting(&caller), goal_chat_id, subject_id, body,
-    ).await?;
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+        body,
+    )
+    .await?;
     Ok(Json(json!(subject)))
 }
 
@@ -114,8 +134,12 @@ async fn abolish_preview(
     Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let preview = goal_chat::discussion::abolish_preview(
-        &state.pool, &acting(&caller), goal_chat_id, subject_id,
-    ).await?;
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+    )
+    .await?;
     Ok(Json(json!(preview)))
 }
 
@@ -126,8 +150,13 @@ async fn abolish_subject(
     Json(body): Json<goal_chat::discussion::AbolishSubjectRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let result = goal_chat::discussion::abolish_subject(
-        &state.pool, &acting(&caller), goal_chat_id, subject_id, body,
-    ).await?;
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+        body,
+    )
+    .await?;
     Ok(Json(json!(result)))
 }
 
@@ -137,8 +166,12 @@ async fn get_discussion(
     Path((goal_chat_id, discussion_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let view = goal_chat::discussion::get_discussion(
-        &state.pool, &acting(&caller), goal_chat_id, discussion_id,
-    ).await?;
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        discussion_id,
+    )
+    .await?;
     Ok(Json(json!({ "discussion": view })))
 }
 
@@ -148,15 +181,18 @@ async fn create_subject(
     Path(goal_chat_id): Path<Uuid>,
     Json(body): Json<goal_chat::discussion::CreateSubjectRequest>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
-    let (subject, replay) = goal_chat::discussion::create_subject(
-        &state.pool, &acting(&caller), goal_chat_id, body,
-    ).await?;
+    let (subject, replay) =
+        goal_chat::discussion::create_subject(&state.pool, &acting(&caller), goal_chat_id, body)
+            .await?;
     let subject_discussion_id = subject.subject_discussion_id;
-    Ok((StatusCode::CREATED, Json(json!({
-        "subject": subject,
-        "subject_discussion_id": subject_discussion_id,
-        "replay": replay
-    }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "subject": subject,
+            "subject_discussion_id": subject_discussion_id,
+            "replay": replay
+        })),
+    ))
 }
 
 async fn create_context_reference(
@@ -166,9 +202,18 @@ async fn create_context_reference(
     Json(body): Json<goal_chat::discussion::CreateContextReferenceRequest>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     let reference = goal_chat::discussion::create_context_reference(
-        &state.pool, &acting(&caller), goal_chat_id, discussion_id, body,
-    ).await?;
-    let status = if reference.existing { StatusCode::OK } else { StatusCode::CREATED };
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        discussion_id,
+        body,
+    )
+    .await?;
+    let status = if reference.existing {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
     Ok((status, Json(json!({ "reference": reference }))))
 }
 
@@ -178,10 +223,18 @@ async fn list_context_references(
     Path((goal_chat_id, discussion_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let page = goal_chat::discussion::list_timeline(
-        &state.pool, &acting(&caller), goal_chat_id, discussion_id,
-        Some(100), None, Some("context_reference"),
-    ).await?;
-    let references: Vec<serde_json::Value> = page.entries.into_iter()
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        discussion_id,
+        Some(100),
+        None,
+        Some("context_reference"),
+    )
+    .await?;
+    let references: Vec<serde_json::Value> = page
+        .entries
+        .into_iter()
         .filter_map(|entry| entry.get("reference").cloned())
         .map(|mut reference| {
             let source_message = reference["source_message"].clone();
@@ -211,8 +264,15 @@ async fn list_discussion_timeline(
     let cursor = params.get("cursor").map(String::as_str);
     let kind = params.get("kind").map(String::as_str);
     let page = goal_chat::discussion::list_timeline(
-        &state.pool, &acting(&caller), goal_chat_id, discussion_id, limit, cursor, kind,
-    ).await?;
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        discussion_id,
+        limit,
+        cursor,
+        kind,
+    )
+    .await?;
     Ok(Json(json!({
         "entries": page.entries,
         "next_cursor": page.next_cursor,
@@ -227,14 +287,26 @@ async fn append_discussion_message(
     Json(body): Json<goal_chat::discussion::AppendDiscussionMessageRequest>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     let outcome = goal_chat::discussion::append_discussion_message(
-        &state.pool, &acting(&caller), goal_chat_id, discussion_id, body,
-    ).await?;
-    let status = if outcome.replay { StatusCode::OK } else { StatusCode::CREATED };
-    Ok((status, Json(json!({
-        "message": outcome.message,
-        "execution": outcome.execution,
-        "replay": outcome.replay
-    }))))
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        discussion_id,
+        body,
+    )
+    .await?;
+    let status = if outcome.replay {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((
+        status,
+        Json(json!({
+            "message": outcome.message,
+            "execution": outcome.execution,
+            "replay": outcome.replay
+        })),
+    ))
 }
 
 async fn list_discussions(
@@ -242,9 +314,8 @@ async fn list_discussions(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(goal_chat_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let view = goal_chat::discussion::list_discussions(
-        &state.pool, &acting(&caller), goal_chat_id,
-    ).await?;
+    let view = goal_chat::discussion::list_discussions(&state.pool, &acting(&caller), goal_chat_id)
+        .await?;
     Ok(Json(json!({
         "goal_discussion": view.goal_discussion,
         "subject_discussions": view.subject_discussions
@@ -603,8 +674,8 @@ async fn cancel_goal_chat(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(goal_chat_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let view = goal_chat::lifecycle::cancel_goal_chat(&state.pool, &acting(&caller), goal_chat_id)
-        .await?;
+    let view =
+        goal_chat::lifecycle::cancel_goal_chat(&state.pool, &acting(&caller), goal_chat_id).await?;
     Ok(Json(json!({ "goal_chat": view })))
 }
 

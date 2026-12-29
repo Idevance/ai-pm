@@ -107,9 +107,18 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid) {
             &format!("/v1/pm/goal-chats/{gc}/subjects"),
             serde_json::json!({"title": "S3 test subject"}),
         ),
-    ).await;
-    assert_eq!(subject_status, StatusCode::CREATED, "subject body: {subject_body}");
-    let subject: Uuid = subject_body["subject"]["id"].as_str().unwrap().parse().unwrap();
+    )
+    .await;
+    assert_eq!(
+        subject_status,
+        StatusCode::CREATED,
+        "subject body: {subject_body}"
+    );
+    let subject: Uuid = subject_body["subject"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     (gc, subject)
 }
 

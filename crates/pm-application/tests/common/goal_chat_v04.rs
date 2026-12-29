@@ -5,9 +5,7 @@
 
 use chrono::{DateTime, Utc};
 use pm_application::goal_chat::{
-    discussion::{
-        self, AppendDiscussionMessageRequest, CreateSubjectRequest, SubjectView,
-    },
+    discussion::{self, AppendDiscussionMessageRequest, CreateSubjectRequest, SubjectView},
     ActingPrincipal, CreateGoalChatRequest, ExecutionView, GoalChatError, OwnerScope,
 };
 use serde::Deserialize;

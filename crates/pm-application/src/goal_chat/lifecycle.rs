@@ -167,7 +167,15 @@ pub async fn create_handoff(
     });
     let mut outputs_json = Vec::with_capacity(output_ids.len());
     for output_id in &output_ids {
-        let row: Option<(Uuid, String, String, String, Option<Uuid>, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        let row: Option<(
+            Uuid,
+            String,
+            String,
+            String,
+            Option<Uuid>,
+            Option<Uuid>,
+            Option<Uuid>,
+        )> = sqlx::query_as(
             "SELECT o.id, o.title, o.content, o.maturity, sd.subject_id, \
                     o.provenance_goal_discussion_id, o.provenance_subject_discussion_id \
                FROM goal_chat.output o \
@@ -182,7 +190,16 @@ pub async fn create_handoff(
         .bind(output_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((id, title, content, maturity, source_subject_id, provenance_goal_discussion_id, provenance_subject_discussion_id)) = row else {
+        let Some((
+            id,
+            title,
+            content,
+            maturity,
+            source_subject_id,
+            provenance_goal_discussion_id,
+            provenance_subject_discussion_id,
+        )) = row
+        else {
             return Err(GoalChatError::Validation("handoff_output_not_retained"));
         };
         let sources: Vec<Uuid> = sqlx::query_scalar(

@@ -196,9 +196,18 @@ async fn member_team_four_routes_http_contract_and_auth_matrix(pool: PgPool) {
         &format!("/v1/pm/goal-chats/{gc}/subjects"),
         &token,
         Some(json!({"title": "Member team test subject"})),
-    ).await;
-    assert_eq!(subject_status, StatusCode::CREATED, "subject body: {subject_body}");
-    let discussion: Uuid = subject_body["subject_discussion_id"].as_str().unwrap().parse().unwrap();
+    )
+    .await;
+    assert_eq!(
+        subject_status,
+        StatusCode::CREATED,
+        "subject body: {subject_body}"
+    );
+    let discussion: Uuid = subject_body["subject_discussion_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
 
     let (status, body) = call(
         &app,

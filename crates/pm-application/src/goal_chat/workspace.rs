@@ -253,8 +253,8 @@ pub(crate) async fn create_output_tx(
     .bind(req.source_subject_id)
     .fetch_optional(&mut *conn)
     .await?;
-    let subject_discussion_id =
-        subject_discussion_id.ok_or(GoalChatError::Validation("output_source_subject_not_found"))?;
+    let subject_discussion_id = subject_discussion_id
+        .ok_or(GoalChatError::Validation("output_source_subject_not_found"))?;
 
     // Sources must be owned by this SubjectDiscussion. Cross-Discussion content
     // enters context only through explicit ContextReference entries.
@@ -279,7 +279,9 @@ pub(crate) async fn create_output_tx(
         .fetch_one(&mut *conn)
         .await?;
         if !exists {
-            return Err(GoalChatError::Validation("output_source_message_not_visible"));
+            return Err(GoalChatError::Validation(
+                "output_source_message_not_visible",
+            ));
         }
     }
     let output_id = Uuid::new_v4();

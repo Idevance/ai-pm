@@ -5,17 +5,19 @@
 //! 一条用户消息（queued Execution），再驱动本模块的机制函数。
 
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
-use pm_application::goal_chat::execution::{
-    self, FailureDisposition, FencingError, FinalReply, LEASE_SECS,
-};
 use pm_application::goal_chat::discussion::{
     self, CreateContextReferenceRequest, CreateSubjectRequest,
 };
+use pm_application::goal_chat::execution::{
+    self, FailureDisposition, FencingError, FinalReply, LEASE_SECS,
+};
 use pm_application::goal_chat::workspace;
-use pm_application::goal_chat::{ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope};
+use pm_application::goal_chat::{
+    ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
+};
 mod common;
 use common::goal_chat_v04::{
-    append_user_message, create_goal_chat, create_derived_subject, list_subject_messages,
+    append_user_message, create_derived_subject, create_goal_chat, list_subject_messages,
     AppendMessageRequest, CreateDerivedSubjectRequest,
 };
 use sqlx::PgPool;
@@ -811,7 +813,7 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
         gc,
         CreateDerivedSubjectRequest {
             derived_from_subject_id: root,
-                        title: Some("方向A".to_string()),
+            title: Some("方向A".to_string()),
             description: None,
         },
     )
@@ -824,7 +826,7 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
         gc,
         CreateDerivedSubjectRequest {
             derived_from_subject_id: root,
-                        title: Some("方向B".to_string()),
+            title: Some("方向B".to_string()),
             description: None,
         },
     )
@@ -1240,7 +1242,6 @@ async fn fail_execution_rejects_expired_lease(pool: sqlx::PgPool) {
     assert!(has_hash);
 }
 
-
 #[sqlx::test(migrations = "../../migrations")]
 async fn execution_context_sequence_excludes_references_added_after_submission(pool: PgPool) {
     let (gc, target_subject, acting) = fixture(&pool, "GC-EXEC-CONTEXT-SNAPSHOT").await;
@@ -1279,15 +1280,18 @@ async fn execution_context_sequence_excludes_references_added_after_submission(p
         &acting,
         gc,
         target_discussion_id,
-        CreateContextReferenceRequest {
-            source_message_id,
-        },
+        CreateContextReferenceRequest { source_message_id },
     )
     .await
     .unwrap();
-    assert_eq!(reference.sequence, 2, "reference follows the submitted user message");
+    assert_eq!(
+        reference.sequence, 2,
+        "reference follows the submitted user message"
+    );
 
-    let claimed = execution::claim_next(&pool, "snapshot-worker", 10).await.unwrap();
+    let claimed = execution::claim_next(&pool, "snapshot-worker", 10)
+        .await
+        .unwrap();
     let target_claim = claimed
         .iter()
         .find(|item| item.execution_id == target_execution_id)

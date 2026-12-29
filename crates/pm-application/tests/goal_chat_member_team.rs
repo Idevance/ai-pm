@@ -18,7 +18,9 @@ use pm_application::goal_chat::orchestration::{
     run_member_execution, MemberTeamPorts, ModelFailure, ModelMeta, ModelTurn, RunOutcome,
     TeamReplyModel,
 };
-use pm_application::goal_chat::{ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope};
+use pm_application::goal_chat::{
+    ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
+};
 mod common;
 use common::goal_chat_v04::{append_user_message, create_goal_chat, AppendMessageRequest};
 use sqlx::PgPool;
