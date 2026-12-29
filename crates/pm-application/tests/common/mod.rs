@@ -1,10 +1,10 @@
-pub mod goal_chat_v04;
-
 //! pm-application 集成测试共用夹具。
 //!
 //! 各测试文件是独立二进制，`mod common;` 引入后仅用到子集——整体豁免
 //! dead_code（与 apps/pm-api/tests/common 同一约定）。
 #![allow(dead_code)]
+
+pub mod goal_chat_v04;
 
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_domain::SYSTEM_TENANT;
