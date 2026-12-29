@@ -404,7 +404,7 @@ CREATE FUNCTION goal_chat.append_discussion_timeline_entry(
     p_context_reference_id uuid
 ) RETURNS bigint
 LANGUAGE plpgsql
-AS $
+AS $$
 DECLARE
     v_goal_status text;
     v_subject_status text;
@@ -474,16 +474,16 @@ BEGIN
 
     RETURN v_sequence;
 END;
-$;
+$$;
 
 CREATE FUNCTION goal_chat.reject_discussion_history_mutation()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $
+AS $$
 BEGIN
     RAISE EXCEPTION 'discussion_history_is_append_only' USING ERRCODE = 'P0001';
 END;
-$;
+$$;
 
 CREATE TRIGGER trg_discussion_timeline_entry_immutable
     BEFORE UPDATE OR DELETE ON goal_chat.discussion_timeline_entry
