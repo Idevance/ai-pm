@@ -74,7 +74,11 @@ ALTER TABLE goal_chat.subject
     DROP CONSTRAINT fk_subject_parent_same_goal_chat,
     DROP CONSTRAINT chk_subject_parent_fork_pair,
     DROP CONSTRAINT chk_subject_status,
-    DROP COLUMN fork_message_id,
+    DROP COLUMN fork_message_id;
+
+-- PostgreSQL requires RENAME COLUMN to be a standalone ALTER TABLE statement;
+-- it cannot be combined with DROP/ADD column actions in the same command.
+ALTER TABLE goal_chat.subject
     RENAME COLUMN parent_subject_id TO derived_from_subject_id;
 
 DROP INDEX goal_chat.uq_subject_single_root;
@@ -266,6 +270,12 @@ CREATE INDEX idx_context_reference_target_sequence
        (tenant_id, goal_chat_id, target_discussion_kind, target_discussion_id, sequence);
 
 -- Re-anchor Message to exactly one Discussion and one timeline entry.
+-- The legacy execution source-message FK depends on the message source-binding
+-- unique index that is dropped and rebuilt below; remove it first and recreate
+-- it after both Message and Execution have been re-anchored.
+ALTER TABLE goal_chat.execution
+    DROP CONSTRAINT fk_execution_source_message;
+
 ALTER TABLE goal_chat.message
     DROP CONSTRAINT fk_message_execution_same_conversation_subject,
     DROP CONSTRAINT fk_message_conversation,
@@ -283,9 +293,10 @@ ALTER TABLE goal_chat.message
     ADD COLUMN timeline_discussion_id uuid,
     ADD COLUMN timeline_entry_id uuid,
     DROP COLUMN conversation_id,
-    DROP COLUMN subject_id,
-    ALTER COLUMN goal_discussion_id DROP NOT NULL,
-    ALTER COLUMN subject_discussion_id DROP NOT NULL;
+    DROP COLUMN subject_id;
+-- goal_discussion_id / subject_discussion_id stay nullable: the discussion
+-- shape CHECK enforces that exactly one is populated. (DROP NOT NULL actions
+-- cannot reference columns added in the same ALTER and were redundant anyway.)
 
 ALTER TABLE goal_chat.message
     ALTER COLUMN timeline_discussion_kind SET NOT NULL,
@@ -329,7 +340,6 @@ CREATE UNIQUE INDEX uq_message_discussion_client_submission
 
 -- Re-anchor Execution to the Discussion containing its source message.
 ALTER TABLE goal_chat.execution
-    DROP CONSTRAINT fk_execution_source_message,
     DROP CONSTRAINT fk_execution_conversation,
     DROP CONSTRAINT fk_execution_source_subject,
     DROP CONSTRAINT uq_execution_reply_binding,
@@ -370,7 +380,8 @@ ALTER TABLE goal_chat.message
     REFERENCES goal_chat.execution
         (tenant_id, goal_chat_id, source_discussion_kind, source_discussion_id, id);
 
-DROP INDEX goal_chat.uq_execution_one_active_per_subject;
+-- uq_execution_one_active_per_subject indexed source_subject_id and is dropped
+-- automatically with that column above; no explicit DROP INDEX is needed.
 CREATE UNIQUE INDEX uq_execution_one_active_per_discussion
     ON goal_chat.execution
        (tenant_id, goal_chat_id, source_discussion_kind, source_discussion_id)
