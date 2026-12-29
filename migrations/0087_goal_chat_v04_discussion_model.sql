@@ -27,7 +27,6 @@ BEGIN
         EXISTS (SELECT 1 FROM goal_chat.handoff) OR
         EXISTS (SELECT 1 FROM goal_chat.subject_domain_object_activation) OR
         EXISTS (SELECT 1 FROM goal_chat.cognition_refresh) OR
-        EXISTS (SELECT 1 FROM goal_chat.team_member) OR
         EXISTS (SELECT 1 FROM goal_chat.member_assignment)
     INTO populated;
 
