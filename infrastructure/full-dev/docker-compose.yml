@@ -15,6 +15,9 @@
 #   docker-compose-infra.yml           中间件 4 个
 #   docker-compose-observability.yml   可观测 6 个（--logs 叠加日志栈 2 个）
 #   docker-compose-services.yml        业务服务（与 docker-deploy 同款）
+#   docker-compose.ai-pm.yml           ai-pm 自有服务（pm-api / workers / ai-frontend）
+#   docker-compose.cognition.yml       congition 认知读取服务（pc/projc/kb-service）
+#   docker-compose.cognivance.yml      cognivance 内测片（sem / artifact）
 #
 # ⚠ 本文件不要写空的 `services:` 占位块（只有注释的 services 会让
 #   `docker compose config` 直接 panic: interface conversion: interface {} is nil）。
@@ -24,6 +27,9 @@ include:
   - docker-compose-observability.yml
   - docker-compose-services.yml
   - docker-compose.ai-pm.yml
+  # congition 认知读取服务（pc-service + projc-service + kb-service），
+  # 供 AI-PM Resources 页 PC/ProjC/KB 实时只读读取；配置见 config/cognition/。
+  - docker-compose.cognition.yml
   # cognivance 内测片（sem-server + artifact-api + artifact-worker）；
   # 需先跑 scripts/init-preview-keys.sh 生成 .env.preview，并在 start.sh 加载。
   # 若暂不启用内测片，注释掉本行即可（不影响 lmms + ai-pm 两层）。

@@ -1,0 +1,11 @@
+{
+  "listen": "0.0.0.0:8093",
+  "kb_audience": "kb",
+  "allowed_callers": ["ai-pm"],
+  "allowed_tenants": [],
+  "jwt": {
+    "mode": "hs256",
+    "secret_env": "AI_KB_JWT_SECRET"
+  },
+  "repo_root": "/var/lib/congition/kb/repo"
+}

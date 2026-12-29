@@ -175,6 +175,13 @@ foreach ($v in @(
 if ([Environment]::GetEnvironmentVariable('AI_PM_SECRET_KEY', 'Process') -eq '__SET_BY_OPS__') {
     Die 'env var AI_PM_SECRET_KEY still __SET_BY_OPS__ placeholder (set strong random secret in .env)'
 }
+# congition 认知读取服务：三把 HS256 共享密钥（pm-api 出站签发 + 各服务入站验签）
+foreach ($v in @('AI_PC_JWT_SECRET','AI_PROJC_JWT_SECRET','AI_KB_JWT_SECRET')) {
+    $val = [Environment]::GetEnvironmentVariable($v, 'Process')
+    if ([string]::IsNullOrEmpty($val)) { Die "env var $v empty (run 'bash scripts/init-preview-keys.sh' to generate .env.preview, or set in .env)" }
+    if ($val -eq '__SET_BY_OPS__')     { Die "env var $v still __SET_BY_OPS__ placeholder (set strong random secret)" }
+    if ($val.Length -lt 32)            { Die "env var $v shorter than 32 bytes (pm-api read client requires >= 32)" }
+}
 
 # ── 服务身份 seed 预检（WP-LMMS-CONSUMER-BOOTSTRAP-FIX1/2，fail-closed）──────
 $seedFile = Join-Path $Dir "config/token-service/service-bootstrap.json"
@@ -220,7 +227,8 @@ foreach ($v in @(
     'IMAGE_RUSTFS','IMAGE_CONSUL','IMAGE_REDIS','IMAGE_RABBITMQ','IMAGE_POSTGRES',
     'IMAGE_PROMETHEUS','IMAGE_ALERTMANAGER','IMAGE_GRAFANA','IMAGE_CONSUL_TEMPLATE',
     'IMAGE_OTEL_COLLECTOR','IMAGE_JAEGER',
-    'IMAGE_PM_API','IMAGE_PM_WORKER','IMAGE_AI_PM_WORKER','IMAGE_AI_FRONTEND_WEB')) {
+    'IMAGE_PM_API','IMAGE_PM_WORKER','IMAGE_AI_PM_WORKER','IMAGE_AI_FRONTEND_WEB',
+    'IMAGE_PC_SERVICE','IMAGE_PROJC_SERVICE','IMAGE_KB_SERVICE')) {
     if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($v, 'Process'))) {
         Die "env var $v empty (set in .image.env)"
     }

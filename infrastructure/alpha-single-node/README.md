@@ -16,7 +16,8 @@
 
 | 本目录文件 | 拟落入路径 | 作用 |
 |---|---|---|
-| `docker-compose.alpha.yml` | `infrastructure/alpha-single-node/docker-compose.alpha.yml` | ai-pm 自有四个服务的最小编排 |
+| `docker-compose.alpha.yml` | `infrastructure/alpha-single-node/docker-compose.alpha.yml` | ai-pm 自有服务 + congition 认知读取服务的最小编排 |
+| `config/cognition/` | `infrastructure/alpha-single-node/config/cognition/` | pc/projc/kb-service 的 JSON 配置（不含密钥）与部署说明 |
 | `lmms-overlay.yml` | `infrastructure/alpha-single-node/lmms-overlay.yml` | 叠加在 infra 部署单元之上的最小差异片 |
 | `.env.example` | `infrastructure/alpha-single-node/.env.example` | 环境样例，只有占位符 |
 | `gateway/pm.router.toml` | `infrastructure/alpha-single-node/gateway/pm.router.toml` | ai-pm 自有的网关路由 |
@@ -42,7 +43,9 @@ LMMS 平台服务（PostgreSQL、Redis、token-service、iam-service、api-gatew
 │   ├── .env         由 lmms/.env.example 生成；不入库；0640
 │   └── config/token-service/service-bootstrap.json   由 .example 生成；不入库；0640
 ├── ai-pm/           本目录内容的拷贝
-│   └── alpha.env    由 .env.example 生成；不入库；0640
+│   ├── alpha.env    由 .env.example 生成；不入库；0640
+│   ├── config/cognition/   认知服务 JSON 配置（无密钥）
+│   └── data/cognition/     默认的 PC/ProjC/KB 内容仓库与 PC 运行数据目录（或由 alpha.env 指向已有目录）
 ├── gateway/         网关配置的装配产物（见 §5）
 │   ├── api-gateway.toml
 │   └── routes/*.toml
@@ -66,6 +69,7 @@ cp .env.example alpha.env && chmod 0640 alpha.env
 | 用途 | 生成方法 | 约束 |
 |---|---|---|
 | `AI_PM_SECRET_KEY` | `openssl rand -hex 32` | 首次生成后保持不变；更换会使库内已封存的 LLM Key、SSH 私钥不可解 |
+| `AI_PC_JWT_SECRET` / `AI_PROJC_JWT_SECRET` / `AI_KB_JWT_SECRET` | 每把各执行一次 `openssl rand -hex 32` | 三把互相独立、均 ≥ 32 字节；AIPM 出站签发与各认知服务入站验签共用同值 |
 | LMMS `POSTGRES_PASSWORD`、`RABBITMQ_DEFAULT_PASS` | `openssl rand -hex 16` | 会拼进 `DATABASE_URL`，必须是 URL 安全字符 |
 | `service-bootstrap.json` 中每个 owner 的 token | 每个_owner_各执行一次 `openssl rand -hex 48` | 每个 owner 独立随机；不得保留模板占位值；不得多个 owner 共用一个值 |
 
@@ -119,11 +123,21 @@ $LM up -d --no-build iam-service api-gateway
 # 2) 注册首个 LMMS 用户并取得其 id（见方案 §8.6）；把 AI_PM_FIRST_ADMIN_TENANT / _SUBJECT 填入 alpha.env
 
 # 3) ai-pm：先 pm-api（启动时应用全部迁移），健康后再起其余三个
+#    pm-api 的 depends_on 会一并拉起 pc-service / projc-service / kb-service；
+#    首次部署前先把三个镜像按精确提交构建并 load 到本机，内容仓库放入 CONGITION_*_DIR。
 cd "$A/ai-pm"
 AP="docker compose -p ai-pm-alpha --env-file $A/lmms/.env --env-file alpha.env -f docker-compose.alpha.yml"
 $AP config --quiet
 $AP up -d pm-api
 $AP up -d pm-worker ai-pm-worker ai-pm-frontend
+```
+
+认知服务镜像构建（在 congition 仓库根，来源提交须记入 alpha.env 的 `CONGITION_COMMIT`）：
+
+```bash
+docker build --target runtime-pc-service    -t aipm/pc-service:git-<short>    .
+docker build --target runtime-projc-service -t aipm/projc-service:git-<short> .
+docker build --target runtime-kb-service    -t aipm/kb-service:git-<short>    .
 ```
 
 上例中 `$LM`、`$AP` 是为了排版写成的变量；实际执行时应把命令写全，或定义为 shell 函数（`lm() { docker compose … "$@"; }`），避免变量分词带来的歧义。
@@ -138,6 +152,7 @@ $AP up -d pm-worker ai-pm-worker ai-pm-frontend
 | pm-api | 经网关 `curl -fsS http://<DEPLOY_HOST>:<LMMS_GATEWAY_HOST_PORT>/v1/pm/health` | `{"status":"ok","service":"pm-api"}` |
 | ai-pm-frontend | 浏览器或 `curl -fsS http://<DEPLOY_HOST>:<AIPM_FRONTEND_HOST_PORT>/` | 返回首页 HTML |
 | pm-worker、ai-pm-worker | 无 HTTP 探针；看 `docker logs` 的 `started` 行与容器 `Up` 状态 | 持续运行、无重启循环 |
+| pc-service、projc-service、kb-service | `docker compose ... ps` 为 Up；`docker logs` 出现 `listening on`；容器内 `GET /health` 返回 `{"status":"ok","service":"pc|projc|kb"}`（不发布宿主端口） | 持续运行、无重启循环 |
 
 `docker-compose.alpha.yml` 中 pm-api 与前端的 healthcheck 尚未实测（运行时镜像里可用的探测命令未验证）。不可用时删除对应段落，以上表的宿主侧探测为准。
 
@@ -153,7 +168,7 @@ cd /opt/idevance-alpha/lmms   && docker compose -p superpowers-full --env-file .
 
 ## 9. 尚未评审与尚未核实的事项
 
-- 全部文件未经独立评审，未经 `docker compose config` 渲染校验。
+- 全部文件未经独立评审；2026-12-30 接入 congition 认知读取服务后在开发机执行过 `docker compose config` 渲染校验，目标主机上的镜像构建、启动与读取链路仍未实机验证。
 - `!override` 的合并行为（清空 ports / volumes）依据 Compose 文档语义，未在目标主机的 Compose 版本上实测。
 - `docker-compose.alpha.yml` 中 pm-api、前端的 healthcheck 命令未在真实镜像中运行过。
 - infra 的 compose 文件对未启动的服务同样做整份插值：`RABBITMQ_DEFAULT_PASS` 等带 `:?` 的变量在最小集合下是否仍为必填，须以 `docker compose config` 实测确认。
@@ -189,3 +204,10 @@ cd /opt/idevance-alpha/lmms   && docker compose -p superpowers-full --env-file .
 2. `--pull never` 在 v2.39 是 `up` 的 flag（不是顶层 flag）；alpha.env 末段以 `IMAGE_RABBITMQ` 覆盖 rabbitmq 为 Harbor 4.2。
 3. 端口定案：前端 8092、网关 3000（预检确认空闲；D14-11 关闭）。
 4. rabbitmq 升级为 4.2：compose 挂载的 definitions.json / rabbitmq.conf 沿用 infra 原文件；如 4.2 对 3.13 时代的配置有兼容问题，按容器日志处置并在本文件记录。
+
+## 2026-12-30 congition 认知读取服务接入（待实机部署）
+
+- 新增同 compose 项目的 `pc-service` / `projc-service` / `kb-service`（`pull_policy: never`，端口仅容器内 8091/8092/8093）；`pm-api` 通过 `AI_PM_PC_READ_*` / `AI_PM_PROJC_READ_*` / `AI_PM_KB_READ_*` 访问，不再以 503 表示未配置。
+- 占用新增镜像变量 `IMAGE_PC_SERVICE` / `IMAGE_PROJC_SERVICE` / `IMAGE_KB_SERVICE`（tag 约定 `git-<7 位短提交>`）与密钥 `AI_PC_JWT_SECRET` / `AI_PROJC_JWT_SECRET` / `AI_KB_JWT_SECRET`。
+- 配置文件挂载 `./config/cognition`；内容仓库默认 `./data/cognition/{pc/anchors,projc/repo,kb/repo}`，可用 `CONGITION_*_DIR` 指向已有目录。PC 的 Product anchor 需编辑 `config/cognition/pc-config.json` 的 `anchors` 后重启 `pc-service`（见该目录 README）。
+- 以上变更尚未在 10.1.1.20 实机构建/启动验证；部署前须按 §6 重新构建/传入三个镜像并核对 `docker compose config`。

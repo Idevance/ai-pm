@@ -93,6 +93,21 @@ services:
       ARTIFACT_SERVICE_ISSUER: ai-pm
       ARTIFACT_SERVICE_SIGNING_KID: "${ARTIFACT_SERVICE_SIGNING_KID:-}"
       ARTIFACT_SERVICE_PRIVATE_KEY_PEM: "${ARTIFACT_SERVICE_PRIVATE_KEY_PEM:-}"
+      # ── Resources 实时只读：congition 认知服务（docker-compose.cognition.yml）──
+      # HS256 service JWT 共享密钥与 provider 各服务的 jwt.secret_env 同值
+      # （.env 或 .env.preview，scripts/init-preview-keys.sh 生成）。
+      AI_PM_PC_READ_BASE_URL: http://pc-service:8091
+      AI_PM_PC_READ_JWT_SECRET: "${AI_PC_JWT_SECRET:?AI_PC_JWT_SECRET 未定义——请加载 .env 或 .env.preview}"
+      AI_PM_PC_READ_AUDIENCE: "${AI_PM_PC_READ_AUDIENCE:-pc}"
+      AI_PM_PC_READ_CALLER: "${AI_PM_PC_READ_CALLER:-ai-pm}"
+      AI_PM_PROJC_READ_BASE_URL: http://projc-service:8092
+      AI_PM_PROJC_READ_JWT_SECRET: "${AI_PROJC_JWT_SECRET:?AI_PROJC_JWT_SECRET 未定义——请加载 .env 或 .env.preview}"
+      AI_PM_PROJC_READ_AUDIENCE: "${AI_PM_PROJC_READ_AUDIENCE:-projc}"
+      AI_PM_PROJC_READ_CALLER: "${AI_PM_PROJC_READ_CALLER:-ai-pm}"
+      AI_PM_KB_READ_BASE_URL: http://kb-service:8093
+      AI_PM_KB_READ_JWT_SECRET: "${AI_KB_JWT_SECRET:?AI_KB_JWT_SECRET 未定义——请加载 .env 或 .env.preview}"
+      AI_PM_KB_READ_AUDIENCE: "${AI_PM_KB_READ_AUDIENCE:-kb}"
+      AI_PM_KB_READ_CALLER: "${AI_PM_KB_READ_CALLER:-ai-pm}"
     ports:
       - "8090:8090"
     volumes:
@@ -105,6 +120,12 @@ services:
         condition: service_healthy
       consul:
         condition: service_healthy
+      pc-service:
+        condition: service_started
+      projc-service:
+        condition: service_started
+      kb-service:
+        condition: service_started
     restart: unless-stopped
     networks:
       - superpowers
