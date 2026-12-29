@@ -91,6 +91,10 @@ pub(crate) struct AppState {
     >,
     /// AI-PM 委托签发公钥集（`GET /.well-known/jwks.json` 数据源，供 `artifact-api` 验签）。
     pub(crate) artifact_jwks: Option<serde_json::Value>,
+    /// Cognition Explorer V1：PC 只读 provider 出站客户端（congition pc-service）。
+    /// `None` = 未配置 `AI_PM_PC_READ_BASE_URL` / 密钥不合法：Resources BFF 的 PC
+    /// 读取端点返回 503（fail-closed，不回落示例数据）。
+    pub(crate) pc_read: Option<Arc<pm_infrastructure::pc_read_client::PcReadClient>>,
 }
 
 /// DK-A 对话载体判定装配：开关 + 意图分类器。生产 = [`ConversationRouting::from_env`]
@@ -257,6 +261,7 @@ fn build_router(
         commit_model,
         viz_publisher: wired_viz_publisher,
         artifact_jwks,
+        pc_read: pm_infrastructure::pc_read_client::PcReadClient::from_env().map(Arc::new),
     };
     // The MCP service clones the pool inside its own state factory; it cannot
     // share `state` (different service type), hence a separate handle.
@@ -388,6 +393,8 @@ fn build_router(
         // S01-04 认知（Run/Item/Knowledge）：人工启动 + 逐项确认（identity-synthesis 已随旧 PC 提案管线退役）。
         .merge(crate::cuts::router())
         .merge(crate::pm_cognition::router())
+        // Cognition Explorer V1（PC 纵向切片）：Product 工作区 Resources 的只读代理。
+        .merge(crate::pm_explorer::router())
         .merge(crate::pm_requirements::router())
         .merge(crate::pm_work_packages::router())
         .merge(crate::pm_traceability::router())

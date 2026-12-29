@@ -9,6 +9,7 @@ pub mod job_queue;
 pub mod outbox;
 pub mod outbox_handlers;
 pub mod outbox_worker;
+pub mod pc_read_client;
 pub mod repo_acceptance_read;
 pub mod repo_ai_team_monitor;
 pub mod repo_cognition;

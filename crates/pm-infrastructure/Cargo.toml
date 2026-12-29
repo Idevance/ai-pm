@@ -11,6 +11,7 @@ url.workspace = true
 digua_common_jwt.workspace = true
 idevance_file_sdk.workspace = true
 reqwest.workspace = true
+base64.workspace = true
 pm-domain = { path = "../pm-domain" }
 sha2.workspace = true
 # 依赖倒置：infrastructure 复用 application 定义的 Run 创建 / 调度服务与端口
