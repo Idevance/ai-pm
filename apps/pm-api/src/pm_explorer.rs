@@ -1,4 +1,4 @@
-//! Cognition Explorer V1 · Product 工作区 Resources 只读 BFF（PC + ProjC 纵向切片）。
+//! Cognition Explorer V1 · Product 工作区 Resources 只读 BFF（PC + ProjC + KB 纵向切片）。
 //!
 //! 只读编排：把 Resources 页的读取请求转发给 congition 认知服务的只读对象面：
 //! - PC（pc-service）：`GET /v1/pc/anchors/{anchor_id}/objects[?limit=&cursor=]` 与
@@ -10,14 +10,17 @@
 //!   Project 范围，BFF 先过 Product 成员可见性，再校验该 Product 与目标 Project
 //!   存在**有效关联**（IV-ACCESS-001：Product 成员 + 有效关联 = 充分授权，
 //!   不额外要求 Project ACL；未关联一律 404，不泄露存在性）。
+//! - KB（kb-service）：`GET /v1/kb/documents[?limit=&cursor=]` 与
+//!   `GET /v1/kb/documents/{document_id}`；KB 是单一权威知识仓库，不按
+//!   Project/Product 分区，BFF 只要求调用方是该 Product 的成员。
 //!
 //! 职责边界：
 //! - 授权：先过 [`require_product_member`]（Product 成员可见；不可见一律 404，
 //!   不泄露存在性）；provider 侧缺失对象同样折叠为 404 `resource not found`。
 //! - 组合层不重新解释 Domain 事实：成功响应原样透传 provider JSON（`id`、
 //!   `kind`/`type`、`revision`、`path`、`body_markdown` 等字段由权威服务定义）。
-//! - 未配置对应只读客户端（`AI_PM_PC_READ_*` / `AI_PM_PROJC_READ_*`）⇒ 503
-//!   fail-closed，绝不回落到示例数据。
+//! - 未配置对应只读客户端（`AI_PM_PC_READ_*` / `AI_PM_PROJC_READ_*` /
+//!   `AI_PM_KB_READ_*`）⇒ 503 fail-closed，绝不回落到示例数据。
 //!
 //! 端点（Product 范围）：
 //! - `GET /v1/pm/products/{product_id}/resources/pc/objects`
@@ -25,6 +28,8 @@
 //! - `GET /v1/pm/products/{product_id}/resources/projc/projects`
 //! - `GET /v1/pm/products/{product_id}/resources/projc/projects/{project_id}/objects`
 //! - `GET /v1/pm/products/{product_id}/resources/projc/projects/{project_id}/objects/{object_id}`
+//! - `GET /v1/pm/products/{product_id}/resources/kb/documents`
+//! - `GET /v1/pm/products/{product_id}/resources/kb/documents/{document_id}`
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -41,6 +46,7 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::{require_product_member, ApiError, ApiResult};
+use pm_infrastructure::kb_read_client::{KbReadClient, KbReadError};
 use pm_infrastructure::pc_read_client::{PcReadClient, PcReadError};
 use pm_infrastructure::projc_read_client::{ProjCReadClient, ProjCReadError};
 
@@ -68,6 +74,14 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/v1/pm/products/{product_id}/resources/projc/projects/{project_id}/objects/{object_id}",
             get(get_projc_object),
+        )
+        .route(
+            "/v1/pm/products/{product_id}/resources/kb/documents",
+            get(list_kb_documents),
+        )
+        .route(
+            "/v1/pm/products/{product_id}/resources/kb/documents/{document_id}",
+            get(get_kb_document),
         )
 }
 
@@ -329,6 +343,77 @@ fn map_projc_error(err: ProjCReadError) -> ApiError {
     }
 }
 
+// ───────────────────────────── KB（单一权威知识仓库，Product 成员可见）
+
+/// `GET .../resources/kb/documents?limit=&cursor=`：KB 文档发现列表（元数据，
+/// 不含正文）。
+async fn list_kb_documents(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(product_id): Path<Uuid>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    require_product_member(&state.pool, product_id, &caller).await?;
+    let (limit, cursor) = parse_list_query(&params)?;
+    let client = kb_read_client(&state)?;
+    let body = client
+        .list_documents(limit, cursor.as_deref())
+        .await
+        .map_err(map_kb_error)?;
+    Ok(Json(body))
+}
+
+/// `GET .../resources/kb/documents/{document_id}`：KB 文档详情（含 Markdown
+/// 正文）。
+async fn get_kb_document(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((product_id, document_id)): Path<(Uuid, String)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    require_product_member(&state.pool, product_id, &caller).await?;
+    let client = kb_read_client(&state)?;
+    let body = client
+        .get_document(&document_id)
+        .await
+        .map_err(map_kb_error)?;
+    Ok(Json(body))
+}
+
+fn kb_read_client(state: &AppState) -> ApiResult<&Arc<KbReadClient>> {
+    state.kb_read.as_ref().ok_or_else(|| {
+        ApiError::Text(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "kb cognition service is not configured".to_string(),
+        )
+    })
+}
+
+/// KB provider 错误 → API 错误。口径与 PC / ProjC 相同：404 折叠为不泄露
+/// 存在性的固定文案；provider 401/403 与 5xx/传输失败不把上游细节暴露给浏览器。
+fn map_kb_error(err: KbReadError) -> ApiError {
+    match err {
+        KbReadError::BadRequest(code) => ApiError::Text(
+            StatusCode::BAD_REQUEST,
+            format!("invalid resource request ({code})"),
+        ),
+        KbReadError::NotFound(_) => ApiError::NotFound("resource not found"),
+        KbReadError::Unauthorized(code) => {
+            tracing::warn!(provider_code = %code, "kb read provider rejected AI-PM service credentials");
+            ApiError::Text(
+                StatusCode::BAD_GATEWAY,
+                "kb cognition service rejected service credentials".to_string(),
+            )
+        }
+        KbReadError::Unavailable(reason) => {
+            tracing::warn!(reason = %reason, "kb read provider unavailable");
+            ApiError::Text(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "kb cognition service is unavailable".to_string(),
+            )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,6 +498,32 @@ mod tests {
         );
         assert!(provider_project_ids(&serde_json::json!({})).is_empty());
         assert!(provider_project_ids(&serde_json::json!({"projects": "nope"})).is_empty());
+    }
+
+    #[test]
+    fn kb_provider_errors_map_to_stable_http_statuses() {
+        let cases = [
+            (
+                KbReadError::BadRequest("VALIDATION_FAILED".into()),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                KbReadError::NotFound("DOCUMENT_NOT_FOUND".into()),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                KbReadError::Unauthorized("AUTHENTICATION_FAILED".into()),
+                StatusCode::BAD_GATEWAY,
+            ),
+            (
+                KbReadError::Unavailable("timeout".into()),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ];
+        for (err, expected) in cases {
+            let response = axum::response::IntoResponse::into_response(map_kb_error(err));
+            assert_eq!(response.status(), expected);
+        }
     }
 
     #[test]
