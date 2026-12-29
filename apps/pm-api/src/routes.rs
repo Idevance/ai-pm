@@ -99,6 +99,10 @@ pub(crate) struct AppState {
     /// `None` = 未配置 `AI_PM_PROJC_READ_BASE_URL` / 密钥不合法：Resources BFF 的 ProjC
     /// 读取端点返回 503（fail-closed，不回落示例数据）。
     pub(crate) projc_read: Option<Arc<pm_infrastructure::projc_read_client::ProjCReadClient>>,
+    /// Cognition Explorer V1：KB 只读 provider 出站客户端（congition kb-service）。
+    /// `None` = 未配置 `AI_PM_KB_READ_BASE_URL` / 密钥不合法：Resources BFF 的 KB
+    /// 读取端点返回 503（fail-closed，不回落示例数据）。
+    pub(crate) kb_read: Option<Arc<pm_infrastructure::kb_read_client::KbReadClient>>,
 }
 
 /// DK-A 对话载体判定装配：开关 + 意图分类器。生产 = [`ConversationRouting::from_env`]
@@ -267,6 +271,7 @@ fn build_router(
         artifact_jwks,
         pc_read: pm_infrastructure::pc_read_client::PcReadClient::from_env().map(Arc::new),
         projc_read: pm_infrastructure::projc_read_client::ProjCReadClient::from_env().map(Arc::new),
+        kb_read: pm_infrastructure::kb_read_client::KbReadClient::from_env().map(Arc::new),
     };
     // The MCP service clones the pool inside its own state factory; it cannot
     // share `state` (different service type), hence a separate handle.

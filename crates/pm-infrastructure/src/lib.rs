@@ -6,6 +6,7 @@ pub mod bootstrap_token;
 pub mod docproc_store;
 pub mod docproc_worker;
 pub mod job_queue;
+pub mod kb_read_client;
 pub mod outbox;
 pub mod outbox_handlers;
 pub mod outbox_worker;
