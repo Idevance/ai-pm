@@ -594,8 +594,7 @@ async fn complete_goal_chat(
 ) -> ApiResult<Json<serde_json::Value>> {
     let view =
         goal_chat::lifecycle::complete_goal_chat(&state.pool, &acting(&caller), goal_chat_id)
-            .await?
-            .view();
+            .await?;
     Ok(Json(json!({ "goal_chat": view })))
 }
 
@@ -605,8 +604,7 @@ async fn cancel_goal_chat(
     Path(goal_chat_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let view = goal_chat::lifecycle::cancel_goal_chat(&state.pool, &acting(&caller), goal_chat_id)
-        .await?
-        .view();
+        .await?;
     Ok(Json(json!({ "goal_chat": view })))
 }
 
