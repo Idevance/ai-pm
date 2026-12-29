@@ -44,7 +44,7 @@ pub const TEAM_SYSTEM_PROMPT: &str = r#"你是一个固定软件团队的统一�
 {
   "reply": "给用户的统一团队回复（markdown）",
   "goal_proposals": [ {"title": str|null, "description": str|null, "background": str|null, "expected_outcome": str|null} ],
-  "subject_suggestions": [ {"action": "create"|"fork", "title": str, "fork_message_sequence": int|null, "reason": str} ],
+  "subject_suggestions": [ {"action": "create"|"derive", "title": str, "derived_from_subject_id": uuid|null, "reason": str} ],
   "output_drafts": [ {"title": str, "content": str, "maturity": "draft"|"confirmed", "source_message_ids": [uuid...] } ],
   "retain_action": null 或 {"title": str, "content": str, "maturity": "draft"|"confirmed", "source_message_ids": [uuid...]},
   "discovery_query": null 或 "需要查找历史成果时的简短搜索词（此时 reply 置空字符串等待结果注入）",
