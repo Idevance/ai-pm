@@ -105,7 +105,7 @@ pub struct ExecutionView {
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct GoalChatRecord {
     pub id: Uuid,
     pub owner_project_id: Option<Uuid>,
