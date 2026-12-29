@@ -1065,7 +1065,7 @@ pub async fn create_context_reference(
             .bind(target_discussion_id)
             .fetch_optional(&mut *tx)
             .await?;
-            let (subject_id, subject_status) =
+            let (_subject_id, subject_status) =
                 target.ok_or(GoalChatError::NotFound("discussion_not_found"))?;
             let sd_status: Option<String> = sqlx::query_scalar(
                 "SELECT status FROM goal_chat.subject_discussion \\
