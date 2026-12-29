@@ -71,7 +71,7 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
 }
 
 /// Parent → (ChildA, ChildB)：只建立 Subject 派生关系，不复制历史消息。
-async fn derive_two_children(
+async fn create_two_derived_subjects(
     pool: &PgPool,
     acting: &ActingPrincipal<'_>,
     gc: Uuid,
