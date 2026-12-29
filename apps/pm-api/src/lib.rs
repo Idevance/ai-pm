@@ -38,6 +38,7 @@ pub mod pm_designs;
 pub mod pm_devices;
 pub mod pm_discovery;
 pub mod pm_execution;
+pub mod pm_explorer;
 pub mod pm_external_commits;
 pub mod pm_goal_chat;
 pub mod pm_imports;

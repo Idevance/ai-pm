@@ -1970,6 +1970,7 @@ name = "pm-infrastructure"
 version = "1.0.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "digua_common_jwt",
  "idevance-artifact-client",
