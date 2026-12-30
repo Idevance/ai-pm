@@ -982,6 +982,9 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
 // ───────────────────────── T0 缺陷修复验收（DEV-TASK-168 设计 §2.3）─────────────────────────
 
 /// 直插一条可见历史 user 消息（绕过服务层串行约束，只为构造窗口用例）。
+/// 0089 起 chk_message_speaker_kind 要求 user 消息持久化 execution_id，
+/// 因此同一事务内补插一条已完成状态的历史 Execution（非 active，不占用
+/// uq_execution_one_active_per_discussion）。
 async fn insert_history_message(
     pool: &sqlx::PgPool,
     tenant_id: Uuid,
@@ -993,6 +996,7 @@ async fn insert_history_message(
 ) {
     let message_id = Uuid::new_v4();
     let entry_id = Uuid::new_v4();
+    let execution_id = Uuid::new_v4();
     // timeline -> message 的外键为 INITIALLY DEFERRED，两条写入必须在同一事务内提交。
     let mut tx = pool.begin().await.unwrap();
     let allocated: i64 = sqlx::query_scalar(
@@ -1014,9 +1018,9 @@ async fn insert_history_message(
            (id, tenant_id, goal_chat_id, subject_discussion_id, \
             timeline_discussion_kind, timeline_discussion_id, timeline_entry_id, sequence, \
             speaker, message_kind, content, metadata, attachments, actor_principal_id, \
-            client_submission_id, request_payload_fingerprint) \
+            client_submission_id, request_payload_fingerprint, execution_id) \
          VALUES ($1, $2, $3, $4, 'subject', $5, $6, $7, 'user', 'user', $8, \
-                 '{}'::jsonb, '[]'::jsonb, $9, $10, $11)",
+                 '{}'::jsonb, '[]'::jsonb, $9, $10, $11, $12)",
     )
     .bind(message_id)
     .bind(tenant_id)
@@ -1029,6 +1033,24 @@ async fn insert_history_message(
     .bind(principal_id)
     .bind(Uuid::new_v4())
     .bind(vec![0u8; 32])
+    .bind(execution_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO goal_chat.execution \
+           (id, tenant_id, goal_chat_id, source_message_id, source_message_kind, \
+            source_discussion_kind, source_discussion_id, source_subject_discussion_id, \
+            context_sequence, status, finished_at) \
+         VALUES ($1, $2, $3, $4, 'user', 'subject', $5, $5, $6, 'completed', now())",
+    )
+    .bind(execution_id)
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .bind(message_id)
+    .bind(discussion_id)
+    .bind(sequence)
     .execute(&mut *tx)
     .await
     .unwrap();

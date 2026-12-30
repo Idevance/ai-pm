@@ -651,10 +651,12 @@ pub async fn append_discussion_message(
         })
         .map_err(|_| GoalChatError::Validation("invalid_message"))?;
 
+    // execution_id 的唯一派生来源是 goal_chat.message.execution_id 持久化列
+    // （与 Timeline 一致）；LEFT JOIN execution 仅用于派生 ExecutionView 详情。
     let existing: Option<DiscussionMessageRow> = sqlx::query_as(
         "SELECT m.id, m.sequence, s.id AS subject_id, m.speaker, m.message_kind, m.content, m.metadata, \
                 m.attachments, m.actor_principal_id, m.created_at, \
-                m.request_payload_fingerprint, e.id AS execution_id, \
+                m.request_payload_fingerprint, m.execution_id, \
                 e.status AS execution_status, e.attempt_count AS execution_attempt_count, \
                 e.created_at AS execution_created_at, e.updated_at AS execution_updated_at \
            FROM goal_chat.message m \
@@ -735,8 +737,8 @@ pub async fn append_discussion_message(
              (id, tenant_id, goal_chat_id, goal_discussion_id, subject_discussion_id, \
               timeline_discussion_kind, timeline_discussion_id, timeline_entry_id, sequence, \
               speaker, message_kind, content, metadata, attachments, actor_principal_id, \
-              client_submission_id, request_payload_fingerprint) \
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'user', 'user', $10, $11, $12, $13, $14, $15) \
+              client_submission_id, request_payload_fingerprint, execution_id) \
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'user', 'user', $10, $11, $12, $13, $14, $15, $16) \
           RETURNING created_at",
     )
     .bind(message_id)
@@ -754,6 +756,7 @@ pub async fn append_discussion_message(
     .bind(acting.principal_id)
     .bind(req.client_submission_id)
     .bind(&fingerprint[..])
+    .bind(execution_id)
     .fetch_one(&mut *tx)
     .await?;
 
