@@ -10,6 +10,7 @@
 pub mod artifact_service;
 pub mod data_conformance;
 pub mod live_graph;
+pub mod product_visualization;
 pub mod projection;
 pub mod queries;
 pub mod registry_loader;
@@ -32,6 +33,10 @@ pub use data_conformance::{
     check_relation_data, is_conformant, summary as conformance_summary, ConformanceViolation,
 };
 pub use live_graph::{build_task_dag_spec, build_trace_spec, LIVE_EDGE_LIMIT};
+pub use product_visualization::{
+    default_service_call_graph_spec, get_product_artifact, latest_product_artifact_by_slot,
+    list_product_slot_summaries, ProductArtifactRecord,
+};
 pub use projection::{
     project_spec, Consistency, ProjectionContext, ProjectionReport, ReadStrategy, VisibleCounts,
 };

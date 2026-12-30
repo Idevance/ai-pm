@@ -228,6 +228,7 @@ mod tests {
                 label: None,
                 nature: None,
                 derived: Some(DerivedTrace::indirect(vec!["R-043".to_string()])),
+                metadata: None,
             }],
             meta: VizMeta {
                 title: None,
@@ -272,6 +273,7 @@ mod tests {
             label: None,
             nature: None,
             derived: None,
+            metadata: None,
         });
         let before = source_hash(&s);
         s.edges.reverse();

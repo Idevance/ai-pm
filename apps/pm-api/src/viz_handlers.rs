@@ -30,7 +30,8 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::{
-    paging, require_human_decision_context, require_project_visible, ApiError, ApiResult,
+    paging, require_human_decision_context, require_product_member, require_project_visible,
+    ApiError, ApiResult,
 };
 use pm_application::actor::AuditActor;
 use pm_application::repo::viz_read::VizReadRepo;
@@ -40,6 +41,10 @@ use pm_application::visualization::artifact_service::{
 };
 use pm_application::visualization::live_graph::{
     build_task_dag_spec, build_trace_spec, LIVE_EDGE_LIMIT,
+};
+use pm_application::visualization::product_visualization::{
+    default_service_call_graph_spec, get_product_artifact, latest_product_artifact_by_slot,
+    list_product_slot_summaries,
 };
 use pm_application::visualization::projection::{project_spec, ReadStrategy};
 use pm_application::visualization::queries::{
@@ -79,6 +84,19 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/v1/pm/visualizations/projects/{project_id}/live/{view_kind}",
             get(live_graph),
+        )
+        // DEV-TASK-183：产品级 Visualizations（独立 product scope；不触碰项目级路由语义）
+        .route(
+            "/v1/pm/products/{product_id}/visualizations/slots",
+            get(product_slots),
+        )
+        .route(
+            "/v1/pm/products/{product_id}/visualizations/artifacts/{artifact_id}",
+            get(product_artifact_detail),
+        )
+        .route(
+            "/v1/pm/products/{product_id}/visualizations/service-call-graph",
+            get(product_service_call_graph),
         )
 }
 
@@ -510,4 +528,71 @@ impl pm_domain::visualization::ObjectResolver for AllVisibleResolver {
     fn relation_exists(&self, _from: &str, _to: &str, _relation: &str) -> bool {
         true
     }
+}
+
+// ───────────────────────────────────────────── 产品级 Visualizations（DEV-TASK-183）
+
+/// `GET /v1/pm/products/{product_id}/visualizations/slots`
+///
+/// 产品级只读槽位摘要；授权锚 = Product membership（非成员/跨租户 404 同形）。
+async fn product_slots(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(product_id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    require_product_member(&state.pool, product_id, &caller).await?;
+    let rows = list_product_slot_summaries(&state.pool, product_id, caller.tenant_id).await?;
+    Ok(Json(serde_json::json!({ "items": rows })))
+}
+
+/// `GET /v1/pm/products/{product_id}/visualizations/artifacts/{artifact_id}`
+///
+/// 产品级产物详情；tenant + product 双归属校验，跨范围/不存在统一 404。
+async fn product_artifact_detail(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((product_id, artifact_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    require_product_member(&state.pool, product_id, &caller).await?;
+    let artifact = get_product_artifact(&state.pool, caller.tenant_id, product_id, artifact_id)
+        .await?
+        .ok_or(ApiError::NotFound("visualization artifact not found"))?;
+    Ok(Json(serde_json::to_value(&artifact).expect("serialize")))
+}
+
+/// `GET /v1/pm/products/{product_id}/visualizations/service-call-graph`
+///
+/// V1 产品级服务调用图（声明式准静态快照）：
+/// - 有产品级存储行（`viz.product_artifact.slot_key = service-call-graph`）时返回该行；
+/// - 否则返回 AI-PM 内置声明式拓扑（source = builtin），不依赖 artifact-service；
+/// - 仅 Product 成员可读，非成员/跨租户 404 同形。
+async fn product_service_call_graph(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(product_id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    require_product_member(&state.pool, product_id, &caller).await?;
+    if let Some(record) = latest_product_artifact_by_slot(
+        &state.pool,
+        caller.tenant_id,
+        product_id,
+        "service-call-graph",
+    )
+    .await?
+    {
+        let mut payload = serde_json::to_value(&record).expect("serialize");
+        payload["source"] = serde_json::Value::String("product_artifact".to_string());
+        return Ok(Json(payload));
+    }
+
+    let spec = serde_json::to_value(default_service_call_graph_spec()).expect("serialize");
+    Ok(Json(serde_json::json!({
+        "product_id": product_id,
+        "slot_key": "service-call-graph",
+        "state": "published",
+        "nature": "business",
+        "version_no": 1,
+        "source": "builtin",
+        "spec": spec
+    })))
 }
