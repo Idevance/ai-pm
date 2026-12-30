@@ -1,0 +1,15 @@
+{
+  "listen": "0.0.0.0:8092",
+  "projc_audience": "projc",
+  "allowed_callers": [
+    "ai-pm"
+  ],
+  "allowed_tenants": [],
+  "jwt": {
+    "mode": "hs256",
+    "secret_env": "AI_PROJC_JWT_SECRET"
+  },
+  "repo_root": "/var/lib/congition/projc/repo",
+  "aipm_base_url": "http://pm-api:8090",
+  "data_dir": "/var/lib/congition/projc-data"
+}

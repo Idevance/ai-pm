@@ -3,12 +3,16 @@
 pub mod artifact_gateway;
 pub mod artifact_publisher;
 pub mod bootstrap_token;
+pub mod cut_dispatch;
 pub mod docproc_store;
 pub mod docproc_worker;
 pub mod job_queue;
+pub mod kb_read_client;
 pub mod outbox;
 pub mod outbox_handlers;
 pub mod outbox_worker;
+pub mod pc_read_client;
+pub mod projc_read_client;
 pub mod repo_acceptance_read;
 pub mod repo_ai_team_monitor;
 pub mod repo_cognition;

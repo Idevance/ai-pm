@@ -443,6 +443,9 @@ pub fn is_public_path(path: &str) -> bool {
         || path == "/install"
         || path.starts_with("/install/")
         || path == "/v1/pm/setup/status"
+        // CUT 终态回调走独立服务 JWT 校验（cuts::verify_callback_service_token），
+        // 不走用户 principal 链；只放行精确的回调前缀。
+        || path.starts_with("/v1/cut/callbacks/")
 }
 
 fn is_self_service_path(path: &str) -> bool {

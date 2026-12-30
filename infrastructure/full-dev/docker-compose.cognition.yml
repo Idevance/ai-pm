@@ -1,0 +1,97 @@
+# ── congition 认知读取服务：pc-service + projc-service + kb-service ──────────
+# ─────────────────────────────────────────────────────────────────────────────
+# 供 AI-PM Product 工作区 Resources 页的 PC / ProjC / KB 三个分区的实时只读读取。
+# 数据流：
+#   ai-pm-frontend ──/api/v1/pm/products/{id}/resources/*──▶ pm-api
+#   pm-api ──HS256 service JWT──▶ pc-service:8091 / projc-service:8092 / kb-service:8093
+#
+# 镜像：默认引用 .image.env 的 ${IMAGE_*}；源码在场时也可
+#   docker compose -f docker-compose.yml build pc-service projc-service kb-service
+# 构建上下文为同级兄弟仓 ../../../congition（根 Dockerfile，按 target 出三个镜像）。
+#
+# 配置：
+#   - 三服务共用的 JSON 配置目录以 :ro 挂载到 /etc/congition（见 config/cognition/）。
+#   - JWT 共享密钥只走环境变量（AI_PC_JWT_SECRET / AI_PROJC_JWT_SECRET /
+#     AI_KB_JWT_SECRET；由 .env 或 .env.preview 注入，同时供 pm-api 出站签发使用）。
+#   - 内容仓库与运行数据目录默认在 ./data/cognition/ 下，可用 .env 的
+#     CONGITION_*_DIR 覆盖。
+#
+# ⚠ 本文件只作 docker-compose.yml 的 include 片，不单独成栈。
+# ─────────────────────────────────────────────────────────────────────────────
+x-cognition-logging: &cognition-logging
+  logging: "loki"
+  env: "staging"
+
+services:
+  pc-service:
+    image: "${IMAGE_PC_SERVICE:?IMAGE_PC_SERVICE 未定义——请加载 .image.env}"
+    build:
+      context: ../../../congition
+      dockerfile: Dockerfile
+      target: runtime-pc-service
+    hostname: pc-service
+    restart: unless-stopped
+    environment:
+      AI_PC_CONFIG: /etc/congition/pc-config.json
+      AI_PC_JWT_SECRET: "${AI_PC_JWT_SECRET:?AI_PC_JWT_SECRET 未定义——请加载 .env 或 .env.preview}"
+    volumes:
+      - ./config/cognition:/etc/congition:ro
+      - ${CONGITION_PC_ANCHORS_DIR:-./data/cognition/pc/anchors}:/var/lib/congition/pc/anchors
+      - ${CONGITION_PC_DATA_DIR:-./data/cognition/pc/data}:/var/lib/congition/pc-data
+    ports:
+      - "127.0.0.1:18091:8091"
+    labels:
+      <<: *cognition-logging
+      service: pc-service
+    networks:
+      - superpowers
+
+  projc-service:
+    image: "${IMAGE_PROJC_SERVICE:?IMAGE_PROJC_SERVICE 未定义——请加载 .image.env}"
+    build:
+      context: ../../../congition
+      dockerfile: Dockerfile
+      target: runtime-projc-service
+    hostname: projc-service
+    restart: unless-stopped
+    environment:
+      AI_PROJC_CONFIG: /etc/congition/projc-config.json
+      AI_PROJC_JWT_SECRET: "${AI_PROJC_JWT_SECRET:?AI_PROJC_JWT_SECRET 未定义——请加载 .env 或 .env.preview}"
+    volumes:
+      - ./config/cognition:/etc/congition:ro
+      - ${CONGITION_PROJC_REPO_DIR:-./data/cognition/projc/repo}:/var/lib/congition/projc/repo
+      - ${CONGITION_PROJC_DATA_DIR:-./data/cognition/projc/data}:/var/lib/congition/projc-data
+    ports:
+      - "127.0.0.1:18092:8092"
+    labels:
+      <<: *cognition-logging
+      service: projc-service
+    networks:
+      - superpowers
+
+  kb-service:
+    image: "${IMAGE_KB_SERVICE:?IMAGE_KB_SERVICE 未定义——请加载 .image.env}"
+    build:
+      context: ../../../congition
+      dockerfile: Dockerfile
+      target: runtime-kb-service
+    hostname: kb-service
+    restart: unless-stopped
+    environment:
+      AI_KB_CONFIG: /etc/congition/kb-config.json
+      AI_KB_JWT_SECRET: "${AI_KB_JWT_SECRET:?AI_KB_JWT_SECRET 未定义——请加载 .env 或 .env.preview}"
+    volumes:
+      - ./config/cognition:/etc/congition:ro
+      - ${CONGITION_KB_REPO_DIR:-./data/cognition/kb/repo}:/var/lib/congition/kb/repo
+      - ${CONGITION_KB_DATA_DIR:-./data/cognition/kb/data}:/var/lib/congition/kb-data
+    ports:
+      - "127.0.0.1:18093:8093"
+    labels:
+      <<: *cognition-logging
+      service: kb-service
+    networks:
+      - superpowers
+
+networks:
+  superpowers:
+    external: true

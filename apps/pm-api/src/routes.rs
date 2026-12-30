@@ -91,6 +91,57 @@ pub(crate) struct AppState {
     >,
     /// AI-PM 委托签发公钥集（`GET /.well-known/jwks.json` 数据源，供 `artifact-api` 验签）。
     pub(crate) artifact_jwks: Option<serde_json::Value>,
+    /// Cognition Explorer V1：PC 只读 provider 出站客户端（congition pc-service）。
+    /// `None` = 未配置 `AI_PM_PC_READ_BASE_URL` / 密钥不合法：Resources BFF 的 PC
+    /// 读取端点返回 503（fail-closed，不回落示例数据）。
+    pub(crate) pc_read: Option<Arc<pm_infrastructure::pc_read_client::PcReadClient>>,
+    /// Cognition Explorer V1：ProjC 只读 provider 出站客户端（congition projc-service）。
+    /// `None` = 未配置 `AI_PM_PROJC_READ_BASE_URL` / 密钥不合法：Resources BFF 的 ProjC
+    /// 读取端点返回 503（fail-closed，不回落示例数据）。
+    pub(crate) projc_read: Option<Arc<pm_infrastructure::projc_read_client::ProjCReadClient>>,
+    /// Cognition Explorer V1：KB 只读 provider 出站客户端（congition kb-service）。
+    /// `None` = 未配置 `AI_PM_KB_READ_BASE_URL` / 密钥不合法：Resources BFF 的 KB
+    /// 读取端点返回 503（fail-closed，不回落示例数据）。
+    pub(crate) kb_read: Option<Arc<pm_infrastructure::kb_read_client::KbReadClient>>,
+    /// 内容入口 → CUT 草案生成器（LLM；测试可注入固定生成器）。
+    pub(crate) cut_generator: Arc<dyn crate::cut_generation::CutDraftGenerator>,
+    /// CUT 终态回调服务鉴权密钥（service -> HS256 shared secret bytes）。
+    /// `None` = 未配置任何 `AI_PM_*_READ_JWT_SECRET` / `AI_PM_CUT_*_JWT_SECRET`
+    /// （off 模式/测试），回调跳过服务鉴权；配置任意一把即强制校验对应服务。
+    pub(crate) cut_callback_secrets:
+        Option<Arc<std::collections::HashMap<String, Vec<u8>>>>,
+}
+
+fn cut_callback_secrets_from_env() -> Option<Arc<std::collections::HashMap<String, Vec<u8>>>> {
+    let mut map = std::collections::HashMap::new();
+    for (service, vars) in [
+        (
+            "kb",
+            ["AI_PM_CUT_KB_JWT_SECRET", "AI_PM_KB_READ_JWT_SECRET"],
+        ),
+        (
+            "pc",
+            ["AI_PM_CUT_PC_JWT_SECRET", "AI_PM_PC_READ_JWT_SECRET"],
+        ),
+        (
+            "projc",
+            ["AI_PM_CUT_PROJC_JWT_SECRET", "AI_PM_PROJC_READ_JWT_SECRET"],
+        ),
+    ] {
+        for var in vars {
+            if let Ok(secret) = std::env::var(var) {
+                if !secret.is_empty() {
+                    map.insert(service.to_string(), secret.into_bytes());
+                    break;
+                }
+            }
+        }
+    }
+    if map.is_empty() {
+        None
+    } else {
+        Some(Arc::new(map))
+    }
 }
 
 /// DK-A 对话载体判定装配：开关 + 意图分类器。生产 = [`ConversationRouting::from_env`]
@@ -183,6 +234,34 @@ pub fn router_with_feed_and_knowledge(
         knowledge,
         None,
         VizPublisherWiring::FromEnv,
+        None,
+    )
+    .layer(axum::middleware::from_fn_with_state(
+        auth,
+        crate::auth::inject_dev_principal,
+    ))
+}
+
+/// `router(pool)` with an injected CUT draft generator（测试用：不触达真实
+/// 团队模型配置，保持 `off` 模式 dev principal 门）。
+pub fn router_with_cut_generator(
+    pool: PgPool,
+    cut_generator: Arc<dyn crate::cut_generation::CutDraftGenerator>,
+) -> Router {
+    let auth = crate::auth::AuthState {
+        jwks: None,
+        pool: pool.clone(),
+        config: crate::auth::AuthConfig::default(),
+    };
+    build_router(
+        pool,
+        crate::audit_stream::AuditFeed::new(),
+        false,
+        crate::mcp_hosts::McpHosts::default(),
+        pm_application::knowledge::KnowledgeRoot::from_env(),
+        None,
+        VizPublisherWiring::FromEnv,
+        Some(cut_generator),
     )
     .layer(axum::middleware::from_fn_with_state(
         auth,
@@ -210,6 +289,7 @@ fn build_router(
     knowledge: pm_application::knowledge::KnowledgeRoot,
     conversation_routing: Option<ConversationRouting>,
     viz_publisher: VizPublisherWiring,
+    cut_generator: Option<Arc<dyn crate::cut_generation::CutDraftGenerator>>,
 ) -> Router {
     let policy = Arc::new(
         PolicyEngine::from_yaml(include_str!("../../../policies/ai-pm-ai-lead-v2.yaml"))
@@ -244,6 +324,8 @@ fn build_router(
         }
         VizPublisherWiring::Explicit(wired) => (wired, None),
     };
+    let cut_generator: Arc<dyn crate::cut_generation::CutDraftGenerator> = cut_generator
+        .unwrap_or_else(|| Arc::new(crate::cut_generation::LlmCutDraftGenerator::new(pool.clone())));
     let state = AppState {
         pool,
         executor,
@@ -257,6 +339,11 @@ fn build_router(
         commit_model,
         viz_publisher: wired_viz_publisher,
         artifact_jwks,
+        pc_read: pm_infrastructure::pc_read_client::PcReadClient::from_env().map(Arc::new),
+        projc_read: pm_infrastructure::projc_read_client::ProjCReadClient::from_env().map(Arc::new),
+        kb_read: pm_infrastructure::kb_read_client::KbReadClient::from_env().map(Arc::new),
+        cut_generator,
+        cut_callback_secrets: cut_callback_secrets_from_env(),
     };
     // The MCP service clones the pool inside its own state factory; it cannot
     // share `state` (different service type), hence a separate handle.
@@ -388,6 +475,8 @@ fn build_router(
         // S01-04 认知（Run/Item/Knowledge）：人工启动 + 逐项确认（identity-synthesis 已随旧 PC 提案管线退役）。
         .merge(crate::cuts::router())
         .merge(crate::pm_cognition::router())
+        // Cognition Explorer V1（PC 纵向切片）：Product 工作区 Resources 的只读代理。
+        .merge(crate::pm_explorer::router())
         .merge(crate::pm_requirements::router())
         .merge(crate::pm_work_packages::router())
         .merge(crate::pm_traceability::router())
@@ -624,6 +713,7 @@ fn authed_router(
         pm_application::knowledge::KnowledgeRoot::from_env(),
         routing,
         viz_publisher,
+        None,
     )
     .layer(axum::middleware::from_fn_with_state(
         auth.clone(),

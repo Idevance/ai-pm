@@ -109,6 +109,7 @@ pub fn build_trace_spec(
             label: None,
             nature: Some(Nature::Business),
             derived: None,
+            metadata: None,
         });
     }
 
@@ -209,6 +210,7 @@ pub fn build_task_dag_spec(
             label: None,
             nature: Some(Nature::Business),
             derived: None,
+            metadata: None,
         });
     }
 

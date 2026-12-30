@@ -796,6 +796,7 @@ mod tests {
             label: None,
             nature: None,
             derived: None,
+            metadata: None,
         }
     }
 

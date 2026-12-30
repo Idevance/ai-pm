@@ -71,6 +71,40 @@ async fn main() {
         });
     }
 
+    // CUT 分发循环：已确认 CUT 逐服务 reserve → submit（KB / PC / ProjC）。
+    // 配置缺失的服务自动跳过；失败保留幂等恢复点并下轮重试。
+    let cut_pool = pool.clone();
+    let cut_dispatch_config = pm_infrastructure::cut_dispatch::CutDispatchConfig::from_env();
+    if cut_dispatch_config.is_empty() {
+        tracing::info!(
+            "CUT dispatch disabled: no cognition service configured (AI_PM_CUT_*_BASE_URL / AI_PM_*_READ_BASE_URL)"
+        );
+    } else {
+        tracing::info!(
+            services = ?cut_dispatch_config.enabled_services(),
+            "CUT dispatch loop started"
+        );
+        tokio::spawn(async move {
+            loop {
+                match pm_infrastructure::cut_dispatch::dispatch_pending_cuts(
+                    &cut_pool,
+                    &cut_dispatch_config,
+                )
+                .await
+                {
+                    Ok(0) => {}
+                    Ok(processed) => {
+                        tracing::info!(processed, "CUT dispatch round")
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "CUT dispatch round failed")
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            }
+        });
+    }
+
     let policy_path =
         std::env::var("AI_PM_POLICY_FILE").unwrap_or_else(|_| DEFAULT_POLICY_FILE.to_string());
     let policy_yaml = std::fs::read_to_string(&policy_path).unwrap_or_else(|e| {

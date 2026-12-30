@@ -137,6 +137,9 @@ pub struct VizEdge {
     /// 间接推导标记（可选）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub derived: Option<DerivedTrace>,
+    /// 边级语义元数据（可选；非渲染器专属字段，如协议/端点/认证方式）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Value>,
 }
 
 /// 图的元信息。
@@ -279,6 +282,7 @@ mod tests {
                 label: None,
                 nature: None,
                 derived: None,
+                metadata: None,
             }],
             meta: VizMeta {
                 title: Some("追踪图".to_string()),

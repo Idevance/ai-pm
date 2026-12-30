@@ -1,6 +1,7 @@
 # 已实施（2026-12-19 1.0 alpha 首次部署所用编排；DEV-TASK-082 增量 1 交付，部署前经 docker compose config 钉版断言校验）
 #
-# Idevance 1.0 alpha 单机最小编排 —— ai-pm 自有服务（pm-api / pm-worker / ai-pm-worker / ai-pm-frontend）。
+# Idevance 1.0 alpha 单机最小编排 —— ai-pm 自有服务（pm-api / pm-worker / ai-pm-worker / ai-pm-frontend
+# + congition 认知读取服务 pc-service / projc-service / kb-service）。
 #
 # 拟落入 ai-pm 仓库的路径：infrastructure/alpha-single-node/docker-compose.alpha.yml
 # 依据：result/DEV-TASK-082/1.0-alpha-单机部署方案-草案-V1.md（DEV-TASK-082 增量 1 候选稿）
@@ -15,6 +16,8 @@
 #   4. pm-api 不设置 SERVICE_NAME：LMMS consul 自注册在 SERVICE_NAME 未设时为 no-op，alpha 不部署 consul。
 #   5. 刻意不设置的变量：SEM_*、ARTIFACT_SERVICE_*、SERVICE_BOOTSTRAP_FILE（SEM、artifact-service、
 #      file-service 不在 1.0 alpha 最小集合内）；对应功能按源码 fail-closed 降级。
+#   6. Resources 实时只读：pc/projc/kb-service 以 HS256 service JWT 接入 pm-api，
+#      配置挂载 ./config/cognition，内容仓库宿主目录可用 CONGITION_*_DIR 覆盖。
 #
 # 用法（见同目录 README.md）：
 #   docker compose -p ai-pm-alpha \
@@ -53,9 +56,29 @@ services:
       # 知识正文 Git 根：与 ai-pm-worker 共用同一命名卷（草案建议，与 full-dev 的差异见方案 §13）。
       AI_PM_KNOWLEDGE_ROOT: /data/knowledge
       AI_PM_RUNNER_DIST_DIR: /app/dist/runners
+      # Resources 实时只读：congition 认知服务（docker-compose.alpha.yml 内同一项目）。
+      AI_PM_PC_READ_BASE_URL: http://pc-service:8091
+      AI_PM_PC_READ_JWT_SECRET: "${AI_PC_JWT_SECRET:?AI_PC_JWT_SECRET 未定义——请加载 alpha.env}"
+      AI_PM_PC_READ_AUDIENCE: "${AI_PM_PC_READ_AUDIENCE:-pc}"
+      AI_PM_PC_READ_CALLER: "${AI_PM_PC_READ_CALLER:-ai-pm}"
+      AI_PM_PROJC_READ_BASE_URL: http://projc-service:8092
+      AI_PM_PROJC_READ_JWT_SECRET: "${AI_PROJC_JWT_SECRET:?AI_PROJC_JWT_SECRET 未定义——请加载 alpha.env}"
+      AI_PM_PROJC_READ_AUDIENCE: "${AI_PM_PROJC_READ_AUDIENCE:-projc}"
+      AI_PM_PROJC_READ_CALLER: "${AI_PM_PROJC_READ_CALLER:-ai-pm}"
+      AI_PM_KB_READ_BASE_URL: http://kb-service:8093
+      AI_PM_KB_READ_JWT_SECRET: "${AI_KB_JWT_SECRET:?AI_KB_JWT_SECRET 未定义——请加载 alpha.env}"
+      AI_PM_KB_READ_AUDIENCE: "${AI_PM_KB_READ_AUDIENCE:-kb}"
+      AI_PM_KB_READ_CALLER: "${AI_PM_KB_READ_CALLER:-ai-pm}"
       RUST_LOG: "${RUST_LOG:-info}"
     volumes:
       - aipm_knowledge:/data/knowledge
+    depends_on:
+      pc-service:
+        condition: service_started
+      projc-service:
+        condition: service_started
+      kb-service:
+        condition: service_started
     networks:
       - superpowers
     restart: unless-stopped
@@ -121,6 +144,52 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+# ── congition 认知读取服务（Resources PC/ProjC/KB 实时只读）─────────────────
+  pc-service:
+    image: "${IMAGE_PC_SERVICE:?IMAGE_PC_SERVICE 未定义——请加载 alpha.env}"
+    pull_policy: never
+    hostname: pc-service
+    environment:
+      AI_PC_CONFIG: /etc/congition/pc-config.json
+      AI_PC_JWT_SECRET: "${AI_PC_JWT_SECRET:?AI_PC_JWT_SECRET 未定义——请加载 alpha.env}"
+    volumes:
+      - ./config/cognition:/etc/congition:ro
+      - ${CONGITION_PC_ANCHORS_DIR:-./data/cognition/pc/anchors}:/var/lib/congition/pc/anchors
+      - ${CONGITION_PC_DATA_DIR:-./data/cognition/pc/data}:/var/lib/congition/pc-data
+    networks:
+      - superpowers
+    restart: unless-stopped
+
+  projc-service:
+    image: "${IMAGE_PROJC_SERVICE:?IMAGE_PROJC_SERVICE 未定义——请加载 alpha.env}"
+    pull_policy: never
+    hostname: projc-service
+    environment:
+      AI_PROJC_CONFIG: /etc/congition/projc-config.json
+      AI_PROJC_JWT_SECRET: "${AI_PROJC_JWT_SECRET:?AI_PROJC_JWT_SECRET 未定义——请加载 alpha.env}"
+    volumes:
+      - ./config/cognition:/etc/congition:ro
+      - ${CONGITION_PROJC_REPO_DIR:-./data/cognition/projc/repo}:/var/lib/congition/projc/repo
+      - ${CONGITION_PROJC_DATA_DIR:-./data/cognition/projc/data}:/var/lib/congition/projc-data
+    networks:
+      - superpowers
+    restart: unless-stopped
+
+  kb-service:
+    image: "${IMAGE_KB_SERVICE:?IMAGE_KB_SERVICE 未定义——请加载 alpha.env}"
+    pull_policy: never
+    hostname: kb-service
+    environment:
+      AI_KB_CONFIG: /etc/congition/kb-config.json
+      AI_KB_JWT_SECRET: "${AI_KB_JWT_SECRET:?AI_KB_JWT_SECRET 未定义——请加载 alpha.env}"
+    volumes:
+      - ./config/cognition:/etc/congition:ro
+      - ${CONGITION_KB_REPO_DIR:-./data/cognition/kb/repo}:/var/lib/congition/kb/repo
+      - ${CONGITION_KB_DATA_DIR:-./data/cognition/kb/data}:/var/lib/congition/kb-data
+    networks:
+      - superpowers
+    restart: unless-stopped
 
 volumes:
   # 显式命名，避免与 full-dev 的 infrastructure_aipm_knowledge 冲突。

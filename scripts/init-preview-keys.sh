@@ -8,6 +8,7 @@
 #     artifact_publisher::from_env 自动还原换行；docker compose & bash source 通用）
 #   - artifact-service 访问 LMMS file-service 的 bootstrap 凭据
 #   - sem / artifact 两个独立 PG 的口令
+#   - pc/projc/kb 认知读取服务的 HS256 JWT 共享密钥（各 >= 32 字节）
 #
 # 用法：
 #   bash scripts/init-preview-keys.sh            # 生成 infrastructure/full-dev/.env.preview
@@ -51,6 +52,9 @@ ARTIFACT_MIGRATOR_PG_PASSWORD="$(hex_random 16)"
 ARTIFACT_APP_PG_PASSWORD="$(hex_random 16)"
 ARTIFACT_WORKER_PG_PASSWORD="$(hex_random 16)"
 ARTIFACT_FILE_BT="abt_$(hex_random 24)"
+AI_PC_JWT_SECRET="$(hex_random 32)"
+AI_PROJC_JWT_SECRET="$(hex_random 32)"
+AI_KB_JWT_SECRET="$(hex_random 32)"
 
 ENV_BODY="# 由 scripts/init-preview-keys.sh 于 $(date '+%Y-%m-%d %H:%M:%S') 生成（机密，勿入库勿外发）
 SEM_PG_PASSWORD=${SEM_PG_PASSWORD}
@@ -66,7 +70,10 @@ ARTIFACT_APP_PG_PASSWORD=${ARTIFACT_APP_PG_PASSWORD}
 ARTIFACT_WORKER_PG_PASSWORD=${ARTIFACT_WORKER_PG_PASSWORD}
 ARTIFACT_SERVICE_SIGNING_KID=${RS256_KID}
 ARTIFACT_SERVICE_PRIVATE_KEY_PEM='${RS256_PEM_ESCAPED}'
-ARTIFACT_FILE_BT=${ARTIFACT_FILE_BT}"
+ARTIFACT_FILE_BT=${ARTIFACT_FILE_BT}
+AI_PC_JWT_SECRET=${AI_PC_JWT_SECRET}
+AI_PROJC_JWT_SECRET=${AI_PROJC_JWT_SECRET}
+AI_KB_JWT_SECRET=${AI_KB_JWT_SECRET}"
 
 if [ "${MODE}" = "--stdout" ]; then
   printf '%s\n' "${ENV_BODY}"

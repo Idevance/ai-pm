@@ -147,6 +147,13 @@ done
 if [[ "${AI_PM_SECRET_KEY:-}" == "__SET_BY_OPS__" ]]; then
   die "env var AI_PM_SECRET_KEY still __SET_BY_OPS__ placeholder (set strong random secret in .env)"
 fi
+# congition 认知读取服务：三把 HS256 共享密钥（pm-api 出站签发 + 各服务入站验签）
+for v in AI_PC_JWT_SECRET AI_PROJC_JWT_SECRET AI_KB_JWT_SECRET; do
+  val="${!v:-}"
+  [[ -z "$val" ]] && die "env var $v empty (run 'bash scripts/init-preview-keys.sh' to generate .env.preview, or set in .env)"
+  [[ "$val" == "__SET_BY_OPS__" ]] && die "env var $v still __SET_BY_OPS__ placeholder (set strong random secret)"
+  [[ ${#val} -ge 32 ]] || die "env var $v shorter than 32 bytes (pm-api read client requires >= 32)"
+done
 
 # ── 服务身份 seed 预检（WP-LMMS-CONSUMER-BOOTSTRAP-FIX1/2，fail-closed）──────
 # token-service / pm-api 以 :ro 挂载 seed 文件（SERVICE_BOOTSTRAP_FILE），
@@ -197,7 +204,8 @@ for v in IMAGE_API_GATEWAY IMAGE_TOKEN_SERVICE IMAGE_IAM_SERVICE \
          IMAGE_RUSTFS IMAGE_CONSUL IMAGE_REDIS IMAGE_RABBITMQ IMAGE_POSTGRES \
          IMAGE_PROMETHEUS IMAGE_ALERTMANAGER IMAGE_GRAFANA IMAGE_CONSUL_TEMPLATE \
          IMAGE_OTEL_COLLECTOR IMAGE_JAEGER \
-         IMAGE_PM_API IMAGE_PM_WORKER IMAGE_AI_PM_WORKER IMAGE_AI_FRONTEND_WEB; do
+         IMAGE_PM_API IMAGE_PM_WORKER IMAGE_AI_PM_WORKER IMAGE_AI_FRONTEND_WEB \
+         IMAGE_PC_SERVICE IMAGE_PROJC_SERVICE IMAGE_KB_SERVICE; do
   [[ -z "${!v:-}" ]] && die "env var $v empty (set in .image.env)"
 done
 if [[ "$COGNIVANCE_ENABLED" == "1" ]]; then
