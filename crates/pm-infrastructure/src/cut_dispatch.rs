@@ -377,35 +377,97 @@ pub async fn dispatch_pending_cuts(pool: &PgPool, config: &CutDispatchConfig) ->
         let Some(service_state) = row else {
             continue;
         };
-        for kind in ServiceKind::ALL {
-            let service = kind.id();
-            if !config.is_enabled(kind) || !needs_dispatch(&service_state, service) {
-                continue;
-            }
-            let submit_state = entry_str(&service_state, service, "submit_state").unwrap_or("");
-            let attempted = match submit_state {
-                "pending_reservation" => {
-                    dispatch_reserve(
-                        pool, &client, config, kind, tenant_id, cut_id, &tenant, &cut, &service,
-                        &service_state,
-                    )
-                    .await
-                }
-                "reserved" => {
-                    dispatch_submit(
-                        pool, &client, kind, tenant_id, cut_id, &tenant, &cut, &service,
-                        &service_state,
-                    )
-                    .await
-                }
-                _ => false,
-            };
-            if attempted {
-                processed += 1;
-            }
-        }
+        // 同一 CUT 的三个消费点并发 fan-out：每家独立超时/重试/写自己的
+        // service_state，一家慢或失败不阻塞另外两家（协议 §4/§10）。
+        let (kb, pc, projc) = tokio::join!(
+            dispatch_service(
+                pool,
+                &client,
+                config,
+                ServiceKind::Kb,
+                tenant_id,
+                cut_id,
+                &tenant,
+                &cut,
+                &service_state,
+            ),
+            dispatch_service(
+                pool,
+                &client,
+                config,
+                ServiceKind::Pc,
+                tenant_id,
+                cut_id,
+                &tenant,
+                &cut,
+                &service_state,
+            ),
+            dispatch_service(
+                pool,
+                &client,
+                config,
+                ServiceKind::Projc,
+                tenant_id,
+                cut_id,
+                &tenant,
+                &cut,
+                &service_state,
+            ),
+        );
+        processed += usize::from(kb) + usize::from(pc) + usize::from(projc);
     }
     Ok(processed)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_service(
+    pool: &PgPool,
+    client: &CutClient<ReqwestTransport, ServiceTokenProvider>,
+    config: &CutDispatchConfig,
+    kind: ServiceKind,
+    tenant_id: Uuid,
+    cut_id: Uuid,
+    tenant: &str,
+    cut: &str,
+    service_state: &Value,
+) -> bool {
+    let service = kind.id();
+    if !config.is_enabled(kind) || !needs_dispatch(service_state, service) {
+        return false;
+    }
+    let submit_state = entry_str(service_state, service, "submit_state").unwrap_or("");
+    match submit_state {
+        "pending_reservation" => {
+            dispatch_reserve(
+                pool,
+                client,
+                config,
+                kind,
+                tenant_id,
+                cut_id,
+                tenant,
+                cut,
+                service,
+                service_state,
+            )
+            .await
+        }
+        "reserved" => {
+            dispatch_submit(
+                pool,
+                client,
+                kind,
+                tenant_id,
+                cut_id,
+                tenant,
+                cut,
+                service,
+                service_state,
+            )
+            .await
+        }
+        _ => false,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
