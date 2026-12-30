@@ -7,8 +7,9 @@
 //! 本文件用真实 PostgreSQL 行锁交错验证：事务 A 锁行 + 写入终态（不提交）→
 //! 事务 B（服务入口写操作）在行锁上等待 → A 提交 → B 从锁定行读到终态并以
 //! `goal_chat_not_active` 拒绝 → B 不得写入任何 Workspace 数据。
-//! 等待同步采用数据库可见的锁协调（pg_stat_activity 观察真实 Lock 等待），
-//! 不以任意 sleep 作为同步依据。
+//! 等待同步采用数据库可见的锁协调：A 捕获自身 backend PID，经
+//! `pg_blocking_pids` 确认 B 的等待会话**正是被 A 阻塞**后才放行提交，
+//! 不以任意 sleep 或「存在任意等待者」作为同步依据。
 
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::goal_chat::lifecycle::{cancel_goal_chat, complete_goal_chat};
@@ -127,9 +128,10 @@ async fn seed_message(pool: &PgPool, fx: &Fixture) -> Uuid {
 }
 
 /// 生命周期先行竞态（F-01 回归主验证）：
-/// 1. 事务 A 锁 GoalChat 行并写入终态（不提交）；
+/// 1. 事务 A 锁 GoalChat 行并写入终态（不提交），随后捕获自身 backend PID；
 /// 2. 事务 B 调用真实服务入口的 Active-only 写操作，阻塞在 GoalChat 行锁上；
-/// 3. 观察到 B 会话真实处于 Lock 等待后，A 提交；
+/// 3. 经 `pg_blocking_pids` 确认「处于 Lock 等待的会话恰好被 A 的 PID 阻塞」
+///    （归属校验：排除任意其他测试会话恰好等在相似 SQL 上的假阳性）后，A 提交；
 /// 4. B 必须从锁定行读到终态并以 `goal_chat_not_active` 拒绝；
 /// 5. `verify_no_write` 校验 B 没有插入/修改任何 Workspace 数据。
 async fn run_terminal_race<F, V>(pool: PgPool, fx: &Fixture, write: F, verify_no_write: V)
@@ -137,7 +139,7 @@ where
     F: FnOnce(PgPool, Uuid, Uuid, Uuid) -> BoxedWrite + Send + 'static,
     V: FnOnce(PgPool, Uuid, Uuid) -> BoxedVerify + Send + 'static,
 {
-    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel::<()>();
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel::<i32>();
     let (commit_tx, commit_rx) = tokio::sync::oneshot::channel::<()>();
     let pool_a = pool.clone();
     let tenant_id = pm_domain::SYSTEM_TENANT;
@@ -170,12 +172,17 @@ where
         .execute(&mut *tx)
         .await
         .expect("tx A terminal transition");
-        locked_tx.send(()).expect("main must be alive");
+        // 捕获 A 的 backend PID，供阻塞归属校验（pg_blocking_pids）使用。
+        let backend_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("tx A backend pid");
+        locked_tx.send(backend_pid).expect("main must be alive");
         commit_rx.await.expect("main must be alive");
         tx.commit().await.expect("tx A commit");
     });
 
-    tokio::time::timeout(Duration::from_secs(5), locked_rx)
+    let pid_a: i32 = tokio::time::timeout(Duration::from_secs(5), locked_rx)
         .await
         .expect("tx A must acquire the GoalChat row lock in time")
         .expect("tx A signal");
@@ -183,29 +190,38 @@ where
     // 事务 B：真实服务入口写操作（内部将阻塞在 GoalChat 行锁上）。
     let task_b = tokio::spawn(write(pool.clone(), tenant_id, goal_chat_id, principal_id));
 
-    // 数据库可见的锁协调：确认 B 的会话真实处于 Lock 等待（其正在执行的
-    // FOR UPDATE 语句）后才让 A 提交——不以任意 sleep 作为同步机制。
-    let mut observed = false;
+    // 数据库可见的锁协调 + 阻塞归属校验：B 的会话必须真实处于 Lock 等待，
+    // 且 `pg_blocking_pids(B.pid)` 恰好包含 A 的 backend PID——排除「其他
+    // 测试会话恰好等在相似 FOR UPDATE 语句上」的假阳性。不以任意 sleep
+    // 作为同步机制。
+    let mut blocked_pid: Option<i32> = None;
     for _ in 0..400 {
-        let waiting: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity \
-              WHERE datname = current_database() \
-                AND wait_event_type = 'Lock' \
-                AND pid <> pg_backend_pid() \
-                AND query ILIKE '%goal_chat.goal_chat%FOR UPDATE%'",
+        let waiting: Option<i32> = sqlx::query_scalar(
+            "SELECT a.pid \
+               FROM pg_stat_activity a \
+              WHERE a.datname = current_database() \
+                AND a.wait_event_type = 'Lock' \
+                AND a.pid <> pg_backend_pid() \
+                AND a.pid <> $1 \
+                AND a.query ILIKE '%goal_chat.goal_chat%FOR UPDATE%' \
+                AND $1 = ANY(pg_blocking_pids(a.pid)) \
+              LIMIT 1",
         )
-        .fetch_one(&pool)
+        .bind(pid_a)
+        .fetch_optional(&pool)
         .await
         .expect("pg_stat_activity poll");
-        if waiting >= 1 {
-            observed = true;
+        if let Some(pid) = waiting {
+            blocked_pid = Some(pid);
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(
-        observed,
-        "tx B must be observed waiting on the GoalChat row lock before tx A commits"
+        blocked_pid.is_some(),
+        "tx B must be observed blocked specifically by tx A \
+         (wait_event_type = 'Lock' AND pg_blocking_pids contains A's pid {pid_a}) \
+         before tx A commits"
     );
 
     commit_tx.send(()).expect("tx A alive");
