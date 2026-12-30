@@ -11,10 +11,10 @@
 //! 不以任意 sleep 作为同步依据。
 
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
-use pm_application::goal_chat::lifecycle::cancel_goal_chat;
+use pm_application::goal_chat::lifecycle::{cancel_goal_chat, complete_goal_chat};
 use pm_application::goal_chat::workspace::{
-    confirm_goal, create_goal, create_output, update_goal, update_output, CreateOutputRequest,
-    UpdateOutputRequest, UpsertGoalRequest,
+    confirm_goal, create_goal, create_output, retain_output, update_goal, update_output,
+    CreateOutputRequest, UpdateOutputRequest, UpsertGoalRequest,
 };
 use pm_application::goal_chat::{
     ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
@@ -468,6 +468,69 @@ async fn race_update_output_is_rejected_after_terminal_transition(pool: PgPool) 
     .await;
 }
 
+#[sqlx::test(migrations = "../../migrations")]
+async fn race_retain_output_is_rejected_after_terminal_transition(pool: PgPool) {
+    // F-01 后续整改（retain_output 终态竞态）：cancelled 拒绝必须发生在
+    // GoalChat 行锁之后。事务 A 锁行 + 置 cancelled（不提交）→ B 调真实
+    // retain_output 服务入口并在行锁上等待 → A 提交 → B 从锁定行读到
+    // cancelled 并拒绝 → Output 不得被 B 保留。
+    let fx = fixture(&pool, "race-retain-output").await;
+    let message_id = seed_message(&pool, &fx).await;
+    let output = create_output(
+        &pool,
+        &acting_of(&fx),
+        fx.gc_id,
+        CreateOutputRequest {
+            source_subject_id: fx.subject_id,
+            source_message_ids: vec![message_id],
+            title: "before".to_string(),
+            content: "before content".to_string(),
+            maturity: None,
+        },
+    )
+    .await
+    .unwrap();
+    let output_id = output.row.id;
+    run_terminal_race(
+        pool.clone(),
+        &fx,
+        move |pool, tenant, gc, principal| {
+            Box::pin(async move {
+                let acting = ActingPrincipal {
+                    tenant_id: tenant,
+                    principal_id: principal,
+                    auth_mode: "interactive",
+                };
+                retain_output(&pool, &acting, gc, output_id)
+                    .await
+                    .map(|_| ())
+            })
+        },
+        move |pool, tenant, gc| {
+            Box::pin(async move {
+                // B 不得保留既有 Output：retained_at 保持 NULL（未保留）。
+                let (retained_at, revision): (Option<chrono::DateTime<chrono::Utc>>, i64) =
+                    sqlx::query_as(
+                        "SELECT retained_at, revision FROM goal_chat.output \
+                          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+                    )
+                    .bind(tenant)
+                    .bind(gc)
+                    .bind(output_id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                assert!(
+                    retained_at.is_none(),
+                    "raced retain_output must not retain the Output"
+                );
+                assert_eq!(revision, 1, "raced retain_output must not touch the Output");
+            })
+        },
+    )
+    .await;
+}
+
 // ───────────────────────────────────────────── 正常路径与终态直拒
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -601,4 +664,96 @@ async fn terminal_goal_chat_rejects_active_only_writes(pool: PgPool) {
             "terminal GoalChat must reject the Active-only write, got {error:?}"
         );
     }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn retain_output_continues_on_completed_goal_chat(pool: PgPool) {
+    // 业务语义保持：retain 不是 Active-only——completed 后用户仍可显式保留。
+    let fx = fixture(&pool, "retain-completed").await;
+    let acting = acting_of(&fx);
+    let message_id = seed_message(&pool, &fx).await;
+    let output = create_output(
+        &pool,
+        &acting,
+        fx.gc_id,
+        CreateOutputRequest {
+            source_subject_id: fx.subject_id,
+            source_message_ids: vec![message_id],
+            title: "completed retain".to_string(),
+            content: "completed retain content".to_string(),
+            maturity: None,
+        },
+    )
+    .await
+    .unwrap();
+    complete_goal_chat(&pool, &acting, fx.gc_id).await.unwrap();
+
+    let view = retain_output(&pool, &acting, fx.gc_id, output.row.id)
+        .await
+        .expect("retain_output must stay allowed on completed GoalChat");
+    assert!(view.row.retained_at.is_some());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn retain_output_active_path_works_and_cancelled_is_rejected(pool: PgPool) {
+    // 正常 Active 路径保持可用；cancelled 直拒（锁内校验）不改变对外错误码。
+    let fx = fixture(&pool, "retain-active-cancelled").await;
+    let acting = acting_of(&fx);
+    let message_id = seed_message(&pool, &fx).await;
+    let retained = create_output(
+        &pool,
+        &acting,
+        fx.gc_id,
+        CreateOutputRequest {
+            source_subject_id: fx.subject_id,
+            source_message_ids: vec![message_id],
+            title: "active retain".to_string(),
+            content: "active retain content".to_string(),
+            maturity: None,
+        },
+    )
+    .await
+    .unwrap();
+    let view = retain_output(&pool, &acting, fx.gc_id, retained.row.id)
+        .await
+        .expect("retain_output must work on active GoalChat");
+    assert!(view.row.retained_at.is_some());
+
+    let pending = create_output(
+        &pool,
+        &acting,
+        fx.gc_id,
+        CreateOutputRequest {
+            source_subject_id: fx.subject_id,
+            source_message_ids: vec![message_id],
+            title: "raced retain".to_string(),
+            content: "raced retain content".to_string(),
+            maturity: None,
+        },
+    )
+    .await
+    .unwrap();
+    cancel_goal_chat(&pool, &acting, fx.gc_id).await.unwrap();
+
+    let error = retain_output(&pool, &acting, fx.gc_id, pending.row.id)
+        .await
+        .expect_err("retain_output must reject cancelled GoalChat");
+    assert!(
+        matches!(error, GoalChatError::Conflict("goal_chat_not_active")),
+        "cancelled GoalChat must reject retain with goal_chat_not_active, got {error:?}"
+    );
+    let still_unretained: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT retained_at FROM goal_chat.output \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(fx.gc_id)
+    .bind(pending.row.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        still_unretained.is_none(),
+        "cancelled retain must not retain"
+    );
 }
