@@ -103,6 +103,8 @@ pub(crate) struct AppState {
     /// `None` = 未配置 `AI_PM_KB_READ_BASE_URL` / 密钥不合法：Resources BFF 的 KB
     /// 读取端点返回 503（fail-closed，不回落示例数据）。
     pub(crate) kb_read: Option<Arc<pm_infrastructure::kb_read_client::KbReadClient>>,
+    /// 内容入口 → CUT 草案生成器（LLM；测试可注入固定生成器）。
+    pub(crate) cut_generator: Arc<dyn crate::cut_generation::CutDraftGenerator>,
 }
 
 /// DK-A 对话载体判定装配：开关 + 意图分类器。生产 = [`ConversationRouting::from_env`]
@@ -195,6 +197,34 @@ pub fn router_with_feed_and_knowledge(
         knowledge,
         None,
         VizPublisherWiring::FromEnv,
+        None,
+    )
+    .layer(axum::middleware::from_fn_with_state(
+        auth,
+        crate::auth::inject_dev_principal,
+    ))
+}
+
+/// `router(pool)` with an injected CUT draft generator（测试用：不触达真实
+/// 团队模型配置，保持 `off` 模式 dev principal 门）。
+pub fn router_with_cut_generator(
+    pool: PgPool,
+    cut_generator: Arc<dyn crate::cut_generation::CutDraftGenerator>,
+) -> Router {
+    let auth = crate::auth::AuthState {
+        jwks: None,
+        pool: pool.clone(),
+        config: crate::auth::AuthConfig::default(),
+    };
+    build_router(
+        pool,
+        crate::audit_stream::AuditFeed::new(),
+        false,
+        crate::mcp_hosts::McpHosts::default(),
+        pm_application::knowledge::KnowledgeRoot::from_env(),
+        None,
+        VizPublisherWiring::FromEnv,
+        Some(cut_generator),
     )
     .layer(axum::middleware::from_fn_with_state(
         auth,
@@ -222,6 +252,7 @@ fn build_router(
     knowledge: pm_application::knowledge::KnowledgeRoot,
     conversation_routing: Option<ConversationRouting>,
     viz_publisher: VizPublisherWiring,
+    cut_generator: Option<Arc<dyn crate::cut_generation::CutDraftGenerator>>,
 ) -> Router {
     let policy = Arc::new(
         PolicyEngine::from_yaml(include_str!("../../../policies/ai-pm-ai-lead-v2.yaml"))
@@ -256,6 +287,8 @@ fn build_router(
         }
         VizPublisherWiring::Explicit(wired) => (wired, None),
     };
+    let cut_generator: Arc<dyn crate::cut_generation::CutDraftGenerator> = cut_generator
+        .unwrap_or_else(|| Arc::new(crate::cut_generation::LlmCutDraftGenerator::new(pool.clone())));
     let state = AppState {
         pool,
         executor,
@@ -272,6 +305,7 @@ fn build_router(
         pc_read: pm_infrastructure::pc_read_client::PcReadClient::from_env().map(Arc::new),
         projc_read: pm_infrastructure::projc_read_client::ProjCReadClient::from_env().map(Arc::new),
         kb_read: pm_infrastructure::kb_read_client::KbReadClient::from_env().map(Arc::new),
+        cut_generator,
     };
     // The MCP service clones the pool inside its own state factory; it cannot
     // share `state` (different service type), hence a separate handle.
@@ -641,6 +675,7 @@ fn authed_router(
         pm_application::knowledge::KnowledgeRoot::from_env(),
         routing,
         viz_publisher,
+        None,
     )
     .layer(axum::middleware::from_fn_with_state(
         auth.clone(),

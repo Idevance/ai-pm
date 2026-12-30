@@ -18,6 +18,7 @@ sha2.workspace = true
 # （R7 端口在 pm-application，适配器在此）。application 的生产依赖不反向包含
 # pm-infrastructure（其对该 crate 仅在 dev-dependencies 中）。
 pm-application = { path = "../pm-application" }
+cut-sdk.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
 serde_json.workspace = true

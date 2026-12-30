@@ -272,7 +272,7 @@ async fn associated_projects(
 
 /// 校验 Product 与 Project 存在有效关联（IV-ACCESS-001：Product 成员 + 有效关联
 /// 即充分授权，不额外要求 Project ACL）；未关联/跨租户/已解除一律 404。
-async fn require_product_project_association(
+pub(crate) async fn require_product_project_association(
     pool: &PgPool,
     tenant_id: Uuid,
     product_id: Uuid,

@@ -89,6 +89,7 @@ fn guard_of(r: &CutRecord) -> CutDraftGuardState {
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/pm/cuts", get(list_handler).post(create_handler))
+        .route("/v1/pm/cuts/generate", post(generate_handler))
         .route("/v1/pm/cuts/{cut_id}", get(get_handler).patch(edit_handler))
         .route("/v1/pm/cuts/{cut_id}/llm-review", post(llm_review_handler))
         .route("/v1/pm/cuts/{cut_id}/confirm", post(confirm_handler))
@@ -181,6 +182,161 @@ async fn load(state: &AppState, tenant: &str, cut_id: &str) -> ApiResult<CutReco
         .await
         .map_err(repo_err)?
         .ok_or(ApiError::NotFound("cut_not_found"))
+}
+
+async fn generate_handler(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Json(body): Json<GenerateBody>,
+) -> ApiResult<Json<Value>> {
+    use crate::cut_generation::{GenerationInput, GenerateError};
+    use sha2::{Digest, Sha256};
+
+    if !matches!(body.provider.as_str(), "kb" | "pc" | "projc") {
+        return Err(ApiError::BadRequest(
+            "provider must be one of kb, pc, projc",
+        ));
+    }
+    let content = body.content.trim().to_string();
+    if content.is_empty() {
+        return Err(ApiError::BadRequest("content must not be empty"));
+    }
+    if content.chars().count() > 20_000 {
+        return Err(ApiError::BadRequest(
+            "content must not exceed 20000 characters",
+        ));
+    }
+    crate::support::require_product_member(&state.pool, body.product_id, &caller).await?;
+    match (body.provider.as_str(), body.project_id) {
+        ("projc", Some(project_id)) => {
+            crate::pm_explorer::require_product_project_association(
+                &state.pool,
+                caller.tenant_id,
+                body.product_id,
+                project_id,
+            )
+            .await?;
+        }
+        ("projc", None) => {
+            return Err(ApiError::BadRequest(
+                "project_id is required for projc update entry",
+            ));
+        }
+        _ => {}
+    }
+    let drafts = state
+        .cut_generator
+        .generate(GenerationInput {
+            tenant_id: caller.tenant_id,
+            provider: body.provider.clone(),
+            content: content.clone(),
+        })
+        .await
+        .map_err(|err| match err {
+            GenerateError::NotConfigured(reason) => {
+                tracing::warn!(error = %reason, "CUT generation model is not configured");
+                ApiError::Text(
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    "cut generation model is not configured for this team".to_string(),
+                )
+            }
+            GenerateError::Upstream(reason) => {
+                tracing::warn!(error = %reason, "CUT generation model call failed");
+                ApiError::Text(
+                    axum::http::StatusCode::BAD_GATEWAY,
+                    "cut generation model failed to produce drafts".to_string(),
+                )
+            }
+        })?;
+    if drafts.is_empty() {
+        return Err(ApiError::Text(
+            axum::http::StatusCode::BAD_GATEWAY,
+            "cut generation model returned no drafts".to_string(),
+        ));
+    }
+    let mut content_hash = Sha256::new();
+    content_hash.update(content.as_bytes());
+    let content_sha256 = format!(
+        "sha256:{}",
+        content_hash
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    let tenant = caller.tenant_id.to_string();
+    let project_ref = body
+        .project_id
+        .map(|id| Value::String(id.to_string()))
+        .unwrap_or(Value::Null);
+    let source_ref = json!({
+        "provider": body.provider,
+        "product_id": body.product_id.to_string(),
+        "project_id": project_ref,
+        "content": content,
+        "content_sha256": content_sha256,
+    });
+    let repo = PgCutRepository::new(&state.pool);
+    let mut items = Vec::with_capacity(drafts.len());
+    for draft in drafts {
+        let payload = json!({
+            "summary": draft.summary,
+            "statement": draft.statement,
+            "source": {
+                "kind": "human",
+                "ref": {
+                    "provider": body.provider,
+                    "product_id": body.product_id.to_string(),
+                    "project_id": project_ref,
+                }
+            },
+            "evidence": [{
+                "kind": "conversation",
+                "ref": {
+                    "provider": body.provider,
+                    "product_id": body.product_id.to_string(),
+                    "project_id": project_ref,
+                }
+            }]
+        });
+        let ts = now();
+        let rec = CutRecord {
+            id: Uuid::new_v4().to_string(),
+            tenant_id: tenant.clone(),
+            title: draft.title,
+            payload,
+            payload_digest: None,
+            status: CutStatus::Draft,
+            draft_revision: 1,
+            user_edited_revision: None,
+            llm_reviewed_revision: None,
+            llm_reviewed_at: None,
+            source_kind: "content_entry".into(),
+            source_ref: Some(source_ref.clone()),
+            created_by_kind: "user".into(),
+            created_by_id: Some(caller.principal_id.to_string()),
+            confirmed_by: None,
+            confirmed_at: None,
+            frozen_at: None,
+            frozen_payload: None,
+            frozen_payload_digest: None,
+            service_state: json!({}),
+            created_at: ts.clone(),
+            updated_at: ts,
+        };
+        repo.insert_draft(&rec).await.map_err(repo_err)?;
+        items.push(record_json(&rec));
+    }
+    Ok(Json(json!({ "items": items })))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct GenerateBody {
+    product_id: Uuid,
+    provider: String,
+    #[serde(default)]
+    project_id: Option<Uuid>,
+    content: String,
 }
 
 async fn get_handler(

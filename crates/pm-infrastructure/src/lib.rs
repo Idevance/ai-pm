@@ -3,6 +3,7 @@
 pub mod artifact_gateway;
 pub mod artifact_publisher;
 pub mod bootstrap_token;
+pub mod cut_dispatch;
 pub mod docproc_store;
 pub mod docproc_worker;
 pub mod job_queue;
