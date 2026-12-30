@@ -582,7 +582,14 @@ pub(crate) fn validate_output(
     output: LlmOutput,
     forbidden_fields: usize,
 ) -> Result<ValidatedRound, String> {
-    let answer_markdown = output.answer_markdown.trim().to_string();
+    let LlmOutput {
+        answer_markdown: raw_answer_markdown,
+        findings: raw_findings,
+        questions: raw_questions,
+        correction: raw_correction,
+        slot_updates,
+    } = output;
+    let answer_markdown = raw_answer_markdown.trim().to_string();
     if answer_markdown.is_empty() {
         return Err("answer_markdown is blank".to_string());
     }
@@ -591,6 +598,37 @@ pub(crate) fn validate_output(
         ..OverreachCounts::default()
     };
 
+    let (mut findings, mut seen_contents, findings_deduped) =
+        validate_findings(&inputs, raw_findings, &mut overreach);
+    let (questions, questions_deduped) =
+        validate_questions(&inputs, raw_questions, &findings, &mut overreach);
+    let (correction, correction_deduped) = validate_correction(
+        &inputs,
+        raw_correction,
+        &mut findings,
+        &mut seen_contents,
+        &mut overreach,
+    );
+    count_unknown_slot_updates(&inputs, &slot_updates, &mut overreach);
+
+    Ok(ValidatedRound {
+        answer_markdown,
+        findings,
+        questions,
+        correction,
+        overreach,
+        findings_deduped: findings_deduped + correction_deduped,
+        questions_deduped,
+    })
+}
+
+/// findings 逐项过滤：归属复算（不能自标 user_confirmed）、槽位/证据白名单。
+/// 返回 `(保留项, 去重语料集, 去重丢弃数)`；语料集继续服务于更正分支的内容去重。
+fn validate_findings(
+    inputs: &ValidationInputs<'_>,
+    raw_findings: Vec<LlmFinding>,
+    overreach: &mut OverreachCounts,
+) -> (Vec<RoundFinding>, HashSet<String>, usize) {
     // findings：kind 由服务端复算（模型不能自标 user_confirmed），槽位/证据逐项过滤。
     let mut findings: Vec<RoundFinding> = Vec::new();
     let mut findings_deduped = 0usize;
@@ -599,7 +637,7 @@ pub(crate) fn validate_output(
         .iter()
         .map(|finding| normalize_text(&finding.content))
         .collect();
-    for finding in output.findings {
+    for finding in raw_findings {
         let content = finding.content.trim().to_string();
         if content.is_empty() {
             continue;
@@ -672,7 +710,17 @@ pub(crate) fn validate_output(
             evidence_quotes,
         });
     }
+    (findings, seen_contents, findings_deduped)
+}
 
+/// questions 逐项过滤：槽位必填且在表内、finding_ref 必须指向本轮/既有 finding、
+/// 超出每轮上限截断并计数。
+fn validate_questions(
+    inputs: &ValidationInputs<'_>,
+    raw_questions: Vec<LlmQuestion>,
+    findings: &[RoundFinding],
+    overreach: &mut OverreachCounts,
+) -> (Vec<RoundQuestion>, usize) {
     // questions：slot 必填且在表内；finding_ref 必须指向本轮或既有 finding。
     let mut seen_questions: HashSet<String> = inputs
         .open_question_texts
@@ -682,7 +730,7 @@ pub(crate) fn validate_output(
     let mut questions: Vec<RoundQuestion> = Vec::new();
     let mut questions_deduped = 0usize;
     let mut truncated = 0usize;
-    for question in output.questions {
+    for question in raw_questions {
         let text = question.question.trim().to_string();
         if text.is_empty() {
             continue;
@@ -763,83 +811,100 @@ pub(crate) fn validate_output(
             "orchestrator: model produced more questions than the per-round cap; truncated"
         );
     }
+    (questions, questions_deduped)
+}
 
-    // 更正分支（三态决策的「提案」态，DK-E）：只认「用户明确否定既有事实」。
-    // fail-closed 两级：意图/证据不成立 → 整条丢弃（本轮按普通问答处理）；
-    // 目标不可定位 → 更正事实降级 observed（不硬绑旧行，不造 contradicted）。
+/// 更正分支（三态决策的「提案」态，DK-E）：只认「用户明确否定既有事实」。
+/// fail-closed 两级：意图/证据不成立 → 整条丢弃（本轮按普通问答处理）；
+/// 目标不可定位 → 更正事实降级 observed（不硬绑旧行，不造 contradicted）。
+/// 返回 `(成立的更正, 降级后因去重被丢弃的事实数)`。
+fn validate_correction(
+    inputs: &ValidationInputs<'_>,
+    raw: Option<LlmCorrection>,
+    findings: &mut Vec<RoundFinding>,
+    seen_contents: &mut HashSet<String>,
+    overreach: &mut OverreachCounts,
+) -> (Option<RoundCorrection>, usize) {
     let mut correction: Option<RoundCorrection> = None;
-    if let Some(raw) = output.correction {
-        let intent = raw.intent.as_deref().unwrap_or_default().trim();
-        let fact = raw
-            .corrected_fact
-            .as_deref()
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let quote = raw
-            .quote
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        let anchored = contains_normalized(
-            inputs.user_message,
-            quote.as_deref().unwrap_or(fact.as_str()),
+    let mut deduped = 0usize;
+    let Some(raw) = raw else {
+        return (correction, deduped);
+    };
+    let intent = raw.intent.as_deref().unwrap_or_default().trim();
+    let fact = raw
+        .corrected_fact
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let quote = raw
+        .quote
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let anchored = contains_normalized(
+        inputs.user_message,
+        quote.as_deref().unwrap_or(fact.as_str()),
+    );
+    if intent != "correction" || fact.is_empty() || !anchored {
+        overreach.correction_contract_violations += 1;
+        tracing::warn!(
+            intent = %intent,
+            anchored,
+            "orchestrator: correction contract not satisfied; \
+             the round is treated as ordinary Q&A (fail-closed)"
         );
-        if intent != "correction" || fact.is_empty() || !anchored {
-            overreach.correction_contract_violations += 1;
+        return (correction, deduped);
+    }
+    let target = raw
+        .target_finding_ref
+        .as_deref()
+        .and_then(|value| Uuid::parse_str(value.trim()).ok())
+        .filter(|id| inputs.existing_findings.iter().any(|f| f.id == *id));
+    match target {
+        Some(target_finding_id) => {
+            let target_document = raw
+                .target_document
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty() && contains_normalized(inputs.whitelist, value));
+            correction = Some(RoundCorrection {
+                target_finding_id,
+                corrected_fact: fact,
+                user_quote: quote,
+                target_document,
+            });
+        }
+        None => {
+            overreach.unresolved_correction_targets += 1;
             tracing::warn!(
-                intent = %intent,
-                anchored,
-                "orchestrator: correction contract not satisfied; \
-                 the round is treated as ordinary Q&A (fail-closed)"
+                target = %raw.target_finding_ref.unwrap_or_default(),
+                "orchestrator: correction target is not an existing finding of this \
+                 session; the corrected fact is recorded as observed, unbound"
             );
-        } else {
-            let target = raw
-                .target_finding_ref
-                .as_deref()
-                .and_then(|value| Uuid::parse_str(value.trim()).ok())
-                .filter(|id| inputs.existing_findings.iter().any(|f| f.id == *id));
-            match target {
-                Some(target_finding_id) => {
-                    let target_document = raw
-                        .target_document
-                        .map(|value| value.trim().to_string())
-                        .filter(|value| {
-                            !value.is_empty() && contains_normalized(inputs.whitelist, value)
-                        });
-                    correction = Some(RoundCorrection {
-                        target_finding_id,
-                        corrected_fact: fact,
-                        user_quote: quote,
-                        target_document,
-                    });
-                }
-                None => {
-                    overreach.unresolved_correction_targets += 1;
-                    tracing::warn!(
-                        target = %raw.target_finding_ref.unwrap_or_default(),
-                        "orchestrator: correction target is not an existing finding of this \
-                         session; the corrected fact is recorded as observed, unbound"
-                    );
-                    if seen_contents.insert(normalize_text(&fact)) {
-                        findings.push(RoundFinding {
-                            kind: "observed".to_string(),
-                            content: fact,
-                            confidence: None,
-                            slot: None,
-                            evidence_quotes: quote.into_iter().collect(),
-                        });
-                    } else {
-                        findings_deduped += 1;
-                    }
-                }
+            if seen_contents.insert(normalize_text(&fact)) {
+                findings.push(RoundFinding {
+                    kind: "observed".to_string(),
+                    content: fact,
+                    confidence: None,
+                    slot: None,
+                    evidence_quotes: quote.into_iter().collect(),
+                });
+            } else {
+                deduped += 1;
             }
         }
     }
+    (correction, deduped)
+}
 
-    // slot_updates：只用于发现越权（覆盖判定永远由 findings 复算，不采信模型自述）。
-    for update in &output.slot_updates {
+/// slot_updates：只用于发现越权（覆盖判定永远由 findings 复算，不采信模型自述）。
+fn count_unknown_slot_updates(
+    inputs: &ValidationInputs<'_>,
+    slot_updates: &[serde_json::Value],
+    overreach: &mut OverreachCounts,
+) {
+    for update in slot_updates {
         if let Some(slot) = update.get("slot").and_then(|value| value.as_str()) {
             if !slots_for_kind(inputs.kind)
                 .iter()
@@ -853,16 +918,6 @@ pub(crate) fn validate_output(
             }
         }
     }
-
-    Ok(ValidatedRound {
-        answer_markdown,
-        findings,
-        questions,
-        correction,
-        overreach,
-        findings_deduped,
-        questions_deduped,
-    })
 }
 
 // ────────────────────────────────── 扫描与轮次 ───────────────────────────────
@@ -937,6 +992,15 @@ impl From<DiscoveryError> for RoundFailure {
             other => RoundFailure::Db(other),
         }
     }
+}
+
+/// 一轮校验后的判定输出（槽位缺口、连续计数、状态推进与消费问题）。
+struct RoundDecision {
+    missing_slots: Vec<String>,
+    streak: Option<(Vec<String>, u8)>,
+    escalated: bool,
+    consume_question: Option<Uuid>,
+    next_status: &'static str,
 }
 
 /// 编排循环体：拥有内存态（冷却、槽位连续失败计数、停扫标记）。
@@ -1508,9 +1572,7 @@ impl DiscoveryOrchestratorWorker {
             });
         }
 
-        let findings = list_findings(&self.pool, tenant_id, session_id).await?;
-        let questions = list_questions(&self.pool, tenant_id, session_id).await?;
-        let messages = self.load_recent_messages(tenant_id, session_id).await?;
+        let (findings, questions, messages) = self.load_round_input(session).await?;
         let Some(latest) = messages.last() else {
             return Err(RoundFailure::Invalid {
                 reason: "session has no messages".to_string(),
@@ -1521,198 +1583,35 @@ impl DiscoveryOrchestratorWorker {
             return Err(RoundFailure::Stale);
         }
 
-        let (projected, context_dropped) = self.project_sections(session).await;
-        let prompt = self.build_prompt(session, &findings, &questions, &messages, projected);
-        // DK-F/D2：提示词预算裁剪记账（§5.3「裁剪必须可观测」）。编排层丢掉的
-        // 节 + DK-C 投影层丢掉的节合并成一栏；`sections_absent` 是「本就无此源」，
-        // 与「被预算丢掉」分开（两者不可混为一谈）。
-        let mut dropped_sections: Vec<String> =
-            prompt.dropped.iter().map(|k| (*k).to_string()).collect();
-        dropped_sections.extend(context_dropped.iter().cloned());
-        dropped_sections.sort();
-        dropped_sections.dedup();
-        let call_metadata = serde_json::json!({
-            "sections_included": prompt.included,
-            "sections_dropped": dropped_sections,
-            "sections_absent": prompt.absent,
-            "chars_total": prompt.chars_total,
-        });
-        let conversation = {
-            let mut turns = Vec::with_capacity(prompt.turns.len() + 1);
-            turns.push(ConversationTurn::new("system", prompt.system.clone()));
-            turns.extend(prompt.turns.iter().cloned());
-            turns
-        };
-
-        // 旧 Discovery 编排轮使用 general 兜底 role（历史分析 Role 已退役）；
-        // ConfigurationFailed 的 reason 直接透传词表值。
-        let cfg = match select_model_for_role(&self.pool, session.project_id, "general").await {
-            crate::analysis_model::ModelSelection::Provider(cfg) => cfg,
-            crate::analysis_model::ModelSelection::ConfigurationFailed { reason, detail } => {
-                tracing::warn!(
-                    session_id = %session_id,
-                    reason,
-                    %detail,
-                    "orchestrator: model resolution returned an explicit configuration failure"
-                );
-                return Err(RoundFailure::NoProvider { reason });
-            }
-            crate::analysis_model::ModelSelection::ResolutionFailed(error) => {
-                tracing::warn!(session_id = %session_id, error = %error, "orchestrator: model resolution failed");
-                return Err(RoundFailure::NoProvider {
-                    reason: "resolution_failed",
-                });
-            }
-        };
-        let timeout = chrono::Duration::seconds(i64::from(cfg.timeout_secs).max(1));
-        let started = Instant::now();
-        let completion = conversation_model::complete(
-            &cfg.endpoint,
-            &cfg.api_key,
-            &cfg.model,
-            timeout,
+        let (conversation, call_metadata) = self
+            .build_round_conversation(session, &findings, &questions, &messages)
+            .await;
+        let completion_content = self
+            .call_round_model(session_id, session.project_id, &conversation, call_metadata)
+            .await?;
+        let validated = validate_round_output(
+            session,
+            latest,
+            &findings,
+            &questions,
             &conversation,
-        )
-        .await;
-        let latency = elapsed_ms(started);
-        let completion = match completion {
-            Ok(completion) => {
-                // 观测面：先记账再落库（存储失败不得抹掉真实发生过的调用）。
-                call_record::record_call_with_metadata(
-                    &self.pool,
-                    session.project_id,
-                    cfg.provider_id,
-                    &cfg.model,
-                    PURPOSE_DISCOVERY_ORCHESTRATION,
-                    "ok",
-                    None,
-                    None,
-                    latency,
-                    None,
-                    completion.usage,
-                    Some(call_metadata.clone()),
-                )
-                .await;
-                completion
-            }
-            Err(err) => {
-                let message = err.to_string();
-                call_record::record_call_with_metadata(
-                    &self.pool,
-                    session.project_id,
-                    cfg.provider_id,
-                    &cfg.model,
-                    PURPOSE_DISCOVERY_ORCHESTRATION,
-                    "failed",
-                    Some(call_record::analysis_error_kind(&err)),
-                    Some(message.as_str()),
-                    latency,
-                    None,
-                    None,
-                    Some(call_metadata.clone()),
-                )
-                .await;
-                return Err(RoundFailure::Model(err));
-            }
-        };
-
-        let (output, forbidden_fields) = parse_model_output(&completion.content)
-            .map_err(|reason| RoundFailure::Invalid { reason })?;
-        let open_question_texts: Vec<String> = questions
-            .iter()
-            .filter(|question| question.status == pm_application::discovery::QUESTION_STATUS_OPEN)
-            .map(|question| question.question.clone())
-            .collect();
-        let validated = validate_output(
-            ValidationInputs {
-                kind: &session.kind,
-                user_message: &latest.content,
-                whitelist: &conversation
-                    .iter()
-                    .map(|turn| turn.content.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                existing_findings: &findings,
-                open_question_texts: &open_question_texts,
-            },
-            output,
-            forbidden_fields,
-        )
-        .map_err(|reason| RoundFailure::Invalid { reason })?;
-
-        // 槽位判定：既有 findings + 本轮（as-if-applied）。
-        let mut slot_findings: Vec<SlotFinding> = findings.iter().map(slot_finding_of).collect();
-        slot_findings.extend(validated.findings.iter().map(|finding| SlotFinding {
-            slot: finding.slot.clone(),
-            kind: finding.kind.clone(),
-            // AgentRelayed 落库即 PENDING（见 add_finding_in_tx）。
-            verification_status: "PENDING".to_string(),
-        }));
-        let slot_report = evaluate_slots(&session.kind, &slot_findings);
-        let missing_slots: Vec<String> =
-            slot_report.missing.iter().map(|s| s.to_string()).collect();
-
-        // 同一缺口连续 N 轮 → 升级（§4.3：不死循环烧 token）。
-        let streak = if missing_slots.is_empty() {
-            None
-        } else {
-            match previous_streak {
-                Some((previous, count)) if previous == &missing_slots => {
-                    Some((missing_slots.clone(), count.saturating_add(1)))
-                }
-                _ => Some((missing_slots.clone(), 1)),
-            }
-        };
-        let escalated = streak
-            .as_ref()
-            .is_some_and(|(_, count)| *count >= MAX_SLOT_STREAK);
-
-        // 三条件（§4.3）。
-        let consume_question = pick_consumed_question(&questions, latest.created_at);
-        let blocking_before = questions
-            .iter()
-            .filter(|question| {
-                question.status == pm_application::discovery::QUESTION_STATUS_OPEN
-                    && question
-                        .why_blocking
-                        .as_deref()
-                        .is_some_and(|value| !value.trim().is_empty())
-            })
-            .count();
-        let consumed_blocking = consume_question
-            .and_then(|id| questions.iter().find(|question| question.id == id))
-            .is_some_and(|question| {
-                question
-                    .why_blocking
-                    .as_deref()
-                    .is_some_and(|value| !value.trim().is_empty())
-            });
-        let new_blocking = validated
-            .questions
-            .iter()
-            .filter(|question| question.why_blocking.is_some())
-            .count();
-        let blocking_after = blocking_before
-            .saturating_sub(usize::from(consumed_blocking))
-            .saturating_add(new_blocking);
-
-        let next_status = if escalated || new_blocking > 0 {
-            // 阻塞问题在（或同一缺口连续填不上）→ 等人工/用户输入（§4.4）。
-            pm_application::discovery::SESSION_STATUS_NEEDS_USER_INPUT
-        } else if validated.questions.is_empty()
-            && blocking_after == 0
-            && (slot_report.all_green() || validated.correction.is_some())
-        {
-            // 三条件全绿（§4.3）→ 复核。
-            //
-            // 更正轮例外（DK-E）：更正本身也把会话推进到 `REVIEW_REQUIRED`——
-            // 复核对象是「待人类决定的知识更正」（deferred 标记），不是模型自
-            // 称问完了；槽位未全绿时 `C2` 仍然拦模型的自述（该夹具没有
-            // correction 对象）。`blocking_after == 0` 保证 C1 不被绕过。
-            pm_application::discovery::SESSION_STATUS_REVIEW_REQUIRED
-        } else {
-            pm_application::discovery::SESSION_STATUS_IN_PROGRESS
-        };
+            &completion_content,
+        )?;
+        let decision = decide_round_outcome(
+            session,
+            &findings,
+            &questions,
+            latest,
+            &validated,
+            previous_streak,
+        );
+        let RoundDecision {
+            missing_slots,
+            streak,
+            escalated,
+            consume_question,
+            next_status,
+        } = decision;
 
         let outcome = apply_orchestrator_round(
             &self.pool,
@@ -1738,6 +1637,137 @@ impl DiscoveryOrchestratorWorker {
             overreach: validated.overreach,
             escalated,
         })
+    }
+
+    /// 读取本轮快照：既有 findings、questions 与最近消息窗口。
+    async fn load_round_input(
+        &self,
+        session: &PendingSession,
+    ) -> Result<
+        (
+            Vec<DiscoveryFindingView>,
+            Vec<DiscoveryQuestionView>,
+            Vec<RecentMessage>,
+        ),
+        RoundFailure,
+    > {
+        let findings = list_findings(&self.pool, session.tenant_id, session.id).await?;
+        let questions = list_questions(&self.pool, session.tenant_id, session.id).await?;
+        let messages = self
+            .load_recent_messages(session.tenant_id, session.id)
+            .await?;
+        Ok((findings, questions, messages))
+    }
+
+    /// 组装本轮模型输入：项目小节投影 + 访谈段 + 裁剪记账 → 会话轮次与调用元数据。
+    async fn build_round_conversation(
+        &self,
+        session: &PendingSession,
+        findings: &[DiscoveryFindingView],
+        questions: &[DiscoveryQuestionView],
+        messages: &[RecentMessage],
+    ) -> (Vec<ConversationTurn>, serde_json::Value) {
+        let (projected, context_dropped) = self.project_sections(session).await;
+        let prompt = self.build_prompt(session, findings, questions, messages, projected);
+        // DK-F/D2：提示词预算裁剪记账（§5.3「裁剪必须可观测」）。编排层丢掉的
+        // 节 + DK-C 投影层丢掉的节合并成一栏；`sections_absent` 是「本就无此源」，
+        // 与「被预算丢掉」分开（两者不可混为一谈）。
+        let mut dropped_sections: Vec<String> =
+            prompt.dropped.iter().map(|k| (*k).to_string()).collect();
+        dropped_sections.extend(context_dropped.iter().cloned());
+        dropped_sections.sort();
+        dropped_sections.dedup();
+        let call_metadata = serde_json::json!({
+            "sections_included": prompt.included,
+            "sections_dropped": dropped_sections,
+            "sections_absent": prompt.absent,
+            "chars_total": prompt.chars_total,
+        });
+        let mut turns = Vec::with_capacity(prompt.turns.len() + 1);
+        turns.push(ConversationTurn::new("system", prompt.system.clone()));
+        turns.extend(prompt.turns.iter().cloned());
+        (turns, call_metadata)
+    }
+
+    /// 解析 provider → 调模型 → 记账（先记账再返回，失败亦记账）。
+    async fn call_round_model(
+        &self,
+        session_id: Uuid,
+        project_id: Uuid,
+        conversation: &[ConversationTurn],
+        call_metadata: serde_json::Value,
+    ) -> Result<String, RoundFailure> {
+        // 旧 Discovery 编排轮使用 general 兜底 role（历史分析 Role 已退役）；
+        // ConfigurationFailed 的 reason 直接透传词表值。
+        let cfg = match select_model_for_role(&self.pool, project_id, "general").await {
+            crate::analysis_model::ModelSelection::Provider(cfg) => cfg,
+            crate::analysis_model::ModelSelection::ConfigurationFailed { reason, detail } => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    reason,
+                    %detail,
+                    "orchestrator: model resolution returned an explicit configuration failure"
+                );
+                return Err(RoundFailure::NoProvider { reason });
+            }
+            crate::analysis_model::ModelSelection::ResolutionFailed(error) => {
+                tracing::warn!(session_id = %session_id, error = %error, "orchestrator: model resolution failed");
+                return Err(RoundFailure::NoProvider {
+                    reason: "resolution_failed",
+                });
+            }
+        };
+        let timeout = chrono::Duration::seconds(i64::from(cfg.timeout_secs).max(1));
+        let started = Instant::now();
+        let completion = conversation_model::complete(
+            &cfg.endpoint,
+            &cfg.api_key,
+            &cfg.model,
+            timeout,
+            conversation,
+        )
+        .await;
+        let latency = elapsed_ms(started);
+        match completion {
+            Ok(completion) => {
+                // 观测面：先记账再落库（存储失败不得抹掉真实发生过的调用）。
+                call_record::record_call_with_metadata(
+                    &self.pool,
+                    project_id,
+                    cfg.provider_id,
+                    &cfg.model,
+                    PURPOSE_DISCOVERY_ORCHESTRATION,
+                    "ok",
+                    None,
+                    None,
+                    latency,
+                    None,
+                    completion.usage,
+                    Some(call_metadata),
+                )
+                .await;
+                Ok(completion.content)
+            }
+            Err(err) => {
+                let message = err.to_string();
+                call_record::record_call_with_metadata(
+                    &self.pool,
+                    project_id,
+                    cfg.provider_id,
+                    &cfg.model,
+                    PURPOSE_DISCOVERY_ORCHESTRATION,
+                    "failed",
+                    Some(call_record::analysis_error_kind(&err)),
+                    Some(message.as_str()),
+                    latency,
+                    None,
+                    None,
+                    Some(call_metadata),
+                )
+                .await;
+                Err(RoundFailure::Model(err))
+            }
+        }
     }
 
     /// 最近 [`RECENT_TURNS_K`]+1 条消息（≥K 是为了同时拿到「最新一条」判向）。
@@ -1810,6 +1840,132 @@ impl DiscoveryOrchestratorWorker {
             })
             .collect();
         assemble_prompt(&sections, turns)
+    }
+}
+
+/// 解析并校验模型输出（坏 JSON / 空 answer 整轮丢弃；逐项越权由 validate_output 处理）。
+fn validate_round_output(
+    session: &PendingSession,
+    latest: &RecentMessage,
+    findings: &[DiscoveryFindingView],
+    questions: &[DiscoveryQuestionView],
+    conversation: &[ConversationTurn],
+    completion_content: &str,
+) -> Result<ValidatedRound, RoundFailure> {
+    let (output, forbidden_fields) = parse_model_output(completion_content)
+        .map_err(|reason| RoundFailure::Invalid { reason })?;
+    let open_question_texts: Vec<String> = questions
+        .iter()
+        .filter(|question| question.status == pm_application::discovery::QUESTION_STATUS_OPEN)
+        .map(|question| question.question.clone())
+        .collect();
+    let whitelist = conversation
+        .iter()
+        .map(|turn| turn.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    validate_output(
+        ValidationInputs {
+            kind: &session.kind,
+            user_message: &latest.content,
+            whitelist: &whitelist,
+            existing_findings: findings,
+            open_question_texts: &open_question_texts,
+        },
+        output,
+        forbidden_fields,
+    )
+    .map_err(|reason| RoundFailure::Invalid { reason })
+}
+
+/// 槽位判定 + 连续缺口升级 + 「问完毕」三条件 → 本轮状态推进与消费问题。
+fn decide_round_outcome(
+    session: &PendingSession,
+    findings: &[DiscoveryFindingView],
+    questions: &[DiscoveryQuestionView],
+    latest: &RecentMessage,
+    validated: &ValidatedRound,
+    previous_streak: Option<&(Vec<String>, u8)>,
+) -> RoundDecision {
+    // 槽位判定：既有 findings + 本轮（as-if-applied）。
+    let mut slot_findings: Vec<SlotFinding> = findings.iter().map(slot_finding_of).collect();
+    slot_findings.extend(validated.findings.iter().map(|finding| SlotFinding {
+        slot: finding.slot.clone(),
+        kind: finding.kind.clone(),
+        // AgentRelayed 落库即 PENDING（见 add_finding_in_tx）。
+        verification_status: "PENDING".to_string(),
+    }));
+    let slot_report = evaluate_slots(&session.kind, &slot_findings);
+    let missing_slots: Vec<String> = slot_report.missing.iter().map(|s| s.to_string()).collect();
+
+    // 同一缺口连续 N 轮 → 升级（§4.3：不死循环烧 token）。
+    let streak = if missing_slots.is_empty() {
+        None
+    } else {
+        match previous_streak {
+            Some((previous, count)) if previous == &missing_slots => {
+                Some((missing_slots.clone(), count.saturating_add(1)))
+            }
+            _ => Some((missing_slots.clone(), 1)),
+        }
+    };
+    let escalated = streak
+        .as_ref()
+        .is_some_and(|(_, count)| *count >= MAX_SLOT_STREAK);
+
+    // 三条件（§4.3）。
+    let consume_question = pick_consumed_question(questions, latest.created_at);
+    let blocking_before = questions
+        .iter()
+        .filter(|question| {
+            question.status == pm_application::discovery::QUESTION_STATUS_OPEN
+                && question
+                    .why_blocking
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty())
+        })
+        .count();
+    let consumed_blocking = consume_question
+        .and_then(|id| questions.iter().find(|question| question.id == id))
+        .is_some_and(|question| {
+            question
+                .why_blocking
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+        });
+    let new_blocking = validated
+        .questions
+        .iter()
+        .filter(|question| question.why_blocking.is_some())
+        .count();
+    let blocking_after = blocking_before
+        .saturating_sub(usize::from(consumed_blocking))
+        .saturating_add(new_blocking);
+
+    let next_status = if escalated || new_blocking > 0 {
+        // 阻塞问题在（或同一缺口连续填不上）→ 等人工/用户输入（§4.4）。
+        pm_application::discovery::SESSION_STATUS_NEEDS_USER_INPUT
+    } else if validated.questions.is_empty()
+        && blocking_after == 0
+        && (slot_report.all_green() || validated.correction.is_some())
+    {
+        // 三条件全绿（§4.3）→ 复核。
+        //
+        // 更正轮例外（DK-E）：更正本身也把会话推进到 `REVIEW_REQUIRED`——
+        // 复核对象是「待人类决定的知识更正」（deferred 标记），不是模型自
+        // 称问完了；槽位未全绿时 `C2` 仍然拦模型的自述（该夹具没有
+        // correction 对象）。`blocking_after == 0` 保证 C1 不被绕过。
+        pm_application::discovery::SESSION_STATUS_REVIEW_REQUIRED
+    } else {
+        pm_application::discovery::SESSION_STATUS_IN_PROGRESS
+    };
+
+    RoundDecision {
+        missing_slots,
+        streak,
+        escalated,
+        consume_question,
+        next_status,
     }
 }
 
