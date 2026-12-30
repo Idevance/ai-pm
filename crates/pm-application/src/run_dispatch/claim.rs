@@ -429,21 +429,17 @@ async fn claim_core_in_project(
     // ① 锁 Project 行（统一锁序第一把锁：project → run → task）。
     //    归档事务同锁序 → 归档与 claim 线性化：归档先提交 → 这里读到 archived
     //    合法跳过；claim 先提交 → 归档随后把 queued 条件取消（I1-010/012/013）。
-    let project_status: Option<String> =
-        sqlx::query_scalar("SELECT status FROM core.project WHERE id = $1 FOR UPDATE")
-            .bind(project_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    // 仅 closed 跳过（planning/initializing 是导入流水线过程态，放行）。
-    if project_status.as_deref() == Some("closed") {
-        tx.commit().await?;
-        return Ok(None);
+    match lock_project_for_claim(&mut tx, project_id).await? {
+        ProjectClaimLock::Closed => {
+            tx.commit().await?;
+            return Ok(None);
+        }
+        ProjectClaimLock::Missing => {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        ProjectClaimLock::Open => {}
     }
-    let Some(_) = project_status else {
-        // Project 不存在（历史脏数据）：候选作废。
-        tx.rollback().await?;
-        return Ok(None);
-    };
 
     // ② 在该 Project 范围内**重新查询**候选 Run（§5.2 规则 1：不得直接使用
     //    阶段 A 的结果）。FOR UPDATE OF r SKIP LOCKED：候选被其他 Worker 抢占
@@ -465,92 +461,17 @@ async fn claim_core_in_project(
     //    无人值守 worker 的扫描路径（本函数 else 分支 + claim_core 阶段 A）保持
     //    SEM 排除不变——ai-pm 自有 runner/worker 通道不得抢占 SEM 已提交的 Run；
     //    重派排除由 dispatch_round 候选的 `executor_kind IS NULL` 保证。
-    let candidate = if let Some(task_id) = task_filter {
-        sqlx::query(
-            "SELECT r.id, r.task_id, r.project_id, r.status, r.dispatch_attempts, \
-                    r.executor_session, r.stage, r.lease_generation, r.attempt_no, \
-                    r.scheduling_shield, r.executor_kind \
-               FROM delivery.task_run r \
-              WHERE r.task_id = $1 AND r.project_id = $2 AND r.run_kind = 'delivery' \
-                AND ( \
-                  ((r.executor_kind IS NULL OR r.executor_kind <> 'sem') \
-                    AND r.sem_request_id IS NULL) \
-                  OR r.executor_kind = 'sem' \
-                ) \
-                AND ((r.status = 'queued'  AND r.next_dispatch_at <= now()) \
-                  OR (r.status = 'claimed' AND r.lease_expires_at < now()) \
-                  OR (r.executor_kind = 'sem' \
-                      AND r.executor_session IS NULL \
-                      AND r.lease_owner IS NULL \
-                      AND r.lease_token_hash IS NULL \
-                      AND r.lease_generation = 0 \
-                      AND r.status IN ('claimed', 'running'))) \
-              ORDER BY r.attempt_no DESC, r.created_at \
-              FOR UPDATE OF r SKIP LOCKED \
-              LIMIT 1",
-        )
-        .bind(task_id)
-        .bind(project_id)
-        .fetch_optional(&mut *tx)
-        .await?
-    } else {
-        // 无人值守 worker 扫描分支（task_filter=None，仅 Model B 触达）：
-        // SEM 已提交的 Run 维持排除（D29-1 不变量；防自有 runner 抢占 + 防
-        // 与 SEM 通道重复执行），谓词零变化。
-        sqlx::query(
-            "SELECT r.id, r.task_id, r.project_id, r.status, r.dispatch_attempts, \
-                    r.executor_session, r.stage, r.lease_generation, r.attempt_no, \
-                    r.scheduling_shield \
-               FROM delivery.task_run r \
-              WHERE r.project_id = $1 AND r.run_kind = 'delivery' \
-                AND (r.executor_kind IS NULL OR r.executor_kind <> 'sem') \
-                AND r.sem_request_id IS NULL \
-                AND ((r.status = 'queued'  AND r.next_dispatch_at <= now()) \
-                  OR (r.status = 'claimed' AND r.lease_expires_at < now())) \
-              ORDER BY r.next_dispatch_at, r.created_at \
-              FOR UPDATE OF r SKIP LOCKED \
-              LIMIT 1",
-        )
-        .bind(project_id)
-        .fetch_optional(&mut *tx)
-        .await?
-    };
-    let Some(candidate) = candidate else {
-        if let Some(task_id) = opts.task_filter {
-            // Model A：区分「任务不存在」「已有活跃 Run」「等 TaskReady」三种前置失败。
-            let project_id = opts.project_filter.ok_or_else(|| {
-                RunDispatchError::InvalidOption("Model A requires a project scope".into())
-            })?;
-            let task_exists: Option<String> = sqlx::query_scalar(
-                "SELECT status FROM delivery.task WHERE id = $1 AND project_id = $2",
-            )
-            .bind(task_id)
-            .bind(project_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if task_exists.is_none() {
-                tx.rollback().await?;
-                return Err(RunDispatchError::TaskNotFound);
+    let Some(candidate) = select_claim_candidate(&mut tx, project_id, task_filter).await? else {
+        return match resolve_missing_candidate(&mut tx, opts).await? {
+            MissingCandidate::CommitNone => {
+                tx.commit().await?;
+                Ok(None)
             }
-            let active: i64 = sqlx::query_scalar(concat!(
-                "SELECT count(*) FROM delivery.task_run \
-                  WHERE task_id = $1 AND ",
-                "run_kind = 'delivery' AND status IN (",
-                "'queued', 'claimed', 'running'",
-                ")"
-            ))
-            .bind(task_id)
-            .fetch_one(&mut *tx)
-            .await?;
-            tx.rollback().await?;
-            return Err(if active > 0 {
-                RunDispatchError::RunAlreadyClaimed
-            } else {
-                RunDispatchError::NoRunnableRun
-            });
-        }
-        tx.commit().await?;
-        return Ok(None);
+            MissingCandidate::Rollback(err) => {
+                tx.rollback().await?;
+                Err(err)
+            }
+        };
     };
     let mut run_id: Uuid = candidate.get("id");
     let task_id: Uuid = candidate.get("task_id");
@@ -599,14 +520,7 @@ async fn claim_core_in_project(
         if opts.task_filter.is_some() {
             return Err(RunDispatchError::TaskNotFound);
         }
-        return Ok(Some(ClaimOutcome {
-            run_id,
-            task_id,
-            kind: ClaimKind::Cancelled,
-            lease_token: None,
-            lease_generation: 0,
-            lease_owner: String::new(),
-        }));
+        return Ok(Some(cancelled_outcome(run_id, task_id)));
     };
     let mut task_state: String = task.get("status");
     let retry_exhausted: bool = task.get("retry_exhausted");
@@ -622,14 +536,7 @@ async fn claim_core_in_project(
         if opts.task_filter.is_some() {
             return Err(RunDispatchError::TaskNotReady(task_state));
         }
-        return Ok(Some(ClaimOutcome {
-            run_id,
-            task_id,
-            kind: ClaimKind::Cancelled,
-            lease_token: None,
-            lease_generation: 0,
-            lease_owner: String::new(),
-        }));
+        return Ok(Some(cancelled_outcome(run_id, task_id)));
     }
 
     // R1：构造系统执行身份（审计 actor 必须存在）；所有 Task 状态变更经统一
@@ -638,112 +545,39 @@ async fn claim_core_in_project(
         .await
         .map_err(|e| RunDispatchError::Transition(e.to_string()))?;
 
-    // ④ 回收分支：候选原本是 `claimed` 且租约已过期。
-    if run_state == run_status::CLAIMED {
-        // N-1 调度屏蔽（S2，0046 scheduling_shield）：人工等待/回复待投递/超时
-        // 未处置的 Run **拒绝重领**——不 requeue（下一轮还会看到它）、不改任何
-        // 状态，等待结束后自然恢复既有回收语义（ACP-428：不得启动未携带人工
-        // 回复的新进程）。设计稿 V1.1 §4.2；CANCELLED 介入的恢复走正常重领。
-        if candidate_shield != "none" {
-            if opts.task_filter.is_some() {
-                tx.rollback().await?;
-                return Err(RunDispatchError::TaskNotReady(
-                    "awaiting_interaction".into(),
-                ));
-            }
-            audit_run(
-                &mut tx,
-                project_id,
-                "skip_task_run",
-                run_id,
-                serde_json::json!({
-                    "release_reason": "scheduling_shield",
-                    "scheduling_shield": candidate_shield,
-                }),
-            )
-            .await?;
-            tx.commit().await?;
-            return Ok(Some(ClaimOutcome {
-                run_id,
-                task_id,
-                kind: ClaimKind::Skipped,
-                lease_token: None,
-                lease_generation: 0,
-                lease_owner: String::new(),
-            }));
+    // ④ 回收分支：候选原本是 `claimed` 且租约已过期（细节见 reclaim_expired_candidate）。
+    match reclaim_expired_candidate(
+        &mut tx,
+        cfg,
+        opts,
+        project_id,
+        run_id,
+        task_id,
+        task_state,
+        run_state.as_str(),
+        executor_session.as_deref(),
+        candidate_stage.as_deref(),
+        lease_generation_prev,
+        executor_kind_prev.as_deref(),
+        candidate_shield.as_str(),
+        &ctx,
+    )
+    .await?
+    {
+        ReclaimDecision::Continue {
+            run_id: next_run_id,
+            task_state: next_task_state,
+        } => {
+            run_id = next_run_id;
+            task_state = next_task_state;
         }
-        // T-032 T1：starting 判定 = **启动意图未确认**。`executor_session` 是启动
-        // 意图；`stage='dispatch'` 表示执行身份尚未确认（历史 spawn 残留窗口）。
-        // 二者任一成立 → B3-1 同 Run 重领（历史 session 由重领方覆盖）；
-        // 仅 stage='started'（执行身份已确认）才走 B3-2 隔离。
-        let unstarted =
-            executor_session.is_none() || candidate_stage.as_deref() == Some(run_stage::DISPATCH);
-        if unstarted {
-            // B3-1：执行器尚未启动 → 恢复**同一** Run（重置租约回队列），不新建、不记失败。
-            // 任务仍在 claimed：把它退回 ready 以便重新领取（同一 Run）。
-            if task_state == "claimed" {
-                apply_transition(
-                    &mut tx,
-                    task_id,
-                    TaskStatus::Claimed,
-                    TaskStatus::Ready,
-                    &ctx,
-                )
-                .await?;
-                task_state = "ready".to_string();
-            }
-            requeue_for_redispatch(&mut tx, project_id, run_id).await?;
-            // D29-1 扩展：sync 映射的「假认领」claimed 形态从未签过租约
-            // （generation 仍 0），审计原因如实区分，不复用 lease_expired 措辞。
-            let reclaim_reason =
-                if executor_kind_prev.as_deref() == Some("sem") && lease_generation_prev == 0 {
-                    "sem_sync_mapped_not_leased"
-                } else {
-                    "lease_expired_unstarted"
-                };
-            audit_run(
-                &mut tx,
-                project_id,
-                "reclaim_task_run",
-                run_id,
-                serde_json::json!({ "reason": reclaim_reason, "run_id": run_id }),
-            )
-            .await?;
-            // Model B 到此为止（下一轮再领取）；Model A 在同一事务内继续完成领取。
-            if opts.task_filter.is_none() {
-                tx.commit().await?;
-                return Ok(Some(ClaimOutcome {
-                    run_id,
-                    task_id,
-                    kind: ClaimKind::Claimed,
-                    lease_token: None,
-                    lease_generation: 0,
-                    lease_owner: String::new(),
-                }));
-            }
-        } else {
-            // B3-2：执行器已启动且失联 → 隔离旧实例、记录终止结果，再新建 Run。
-            let superseded_run_id = run_id;
-            // 任务先退回 ready，统一走「正常领取」路径重建。
-            if task_state == "claimed" || task_state == "running" {
-                let from = TaskStatus::from_str(&task_state).unwrap_or(TaskStatus::Claimed);
-                apply_transition(&mut tx, task_id, from, TaskStatus::Ready, &ctx).await?;
-                task_state = "ready".to_string();
-            }
-            let created =
-                recover_lost_run(&mut tx, superseded_run_id, task_id, project_id, cfg).await?;
-            if opts.task_filter.is_none() {
-                tx.commit().await?;
-                return Ok(Some(ClaimOutcome {
-                    run_id: created.run_id,
-                    task_id,
-                    kind: ClaimKind::Reclaimed,
-                    lease_token: None,
-                    lease_generation: 0,
-                    lease_owner: String::new(),
-                }));
-            }
-            run_id = created.run_id;
+        ReclaimDecision::Commit(outcome) => {
+            tx.commit().await?;
+            return Ok(outcome);
+        }
+        ReclaimDecision::Rollback(err) => {
+            tx.rollback().await?;
+            return Err(err);
         }
     }
 
@@ -756,28 +590,32 @@ async fn claim_core_in_project(
     if task_state != "ready" {
         // Model A：显式请求遇到非 ready 任务是前置条件失败，**不得**把 Run
         // 推入退避（那会改变无人值守队列的节奏）。
-        if opts.task_filter.is_some() {
-            tx.rollback().await?;
-            return Err(RunDispatchError::TaskNotReady(task_state));
-        }
-        requeue_with_backoff(&mut tx, run_id, dispatch_attempts, cfg, "task_not_ready").await?;
-        audit_run(
+        match skip_candidate_gate(
             &mut tx,
+            opts,
+            cfg,
             project_id,
-            "skip_task_run",
-            run_id,
-            serde_json::json!({ "release_reason": "task_not_ready", "dispatch_attempts": dispatch_attempts + 1 }),
-        )
-        .await?;
-        tx.commit().await?;
-        return Ok(Some(ClaimOutcome {
             run_id,
             task_id,
-            kind: ClaimKind::Skipped,
-            lease_token: None,
-            lease_generation: 0,
-            lease_owner: String::new(),
-        }));
+            dispatch_attempts,
+            "task_not_ready",
+            Some(task_state),
+            serde_json::json!({
+                "release_reason": "task_not_ready",
+                "dispatch_attempts": dispatch_attempts + 1
+            }),
+        )
+        .await?
+        {
+            SkipDecision::ModelARejected(reason) => {
+                tx.rollback().await?;
+                return Err(RunDispatchError::TaskNotReady(reason));
+            }
+            SkipDecision::BackoffSkipped(outcome) => {
+                tx.commit().await?;
+                return Ok(Some(outcome));
+            }
+        }
     }
 
     // ⑤½ 依赖判定（T-024 / 设计稿 §5.2）：前置未满足时 Run 退避回队列——
@@ -785,31 +623,32 @@ async fn claim_core_in_project(
     // 执行」。位置在候选锁定之后、租约签发与 fencing 之前；Model A/B 共用同一
     // 套判定，不复制逻辑。
     if !crate::task_dependency::dependencies_satisfied(&mut tx, project_id, task_id).await? {
-        if opts.task_filter.is_some() {
-            tx.rollback().await?;
-            return Err(RunDispatchError::TaskNotReady("dependency_unmet".into()));
-        }
-        requeue_with_backoff(&mut tx, run_id, dispatch_attempts, cfg, "dependency_unmet").await?;
-        audit_run(
+        match skip_candidate_gate(
             &mut tx,
+            opts,
+            cfg,
             project_id,
-            "skip_task_run",
             run_id,
+            task_id,
+            dispatch_attempts,
+            "dependency_unmet",
+            Some("dependency_unmet".to_string()),
             serde_json::json!({
                 "release_reason": "dependency_unmet",
                 "dispatch_attempts": dispatch_attempts + 1,
             }),
         )
-        .await?;
-        tx.commit().await?;
-        return Ok(Some(ClaimOutcome {
-            run_id,
-            task_id,
-            kind: ClaimKind::Skipped,
-            lease_token: None,
-            lease_generation: 0,
-            lease_owner: String::new(),
-        }));
+        .await?
+        {
+            SkipDecision::ModelARejected(reason) => {
+                tx.rollback().await?;
+                return Err(RunDispatchError::TaskNotReady(reason));
+            }
+            SkipDecision::BackoffSkipped(outcome) => {
+                tx.commit().await?;
+                return Ok(Some(outcome));
+            }
+        }
     }
 
     // ⑤¾ Product 执行门禁（PA07-IMP-004，PA-07 §5.1 门禁 2）：任一有效关联
@@ -819,92 +658,96 @@ async fn claim_core_in_project(
     if let Some((blocked_product, deny_reason)) =
         crate::task_products::product_gate_denied(&mut tx, task_id).await?
     {
-        if opts.task_filter.is_some() {
-            tx.rollback().await?;
-            return Err(RunDispatchError::TaskNotReady(deny_reason.into()));
-        }
-        requeue_with_backoff(&mut tx, run_id, dispatch_attempts, cfg, deny_reason).await?;
-        audit_run(
+        match skip_candidate_gate(
             &mut tx,
+            opts,
+            cfg,
             project_id,
-            "skip_task_run",
             run_id,
+            task_id,
+            dispatch_attempts,
+            deny_reason,
+            Some(deny_reason.to_string()),
             serde_json::json!({
                 "release_reason": deny_reason,
                 "blocked_product_id": blocked_product,
                 "dispatch_attempts": dispatch_attempts + 1,
             }),
         )
-        .await?;
-        tx.commit().await?;
-        return Ok(Some(ClaimOutcome {
-            run_id,
-            task_id,
-            kind: ClaimKind::Skipped,
-            lease_token: None,
-            lease_generation: 0,
-            lease_owner: String::new(),
-        }));
+        .await?
+        {
+            SkipDecision::ModelARejected(reason) => {
+                tx.rollback().await?;
+                return Err(RunDispatchError::TaskNotReady(reason));
+            }
+            SkipDecision::BackoffSkipped(outcome) => {
+                tx.commit().await?;
+                return Ok(Some(outcome));
+            }
+        }
     }
 
     // ⑥ 执行策略门（G5）：读取失败不得默认放行，且拒绝路径审计要留下失败快照。
+    // 策略拒绝对 Model A/B 同款：均退避回队并落 skip 审计（无 Model A 专属错误）。
     match policy.execution_enabled() {
         Ok(true) => {}
         Ok(false) => {
-            requeue_with_backoff(&mut tx, run_id, dispatch_attempts, cfg, "policy_disabled")
-                .await?;
-            audit_run(
+            match skip_candidate_gate(
                 &mut tx,
+                opts,
+                cfg,
                 project_id,
-                "skip_task_run",
                 run_id,
+                task_id,
+                dispatch_attempts,
+                "policy_disabled",
+                None,
                 serde_json::json!({
                     "release_reason": "policy_disabled",
                     "policy_snapshot": { "execution_enabled": false },
                     "dispatch_attempts": dispatch_attempts + 1,
                 }),
             )
-            .await?;
-            tx.commit().await?;
-            return Ok(Some(ClaimOutcome {
-                run_id,
-                task_id,
-                kind: ClaimKind::Skipped,
-                lease_token: None,
-                lease_generation: 0,
-                lease_owner: String::new(),
-            }));
+            .await?
+            {
+                SkipDecision::ModelARejected(reason) => {
+                    tx.rollback().await?;
+                    return Err(RunDispatchError::TaskNotReady(reason));
+                }
+                SkipDecision::BackoffSkipped(outcome) => {
+                    tx.commit().await?;
+                    return Ok(Some(outcome));
+                }
+            }
         }
         Err(error) => {
-            requeue_with_backoff(
+            match skip_candidate_gate(
                 &mut tx,
-                run_id,
-                dispatch_attempts,
+                opts,
                 cfg,
-                "policy_unavailable",
-            )
-            .await?;
-            audit_run(
-                &mut tx,
                 project_id,
-                "skip_task_run",
                 run_id,
+                task_id,
+                dispatch_attempts,
+                "policy_unavailable",
+                None,
                 serde_json::json!({
                     "release_reason": "policy_unavailable",
                     "policy_snapshot": { "execution_enabled": false, "error": error },
                     "dispatch_attempts": dispatch_attempts + 1,
                 }),
             )
-            .await?;
-            tx.commit().await?;
-            return Ok(Some(ClaimOutcome {
-                run_id,
-                task_id,
-                kind: ClaimKind::Skipped,
-                lease_token: None,
-                lease_generation: 0,
-                lease_owner: String::new(),
-            }));
+            .await?
+            {
+                SkipDecision::ModelARejected(reason) => {
+                    tx.rollback().await?;
+                    return Err(RunDispatchError::TaskNotReady(reason));
+                }
+                SkipDecision::BackoffSkipped(outcome) => {
+                    tx.commit().await?;
+                    return Ok(Some(outcome));
+                }
+            }
         }
     }
 
@@ -918,28 +761,29 @@ async fn claim_core_in_project(
     )
     .await?;
     if let Some(reason) = assessment.deny {
-        if opts.task_filter.is_some() {
-            tx.rollback().await?;
-            return Err(RunDispatchError::TaskNotReady(format!("denied: {reason}")));
-        }
-        requeue_with_backoff(&mut tx, run_id, dispatch_attempts, cfg, reason).await?;
-        audit_run(
+        match skip_candidate_gate(
             &mut tx,
+            opts,
+            cfg,
             project_id,
-            "skip_task_run",
-            run_id,
-            serde_json::json!({ "release_reason": reason, "dispatch_attempts": dispatch_attempts + 1 }),
-        )
-        .await?;
-        tx.commit().await?;
-        return Ok(Some(ClaimOutcome {
             run_id,
             task_id,
-            kind: ClaimKind::Skipped,
-            lease_token: None,
-            lease_generation: 0,
-            lease_owner: String::new(),
-        }));
+            dispatch_attempts,
+            reason,
+            Some(format!("denied: {reason}")),
+            serde_json::json!({ "release_reason": reason, "dispatch_attempts": dispatch_attempts + 1 }),
+        )
+        .await?
+        {
+            SkipDecision::ModelARejected(reason) => {
+                tx.rollback().await?;
+                return Err(RunDispatchError::TaskNotReady(reason));
+            }
+            SkipDecision::BackoffSkipped(outcome) => {
+                tx.commit().await?;
+                return Ok(Some(outcome));
+            }
+        }
     }
 
     // ⑧ 状态推进（R1：经统一守卫 validate_transition，与 Run 更新同事务）。
@@ -951,9 +795,9 @@ async fn claim_core_in_project(
         &ctx,
     )
     .await?;
-    // D29-1 扩展：sync 映射 running 的「假认领」——Run 保持 running 事实（下方
-    // 租约 UPDATE 以 $13 条件直附租约，不改 Run 状态），任务按允许边双跳到
-    // running（Claimed→Running 合法；否则任务卡死 claimed，submit 非法）。
+    // D29-1 扩展：sync 映射 running 的「假认领」——Run 保持 running 事实（租约
+    // UPDATE 以 $13 条件直附租约，不改 Run 状态），任务按允许边双跳到 running
+    // （Claimed→Running 合法；否则任务卡死 claimed，submit 非法）。
     if sem_mapped_running {
         apply_transition(
             &mut tx,
@@ -965,159 +809,29 @@ async fn claim_core_in_project(
         .await?;
     }
 
-    // ⑨ 租约签发（D 裁决 + T-032 终裁）：Model A / Model B **统一签发**明文
-    //    token（ADR-0002 L1：执行端 MCP 认证凭据；worker 注入执行端环境 L2），
-    //    库内只存 sha256 小写 hex。generation 每次「成功获取执行权」递增
-    //    （首次=1，重领+1，心跳不递增——T2）；deadline_at 仅首次固化
-    //    （COALESCE），重领不得重置或延长（T3）。
-    let (lease_token, lease_owner) = match opts.lease_owner {
-        LeaseOwner::Worker(worker) => {
-            let token = crate::run_context::generate_lease_token()?;
-            (Some(token), worker.to_string())
-        }
-        LeaseOwner::Mcp { client_name } => {
-            let token = crate::run_context::generate_lease_token()?;
-            let prefix = token[..8].to_string();
-            (Some(token), format!("mcp:{client_name}:{prefix}"))
-        }
-        LeaseOwner::Client { device_id } => {
-            let token = crate::run_context::generate_lease_token()?;
-            (Some(token), format!("client:{device_id}"))
-        }
-    };
-    let lease_token_hash = lease_token
-        .as_deref()
-        .map(crate::run_context::hash_lease_token);
-
-    // T-059 / ADR-0002 L5：执行形态由领取通道显式表达（替代 lease_owner 前缀推导）。
-    let execution_mode = match &opts.lease_owner {
-        LeaseOwner::Worker(_) => "spawn",
-        // ACP Runner（V0.5 WP-3 / V1.1 §0 载体双形态）：client_name 携保留前缀
-        // `runner:` 领取 = 客户端**进程载体**（Model B spawn 形态），interaction /
-        // 命令查询面 / Continuation 通道对其适用；四工具契约不动，前缀是 V-05-1
-        // Client Registry（Client 身份 + 能力三分验证）落地前的过渡形态标记。
-        // 其余 MCP 领取 = Agent 自执行（Model A human；ACP-425 退化路径不受影响）。
-        LeaseOwner::Mcp { client_name } if client_name.starts_with("runner:") => "spawn",
-        LeaseOwner::Mcp { .. } => "human",
-        // V-05-1 凭据通道 = Runner 进程载体（spawn 形态；不再依赖 runner: 前缀）。
-        LeaseOwner::Client { .. } => "spawn",
-    };
-
-    // Run 行守卫：常规领取 = queued→claimed（统一受守卫推进）。sync 映射 running
-    // 的「假认领」形态 Run **不发生状态迁移**（保持 running 事实）——fencing 由
-    // 候选的 FOR UPDATE 行锁 + 下方条件 UPDATE 的
-    // `status = 'running' AND lease_token_hash IS NULL` 谓词承担（同行同事务串行）。
-    if !sem_mapped_running {
-        crate::run_transition_guard::lock_and_validate_transition(
-            &mut tx,
-            project_id,
-            run_id,
-            crate::run_transition_guard::RunKind::Delivery,
-            crate::run_transition_guard::RunStatus::Claimed,
-        )
-        .await
-        .map_err(|e| RunDispatchError::Transition(e.to_string()))?;
-    }
-    // $13 = sync 映射 running 的「租约直附」开关：仅 SEM 分支语义——true 时 Run
-    // 保持 running/started（status/stage CASE 分支），WHERE 额外接受
-    // `running 且从未签过租约` 的行；false 时 SET/WHERE 与既有领取逐字同义
-    // （非 SEM 行为零变化：`CASE WHEN false` ≡ 原字面量，OR false 臂不放宽）。
-    let lease_generation: i32 = sqlx::query_scalar(
-        "UPDATE delivery.task_run \
-            SET status = CASE WHEN $13::bool THEN 'running' ELSE 'claimed' END, \
-                stage = CASE WHEN $13::bool THEN 'started' ELSE 'dispatch' END, \
-                claimed_at = now(), \
-                lease_owner = $2, heartbeat_at = now(), \
-                lease_expires_at = now() + make_interval(secs => $3::float8), \
-                lease_token_hash = $4, client_name = $5, client_version = $6, \
-                timeout_seconds = $7, \
-                lease_generation = COALESCE(lease_generation, 0) + 1, \
-                deadline_at = COALESCE(deadline_at, \
-                    now() + make_interval(secs => COALESCE($7::int, $8::int)::float8)), \
-                executor_id = COALESCE($9, executor_id), \
-                execution_mode = $10,\
-                lease_client_id = $11 \
-          WHERE id = $1 AND project_id = $12 \
-            AND (status = 'queued' \
-                 OR ($13::bool AND status = 'running' AND lease_token_hash IS NULL)) \
-         RETURNING lease_generation",
-    )
-    .bind(run_id)
-    .bind(&lease_owner)
-    .bind(cfg.lease_secs)
-    .bind(&lease_token_hash)
-    .bind(opts.client_name)
-    .bind(opts.client_version)
-    .bind(cfg.timeout_secs)
-    .bind(cfg.deadline_default_secs as i32)
-    // T-088：已校验的设备归因（ADR-0001 D6 无 FK 前向列；自报不作凭证）。
-    .bind(opts.audit_actor.and_then(|a| a.claimed_device_id))
-    .bind(execution_mode)
-    // V-05-1：凭据通道写稳定 Client 身份（约束 B：复合外键
-    // fk_task_run_client_tenant 在库层兜底租户一致）。
-    .bind(match opts.lease_owner {
-        LeaseOwner::Client { device_id } => Some(device_id),
-        _ => None,
-    })
-    .bind(project_id)
-    .bind(sem_mapped_running)
-    .fetch_one(&mut *tx)
-    .await?;
+    // ⑨ 租约签发（细节见 issue_claim_lease）。
+    let IssuedLease {
+        token: lease_token,
+        owner: lease_owner,
+        generation: lease_generation,
+        execution_mode,
+    } = issue_claim_lease(&mut tx, cfg, opts, project_id, run_id, sem_mapped_running).await?;
 
     // R-F12：`git_branch` 是平台生成的普通字段（不属状态机），幂等回填即可。
     let git_branch = backfill_git_branch(&mut tx, task_id).await?;
 
     let baselines = snapshot_repositories(&mut tx, run_id, project_id, task_id).await?;
 
-    // D2.1：完整策略快照（§15.5）。`policy_hash`/`policy_version` 为内容寻址，
-    // `execution_enabled` 由策略门与审批证据推导，不再是字面量。
-    // I3-C/D（V1.1 简化裁决）：每仓**可访问**快照（Task 范围 ∩ 仓库状态 verified，
-    // 单一 `read_write` 档位）叠加进快照；其内容寻址哈希落 `policy_snapshot_hash`。
-    let run_tenant: Uuid =
-        sqlx::query_scalar("SELECT tenant_id FROM delivery.task_run WHERE id = $1")
-            .bind(run_id)
-            .fetch_one(&mut *tx)
-            .await?;
-    let repo_access =
-        crate::repo_access::build_task_repo_access_tx(&mut tx, run_tenant, project_id, task_id)
-            .await
-            .map_err(|e| match e {
-                crate::repo_access::RepoAccessError::Db(db) => {
-                    RunDispatchError::Db(sqlx::Error::Protocol(db))
-                }
-                other => RunDispatchError::InvalidOption(other.to_string()),
-            })?;
-    let policy_snapshot = serde_json::json!({
-        "policy_schema": POLICY_SCHEMA,
-        "policy_version": assessment.policy_version,
-        "policy_hash": assessment.policy_hash,
-        "captured_at": chrono::Utc::now().to_rfc3339(),
-        "approval_required": assessment.approval_required,
-        "approval_status": assessment.approval_status,
-        "execution_enabled": assessment.execution_enabled,
-        "repository_baselines": baselines.clone(),
-        "snapshot_scope": POLICY_SCHEMA,
-        "effective_policy": assessment.effective_policy.to_snapshot_json(),
-        "repo_access": crate::repo_access::access_snapshot_json(&repo_access),
-    });
-    let policy_snapshot_hash = crate::repo_access::access_snapshot_hash(&repo_access);
-    sqlx::query(
-        "UPDATE delivery.task_run \
-         SET policy_snapshot = $2, policy_snapshot_hash = $3, \
-             repository_policy_snapshots = $4 \
-         WHERE id = $1",
+    // D2.1 策略快照 + PA07-IMP-004 门禁证据快照（细节见 write_claim_snapshots）。
+    write_claim_snapshots(
+        &mut tx,
+        project_id,
+        task_id,
+        run_id,
+        &assessment,
+        &baselines,
     )
-    .bind(run_id)
-    .bind(&policy_snapshot)
-    .bind(&policy_snapshot_hash)
-    .bind(crate::repo_access::access_snapshot_json(&repo_access))
-    .execute(&mut *tx)
     .await?;
-
-    // PA07-IMP-004：门禁证据快照（审查81）——依赖逐边快照（前置 Revision/
-    // 条件/交付物引用/结论）+ Product 门禁快照（各关联 Product 执行状态）。
-    // 与 policy_snapshot 同事务、只在成功领取路径写（deny/skip 分支早已 return）。
-    crate::task_products::write_run_gate_snapshots(&mut tx, project_id, task_id, run_id).await?;
 
     // Probe 模式：立即释放回 queued（不启动执行器）。
     if opts.mode == DispatchMode::Probe {
@@ -1174,6 +888,494 @@ async fn claim_core_in_project(
         lease_generation,
         lease_owner,
     }))
+}
+
+/// 阶段 B 的 Project 行锁结果（统一锁序第一把锁）。
+enum ProjectClaimLock {
+    Open,
+    Closed,
+    Missing,
+}
+
+async fn lock_project_for_claim(
+    tx: &mut Transaction<'static, Postgres>,
+    project_id: Uuid,
+) -> Result<ProjectClaimLock, sqlx::Error> {
+    let project_status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM core.project WHERE id = $1 FOR UPDATE")
+            .bind(project_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    Ok(match project_status.as_deref() {
+        // 仅 closed 跳过（planning/initializing 是导入流水线过程态，放行）。
+        Some("closed") => ProjectClaimLock::Closed,
+        Some(_) => ProjectClaimLock::Open,
+        // Project 不存在（历史脏数据）：候选作废。
+        None => ProjectClaimLock::Missing,
+    })
+}
+
+/// 阶段 B 候选查询：在 Project 范围内重新查可领取的 Run（FOR UPDATE OF r SKIP LOCKED）。
+async fn select_claim_candidate(
+    tx: &mut Transaction<'static, Postgres>,
+    project_id: Uuid,
+    task_filter: Option<Uuid>,
+) -> Result<Option<sqlx::postgres::PgRow>, sqlx::Error> {
+    let candidate = if let Some(task_id) = task_filter {
+        sqlx::query(
+            "SELECT r.id, r.task_id, r.project_id, r.status, r.dispatch_attempts, \
+                    r.executor_session, r.stage, r.lease_generation, r.attempt_no, \
+                    r.scheduling_shield, r.executor_kind \
+               FROM delivery.task_run r \
+              WHERE r.task_id = $1 AND r.project_id = $2 AND r.run_kind = 'delivery' \
+                AND ( \
+                  ((r.executor_kind IS NULL OR r.executor_kind <> 'sem') \
+                    AND r.sem_request_id IS NULL) \
+                  OR r.executor_kind = 'sem' \
+                ) \
+                AND ((r.status = 'queued'  AND r.next_dispatch_at <= now()) \
+                  OR (r.status = 'claimed' AND r.lease_expires_at < now()) \
+                  OR (r.executor_kind = 'sem' \
+                      AND r.executor_session IS NULL \
+                      AND r.lease_owner IS NULL \
+                      AND r.lease_token_hash IS NULL \
+                      AND r.lease_generation = 0 \
+                      AND r.status IN ('claimed', 'running'))) \
+              ORDER BY r.attempt_no DESC, r.created_at \
+              FOR UPDATE OF r SKIP LOCKED \
+              LIMIT 1",
+        )
+        .bind(task_id)
+        .bind(project_id)
+        .fetch_optional(&mut **tx)
+        .await?
+    } else {
+        // 无人值守 worker 扫描分支（task_filter=None，仅 Model B 触达）：
+        // SEM 已提交的 Run 维持排除（D29-1 不变量；防自有 runner 抢占 + 防
+        // 与 SEM 通道重复执行），谓词零变化。
+        sqlx::query(
+            "SELECT r.id, r.task_id, r.project_id, r.status, r.dispatch_attempts, \
+                    r.executor_session, r.stage, r.lease_generation, r.attempt_no, \
+                    r.scheduling_shield \
+               FROM delivery.task_run r \
+              WHERE r.project_id = $1 AND r.run_kind = 'delivery' \
+                AND (r.executor_kind IS NULL OR r.executor_kind <> 'sem') \
+                AND r.sem_request_id IS NULL \
+                AND ((r.status = 'queued'  AND r.next_dispatch_at <= now()) \
+                  OR (r.status = 'claimed' AND r.lease_expires_at < now())) \
+              ORDER BY r.next_dispatch_at, r.created_at \
+              FOR UPDATE OF r SKIP LOCKED \
+              LIMIT 1",
+        )
+        .bind(project_id)
+        .fetch_optional(&mut **tx)
+        .await?
+    };
+    Ok(candidate)
+}
+
+/// 候选为空时的收尾决策（由调用方执行 commit / rollback）。
+enum MissingCandidate {
+    CommitNone,
+    Rollback(RunDispatchError),
+}
+
+async fn resolve_missing_candidate(
+    tx: &mut Transaction<'static, Postgres>,
+    opts: &ClaimOptions<'_>,
+) -> Result<MissingCandidate, RunDispatchError> {
+    let Some(task_id) = opts.task_filter else {
+        return Ok(MissingCandidate::CommitNone);
+    };
+    // Model A：区分「任务不存在」「已有活跃 Run」「等 TaskReady」三种前置失败。
+    let project_id = opts.project_filter.ok_or_else(|| {
+        RunDispatchError::InvalidOption("Model A requires a project scope".into())
+    })?;
+    let task_exists: Option<String> =
+        sqlx::query_scalar("SELECT status FROM delivery.task WHERE id = $1 AND project_id = $2")
+            .bind(task_id)
+            .bind(project_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if task_exists.is_none() {
+        return Ok(MissingCandidate::Rollback(RunDispatchError::TaskNotFound));
+    }
+    let active: i64 = sqlx::query_scalar(concat!(
+        "SELECT count(*) FROM delivery.task_run \
+          WHERE task_id = $1 AND ",
+        "run_kind = 'delivery' AND status IN (",
+        "'queued', 'claimed', 'running'",
+        ")"
+    ))
+    .bind(task_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(MissingCandidate::Rollback(if active > 0 {
+        RunDispatchError::RunAlreadyClaimed
+    } else {
+        RunDispatchError::NoRunnableRun
+    }))
+}
+
+fn cancelled_outcome(run_id: Uuid, task_id: Uuid) -> ClaimOutcome {
+    ClaimOutcome {
+        run_id,
+        task_id,
+        kind: ClaimKind::Cancelled,
+        lease_token: None,
+        lease_generation: 0,
+        lease_owner: String::new(),
+    }
+}
+
+fn skipped_outcome(run_id: Uuid, task_id: Uuid) -> ClaimOutcome {
+    ClaimOutcome {
+        run_id,
+        task_id,
+        kind: ClaimKind::Skipped,
+        lease_token: None,
+        lease_generation: 0,
+        lease_owner: String::new(),
+    }
+}
+
+/// 门禁拒绝的收尾决策（由调用方执行 commit / rollback）。
+enum SkipDecision {
+    /// Model A：不做退避与审计，rollback 后返回 `TaskNotReady(reason)`。
+    ModelARejected(String),
+    /// Model B：已 requeue + 审计，commit 后返回 `Skipped`。
+    BackoffSkipped(ClaimOutcome),
+}
+
+/// 门禁未通过：Model A 直接拒绝（显式请求不得改变退避节奏），Model B 退避回队列
+/// 并落 `skip_task_run` 审计。`model_a_reason = None` 表示两模式同款退避（策略门）。
+#[allow(clippy::too_many_arguments)]
+async fn skip_candidate_gate(
+    tx: &mut Transaction<'static, Postgres>,
+    opts: &ClaimOptions<'_>,
+    cfg: &RunDispatchConfig,
+    project_id: Uuid,
+    run_id: Uuid,
+    task_id: Uuid,
+    dispatch_attempts: i32,
+    release_reason: &str,
+    model_a_reason: Option<String>,
+    audit_payload: serde_json::Value,
+) -> Result<SkipDecision, RunDispatchError> {
+    if let (Some(reason), true) = (model_a_reason, opts.task_filter.is_some()) {
+        return Ok(SkipDecision::ModelARejected(reason));
+    }
+    requeue_with_backoff(tx, run_id, dispatch_attempts, cfg, release_reason).await?;
+    audit_run(tx, project_id, "skip_task_run", run_id, audit_payload).await?;
+    Ok(SkipDecision::BackoffSkipped(skipped_outcome(
+        run_id, task_id,
+    )))
+}
+
+/// ④ 回收分支的结果（事务收尾由调用方执行）。
+enum ReclaimDecision {
+    /// 同一事务内继续正常领取（run_id / task_state 可能被 B3-2 / B3-1 更新）。
+    Continue { run_id: Uuid, task_state: String },
+    /// commit 后返回该结果（Model B 提前结束）。
+    Commit(Option<ClaimOutcome>),
+    /// rollback 后返回该错误（Model A 调度屏蔽）。
+    Rollback(RunDispatchError),
+}
+
+/// ④ 回收分支：候选原本是 `claimed` 且租约已过期。
+#[allow(clippy::too_many_arguments)]
+async fn reclaim_expired_candidate(
+    tx: &mut Transaction<'static, Postgres>,
+    cfg: &RunDispatchConfig,
+    opts: &ClaimOptions<'_>,
+    project_id: Uuid,
+    run_id: Uuid,
+    task_id: Uuid,
+    task_state: String,
+    run_state: &str,
+    executor_session: Option<&str>,
+    candidate_stage: Option<&str>,
+    lease_generation_prev: i32,
+    executor_kind_prev: Option<&str>,
+    candidate_shield: &str,
+    ctx: &ExecutionContext,
+) -> Result<ReclaimDecision, RunDispatchError> {
+    if run_state != run_status::CLAIMED {
+        return Ok(ReclaimDecision::Continue { run_id, task_state });
+    }
+    // N-1 调度屏蔽（S2，0046 scheduling_shield）：人工等待/回复待投递/超时
+    // 未处置的 Run **拒绝重领**——不 requeue（下一轮还会看到它）、不改任何
+    // 状态，等待结束后自然恢复既有回收语义（ACP-428：不得启动未携带人工
+    // 回复的新进程）。设计稿 V1.1 §4.2；CANCELLED 介入的恢复走正常重领。
+    if candidate_shield != "none" {
+        if opts.task_filter.is_some() {
+            return Ok(ReclaimDecision::Rollback(RunDispatchError::TaskNotReady(
+                "awaiting_interaction".into(),
+            )));
+        }
+        audit_run(
+            tx,
+            project_id,
+            "skip_task_run",
+            run_id,
+            serde_json::json!({
+                "release_reason": "scheduling_shield",
+                "scheduling_shield": candidate_shield,
+            }),
+        )
+        .await?;
+        return Ok(ReclaimDecision::Commit(Some(skipped_outcome(
+            run_id, task_id,
+        ))));
+    }
+    // T-032 T1：starting 判定 = **启动意图未确认**。`executor_session` 是启动
+    // 意图；`stage='dispatch'` 表示执行身份尚未确认（历史 spawn 残留窗口）。
+    // 二者任一成立 → B3-1 同 Run 重领（历史 session 由重领方覆盖）；
+    // 仅 stage='started'（执行身份已确认）才走 B3-2 隔离。
+    let unstarted = executor_session.is_none() || candidate_stage == Some(run_stage::DISPATCH);
+    let mut task_state = task_state;
+    if unstarted {
+        // B3-1：执行器尚未启动 → 恢复**同一** Run（重置租约回队列），不新建、不记失败。
+        // 任务仍在 claimed：把它退回 ready 以便重新领取（同一 Run）。
+        if task_state == "claimed" {
+            apply_transition(tx, task_id, TaskStatus::Claimed, TaskStatus::Ready, ctx).await?;
+            task_state = "ready".to_string();
+        }
+        requeue_for_redispatch(tx, project_id, run_id).await?;
+        // D29-1 扩展：sync 映射的「假认领」claimed 形态从未签过租约
+        // （generation 仍 0），审计原因如实区分，不复用 lease_expired 措辞。
+        let reclaim_reason = if executor_kind_prev == Some("sem") && lease_generation_prev == 0 {
+            "sem_sync_mapped_not_leased"
+        } else {
+            "lease_expired_unstarted"
+        };
+        audit_run(
+            tx,
+            project_id,
+            "reclaim_task_run",
+            run_id,
+            serde_json::json!({ "reason": reclaim_reason, "run_id": run_id }),
+        )
+        .await?;
+        // Model B 到此为止（下一轮再领取）；Model A 在同一事务内继续完成领取。
+        if opts.task_filter.is_none() {
+            return Ok(ReclaimDecision::Commit(Some(ClaimOutcome {
+                run_id,
+                task_id,
+                kind: ClaimKind::Claimed,
+                lease_token: None,
+                lease_generation: 0,
+                lease_owner: String::new(),
+            })));
+        }
+        return Ok(ReclaimDecision::Continue { run_id, task_state });
+    }
+    // B3-2：执行器已启动且失联 → 隔离旧实例、记录终止结果，再新建 Run。
+    let superseded_run_id = run_id;
+    // 任务先退回 ready，统一走「正常领取」路径重建。
+    if task_state == "claimed" || task_state == "running" {
+        let from = TaskStatus::from_str(&task_state).unwrap_or(TaskStatus::Claimed);
+        apply_transition(tx, task_id, from, TaskStatus::Ready, ctx).await?;
+        task_state = "ready".to_string();
+    }
+    let created = recover_lost_run(tx, superseded_run_id, task_id, project_id, cfg).await?;
+    if opts.task_filter.is_none() {
+        return Ok(ReclaimDecision::Commit(Some(ClaimOutcome {
+            run_id: created.run_id,
+            task_id,
+            kind: ClaimKind::Reclaimed,
+            lease_token: None,
+            lease_generation: 0,
+            lease_owner: String::new(),
+        })));
+    }
+    Ok(ReclaimDecision::Continue {
+        run_id: created.run_id,
+        task_state,
+    })
+}
+
+/// ⑨ 已签发的租约（明文 token + 归属 + 世代 + 执行形态）。
+struct IssuedLease {
+    token: Option<String>,
+    owner: String,
+    generation: i32,
+    execution_mode: &'static str,
+}
+
+/// ⑨ 租约签发（D 裁决 + T-032 终裁）：Model A / Model B **统一签发**明文 token
+/// （ADR-0002 L1：执行端 MCP 认证凭据；worker 注入执行端环境 L2），库内只存
+/// sha256 小写 hex。generation 每次「成功获取执行权」递增（首次=1，重领+1，
+/// 心跳不递增——T2）；deadline_at 仅首次固化（COALESCE），重领不得重置或延长（T3）。
+async fn issue_claim_lease(
+    tx: &mut Transaction<'static, Postgres>,
+    cfg: &RunDispatchConfig,
+    opts: &ClaimOptions<'_>,
+    project_id: Uuid,
+    run_id: Uuid,
+    sem_mapped_running: bool,
+) -> Result<IssuedLease, RunDispatchError> {
+    let (lease_token, lease_owner) = match opts.lease_owner {
+        LeaseOwner::Worker(worker) => {
+            let token = crate::run_context::generate_lease_token()?;
+            (Some(token), worker.to_string())
+        }
+        LeaseOwner::Mcp { client_name } => {
+            let token = crate::run_context::generate_lease_token()?;
+            let prefix = token[..8].to_string();
+            (Some(token), format!("mcp:{client_name}:{prefix}"))
+        }
+        LeaseOwner::Client { device_id } => {
+            let token = crate::run_context::generate_lease_token()?;
+            (Some(token), format!("client:{device_id}"))
+        }
+    };
+    let lease_token_hash = lease_token
+        .as_deref()
+        .map(crate::run_context::hash_lease_token);
+
+    // T-059 / ADR-0002 L5：执行形态由领取通道显式表达（替代 lease_owner 前缀推导）。
+    let execution_mode = match &opts.lease_owner {
+        LeaseOwner::Worker(_) => "spawn",
+        // ACP Runner（V0.5 WP-3 / V1.1 §0 载体双形态）：client_name 携保留前缀
+        // `runner:` 领取 = 客户端**进程载体**（Model B spawn 形态），interaction /
+        // 命令查询面 / Continuation 通道对其适用；四工具契约不动，前缀是 V-05-1
+        // Client Registry（Client 身份 + 能力三分验证）落地前的过渡形态标记。
+        // 其余 MCP 领取 = Agent 自执行（Model A human；ACP-425 退化路径不受影响）。
+        LeaseOwner::Mcp { client_name } if client_name.starts_with("runner:") => "spawn",
+        LeaseOwner::Mcp { .. } => "human",
+        // V-05-1 凭据通道 = Runner 进程载体（spawn 形态；不再依赖 runner: 前缀）。
+        LeaseOwner::Client { .. } => "spawn",
+    };
+
+    // Run 行守卫：常规领取 = queued→claimed（统一受守卫推进）。sync 映射 running
+    // 的「假认领」形态 Run **不发生状态迁移**（保持 running 事实）——fencing 由
+    // 候选的 FOR UPDATE 行锁 + 下方条件 UPDATE 的
+    // `status = 'running' AND lease_token_hash IS NULL` 谓词承担（同行同事务串行）。
+    if !sem_mapped_running {
+        crate::run_transition_guard::lock_and_validate_transition(
+            tx,
+            project_id,
+            run_id,
+            crate::run_transition_guard::RunKind::Delivery,
+            crate::run_transition_guard::RunStatus::Claimed,
+        )
+        .await
+        .map_err(|e| RunDispatchError::Transition(e.to_string()))?;
+    }
+    // $13 = sync 映射 running 的「租约直附」开关：仅 SEM 分支语义——true 时 Run
+    // 保持 running/started（status/stage CASE 分支），WHERE 额外接受
+    // `running 且从未签过租约` 的行；false 时 SET/WHERE 与既有领取逐字同义
+    // （非 SEM 行为零变化：`CASE WHEN false` ≡ 原字面量，OR false 臂不放宽）。
+    let lease_generation: i32 = sqlx::query_scalar(
+        "UPDATE delivery.task_run \
+            SET status = CASE WHEN $13::bool THEN 'running' ELSE 'claimed' END, \
+                stage = CASE WHEN $13::bool THEN 'started' ELSE 'dispatch' END, \
+                claimed_at = now(), \
+                lease_owner = $2, heartbeat_at = now(), \
+                lease_expires_at = now() + make_interval(secs => $3::float8), \
+                lease_token_hash = $4, client_name = $5, client_version = $6, \
+                timeout_seconds = $7, \
+                lease_generation = COALESCE(lease_generation, 0) + 1, \
+                deadline_at = COALESCE(deadline_at, \
+                    now() + make_interval(secs => COALESCE($7::int, $8::int)::float8)), \
+                executor_id = COALESCE($9, executor_id), \
+                execution_mode = $10,\
+                lease_client_id = $11 \
+          WHERE id = $1 AND project_id = $12 \
+            AND (status = 'queued' \
+                 OR ($13::bool AND status = 'running' AND lease_token_hash IS NULL)) \
+         RETURNING lease_generation",
+    )
+    .bind(run_id)
+    .bind(&lease_owner)
+    .bind(cfg.lease_secs)
+    .bind(&lease_token_hash)
+    .bind(opts.client_name)
+    .bind(opts.client_version)
+    .bind(cfg.timeout_secs)
+    .bind(cfg.deadline_default_secs as i32)
+    // T-088：已校验的设备归因（ADR-0001 D6 无 FK 前向列；自报不作凭证）。
+    .bind(opts.audit_actor.and_then(|a| a.claimed_device_id))
+    .bind(execution_mode)
+    // V-05-1：凭据通道写稳定 Client 身份（约束 B：复合外键
+    // fk_task_run_client_tenant 在库层兜底租户一致）。
+    .bind(match opts.lease_owner {
+        LeaseOwner::Client { device_id } => Some(device_id),
+        _ => None,
+    })
+    .bind(project_id)
+    .bind(sem_mapped_running)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    Ok(IssuedLease {
+        token: lease_token,
+        owner: lease_owner,
+        generation: lease_generation,
+        execution_mode,
+    })
+}
+
+/// 领取成功路径的快照写入：D2.1 策略快照 + PA07-IMP-004 门禁证据快照
+/// （依赖逐边快照 + Product 门禁快照；与 policy_snapshot 同事务、只在成功领取路径写）。
+async fn write_claim_snapshots(
+    tx: &mut Transaction<'static, Postgres>,
+    project_id: Uuid,
+    task_id: Uuid,
+    run_id: Uuid,
+    assessment: &ClaimAssessment,
+    baselines: &[serde_json::Value],
+) -> Result<(), RunDispatchError> {
+    // D2.1：完整策略快照（§15.5）。`policy_hash`/`policy_version` 为内容寻址，
+    // `execution_enabled` 由策略门与审批证据推导，不再是字面量。
+    // I3-C/D（V1.1 简化裁决）：每仓**可访问**快照（Task 范围 ∩ 仓库状态 verified，
+    // 单一 `read_write` 档位）叠加进快照；其内容寻址哈希落 `policy_snapshot_hash`。
+    let run_tenant: Uuid =
+        sqlx::query_scalar("SELECT tenant_id FROM delivery.task_run WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&mut **tx)
+            .await?;
+    let repo_access =
+        crate::repo_access::build_task_repo_access_tx(&mut **tx, run_tenant, project_id, task_id)
+            .await
+            .map_err(|e| match e {
+                crate::repo_access::RepoAccessError::Db(db) => {
+                    RunDispatchError::Db(sqlx::Error::Protocol(db))
+                }
+                other => RunDispatchError::InvalidOption(other.to_string()),
+            })?;
+    let policy_snapshot = serde_json::json!({
+        "policy_schema": POLICY_SCHEMA,
+        "policy_version": assessment.policy_version,
+        "policy_hash": assessment.policy_hash,
+        "captured_at": chrono::Utc::now().to_rfc3339(),
+        "approval_required": assessment.approval_required,
+        "approval_status": assessment.approval_status,
+        "execution_enabled": assessment.execution_enabled,
+        "repository_baselines": baselines,
+        "snapshot_scope": POLICY_SCHEMA,
+        "effective_policy": assessment.effective_policy.to_snapshot_json(),
+        "repo_access": crate::repo_access::access_snapshot_json(&repo_access),
+    });
+    let policy_snapshot_hash = crate::repo_access::access_snapshot_hash(&repo_access);
+    sqlx::query(
+        "UPDATE delivery.task_run \
+         SET policy_snapshot = $2, policy_snapshot_hash = $3, \
+             repository_policy_snapshots = $4 \
+         WHERE id = $1",
+    )
+    .bind(run_id)
+    .bind(&policy_snapshot)
+    .bind(&policy_snapshot_hash)
+    .bind(crate::repo_access::access_snapshot_json(&repo_access))
+    .execute(&mut **tx)
+    .await?;
+
+    // PA07-IMP-004：门禁证据快照（审查81）——依赖逐边快照（前置 Revision/
+    // 条件/交付物引用/结论）+ Product 门禁快照（各关联 Product 执行状态）。
+    crate::task_products::write_run_gate_snapshots(&mut **tx, project_id, task_id, run_id).await?;
+    Ok(())
 }
 
 /// 平台生成的任务分支名（C1）：格式 `task/<task_id 前 8 位>`，幂等回填。
