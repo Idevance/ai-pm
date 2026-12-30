@@ -68,13 +68,18 @@ pub async fn discover_outputs(
     let project_pred =
         crate::authz::project_visibility_predicate(scope, "g.owner_project_id", "$3");
     let sql = format!(
-        "SELECT o.id AS output_id, o.goal_chat_id, o.source_subject_id, s.title AS subject_title, o.title AS title, \
+        "SELECT o.id AS output_id, o.goal_chat_id, \
+                COALESCE(s.id, '00000000-0000-0000-0000-000000000000'::uuid) AS source_subject_id, \
+                s.title AS subject_title, o.title AS title, \
                 left(o.content, {SUMMARY_SLICE}) AS summary, o.maturity, \
                 CASE WHEN o.title ILIKE $2 THEN 'title' ELSE 'content' END AS matched_on \
            FROM goal_chat.output o \
-           JOIN goal_chat.subject s \
-             ON s.tenant_id = o.tenant_id AND s.goal_chat_id = o.goal_chat_id \
-            AND s.id = o.source_subject_id \
+           LEFT JOIN goal_chat.subject_discussion sd \
+             ON sd.tenant_id = o.tenant_id AND sd.goal_chat_id = o.goal_chat_id \
+            AND sd.id = o.provenance_subject_discussion_id \
+           LEFT JOIN goal_chat.subject s \
+             ON s.tenant_id = sd.tenant_id AND s.goal_chat_id = sd.goal_chat_id \
+            AND s.id = sd.subject_id \
            JOIN goal_chat.goal_chat g \
              ON g.tenant_id = o.tenant_id AND g.id = o.goal_chat_id \
           WHERE o.tenant_id = $1 \

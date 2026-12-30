@@ -167,16 +167,39 @@ pub async fn create_handoff(
     });
     let mut outputs_json = Vec::with_capacity(output_ids.len());
     for output_id in &output_ids {
-        let row: Option<(Uuid, String, String, String, Uuid)> = sqlx::query_as(
-            "SELECT id, title, content, maturity, source_subject_id FROM goal_chat.output \
-             WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 AND retained_at IS NOT NULL",
+        let row: Option<(
+            Uuid,
+            String,
+            String,
+            String,
+            Option<Uuid>,
+            Option<Uuid>,
+            Option<Uuid>,
+        )> = sqlx::query_as(
+            "SELECT o.id, o.title, o.content, o.maturity, sd.subject_id, \
+                    o.provenance_goal_discussion_id, o.provenance_subject_discussion_id \
+               FROM goal_chat.output o \
+               LEFT JOIN goal_chat.subject_discussion sd \
+                 ON sd.tenant_id = o.tenant_id AND sd.goal_chat_id = o.goal_chat_id \
+                AND sd.id = o.provenance_subject_discussion_id \
+              WHERE o.tenant_id = $1 AND o.goal_chat_id = $2 AND o.id = $3 \
+                AND o.retained_at IS NOT NULL",
         )
         .bind(acting.tenant_id)
         .bind(goal_chat_id)
         .bind(output_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((id, title, content, maturity, source_subject_id)) = row else {
+        let Some((
+            id,
+            title,
+            content,
+            maturity,
+            source_subject_id,
+            provenance_goal_discussion_id,
+            provenance_subject_discussion_id,
+        )) = row
+        else {
             return Err(GoalChatError::Validation("handoff_output_not_retained"));
         };
         let sources: Vec<Uuid> = sqlx::query_scalar(
@@ -194,6 +217,10 @@ pub async fn create_handoff(
             "content": content,
             "maturity": maturity,
             "source_subject_id": source_subject_id,
+            "provenance": {
+                "goal_discussion_id": provenance_goal_discussion_id,
+                "subject_discussion_id": provenance_subject_discussion_id
+            },
             "source_message_ids": sources,
         }));
     }

@@ -19,10 +19,7 @@ use uuid::Uuid;
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
 use crate::support::{ApiError, ApiResult};
-use pm_application::goal_chat::{
-    self, ActingPrincipal, AppendMessageRequest, CreateGoalChatRequest, ForkSubjectRequest,
-    OwnerScope,
-};
+use pm_application::goal_chat::{self, ActingPrincipal, CreateGoalChatRequest, OwnerScope};
 
 /// 服务层调用方上下文（principal/tenant/auth_mode 全部来自服务端鉴权结果）。
 fn acting(caller: &AuthedPrincipal) -> ActingPrincipal<'_> {
@@ -38,7 +35,8 @@ async fn create_goal_chat(
     Extension(caller): Extension<AuthedPrincipal>,
     Json(body): Json<CreateGoalChatRequest>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
-    let view = goal_chat::create_goal_chat(&state.pool, &acting(&caller), body).await?;
+    let view =
+        goal_chat::discussion::create_goal_chat_v04(&state.pool, &acting(&caller), body).await?;
     Ok((StatusCode::CREATED, Json(json!({ "goal_chat": view }))))
 }
 
@@ -50,7 +48,8 @@ async fn list_goal_chats(
     Query(params): Query<HashMap<String, String>>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let scope = parse_owner_scope(&params)?;
-    let items = goal_chat::list_goal_chats(&state.pool, &acting(&caller), scope).await?;
+    let items =
+        goal_chat::discussion::list_goal_chats_v04(&state.pool, &acting(&caller), scope).await?;
     Ok(Json(json!({ "items": items })))
 }
 
@@ -59,9 +58,9 @@ async fn get_goal_chat(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(goal_chat_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let view = goal_chat::load_goal_chat(&state.pool, &acting(&caller), goal_chat_id)
-        .await?
-        .view();
+    let view =
+        goal_chat::discussion::load_goal_chat_v04(&state.pool, &acting(&caller), goal_chat_id)
+            .await?;
     Ok(Json(json!({ "goal_chat": view })))
 }
 
@@ -70,63 +69,231 @@ async fn list_subjects(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(goal_chat_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let page = goal_chat::list_subjects(&state.pool, &acting(&caller), goal_chat_id).await?;
-    Ok(Json(json!({ "items": page.items })))
+    let subjects =
+        goal_chat::discussion::list_subjects_v04(&state.pool, &acting(&caller), goal_chat_id)
+            .await?;
+    Ok(Json(json!({ "subjects": subjects })))
 }
 
-async fn fork_subject(
-    State(state): State<AppState>,
-    Extension(caller): Extension<AuthedPrincipal>,
-    Path(goal_chat_id): Path<Uuid>,
-    Json(body): Json<ForkSubjectRequest>,
-) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
-    let view = goal_chat::fork_subject(&state.pool, &acting(&caller), goal_chat_id, body).await?;
-    Ok((StatusCode::CREATED, Json(json!({ "subject": view }))))
-}
-
-async fn select_subject(
+async fn set_current_direction(
     State(state): State<AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
     Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::discussion::SetSubjectPointerRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let view =
-        goal_chat::select_subject(&state.pool, &acting(&caller), goal_chat_id, subject_id).await?;
-    Ok(Json(json!({ "goal_chat": view })))
-}
-
-/// `GET …/subjects/{subject_id}/messages?after_sequence=&limit=`——服务端解析
-/// 可见集后分页；游标仅是 sequence 位置，不是授权凭据。
-async fn list_subject_messages(
-    State(state): State<AppState>,
-    Extension(caller): Extension<AuthedPrincipal>,
-    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
-    Query(params): Query<HashMap<String, String>>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let after_sequence = parse_i64_param(&params, "after_sequence")?;
-    let limit = parse_i64_param(&params, "limit")?;
-    let page = goal_chat::list_subject_messages(
+    let pointers = goal_chat::discussion::set_subject_pointer(
         &state.pool,
         &acting(&caller),
         goal_chat_id,
         subject_id,
-        after_sequence,
-        limit,
+        body.child_subject_id,
+        false,
     )
     .await?;
-    Ok(Json(
-        json!({ "items": page.items, "next_cursor": page.next_cursor }),
-    ))
+    Ok(Json(json!(pointers)))
 }
 
-/// 新接受 201；幂等重放 200（同 message/execution）。
-async fn append_message(
+async fn set_final_conclusion(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::discussion::SetSubjectPointerRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let pointers = goal_chat::discussion::set_subject_pointer(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+        body.child_subject_id,
+        true,
+    )
+    .await?;
+    Ok(Json(json!(pointers)))
+}
+
+async fn set_subject_name(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::discussion::SetSubjectNameRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let subject = goal_chat::discussion::set_subject_name(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+        body,
+    )
+    .await?;
+    Ok(Json(json!(subject)))
+}
+
+async fn abolish_preview(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let preview = goal_chat::discussion::abolish_preview(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+    )
+    .await?;
+    Ok(Json(json!(preview)))
+}
+
+async fn abolish_subject(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, subject_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::discussion::AbolishSubjectRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let result = goal_chat::discussion::abolish_subject(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        subject_id,
+        body,
+    )
+    .await?;
+    Ok(Json(json!(result)))
+}
+
+async fn get_discussion(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, discussion_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = goal_chat::discussion::get_discussion(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        discussion_id,
+    )
+    .await?;
+    Ok(Json(json!({ "discussion": view })))
+}
+
+async fn create_subject(
     State(state): State<AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
     Path(goal_chat_id): Path<Uuid>,
-    Json(body): Json<AppendMessageRequest>,
+    Json(body): Json<goal_chat::discussion::CreateSubjectRequest>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
-    let outcome =
-        goal_chat::append_user_message(&state.pool, &acting(&caller), goal_chat_id, body).await?;
+    let (subject, replay) =
+        goal_chat::discussion::create_subject(&state.pool, &acting(&caller), goal_chat_id, body)
+            .await?;
+    let subject_discussion_id = subject.subject_discussion_id;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "subject": subject,
+            "subject_discussion_id": subject_discussion_id,
+            "replay": replay
+        })),
+    ))
+}
+
+async fn create_context_reference(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, discussion_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::discussion::CreateContextReferenceRequest>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let reference = goal_chat::discussion::create_context_reference(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        discussion_id,
+        body,
+    )
+    .await?;
+    let status = if reference.existing {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(json!({ "reference": reference }))))
+}
+
+async fn list_context_references(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, discussion_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let page = goal_chat::discussion::list_timeline(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        discussion_id,
+        Some(100),
+        None,
+        Some("context_reference"),
+    )
+    .await?;
+    let references: Vec<serde_json::Value> = page
+        .entries
+        .into_iter()
+        .filter_map(|entry| entry.get("reference").cloned())
+        .map(|mut reference| {
+            let source_message = reference["source_message"].clone();
+            let content = source_message["content"].as_str().unwrap_or_default();
+            let excerpt: String = content.chars().take(240).collect();
+            reference["source_message_id"] = source_message["id"].clone();
+            reference["source_message"] = json!({
+                "id": source_message["id"],
+                "sequence": source_message["sequence"],
+                "speaker": source_message["speaker"],
+                "content_excerpt": excerpt,
+                "created_at": source_message["created_at"]
+            });
+            reference
+        })
+        .collect();
+    Ok(Json(json!({ "references": references })))
+}
+
+async fn list_discussion_timeline(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, discussion_id)): Path<(Uuid, Uuid)>,
+    Query(params): Query<HashMap<String, String>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let limit = parse_i64_param(&params, "limit")?;
+    let cursor = params.get("cursor").map(String::as_str);
+    let kind = params.get("kind").map(String::as_str);
+    let page = goal_chat::discussion::list_timeline(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        discussion_id,
+        limit,
+        cursor,
+        kind,
+    )
+    .await?;
+    Ok(Json(json!({
+        "entries": page.entries,
+        "next_cursor": page.next_cursor,
+        "has_more": page.has_more
+    })))
+}
+
+async fn append_discussion_message(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, discussion_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<goal_chat::discussion::AppendDiscussionMessageRequest>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let outcome = goal_chat::discussion::append_discussion_message(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        discussion_id,
+        body,
+    )
+    .await?;
     let status = if outcome.replay {
         StatusCode::OK
     } else {
@@ -134,11 +301,27 @@ async fn append_message(
     };
     Ok((
         status,
-        Json(json!({ "message": outcome.message, "execution": outcome.execution })),
+        Json(json!({
+            "message": outcome.message,
+            "execution": outcome.execution,
+            "replay": outcome.replay
+        })),
     ))
 }
 
-/// `owner_scope_kind` + `owner_scope_id` → [`OwnerScope`]；缺失/非法 → 400。
+async fn list_discussions(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(goal_chat_id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = goal_chat::discussion::list_discussions(&state.pool, &acting(&caller), goal_chat_id)
+        .await?;
+    Ok(Json(json!({
+        "goal_discussion": view.goal_discussion,
+        "subject_discussions": view.subject_discussions
+    })))
+}
+
 fn parse_owner_scope(params: &HashMap<String, String>) -> Result<OwnerScope, ApiError> {
     let kind = params
         .get("owner_scope_kind")
@@ -482,8 +665,7 @@ async fn complete_goal_chat(
 ) -> ApiResult<Json<serde_json::Value>> {
     let view =
         goal_chat::lifecycle::complete_goal_chat(&state.pool, &acting(&caller), goal_chat_id)
-            .await?
-            .view();
+            .await?;
     Ok(Json(json!({ "goal_chat": view })))
 }
 
@@ -492,9 +674,8 @@ async fn cancel_goal_chat(
     Extension(caller): Extension<AuthedPrincipal>,
     Path(goal_chat_id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let view = goal_chat::lifecycle::cancel_goal_chat(&state.pool, &acting(&caller), goal_chat_id)
-        .await?
-        .view();
+    let view =
+        goal_chat::lifecycle::cancel_goal_chat(&state.pool, &acting(&caller), goal_chat_id).await?;
     Ok(Json(json!({ "goal_chat": view })))
 }
 
@@ -634,12 +815,48 @@ pub(crate) fn router() -> axum::Router<AppState> {
         )
         .route("/v1/pm/goal-chats/{goal_chat_id}", get(get_goal_chat))
         .route(
-            "/v1/pm/goal-chats/{goal_chat_id}/subjects",
-            get(list_subjects).post(fork_subject),
+            "/v1/pm/goal-chats/{goal_chat_id}/discussions",
+            get(list_discussions),
         )
         .route(
-            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/select",
-            post(select_subject),
+            "/v1/pm/goal-chats/{goal_chat_id}/discussions/{discussion_id}",
+            get(get_discussion),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/discussions/{discussion_id}/messages",
+            post(append_discussion_message),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/discussions/{discussion_id}/timeline",
+            get(list_discussion_timeline),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/discussions/{discussion_id}/context-references",
+            get(list_context_references).post(create_context_reference),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects",
+            get(list_subjects).post(create_subject),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/current-direction",
+            put(set_current_direction),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/final-conclusion",
+            put(set_final_conclusion),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/name",
+            put(set_subject_name),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/abolish-preview",
+            get(abolish_preview),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/abolish",
+            post(abolish_subject),
         )
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/goals",
@@ -734,12 +951,4 @@ pub(crate) fn router() -> axum::Router<AppState> {
             post(mark_handoff_submitted),
         )
         .route("/v1/pm/goal-chat-outputs/discover", get(discover_outputs))
-        .route(
-            "/v1/pm/goal-chats/{goal_chat_id}/subjects/{subject_id}/messages",
-            get(list_subject_messages),
-        )
-        .route(
-            "/v1/pm/goal-chats/{goal_chat_id}/messages",
-            post(append_message),
-        )
 }

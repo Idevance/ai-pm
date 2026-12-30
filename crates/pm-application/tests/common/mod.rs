@@ -4,6 +4,8 @@
 //! dead_code（与 apps/pm-api/tests/common 同一约定）。
 #![allow(dead_code)]
 
+pub mod goal_chat_v04;
+
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_domain::SYSTEM_TENANT;
 use sqlx::PgPool;

@@ -101,7 +101,20 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid) {
     .await;
     assert_eq!(status, StatusCode::CREATED);
     let gc: Uuid = body["goal_chat"]["id"].as_str().unwrap().parse().unwrap();
-    let subject: Uuid = body["goal_chat"]["current_subject_id"]
+    let (subject_status, subject_body) = send(
+        pool,
+        post_json(
+            &format!("/v1/pm/goal-chats/{gc}/subjects"),
+            serde_json::json!({"title": "S3 test subject"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        subject_status,
+        StatusCode::CREATED,
+        "subject body: {subject_body}"
+    );
+    let subject: Uuid = subject_body["subject"]["id"]
         .as_str()
         .unwrap()
         .parse()
@@ -110,12 +123,19 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid) {
 }
 
 async fn submit(pool: &PgPool, gc: Uuid, subject: Uuid, content: &str) -> (Uuid, Uuid) {
+    let discussion: Uuid = sqlx::query_scalar(
+        "SELECT subject_discussion_id FROM goal_chat.subject WHERE id = $1 AND goal_chat_id = $2",
+    )
+    .bind(subject)
+    .bind(gc)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     let (status, body) = send(
         pool,
         post_json(
-            &format!("/v1/pm/goal-chats/{gc}/messages"),
+            &format!("/v1/pm/goal-chats/{gc}/discussions/{discussion}/messages"),
             serde_json::json!({
-                "subject_id": subject.to_string(),
                 "client_submission_id": Uuid::new_v4().to_string(),
                 "content": content,
                 "metadata": {},
@@ -212,15 +232,14 @@ async fn output_retention_provenance_and_workspace_isolation(pool: PgPool) {
         .await
         .unwrap();
 
-    // 派生 Subject B（可见 m1）。
+    // 派生 Subject B；V0.4 不隐式继承 m1。
     let (status, body) = send(
         &pool,
         post_json(
             &format!("/v1/pm/goal-chats/{gc}/subjects"),
             serde_json::json!({
-                "parent_subject_id": root.to_string(),
-                "fork_message_id": m1.to_string(),
-                "title": "分支 B"
+                "derived_from_subject_id": root.to_string(),
+                "title": "派生主题 B"
             }),
         ),
     )

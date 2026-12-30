@@ -95,23 +95,42 @@ async fn create_chat(pool: &PgPool, project_id: Uuid) -> (Uuid, Uuid) {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "body: {body}");
-    (
-        body["goal_chat"]["id"].as_str().unwrap().parse().unwrap(),
-        body["goal_chat"]["current_subject_id"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap(),
+    let gc: Uuid = body["goal_chat"]["id"].as_str().unwrap().parse().unwrap();
+    let (subject_status, subject_body) = send(
+        pool,
+        post_json(
+            &format!("/v1/pm/goal-chats/{gc}/subjects"),
+            serde_json::json!({"title": "S4/S5 test subject"}),
+        ),
     )
+    .await;
+    assert_eq!(
+        subject_status,
+        StatusCode::CREATED,
+        "subject body: {subject_body}"
+    );
+    let subject: Uuid = subject_body["subject"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    (gc, subject)
 }
 
 async fn submit(pool: &PgPool, gc: Uuid, subject: Uuid, content: &str) -> (Uuid, Uuid) {
+    let discussion: Uuid = sqlx::query_scalar(
+        "SELECT subject_discussion_id FROM goal_chat.subject WHERE id = $1 AND goal_chat_id = $2",
+    )
+    .bind(subject)
+    .bind(gc)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     let (status, body) = send(
         pool,
         post_json(
-            &format!("/v1/pm/goal-chats/{gc}/messages"),
+            &format!("/v1/pm/goal-chats/{gc}/discussions/{discussion}/messages"),
             serde_json::json!({
-                "subject_id": subject.to_string(),
                 "client_submission_id": Uuid::new_v4().to_string(),
                 "content": content,
                 "metadata": {},
@@ -165,13 +184,17 @@ async fn create_retained_output(
 /// 以**另一主体**（other_team 成员）经服务层创建 P2 侧数据——REST 通道的
 /// dev-off 对其不可见（这正是被测边界）。
 async fn seed_hidden_side(pool: &PgPool, project_id: Uuid, owner: Uuid) -> (Uuid, Uuid, Uuid) {
-    use pm_application::goal_chat::{create_goal_chat, CreateGoalChatRequest, OwnerScope};
-    let acting = pm_application::goal_chat::ActingPrincipal {
+    use pm_application::goal_chat::discussion::{
+        append_discussion_message, create_goal_chat_v04, create_subject,
+        AppendDiscussionMessageRequest, CreateSubjectRequest,
+    };
+    use pm_application::goal_chat::{ActingPrincipal, CreateGoalChatRequest, OwnerScope};
+    let acting = ActingPrincipal {
         tenant_id: pm_domain::SYSTEM_TENANT,
         principal_id: owner,
         auth_mode: "interactive",
     };
-    let gc = create_goal_chat(
+    let gc = create_goal_chat_v04(
         pool,
         &acting,
         CreateGoalChatRequest {
@@ -181,13 +204,25 @@ async fn seed_hidden_side(pool: &PgPool, project_id: Uuid, owner: Uuid) -> (Uuid
     )
     .await
     .unwrap();
-    let subject = gc.current_subject_id;
-    let outcome = pm_application::goal_chat::append_user_message(
+    let (subject, _) = create_subject(
         pool,
         &acting,
         gc.id,
-        pm_application::goal_chat::AppendMessageRequest {
-            subject_id: subject,
+        CreateSubjectRequest {
+            derived_from_subject_id: None,
+            title: Some("Hidden side subject".to_string()),
+            description: None,
+            client_request_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let outcome = append_discussion_message(
+        pool,
+        &acting,
+        gc.id,
+        subject.subject_discussion_id,
+        AppendDiscussionMessageRequest {
             client_submission_id: Uuid::new_v4(),
             content: "隐藏侧讨论".to_string(),
             metadata: serde_json::json!({}),
@@ -201,7 +236,7 @@ async fn seed_hidden_side(pool: &PgPool, project_id: Uuid, owner: Uuid) -> (Uuid
         &acting,
         gc.id,
         pm_application::goal_chat::workspace::CreateOutputRequest {
-            source_subject_id: subject,
+            source_subject_id: subject.id,
             source_message_ids: vec![outcome.message.id],
             title: "隐藏的重要结论".to_string(),
             content: "隐藏的重要结论 的完整内容".to_string(),
@@ -213,7 +248,7 @@ async fn seed_hidden_side(pool: &PgPool, project_id: Uuid, owner: Uuid) -> (Uuid
     pm_application::goal_chat::workspace::retain_output(pool, &acting, gc.id, output.row.id)
         .await
         .unwrap();
-    (gc.id, subject, output.row.id)
+    (gc.id, subject.id, output.row.id)
 }
 
 async fn seed_other_owner(pool: &PgPool, team_id: Uuid) -> Uuid {
@@ -408,15 +443,23 @@ async fn cancel_preserves_history_and_outputs(pool: PgPool) {
     assert_eq!(body["goal_chat"]["status"], "cancelled");
 
     // ② 历史与成果仍在；终态后追加被拒。
+    let subject_discussion: Uuid = sqlx::query_scalar(
+        "SELECT subject_discussion_id FROM goal_chat.subject WHERE id = $1 AND goal_chat_id = $2",
+    )
+    .bind(subject)
+    .bind(gc)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let (status, msgs) = send(
         &pool,
         get(&format!(
-            "/v1/pm/goal-chats/{gc}/subjects/{subject}/messages"
+            "/v1/pm/goal-chats/{gc}/discussions/{subject_discussion}/timeline"
         )),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(msgs["items"].as_array().unwrap().len(), 1);
+    assert_eq!(msgs["entries"].as_array().unwrap().len(), 1);
     let (status, out) = send(
         &pool,
         get(&format!("/v1/pm/goal-chats/{gc}/outputs/{output}")),
@@ -427,9 +470,8 @@ async fn cancel_preserves_history_and_outputs(pool: PgPool) {
     let (status, _) = send(
         &pool,
         post_json(
-            &format!("/v1/pm/goal-chats/{gc}/messages"),
+            &format!("/v1/pm/goal-chats/{gc}/discussions/{subject_discussion}/messages"),
             serde_json::json!({
-                "subject_id": subject.to_string(),
                 "client_submission_id": Uuid::new_v4().to_string(),
                 "content": "终态后追加",
                 "metadata": {},

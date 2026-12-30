@@ -21,10 +21,14 @@ use pm_application::goal_chat::cognition::{
 use pm_application::goal_chat::domain_object::{
     get_domain_object, list_domain_objects, DomainObjectRef, DomainObjectScope, ResolverRegistry,
 };
+use pm_application::goal_chat::lifecycle::{cancel_goal_chat, complete_goal_chat};
 use pm_application::goal_chat::{
-    create_goal_chat, ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
+    ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
 };
+mod common;
+use common::goal_chat_v04::{append_user_message, create_goal_chat, AppendMessageRequest};
 use sqlx::PgPool;
+use std::time::Duration;
 use uuid::Uuid;
 
 /// 建项目 + 交互人类 principal（owning-Team 成员）+ Project-scoped Goal-chat。
@@ -68,7 +72,7 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
     )
     .await
     .unwrap();
-    (gc.id, gc.current_subject_id, acting)
+    (gc.id, gc.subject_id, acting)
 }
 
 /// 种子一条真实 delivery.requirement（验收 1/2 的权威来源）。
@@ -266,7 +270,7 @@ async fn cross_scope_fixture(pool: &PgPool, code: &str) -> CrossScopeFixture {
     .await;
     CrossScopeFixture {
         goal_chat_id: gc.id,
-        subject_id: gc.current_subject_id,
+        subject_id: gc.subject_id,
         acting,
         project_a: boot_a.project_id,
         requirement_a,
@@ -516,7 +520,7 @@ async fn product_scope_resolves_only_formally_linked_projects(pool: PgPool) {
         &pool,
         &f.acting,
         gc.id,
-        gc.current_subject_id,
+        gc.subject_id,
         &ref_of("delivery", "requirement", &f.requirement_a.to_string()),
     )
     .await;
@@ -524,11 +528,11 @@ async fn product_scope_resolves_only_formally_linked_projects(pool: PgPool) {
         &pool,
         &f.acting,
         gc.id,
-        gc.current_subject_id,
+        gc.subject_id,
         &ref_of("delivery", "requirement", &f.requirement_b.to_string()),
     )
     .await;
-    let view = list_domain_objects(&pool, &f.acting, gc.id, gc.current_subject_id, &registry)
+    let view = list_domain_objects(&pool, &f.acting, gc.id, gc.subject_id, &registry)
         .await
         .unwrap();
     for entry in &view.objects {
@@ -554,7 +558,7 @@ async fn product_scope_resolves_only_formally_linked_projects(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let view = list_domain_objects(&pool, &f.acting, gc.id, gc.current_subject_id, &registry)
+    let view = list_domain_objects(&pool, &f.acting, gc.id, gc.subject_id, &registry)
         .await
         .unwrap();
     let a_entry = view
@@ -785,6 +789,329 @@ async fn activation_is_idempotent_and_deactivate_keeps_row(pool: PgPool) {
     assert_eq!(snapshot.records.len(), 1);
     assert_eq!(snapshot.records[0].state, "inactive");
     assert_eq!(snapshot.integrity, "complete");
+}
+
+/// 两种 GoalChat 终态都禁止 Domain Object activate/deactivate 写入，且不改变既有记录。
+async fn assert_activation_writes_rejected_after_terminal(
+    pool: &PgPool,
+    fixture_code: &str,
+    terminal_status: &str,
+) {
+    let (gc, subject, acting) = fixture(pool, fixture_code).await;
+    let existing = activate_domain_object(
+        pool,
+        &acting,
+        gc,
+        subject,
+        ActivateDomainObjectRequest {
+            authority: "kb".to_string(),
+            object_type: "document".to_string(),
+            object_id: Uuid::new_v4().to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    match terminal_status {
+        "completed" => complete_goal_chat(pool, &acting, gc).await.unwrap(),
+        "cancelled" => cancel_goal_chat(pool, &acting, gc).await.unwrap(),
+        other => panic!("unsupported terminal status: {other}"),
+    };
+
+    let activate_err = activate_domain_object(
+        pool,
+        &acting,
+        gc,
+        subject,
+        ActivateDomainObjectRequest {
+            authority: "kb".to_string(),
+            object_type: "document".to_string(),
+            object_id: Uuid::new_v4().to_string(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        activate_err,
+        GoalChatError::Conflict("goal_chat_not_active")
+    ));
+
+    let deactivate_err = deactivate_domain_object(
+        pool,
+        &acting,
+        gc,
+        subject,
+        ActivateDomainObjectRequest {
+            authority: existing.r#ref.authority.clone(),
+            object_type: existing.r#ref.object_type.clone(),
+            object_id: existing.r#ref.object_id.clone(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        deactivate_err,
+        GoalChatError::Conflict("goal_chat_not_active")
+    ));
+
+    // 终态读取仍开放；两次被拒写入均不得改变原有 active 记录。
+    let snapshot = list_activations(pool, &acting, gc, subject).await.unwrap();
+    assert_eq!(snapshot.records.len(), 1);
+    assert_eq!(snapshot.records[0].state, "active");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn activation_writes_are_rejected_after_completed_and_cancelled(pool: PgPool) {
+    assert_activation_writes_rejected_after_terminal(&pool, "GC-DC-ACT-COMPLETE", "completed")
+        .await;
+    assert_activation_writes_rejected_after_terminal(&pool, "GC-DC-ACT-CANCEL", "cancelled").await;
+}
+
+/// 等待指定 PostgreSQL backend 持有的锁，检测限定当前测试数据库与真实阻塞关系。
+async fn wait_for_lock_waiter(pool: &PgPool, blocker_pid: i32) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity \
+                  WHERE datname = current_database() AND pid <> pg_backend_pid() \
+                    AND wait_event_type = 'Lock' \
+                    AND $1 = ANY(pg_blocking_pids(pid))",
+            )
+            .bind(blocker_pid)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("background service must wait on the expected PostgreSQL lock");
+}
+
+/// 终态服务通过公开 lifecycle API 持有 GoalChat 首锁时，激活必须等待并被拒。
+async fn assert_activation_waiting_behind_public_terminal_transition(
+    pool: &PgPool,
+    fixture_code: &str,
+    terminal_status: &'static str,
+) {
+    let (gc, subject, acting) = fixture(pool, fixture_code).await;
+    let submitted = append_user_message(
+        pool,
+        &acting,
+        gc,
+        AppendMessageRequest {
+            subject_id: subject,
+            client_submission_id: Uuid::new_v4(),
+            content: "terminal-race fixture".to_string(),
+            metadata: serde_json::json!({}),
+            attachments: serde_json::json!([]),
+        },
+    )
+    .await
+    .unwrap();
+
+    // 锁住 queued Execution。公开 lifecycle 服务先取得 GoalChat 锁，
+    // 随后在 terminalize_for_goal_chat 的 execution UPDATE 上等待此锁。
+    let mut execution_gate = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT id FROM goal_chat.execution \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(gc)
+    .bind(submitted.execution.id)
+    .fetch_one(&mut *execution_gate)
+    .await
+    .unwrap();
+    let gate_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *execution_gate)
+        .await
+        .unwrap();
+
+    let lifecycle_pool = pool.clone();
+    let lifecycle_acting = acting;
+    let lifecycle_task = tokio::spawn(async move {
+        match terminal_status {
+            "completed" => complete_goal_chat(&lifecycle_pool, &lifecycle_acting, gc).await,
+            "cancelled" => cancel_goal_chat(&lifecycle_pool, &lifecycle_acting, gc).await,
+            other => panic!("unsupported terminal status: {other}"),
+        }
+    });
+
+    // 公开 lifecycle 服务已取得 GoalChat 首锁，且确实被 execution gate 阻塞。
+    wait_for_lock_waiter(pool, gate_pid).await;
+    let lifecycle_pid: i32 = sqlx::query_scalar(
+        "SELECT pid FROM pg_stat_activity \
+          WHERE datname = current_database() AND wait_event_type = 'Lock' \
+            AND $1 = ANY(pg_blocking_pids(pid)) \
+            AND query LIKE 'UPDATE goal_chat.execution%' \
+          LIMIT 1",
+    )
+    .bind(gate_pid)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    // 激活走真实应用路径；它必须被公开 lifecycle 事务持有的 GoalChat 锁阻塞。
+    let activation_pool = pool.clone();
+    let activation_task = tokio::spawn(async move {
+        activate_domain_object(
+            &activation_pool,
+            &acting,
+            gc,
+            subject,
+            ActivateDomainObjectRequest {
+                authority: "kb".to_string(),
+                object_type: "document".to_string(),
+                object_id: Uuid::new_v4().to_string(),
+            },
+        )
+        .await
+    });
+    wait_for_lock_waiter(pool, lifecycle_pid).await;
+
+    // 释放 Execution gate：公开 lifecycle API 完成终态化并提交；
+    // 激活随后取得 GoalChat 锁，必须观察到终态并返回 409。
+    execution_gate.commit().await.unwrap();
+    lifecycle_task.await.unwrap().unwrap();
+    let err = activation_task.await.unwrap().unwrap_err();
+    assert!(matches!(
+        err,
+        GoalChatError::Conflict("goal_chat_not_active")
+    ));
+
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(gc)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(status, terminal_status);
+
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM goal_chat.subject_domain_object_activation \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND subject_id = $3",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(gc)
+    .bind(subject)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, 0, "公开终态服务提交后等待中的激活不得落库");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn activation_waiting_behind_public_terminal_transition_is_rejected(pool: PgPool) {
+    assert_activation_waiting_behind_public_terminal_transition(
+        &pool,
+        "GC-DC-ACT-RACE-COMPLETE",
+        "completed",
+    )
+    .await;
+    assert_activation_waiting_behind_public_terminal_transition(
+        &pool,
+        "GC-DC-ACT-RACE-CANCEL",
+        "cancelled",
+    )
+    .await;
+}
+
+/// 激活先取得 GoalChat 锁并在激活行上等待时，公开 complete 服务必须排队在其后。
+#[sqlx::test(migrations = "../../migrations")]
+async fn activation_commits_before_public_terminal_transition_waiting_on_goal_chat_lock(
+    pool: PgPool,
+) {
+    let (gc, subject, acting) = fixture(&pool, "GC-DC-ACT-RACE-A-FIRST").await;
+    let request = ActivateDomainObjectRequest {
+        authority: "kb".to_string(),
+        object_type: "document".to_string(),
+        object_id: Uuid::new_v4().to_string(),
+    };
+    let existing = activate_domain_object(&pool, &acting, gc, subject, request)
+        .await
+        .unwrap();
+
+    // 锁住既有 activation 行。第二次 activate 会先取得 GoalChat 锁，
+    // 然后在 ON CONFLICT 更新该行时等待此 gate。
+    let mut activation_gate = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT authority FROM goal_chat.subject_domain_object_activation \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND subject_id = $3 \
+            AND authority = $4 AND object_type = $5 AND object_id = $6 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(gc)
+    .bind(subject)
+    .bind(&existing.r#ref.authority)
+    .bind(&existing.r#ref.object_type)
+    .bind(&existing.r#ref.object_id)
+    .fetch_one(&mut *activation_gate)
+    .await
+    .unwrap();
+    let gate_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *activation_gate)
+        .await
+        .unwrap();
+
+    let activation_pool = pool.clone();
+    let activation_acting = acting;
+    let activation_request = ActivateDomainObjectRequest {
+        authority: existing.r#ref.authority.clone(),
+        object_type: existing.r#ref.object_type.clone(),
+        object_id: existing.r#ref.object_id.clone(),
+    };
+    let activation_task = tokio::spawn(async move {
+        activate_domain_object(
+            &activation_pool,
+            &activation_acting,
+            gc,
+            subject,
+            activation_request,
+        )
+        .await
+    });
+    wait_for_lock_waiter(&pool, gate_pid).await;
+    let activation_pid: i32 = sqlx::query_scalar(
+        "SELECT pid FROM pg_stat_activity \
+          WHERE datname = current_database() AND wait_event_type = 'Lock' \
+            AND $1 = ANY(pg_blocking_pids(pid)) \
+            AND query LIKE 'INSERT INTO goal_chat.subject_domain_object_activation%' \
+          LIMIT 1",
+    )
+    .bind(gate_pid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let lifecycle_pool = pool.clone();
+    let lifecycle_task =
+        tokio::spawn(async move { complete_goal_chat(&lifecycle_pool, &acting, gc).await });
+    wait_for_lock_waiter(&pool, activation_pid).await;
+
+    // 释放激活行：激活先提交，complete 随后获得 GoalChat 锁并完成终态化。
+    activation_gate.commit().await.unwrap();
+    let activated = activation_task.await.unwrap().unwrap();
+    assert_eq!(activated.state, "active");
+    lifecycle_task.await.unwrap().unwrap();
+
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(gc)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "completed");
+    let snapshot = list_activations(&pool, &acting, gc, subject).await.unwrap();
+    assert_eq!(snapshot.records.len(), 1);
+    assert_eq!(snapshot.records[0].state, "active");
 }
 
 // ───────────────────────────── 列表（验收 1/12）

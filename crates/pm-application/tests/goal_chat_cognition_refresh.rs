@@ -19,8 +19,12 @@ use pm_application::goal_chat::refresh::{
     claim_next_cognition_refresh, request_cognition_refresh, run_cognition_refresh,
 };
 use pm_application::goal_chat::{
-    append_user_message, create_goal_chat, fork_subject, ActingPrincipal, AppendMessageRequest,
-    CreateGoalChatRequest, ForkSubjectRequest, GoalChatError, OwnerScope,
+    ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
+};
+mod common;
+use common::goal_chat_v04::{
+    append_user_message, create_derived_subject, create_goal_chat, AppendMessageRequest,
+    CreateDerivedSubjectRequest,
 };
 use sqlx::{Acquire, PgPool};
 use uuid::Uuid;
@@ -66,50 +70,34 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
     )
     .await
     .unwrap();
-    (gc.id, gc.current_subject_id, acting)
+    (gc.id, gc.subject_id, acting)
 }
 
-/// Parent → (ChildA, ChildB)：先在 Parent 追加一条用户消息作 fork 锚点。
-async fn fork_two_children(
+/// Parent → (ChildA, ChildB)：只建立 Subject 派生关系，不复制历史消息。
+async fn create_two_derived_subjects(
     pool: &PgPool,
     acting: &ActingPrincipal<'_>,
     gc: Uuid,
     parent: Uuid,
 ) -> (Uuid, Uuid) {
-    let anchor = append_user_message(
+    let child_a = create_derived_subject(
         pool,
         acting,
         gc,
-        AppendMessageRequest {
-            subject_id: parent,
-            client_submission_id: Uuid::new_v4(),
-            content: "父主题讨论锚点".to_string(),
-            metadata: serde_json::json!({}),
-            attachments: serde_json::json!([]),
-        },
-    )
-    .await
-    .unwrap();
-    let child_a = fork_subject(
-        pool,
-        acting,
-        gc,
-        ForkSubjectRequest {
-            parent_subject_id: parent,
-            fork_message_id: anchor.message.id,
+        CreateDerivedSubjectRequest {
+            derived_from_subject_id: parent,
             title: Some("ChildA".to_string()),
             description: None,
         },
     )
     .await
     .unwrap();
-    let child_b = fork_subject(
+    let child_b = create_derived_subject(
         pool,
         acting,
         gc,
-        ForkSubjectRequest {
-            parent_subject_id: parent,
-            fork_message_id: anchor.message.id,
+        CreateDerivedSubjectRequest {
+            derived_from_subject_id: parent,
             title: Some("ChildB".to_string()),
             description: None,
         },
@@ -254,7 +242,7 @@ async fn refresh_record(
 #[sqlx::test(migrations = "../../migrations")]
 async fn refresh_updates_only_current_subject(pool: PgPool) {
     let (gc, parent, acting) = fixture(&pool, "GC-CR-ISO").await;
-    let (child_a, child_b) = fork_two_children(&pool, &acting, gc, parent).await;
+    let (child_a, child_b) = create_two_derived_subjects(&pool, &acting, gc, parent).await;
     let parent_v = seed_digest(&pool, acting.tenant_id, gc, parent, "parent").await;
     let child_a_v = seed_digest(&pool, acting.tenant_id, gc, child_a, "childA").await;
     let child_b_v = seed_digest(&pool, acting.tenant_id, gc, child_b, "childB").await;
@@ -690,7 +678,7 @@ async fn refresh_on_completed_goal_chat_fails_cleanly(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    // 建单在终态聚合上直接拒绝（fork_subject 同款 409 语义；不产生滞留单）。
+    // 建单在终态聚合上直接拒绝（create_derived_subject 同款 409 语义；不产生滞留单）。
     let err = request_cognition_refresh(&pool, &acting, gc, subject)
         .await
         .unwrap_err();
@@ -1261,7 +1249,7 @@ async fn cross_project_object_never_leaks_into_refresh_payload(pool: PgPool) {
     .await
     .unwrap();
     let gc = gc_view.id;
-    let subject = gc_view.current_subject_id;
+    let subject = gc_view.subject_id;
     seed_digest(&pool, acting.tenant_id, gc, subject, "base").await;
 
     let req_a = Uuid::new_v4();
@@ -1465,7 +1453,7 @@ async fn stale_leaked_previous_version_is_never_propagated(pool: PgPool) {
     .await
     .unwrap();
     let gc = gc_view.id;
-    let subject = gc_view.current_subject_id;
+    let subject = gc_view.subject_id;
     seed_digest(&pool, acting.tenant_id, gc, subject, "base").await;
 
     let req_a = Uuid::new_v4();

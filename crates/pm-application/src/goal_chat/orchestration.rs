@@ -44,7 +44,7 @@ pub const TEAM_SYSTEM_PROMPT: &str = r#"你是一个固定软件团队的统一�
 {
   "reply": "给用户的统一团队回复（markdown）",
   "goal_proposals": [ {"title": str|null, "description": str|null, "background": str|null, "expected_outcome": str|null} ],
-  "subject_suggestions": [ {"action": "create"|"fork", "title": str, "fork_message_sequence": int|null, "reason": str} ],
+  "subject_suggestions": [ {"action": "create"|"derive", "title": str, "derived_from_subject_id": uuid|null, "reason": str} ],
   "output_drafts": [ {"title": str, "content": str, "maturity": "draft"|"confirmed", "source_message_ids": [uuid...] } ],
   "retain_action": null 或 {"title": str, "content": str, "maturity": "draft"|"confirmed", "source_message_ids": [uuid...]},
   "discovery_query": null 或 "需要查找历史成果时的简短搜索词（此时 reply 置空字符串等待结果注入）",
@@ -273,26 +273,6 @@ pub async fn run_execution(
     run_single_lead_execution(pool, claimed, meta, model).await
 }
 
-/// 可见历史渲染（single_lead 与成员流共用同一格式；空历史占位一致）。
-fn render_history_block(history: &[MessageView]) -> String {
-    let mut rendered = String::with_capacity(4_096);
-    for message in history {
-        let speaker = if message.speaker == "user" {
-            "用户"
-        } else {
-            "团队"
-        };
-        rendered.push_str(&format!(
-            "[seq {}][id {}][{}] {}\n",
-            message.sequence, message.id, speaker, message.content
-        ));
-    }
-    if rendered.is_empty() {
-        rendered.push_str("（该主题尚无可见历史）\n");
-    }
-    rendered
-}
-
 async fn run_single_lead_execution(
     pool: &PgPool,
     claimed: &super::execution::ClaimedExecution,
@@ -303,17 +283,26 @@ async fn run_single_lead_execution(
     // 不使用任何"UI 当前 Subject"）。历史截断：最近 40 条（T0-2 修复后语义），
     // 符合 Alpha 上下文纪律（设计基线 §2.6：讨论历史是来源记录，不要求全部
     // 历史进上下文）。
-    let history = super::visible_history_rows(
+    let history = super::discussion::visible_discussion_history_rows(
         pool,
         claimed.tenant_id,
         claimed.goal_chat_id,
-        claimed.source_subject_id,
-        None,
+        &claimed.source_discussion_kind,
+        claimed.source_discussion_id,
+        claimed.context_sequence,
         40,
-        true,
     )
     .await?;
-    let rendered = render_history_block(&history);
+    let rendered = super::discussion::render_discussion_context(
+        pool,
+        claimed.tenant_id,
+        claimed.goal_chat_id,
+        &claimed.source_discussion_kind,
+        claimed.source_discussion_id,
+        claimed.context_sequence,
+        40,
+    )
+    .await?;
     let turns = vec![
         ModelTurn {
             role: "system".to_string(),
@@ -322,7 +311,7 @@ async fn run_single_lead_execution(
         ModelTurn {
             role: "user".to_string(),
             content: format!(
-                "当前讨论的可见历史如下（每行 [seq 序号][id uuid][发言人] 正文）。\n\n{rendered}\n请按系统提示输出 JSON envelope。"
+                "当前讨论统一时间线如下（包含消息和显式持久引用）。\n\n{rendered}\n请按系统提示输出 JSON envelope。"
             ),
         },
     ];
@@ -378,8 +367,11 @@ async fn run_single_lead_execution(
     let base_manifest =
         |phase: &'static str, discovery: Option<&Vec<super::discovery::DiscoveryItem>>| {
             serde_json::json!({
-                "context_source": "subject_visible_history_resolver",
-                "subject_id": claimed.source_subject_id,
+                "context_source": "discussion_timeline_with_persistent_references",
+                "discussion_kind": claimed.source_discussion_kind,
+                "discussion_id": claimed.source_discussion_id,
+                "subject_id": if claimed.source_subject_id.is_nil() { serde_json::Value::Null } else { serde_json::json!(claimed.source_subject_id) },
+                "rendered_timeline_context": rendered,
                 "visible_history": history.iter().map(|m| serde_json::json!({
                     "sequence": m.sequence,
                     "message_id": m.id,
@@ -427,6 +419,12 @@ async fn run_single_lead_execution(
             .await
             .map_err(map_fencing)?;
             let mut envelope = parse_envelope(&raw, claimed.source_subject_id);
+            if claimed.source_discussion_kind == "goal" {
+                // GoalDiscussion has no Subject owner; Subject-only cognition and
+                // Subject-provenance Output actions are not applied to this history.
+                envelope.retain_action = None;
+                envelope.cognition_digest = None;
+            }
 
             // ④b 受控发现轮（至多一轮）：reply 为空且 discovery_query 非空时，
             // 以消息主体的当前资格执行授权发现（OUT-03 同口径请求时检查），
@@ -516,6 +514,10 @@ async fn run_single_lead_execution(
                     .await
                     .map_err(map_fencing)?;
                     envelope = parse_envelope(&raw2, claimed.source_subject_id);
+                    if claimed.source_discussion_kind == "goal" {
+                        envelope.retain_action = None;
+                        envelope.cognition_digest = None;
+                    }
                 }
             }
             if envelope.reply.trim().is_empty() {
@@ -851,12 +853,17 @@ async fn audit_member_tx(
 fn member_manifest_json(
     claimed: &super::execution::ClaimedExecution,
     history: &[MessageView],
+    timeline_context: &str,
     phase: &'static str,
     extra: serde_json::Value,
 ) -> serde_json::Value {
     serde_json::json!({
-        "context_source": "subject_visible_history_resolver",
-        "subject_id": claimed.source_subject_id,
+        "context_source": "discussion_timeline_with_persistent_references",
+        "discussion_kind": claimed.source_discussion_kind,
+        "discussion_id": claimed.source_discussion_id,
+        "context_sequence": claimed.context_sequence,
+        "subject_id": if claimed.source_subject_id.is_nil() { serde_json::Value::Null } else { serde_json::json!(claimed.source_subject_id) },
+        "rendered_timeline_context": timeline_context,
         "visible_history": history.iter().map(|m| serde_json::json!({
             "sequence": m.sequence,
             "message_id": m.id,
@@ -884,7 +891,17 @@ async fn append_member_manifest(
     latency_ms: Option<i64>,
     budget_floor: Option<i64>,
 ) -> Result<Option<(Uuid, i32, chrono::DateTime<chrono::Utc>)>, GoalChatError> {
-    let manifest = member_manifest_json(claimed, history, phase, extra);
+    let timeline_context = super::discussion::render_discussion_context(
+        pool,
+        claimed.tenant_id,
+        claimed.goal_chat_id,
+        &claimed.source_discussion_kind,
+        claimed.source_discussion_id,
+        claimed.context_sequence,
+        40,
+    )
+    .await?;
+    let manifest = member_manifest_json(claimed, history, &timeline_context, phase, extra);
     // N-01：budget_floor = Some(floor) 时走预算门控落账（member 任务体并发
     // 面）；Ok(None) = 预算止步，由调用方按 §10.4 call_budget_exhausted 处理。
     // plan（顺序段）/synthesis（豁免段）/single_lead 传 None，行为不变。
@@ -1020,17 +1037,26 @@ pub async fn run_member_execution(
     }
 
     // ① 可见历史 + 归属/目录（plan 与成员/汇总共用同一渲染）。
-    let history = super::visible_history_rows(
+    let history = super::discussion::visible_discussion_history_rows(
         pool,
         claimed.tenant_id,
         claimed.goal_chat_id,
-        claimed.source_subject_id,
-        None,
+        &claimed.source_discussion_kind,
+        claimed.source_discussion_id,
+        claimed.context_sequence,
         40,
-        true,
     )
     .await?;
-    let history_block = render_history_block(&history);
+    let history_block = super::discussion::render_discussion_context(
+        pool,
+        claimed.tenant_id,
+        claimed.goal_chat_id,
+        &claimed.source_discussion_kind,
+        claimed.source_discussion_id,
+        claimed.context_sequence,
+        40,
+    )
+    .await?;
     let owner = member::fetch_owner_context(pool, claimed.tenant_id, claimed.goal_chat_id).await?;
     let catalog = member::fetch_member_catalog(pool).await?;
 
@@ -1043,7 +1069,7 @@ pub async fn run_member_execution(
         ModelTurn {
             role: "user".to_string(),
             content: format!(
-                "当前讨论的可见历史如下（每行 [seq 序号][id uuid][发言人] 正文）。\n\n{history_block}\n请输出协作计划 JSON。"
+                "当前讨论统一时间线如下（包含消息和显式持久引用）。\n\n{history_block}\n请输出协作计划 JSON。"
             ),
         },
     ];
@@ -1393,7 +1419,7 @@ pub async fn run_member_execution(
         ModelTurn {
             role: "user".to_string(),
             content: format!(
-                "当前讨论的可见历史如下（每行 [seq 序号][id uuid][发言人] 正文）。\n\n{history_block}\n\n成员协作结果如下（授权范围内；仅作你的汇总输入）：\n{results_block}\n请基于以上结果输出最终 JSON envelope（reply 必须非空）。"
+                "当前讨论统一时间线如下（包含消息和显式持久引用）。\n\n{history_block}\n\n成员协作结果如下（授权范围内；仅作你的汇总输入）：\n{results_block}\n请基于以上结果输出最终 JSON envelope（reply 必须非空）。"
             ),
         },
     ];
@@ -1492,6 +1518,16 @@ async fn run_single_member_task(
     lease_alive: &std::sync::atomic::AtomicBool,
 ) -> Result<(), GoalChatError> {
     // 成员调用（尝试 ≤2：解析失败修正重试；transient 退避 2s 后重试）。
+    let discussion_context = super::discussion::render_discussion_context(
+        pool,
+        claimed.tenant_id,
+        claimed.goal_chat_id,
+        &claimed.source_discussion_kind,
+        claimed.source_discussion_id,
+        claimed.context_sequence,
+        40,
+    )
+    .await?;
     let contract_row = catalog
         .iter()
         .find(|c| c.member_key == row.member_key)
@@ -1534,8 +1570,7 @@ async fn run_single_member_task(
         ModelTurn {
             role: "user".to_string(),
             content: format!(
-                "当前讨论的可见历史如下（每行 [seq 序号][id uuid][发言人] 正文）。\n\n{}{upstream_block}\n请按系统提示输出 JSON。",
-                render_history_block(history)
+                "当前讨论统一时间线如下（包含消息和显式持久引用）。\n\n{discussion_context}{upstream_block}\n请按系统提示输出 JSON。"
             ),
         },
     ];

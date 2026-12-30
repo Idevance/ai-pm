@@ -1,4 +1,5 @@
--- 0087：产品级 Visualizations 存储（DEV-TASK-183 Phase B）
+-- 0088：产品级 Visualizations 存储（DEV-TASK-183 Phase B）
+-- 版本号由 master 的 0087 顺延：目标分支已占用 0087 作为 V0.4 GoalChat greenfield 迁移。
 --
 -- 口径（docs/设计/产品级Visualizations-服务调用图-设计候选-V0.1.md）：
 --   - 产品级产物独立存于 viz.product_artifact，仅带 product_id，不带 project_id；

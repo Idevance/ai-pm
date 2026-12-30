@@ -5,14 +5,20 @@
 //! 一条用户消息（queued Execution），再驱动本模块的机制函数。
 
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
+use pm_application::goal_chat::discussion::{
+    self, CreateContextReferenceRequest, CreateSubjectRequest,
+};
 use pm_application::goal_chat::execution::{
     self, FailureDisposition, FencingError, FinalReply, LEASE_SECS,
 };
 use pm_application::goal_chat::workspace;
 use pm_application::goal_chat::{
-    append_user_message, create_goal_chat, fork_subject, list_subject_messages, select_subject,
-    ActingPrincipal, AppendMessageRequest, CreateGoalChatRequest, ForkSubjectRequest,
-    GoalChatError, OwnerScope,
+    ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
+};
+mod common;
+use common::goal_chat_v04::{
+    append_user_message, create_derived_subject, create_goal_chat, list_subject_messages,
+    AppendMessageRequest, CreateDerivedSubjectRequest,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -58,7 +64,7 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
     )
     .await
     .unwrap();
-    (gc.id, gc.current_subject_id, acting)
+    (gc.id, gc.subject_id, acting)
 }
 
 /// 提交一条用户消息，返回 (message_id, execution_id)。
@@ -801,13 +807,12 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
     .unwrap();
 
     // ② 同一 Parent 派生两个 Child（A、B 均 @M1）。
-    let child_a = fork_subject(
+    let child_a = create_derived_subject(
         &pool,
         &acting,
         gc,
-        ForkSubjectRequest {
-            parent_subject_id: root,
-            fork_message_id: m1,
+        CreateDerivedSubjectRequest {
+            derived_from_subject_id: root,
             title: Some("方向A".to_string()),
             description: None,
         },
@@ -815,13 +820,12 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
     .await
     .unwrap();
     let child_a = child_a.id;
-    let child_b = fork_subject(
+    let child_b = create_derived_subject(
         &pool,
         &acting,
         gc,
-        ForkSubjectRequest {
-            parent_subject_id: root,
-            fork_message_id: m1,
+        CreateDerivedSubjectRequest {
+            derived_from_subject_id: root,
             title: Some("方向B".to_string()),
             description: None,
         },
@@ -831,7 +835,6 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
     let child_b = child_b.id;
 
     // ③ Child A 上启动 Execution（queued → running）。
-    select_subject(&pool, &acting, gc, child_a).await.unwrap();
     let (ma1, e_a) = submit_message(&pool, &acting, gc, child_a).await;
     let claimed_a = execution::claim_next(&pool, "worker-a", 10).await.unwrap();
     assert_eq!(claimed_a.len(), 1);
@@ -840,21 +843,19 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
     // E-1：已启动 Execution 绑定原始 SourceSubjectId。
     assert_eq!(ca.source_subject_id, child_a);
 
-    // E-2：Execution 运行中用户切换 CurrentSubjectId → 合法且不影响执行上下文。
-    select_subject(&pool, &acting, gc, root).await.unwrap();
-    let current = sqlx::query_scalar::<_, Uuid>(
-        "SELECT current_subject_id FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
+    // E-2：V0.4 不存在 CurrentSubject 指针；Execution 固定绑定创建时的 SubjectDiscussion。
+    let child_a_discussion: Uuid = sqlx::query_scalar(
+        "SELECT subject_discussion_id FROM goal_chat.subject \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
     )
     .bind(acting.tenant_id)
     .bind(gc)
+    .bind(child_a)
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(current, root, "切换应生效");
-    assert_eq!(
-        ca.source_subject_id, child_a,
-        "切换不得改写已启动 Execution 的源 Subject"
-    );
+    assert_eq!(ca.source_subject_id, child_a);
+    assert_eq!(ca.source_discussion_id, child_a_discussion);
 
     // ④ finalize（此刻 current=root）：回复与 digest 仍归属源 Subject A；
     // 自然语言保留动作在该事务内创建+保留 A 的 Output。
@@ -929,7 +930,6 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
     assert_eq!(output_total, 1, "派生后全库仍只有 A 自己的成果，无复制");
 
     // D-3：兄弟 B 自己的 digest 写入不覆盖 A、不回写 Root。
-    select_subject(&pool, &acting, gc, child_b).await.unwrap();
     let (_mb1, _e_b) = submit_message(&pool, &acting, gc, child_b).await;
     let claimed_b = execution::claim_next(&pool, "worker-a", 10).await.unwrap();
     assert_eq!(claimed_b.len(), 1);
@@ -982,34 +982,79 @@ async fn switch_during_running_execution_and_sibling_isolation(pool: PgPool) {
 // ───────────────────────── T0 缺陷修复验收（DEV-TASK-168 设计 §2.3）─────────────────────────
 
 /// 直插一条可见历史 user 消息（绕过服务层串行约束，只为构造窗口用例）。
+/// 0089 起 chk_message_speaker_kind 要求 user 消息持久化 execution_id，
+/// 因此同一事务内补插一条已完成状态的历史 Execution（非 active，不占用
+/// uq_execution_one_active_per_discussion）。
 async fn insert_history_message(
     pool: &sqlx::PgPool,
     tenant_id: Uuid,
     goal_chat_id: Uuid,
-    conversation_id: Uuid,
+    discussion_id: Uuid,
     subject_id: Uuid,
     principal_id: Uuid,
     sequence: i64,
 ) {
-    sqlx::query(
-        "INSERT INTO goal_chat.message \
-           (tenant_id, goal_chat_id, conversation_id, subject_id, sequence, speaker, \
-            message_kind, content, metadata, attachments, actor_principal_id, \
-            client_submission_id, request_payload_fingerprint) \
-         VALUES ($1, $2, $3, $4, $5, 'user', 'user', $6, '{}'::jsonb, '[]'::jsonb, $7, $8, $9)",
+    let message_id = Uuid::new_v4();
+    let entry_id = Uuid::new_v4();
+    let execution_id = Uuid::new_v4();
+    // timeline -> message 的外键为 INITIALLY DEFERRED，两条写入必须在同一事务内提交。
+    let mut tx = pool.begin().await.unwrap();
+    let allocated: i64 = sqlx::query_scalar(
+        "SELECT goal_chat.append_discussion_timeline_entry( \
+            $1, $2, $3, 'subject', $4, 'message', $5, NULL)",
     )
+    .bind(entry_id)
     .bind(tenant_id)
     .bind(goal_chat_id)
-    .bind(conversation_id)
-    .bind(subject_id)
+    .bind(discussion_id)
+    .bind(message_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(allocated, sequence);
+
+    sqlx::query(
+        "INSERT INTO goal_chat.message \
+           (id, tenant_id, goal_chat_id, subject_discussion_id, \
+            timeline_discussion_kind, timeline_discussion_id, timeline_entry_id, sequence, \
+            speaker, message_kind, content, metadata, attachments, actor_principal_id, \
+            client_submission_id, request_payload_fingerprint, execution_id) \
+         VALUES ($1, $2, $3, $4, 'subject', $5, $6, $7, 'user', 'user', $8, \
+                 '{}'::jsonb, '[]'::jsonb, $9, $10, $11, $12)",
+    )
+    .bind(message_id)
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .bind(discussion_id)
+    .bind(discussion_id)
+    .bind(entry_id)
     .bind(sequence)
     .bind(format!("历史消息 {sequence}"))
     .bind(principal_id)
     .bind(Uuid::new_v4())
     .bind(vec![0u8; 32])
-    .execute(pool)
+    .bind(execution_id)
+    .execute(&mut *tx)
     .await
     .unwrap();
+
+    sqlx::query(
+        "INSERT INTO goal_chat.execution \
+           (id, tenant_id, goal_chat_id, source_message_id, source_message_kind, \
+            source_discussion_kind, source_discussion_id, source_subject_discussion_id, \
+            context_sequence, status, finished_at) \
+         VALUES ($1, $2, $3, $4, 'user', 'subject', $5, $5, $6, 'completed', now())",
+    )
+    .bind(execution_id)
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .bind(message_id)
+    .bind(discussion_id)
+    .bind(sequence)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
 }
 
 fn stub_meta() -> pm_application::goal_chat::orchestration::ModelMeta {
@@ -1055,11 +1100,13 @@ impl pm_application::goal_chat::orchestration::TeamReplyModel for TurnCapturingM
 async fn visible_history_window_takes_latest_40(pool: sqlx::PgPool) {
     let (gc, subject, acting) = fixture(&pool, "GC-T0-WIN").await;
     let tenant = pm_domain::SYSTEM_TENANT;
-    let conversation_id: Uuid = sqlx::query_scalar(
-        "SELECT id FROM goal_chat.main_conversation WHERE tenant_id = $1 AND goal_chat_id = $2",
+    let discussion_id: Uuid = sqlx::query_scalar(
+        "SELECT subject_discussion_id FROM goal_chat.subject \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
     )
     .bind(tenant)
     .bind(gc)
+    .bind(subject)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -1068,21 +1115,13 @@ async fn visible_history_window_takes_latest_40(pool: sqlx::PgPool) {
             &pool,
             tenant,
             gc,
-            conversation_id,
+            discussion_id,
             subject,
             acting.principal_id,
             seq,
         )
         .await;
     }
-    // 直插绕过了服务层序列分配，同步 next_sequence 计数器（uq_message_sequence 以会话为界）。
-    sqlx::query("UPDATE goal_chat.main_conversation SET next_sequence = 45 WHERE tenant_id = $1 AND goal_chat_id = $2")
-        .bind(tenant)
-        .bind(gc)
-        .execute(&pool)
-        .await
-        .unwrap();
-
     let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let model = TurnCapturingModel {
         captured: captured.clone(),
@@ -1226,4 +1265,88 @@ async fn fail_execution_rejects_expired_lease(pool: sqlx::PgPool) {
     assert_eq!(status, "running");
     assert_eq!(code, None);
     assert!(has_hash);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn execution_context_sequence_excludes_references_added_after_submission(pool: PgPool) {
+    let (gc, target_subject, acting) = fixture(&pool, "GC-EXEC-CONTEXT-SNAPSHOT").await;
+    let (source_subject, _) = discussion::create_subject(
+        &pool,
+        &acting,
+        gc,
+        CreateSubjectRequest {
+            derived_from_subject_id: Some(target_subject),
+            title: Some("Reference source".to_string()),
+            description: None,
+            client_request_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let (_target_message_id, target_execution_id) =
+        submit_message(&pool, &acting, gc, target_subject).await;
+    let (source_message_id, _source_execution_id) =
+        submit_message(&pool, &acting, gc, source_subject.id).await;
+
+    let target_discussion_id: Uuid = sqlx::query_scalar(
+        "SELECT subject_discussion_id FROM goal_chat.subject \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+    )
+    .bind(acting.tenant_id)
+    .bind(gc)
+    .bind(target_subject)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let reference = discussion::create_context_reference(
+        &pool,
+        &acting,
+        gc,
+        target_discussion_id,
+        CreateContextReferenceRequest { source_message_id },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reference.sequence, 2,
+        "reference follows the submitted user message"
+    );
+
+    let claimed = execution::claim_next(&pool, "snapshot-worker", 10)
+        .await
+        .unwrap();
+    let target_claim = claimed
+        .iter()
+        .find(|item| item.execution_id == target_execution_id)
+        .expect("target execution should be claimable");
+    assert_eq!(target_claim.context_sequence, 1);
+
+    let frozen_context = discussion::render_discussion_context(
+        &pool,
+        acting.tenant_id,
+        gc,
+        "subject",
+        target_discussion_id,
+        target_claim.context_sequence,
+        40,
+    )
+    .await
+    .unwrap();
+    assert!(frozen_context.contains("触发执行"));
+    assert!(!frozen_context.contains("[显式引用]"));
+
+    let current_context = discussion::render_discussion_context(
+        &pool,
+        acting.tenant_id,
+        gc,
+        "subject",
+        target_discussion_id,
+        reference.sequence,
+        40,
+    )
+    .await
+    .unwrap();
+    assert!(current_context.contains("[显式引用]"));
 }

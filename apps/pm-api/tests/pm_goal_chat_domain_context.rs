@@ -105,7 +105,16 @@ async fn fixture(pool: &PgPool, code: &str) -> Fixture {
     .await;
     assert_eq!(status, StatusCode::CREATED, "body: {body}");
     let goal_chat_id: Uuid = body["goal_chat"]["id"].as_str().unwrap().parse().unwrap();
-    let subject_id: Uuid = body["goal_chat"]["current_subject_id"]
+    let (subject_status, subject_body) = send(
+        pool,
+        post_json(
+            &format!("/v1/pm/goal-chats/{goal_chat_id}/subjects"),
+            serde_json::json!({"title": "Domain context subject"}),
+        ),
+    )
+    .await;
+    assert_eq!(subject_status, StatusCode::CREATED, "body: {subject_body}");
+    let subject_id: Uuid = subject_body["subject"]["id"]
         .as_str()
         .unwrap()
         .parse()

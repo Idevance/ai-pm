@@ -19,9 +19,10 @@ use pm_application::goal_chat::orchestration::{
     TeamReplyModel,
 };
 use pm_application::goal_chat::{
-    append_user_message, create_goal_chat, ActingPrincipal, AppendMessageRequest,
-    CreateGoalChatRequest, GoalChatError, OwnerScope,
+    ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
 };
+mod common;
+use common::goal_chat_v04::{append_user_message, create_goal_chat, AppendMessageRequest};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -70,7 +71,7 @@ async fn fixture(pool: &PgPool, code: &str) -> (Uuid, Uuid, ActingPrincipal<'sta
     )
     .await
     .unwrap();
-    (gc.id, gc.current_subject_id, acting)
+    (gc.id, gc.subject_id, acting)
 }
 
 async fn submit_message(
@@ -1359,7 +1360,7 @@ async fn product_fixture(
     )
     .await
     .unwrap();
-    (gc.id, gc.current_subject_id, product_id, acting)
+    (gc.id, gc.subject_id, product_id, acting)
 }
 
 /// R-07（矩阵 9）：stub 注入 usage → plan/member/synthesis 三行 manifest 与
