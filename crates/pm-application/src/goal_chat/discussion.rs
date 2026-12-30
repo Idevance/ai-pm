@@ -396,6 +396,17 @@ pub async fn create_subject(
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(row) = existing {
+            // 重放必须绑定请求内容（F-02）：作用域（tenant/goal_chat）由本查询
+            // 的 WHERE 限定；语义字段逐一比对——任何字段不同都是新请求复用旧
+            // 键，显式幂等冲突，绝不静默返回他人请求的 Subject。title 与落库
+            // 归一化一致按 trim 比对。
+            let replay_title = req.title.as_ref().map(|value| value.trim().to_string());
+            if row.derived_from_subject_id != req.derived_from_subject_id
+                || row.title != replay_title
+                || row.description != req.description
+            {
+                return Err(GoalChatError::Conflict("idempotency_conflict"));
+            }
             tx.commit().await?;
             return Ok((row.into(), true));
         }

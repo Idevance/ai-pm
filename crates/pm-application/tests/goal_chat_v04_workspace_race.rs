@@ -1,0 +1,604 @@
+//! DEV-TASK-176 / PR #95 独立评审 F-01 整改回归。
+//!
+//! Workspace Active-only 写操作必须在**同一事务内**先锁 GoalChat 行、从锁定行
+//! 读 status 再写入——否则与 lifecycle 终态迁移（同一锁序）存在竞态窗口：迁移
+//! 事务 A 锁行并终态化，写事务 B 在锁外预检 active 后仍能穿过窗口写入。
+//!
+//! 本文件用真实 PostgreSQL 行锁交错验证：事务 A 锁行 + 写入终态（不提交）→
+//! 事务 B（服务入口写操作）在行锁上等待 → A 提交 → B 从锁定行读到终态并以
+//! `goal_chat_not_active` 拒绝 → B 不得写入任何 Workspace 数据。
+//! 等待同步采用数据库可见的锁协调（pg_stat_activity 观察真实 Lock 等待），
+//! 不以任意 sleep 作为同步依据。
+
+use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
+use pm_application::goal_chat::lifecycle::cancel_goal_chat;
+use pm_application::goal_chat::workspace::{
+    confirm_goal, create_goal, create_output, update_goal, update_output, CreateOutputRequest,
+    UpdateOutputRequest, UpsertGoalRequest,
+};
+use pm_application::goal_chat::{
+    ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
+};
+use serde_json::json;
+use sqlx::PgPool;
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
+use uuid::Uuid;
+
+mod common;
+use common::goal_chat_v04::{append_user_message, create_goal_chat, AppendMessageRequest};
+
+type BoxedWrite = Pin<Box<dyn Future<Output = Result<(), GoalChatError>> + Send>>;
+type BoxedVerify = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+struct Fixture {
+    gc_id: Uuid,
+    subject_id: Uuid,
+    principal_id: Uuid,
+}
+
+async fn fixture(pool: &PgPool, code: &str) -> Fixture {
+    let boot = bootstrap_project(
+        pool,
+        BootstrapRequest {
+            project_code: code.to_string(),
+            project_name: code.to_string(),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    let principal = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO core.principal (id, kind, display_name, is_active) \
+         VALUES ($1, 'human', 'workspace-race-test', true)",
+    )
+    .bind(principal)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.team_member (team_id, principal_id, tenant_id, role) \
+         VALUES ($1, $2, $3, 'member')",
+    )
+    .bind(pm_domain::FIXTURE_TEAM)
+    .bind(principal)
+    .bind(pm_domain::SYSTEM_TENANT)
+    .execute(pool)
+    .await
+    .unwrap();
+    let acting = ActingPrincipal {
+        tenant_id: pm_domain::SYSTEM_TENANT,
+        principal_id: principal,
+        auth_mode: "interactive",
+    };
+    let gc = create_goal_chat(
+        pool,
+        &acting,
+        CreateGoalChatRequest {
+            owner_scope: OwnerScope::Project(boot.project_id),
+            collaboration_mode: None,
+        },
+    )
+    .await
+    .unwrap();
+    Fixture {
+        gc_id: gc.id,
+        subject_id: gc.subject_id,
+        principal_id: principal,
+    }
+}
+
+fn acting_of(fx: &Fixture) -> ActingPrincipal<'static> {
+    ActingPrincipal {
+        tenant_id: pm_domain::SYSTEM_TENANT,
+        principal_id: fx.principal_id,
+        auth_mode: "interactive",
+    }
+}
+
+fn goal_request(title: &str) -> UpsertGoalRequest {
+    UpsertGoalRequest {
+        title: Some(title.to_string()),
+        description: None,
+        background: None,
+        expected_outcome: None,
+    }
+}
+
+async fn seed_message(pool: &PgPool, fx: &Fixture) -> Uuid {
+    let outcome = append_user_message(
+        pool,
+        &acting_of(fx),
+        fx.gc_id,
+        AppendMessageRequest {
+            subject_id: fx.subject_id,
+            client_submission_id: Uuid::new_v4(),
+            content: "来源消息".to_string(),
+            metadata: json!({}),
+            attachments: json!([]),
+        },
+    )
+    .await
+    .unwrap();
+    outcome.message.id
+}
+
+/// 生命周期先行竞态（F-01 回归主验证）：
+/// 1. 事务 A 锁 GoalChat 行并写入终态（不提交）；
+/// 2. 事务 B 调用真实服务入口的 Active-only 写操作，阻塞在 GoalChat 行锁上；
+/// 3. 观察到 B 会话真实处于 Lock 等待后，A 提交；
+/// 4. B 必须从锁定行读到终态并以 `goal_chat_not_active` 拒绝；
+/// 5. `verify_no_write` 校验 B 没有插入/修改任何 Workspace 数据。
+async fn run_terminal_race<F, V>(pool: PgPool, fx: &Fixture, write: F, verify_no_write: V)
+where
+    F: FnOnce(PgPool, Uuid, Uuid, Uuid) -> BoxedWrite + Send + 'static,
+    V: FnOnce(PgPool, Uuid, Uuid) -> BoxedVerify + Send + 'static,
+{
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel::<()>();
+    let (commit_tx, commit_rx) = tokio::sync::oneshot::channel::<()>();
+    let pool_a = pool.clone();
+    let tenant_id = pm_domain::SYSTEM_TENANT;
+    let goal_chat_id = fx.gc_id;
+    let principal_id = fx.principal_id;
+    let task_a = tokio::spawn(async move {
+        let mut tx = pool_a.begin().await.expect("tx A begin");
+        let status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM goal_chat.goal_chat \
+              WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .expect("tx A lock goal_chat row");
+        assert_eq!(
+            status.as_deref(),
+            Some("active"),
+            "fixture must be active when tx A acquires the lock"
+        );
+        sqlx::query(
+            "UPDATE goal_chat.goal_chat \
+                SET status = 'cancelled', finished_at = now(), \
+                    revision = revision + 1, updated_at = now() \
+              WHERE tenant_id = $1 AND id = $2 AND status = 'active'",
+        )
+        .bind(tenant_id)
+        .bind(goal_chat_id)
+        .execute(&mut *tx)
+        .await
+        .expect("tx A terminal transition");
+        locked_tx.send(()).expect("main must be alive");
+        commit_rx.await.expect("main must be alive");
+        tx.commit().await.expect("tx A commit");
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), locked_rx)
+        .await
+        .expect("tx A must acquire the GoalChat row lock in time")
+        .expect("tx A signal");
+
+    // 事务 B：真实服务入口写操作（内部将阻塞在 GoalChat 行锁上）。
+    let task_b = tokio::spawn(write(pool.clone(), tenant_id, goal_chat_id, principal_id));
+
+    // 数据库可见的锁协调：确认 B 的会话真实处于 Lock 等待（其正在执行的
+    // FOR UPDATE 语句）后才让 A 提交——不以任意 sleep 作为同步机制。
+    let mut observed = false;
+    for _ in 0..400 {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+              WHERE datname = current_database() \
+                AND wait_event_type = 'Lock' \
+                AND pid <> pg_backend_pid() \
+                AND query ILIKE '%goal_chat.goal_chat%FOR UPDATE%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("pg_stat_activity poll");
+        if waiting >= 1 {
+            observed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        observed,
+        "tx B must be observed waiting on the GoalChat row lock before tx A commits"
+    );
+
+    commit_tx.send(()).expect("tx A alive");
+    tokio::time::timeout(Duration::from_secs(10), task_a)
+        .await
+        .expect("tx A must commit in time")
+        .expect("tx A task");
+
+    let outcome = tokio::time::timeout(Duration::from_secs(10), task_b)
+        .await
+        .expect("tx B must finish after tx A commits")
+        .expect("tx B task");
+    assert!(
+        matches!(
+            outcome,
+            Err(GoalChatError::Conflict("goal_chat_not_active"))
+        ),
+        "tx B must observe the terminal status after acquiring the lock and \
+         reject with goal_chat_not_active, got {outcome:?}"
+    );
+
+    verify_no_write(pool, tenant_id, goal_chat_id).await;
+}
+
+async fn goal_row(pool: &PgPool, gc_id: Uuid, goal_id: Uuid) -> (String, i64, Option<String>) {
+    sqlx::query_as(
+        "SELECT status, revision, title FROM goal_chat.goal \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(gc_id)
+    .bind(goal_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+// ───────────────────────────────────────────── F-01 竞态回归（逐操作）
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn race_create_goal_is_rejected_after_terminal_transition(pool: PgPool) {
+    let fx = fixture(&pool, "race-create-goal").await;
+    run_terminal_race(
+        pool.clone(),
+        &fx,
+        |pool, tenant, gc, principal| {
+            Box::pin(async move {
+                let acting = ActingPrincipal {
+                    tenant_id: tenant,
+                    principal_id: principal,
+                    auth_mode: "interactive",
+                };
+                create_goal(&pool, &acting, gc, goal_request("raced"))
+                    .await
+                    .map(|_| ())
+            })
+        },
+        |pool, tenant, gc| {
+            Box::pin(async move {
+                // B 不得插入任何 Goal 行。
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM goal_chat.goal \
+                      WHERE tenant_id = $1 AND goal_chat_id = $2",
+                )
+                .bind(tenant)
+                .bind(gc)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(count, 0, "raced create_goal must not insert any Goal row");
+            })
+        },
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn race_update_goal_is_rejected_after_terminal_transition(pool: PgPool) {
+    let fx = fixture(&pool, "race-update-goal").await;
+    let goal = create_goal(&pool, &acting_of(&fx), fx.gc_id, goal_request("before"))
+        .await
+        .unwrap();
+    let goal_id = goal.id;
+    run_terminal_race(
+        pool.clone(),
+        &fx,
+        move |pool, tenant, gc, principal| {
+            Box::pin(async move {
+                let acting = ActingPrincipal {
+                    tenant_id: tenant,
+                    principal_id: principal,
+                    auth_mode: "interactive",
+                };
+                update_goal(&pool, &acting, gc, goal_id, goal_request("raced"))
+                    .await
+                    .map(|_| ())
+            })
+        },
+        move |pool, _tenant, gc| {
+            Box::pin(async move {
+                // B 不得修改既有 Goal：仍为初始 pending / revision 0 / 原标题。
+                let (status, revision, title) = goal_row(&pool, gc, goal_id).await;
+                assert_eq!(status, "pending");
+                assert_eq!(revision, 1);
+                assert_eq!(title.as_deref(), Some("before"));
+            })
+        },
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn race_confirm_goal_is_rejected_after_terminal_transition(pool: PgPool) {
+    let fx = fixture(&pool, "race-confirm-goal").await;
+    let goal = create_goal(&pool, &acting_of(&fx), fx.gc_id, goal_request("to-confirm"))
+        .await
+        .unwrap();
+    let goal_id = goal.id;
+    run_terminal_race(
+        pool.clone(),
+        &fx,
+        move |pool, tenant, gc, principal| {
+            Box::pin(async move {
+                let acting = ActingPrincipal {
+                    tenant_id: tenant,
+                    principal_id: principal,
+                    auth_mode: "interactive",
+                };
+                confirm_goal(&pool, &acting, gc, goal_id).await.map(|_| ())
+            })
+        },
+        move |pool, _tenant, gc| {
+            Box::pin(async move {
+                // B 不得确认 Goal：仍为 pending / 原始 revision。
+                let (status, revision, _title) = goal_row(&pool, gc, goal_id).await;
+                assert_eq!(status, "pending");
+                assert_eq!(revision, 1);
+            })
+        },
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn race_create_output_is_rejected_after_terminal_transition(pool: PgPool) {
+    let fx = fixture(&pool, "race-create-output").await;
+    let message_id = seed_message(&pool, &fx).await;
+    let subject_id = fx.subject_id;
+    run_terminal_race(
+        pool.clone(),
+        &fx,
+        move |pool, tenant, gc, principal| {
+            Box::pin(async move {
+                let acting = ActingPrincipal {
+                    tenant_id: tenant,
+                    principal_id: principal,
+                    auth_mode: "interactive",
+                };
+                create_output(
+                    &pool,
+                    &acting,
+                    gc,
+                    CreateOutputRequest {
+                        source_subject_id: subject_id,
+                        source_message_ids: vec![message_id],
+                        title: "raced".to_string(),
+                        content: "raced content".to_string(),
+                        maturity: None,
+                    },
+                )
+                .await
+                .map(|_| ())
+            })
+        },
+        |pool, tenant, gc| {
+            Box::pin(async move {
+                // B 不得插入任何 Output 行。
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM goal_chat.output \
+                      WHERE tenant_id = $1 AND goal_chat_id = $2",
+                )
+                .bind(tenant)
+                .bind(gc)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(
+                    count, 0,
+                    "raced create_output must not insert any Output row"
+                );
+            })
+        },
+    )
+    .await;
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn race_update_output_is_rejected_after_terminal_transition(pool: PgPool) {
+    let fx = fixture(&pool, "race-update-output").await;
+    let message_id = seed_message(&pool, &fx).await;
+    let output = create_output(
+        &pool,
+        &acting_of(&fx),
+        fx.gc_id,
+        CreateOutputRequest {
+            source_subject_id: fx.subject_id,
+            source_message_ids: vec![message_id],
+            title: "before".to_string(),
+            content: "before content".to_string(),
+            maturity: None,
+        },
+    )
+    .await
+    .unwrap();
+    let output_id = output.row.id;
+    run_terminal_race(
+        pool.clone(),
+        &fx,
+        move |pool, tenant, gc, principal| {
+            Box::pin(async move {
+                let acting = ActingPrincipal {
+                    tenant_id: tenant,
+                    principal_id: principal,
+                    auth_mode: "interactive",
+                };
+                update_output(
+                    &pool,
+                    &acting,
+                    gc,
+                    output_id,
+                    UpdateOutputRequest {
+                        title: "raced".to_string(),
+                        content: "raced content".to_string(),
+                        maturity: Some("confirmed".to_string()),
+                    },
+                )
+                .await
+                .map(|_| ())
+            })
+        },
+        move |pool, tenant, gc| {
+            Box::pin(async move {
+                // B 不得修改既有 Output：标题/内容/revision 保持原值。
+                let (title, content, revision): (String, String, i64) = sqlx::query_as(
+                    "SELECT title, content, revision FROM goal_chat.output \
+                      WHERE tenant_id = $1 AND goal_chat_id = $2 AND id = $3",
+                )
+                .bind(tenant)
+                .bind(gc)
+                .bind(output_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(title, "before");
+                assert_eq!(content, "before content");
+                assert_eq!(revision, 1);
+            })
+        },
+    )
+    .await;
+}
+
+// ───────────────────────────────────────────── 正常路径与终态直拒
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn active_state_writes_continue_to_work(pool: PgPool) {
+    let fx = fixture(&pool, "workspace-happy-path").await;
+    let acting = acting_of(&fx);
+
+    // create_goal → pending。
+    let goal = create_goal(&pool, &acting, fx.gc_id, goal_request("goal v1"))
+        .await
+        .unwrap();
+    assert_eq!(goal.status, "pending");
+    assert_eq!(goal.revision, 1);
+
+    // update_goal → 回到 pending，revision+1。
+    let updated = update_goal(&pool, &acting, fx.gc_id, goal.id, goal_request("goal v2"))
+        .await
+        .unwrap();
+    assert_eq!(updated.status, "pending");
+    assert_eq!(updated.revision, 2);
+    assert_eq!(updated.title.as_deref(), Some("goal v2"));
+
+    // confirm_goal → confirmed。
+    let confirmed = confirm_goal(&pool, &acting, fx.gc_id, goal.id)
+        .await
+        .unwrap();
+    assert_eq!(confirmed.status, "confirmed");
+
+    // create_output（来源 lineage 合法）。
+    let message_id = seed_message(&pool, &fx).await;
+    let output = create_output(
+        &pool,
+        &acting,
+        fx.gc_id,
+        CreateOutputRequest {
+            source_subject_id: fx.subject_id,
+            source_message_ids: vec![message_id],
+            title: "output v1".to_string(),
+            content: "content v1".to_string(),
+            maturity: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(output.row.title, "output v1");
+    assert_eq!(output.row.maturity, "draft");
+    assert_eq!(output.sources, vec![message_id]);
+
+    // update_output → 内容与 maturity 更新，revision+1。
+    let updated_output = update_output(
+        &pool,
+        &acting,
+        fx.gc_id,
+        output.row.id,
+        UpdateOutputRequest {
+            title: "output v2".to_string(),
+            content: "content v2".to_string(),
+            maturity: Some("confirmed".to_string()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated_output.row.title, "output v2");
+    assert_eq!(updated_output.row.maturity, "confirmed");
+    assert_eq!(updated_output.row.revision, 2);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn terminal_goal_chat_rejects_active_only_writes(pool: PgPool) {
+    let fx = fixture(&pool, "workspace-terminal").await;
+    let acting = acting_of(&fx);
+
+    // Active 期准备好既有 Goal/Output，再走真实 lifecycle 取消。
+    let goal = create_goal(&pool, &acting, fx.gc_id, goal_request("existing"))
+        .await
+        .unwrap();
+    let message_id = seed_message(&pool, &fx).await;
+    let output = create_output(
+        &pool,
+        &acting,
+        fx.gc_id,
+        CreateOutputRequest {
+            source_subject_id: fx.subject_id,
+            source_message_ids: vec![message_id],
+            title: "existing output".to_string(),
+            content: "existing content".to_string(),
+            maturity: None,
+        },
+    )
+    .await
+    .unwrap();
+    cancel_goal_chat(&pool, &acting, fx.gc_id).await.unwrap();
+
+    let results = tokio::join!(
+        create_goal(&pool, &acting, fx.gc_id, goal_request("new")),
+        update_goal(&pool, &acting, fx.gc_id, goal.id, goal_request("edited")),
+        confirm_goal(&pool, &acting, fx.gc_id, goal.id),
+        create_output(
+            &pool,
+            &acting,
+            fx.gc_id,
+            CreateOutputRequest {
+                source_subject_id: fx.subject_id,
+                source_message_ids: vec![message_id],
+                title: "new output".to_string(),
+                content: "new content".to_string(),
+                maturity: None,
+            },
+        ),
+        update_output(
+            &pool,
+            &acting,
+            fx.gc_id,
+            output.row.id,
+            UpdateOutputRequest {
+                title: "edited output".to_string(),
+                content: "edited content".to_string(),
+                maturity: None,
+            },
+        ),
+    );
+    for error in [
+        results.0.map(|_| ()),
+        results.1.map(|_| ()),
+        results.2.map(|_| ()),
+        results.3.map(|_| ()),
+        results.4.map(|_| ()),
+    ] {
+        assert!(
+            matches!(error, Err(GoalChatError::Conflict("goal_chat_not_active"))),
+            "terminal GoalChat must reject the Active-only write, got {error:?}"
+        );
+    }
+}

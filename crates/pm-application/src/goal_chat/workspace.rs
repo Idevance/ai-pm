@@ -64,17 +64,33 @@ pub async fn list_goals(
 }
 
 /// 用户显式创建 Goal（Pending）。LLM 提案经用户在 UI 上的创建动作进入本入口。
+///
+/// 终态保护（HCI-23）：状态校验发生在 GoalChat 行锁之后（同一事务内读锁定行
+/// 的 status），与 lifecycle 终态迁移（先锁同一行再改状态）串行化，杜绝
+/// 锁外预检与迁移提交之间的竞态窗口。
 pub async fn create_goal(
     pool: &PgPool,
     acting: &ActingPrincipal<'_>,
     goal_chat_id: Uuid,
     req: UpsertGoalRequest,
 ) -> Result<GoalView, GoalChatError> {
-    let record = load_goal_chat(pool, acting, goal_chat_id).await?;
-    if record.status != "active" {
+    load_goal_chat(pool, acting, goal_chat_id).await?;
+    let goal_id = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    // 锁序：GoalChat 行 → 读锁定行 status → 业务写（同一事务）。
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(status) = status else {
+        return Err(GoalChatError::NotFound("goal_chat_not_found"));
+    };
+    if status != "active" {
         return Err(GoalChatError::Conflict("goal_chat_not_active"));
     }
-    let goal_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO goal_chat.goal \
              (id, tenant_id, goal_chat_id, title, description, background, expected_outcome, status) \
@@ -87,8 +103,9 @@ pub async fn create_goal(
     .bind(req.description)
     .bind(req.background)
     .bind(req.expected_outcome)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     get_goal(pool, acting, goal_chat_id, goal_id).await
 }
 
@@ -101,17 +118,22 @@ pub async fn update_goal(
     goal_id: Uuid,
     req: UpsertGoalRequest,
 ) -> Result<GoalView, GoalChatError> {
-    let record = load_goal_chat(pool, acting, goal_chat_id).await?;
-    if record.status != "active" {
+    load_goal_chat(pool, acting, goal_chat_id).await?;
+    let mut tx = pool.begin().await?;
+    // 锁序：GoalChat 行 → 读锁定行 status → 业务写（同一事务，终态保护 HCI-23）。
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(status) = status else {
+        return Err(GoalChatError::NotFound("goal_chat_not_found"));
+    };
+    if status != "active" {
         return Err(GoalChatError::Conflict("goal_chat_not_active"));
     }
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT id FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
-        .bind(acting.tenant_id)
-        .bind(goal_chat_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(GoalChatError::NotFound("goal_chat_not_found"))?;
     let updated: Option<GoalView> = sqlx::query_as(
         "UPDATE goal_chat.goal \
             SET title = $3, description = $4, background = $5, expected_outcome = $6, \
@@ -140,17 +162,22 @@ pub async fn confirm_goal(
     goal_chat_id: Uuid,
     goal_id: Uuid,
 ) -> Result<GoalView, GoalChatError> {
-    let record = load_goal_chat(pool, acting, goal_chat_id).await?;
-    if record.status != "active" {
+    load_goal_chat(pool, acting, goal_chat_id).await?;
+    let mut tx = pool.begin().await?;
+    // 锁序：GoalChat 行 → 读锁定行 status → 业务写（同一事务，终态保护 HCI-23）。
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(status) = status else {
+        return Err(GoalChatError::NotFound("goal_chat_not_found"));
+    };
+    if status != "active" {
         return Err(GoalChatError::Conflict("goal_chat_not_active"));
     }
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT id FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
-        .bind(acting.tenant_id)
-        .bind(goal_chat_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(GoalChatError::NotFound("goal_chat_not_found"))?;
     let updated: Option<GoalView> = sqlx::query_as(
         "UPDATE goal_chat.goal \
             SET status = 'confirmed', updated_at = now() \
@@ -385,17 +412,22 @@ pub async fn create_output(
     goal_chat_id: Uuid,
     req: CreateOutputRequest,
 ) -> Result<OutputView, GoalChatError> {
-    let record = load_goal_chat(pool, acting, goal_chat_id).await?;
-    if record.status != "active" {
+    load_goal_chat(pool, acting, goal_chat_id).await?;
+    let mut tx = pool.begin().await?;
+    // 锁序：GoalChat 行 → 读锁定行 status → 业务写（同一事务，终态保护 HCI-23）。
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(status) = status else {
+        return Err(GoalChatError::NotFound("goal_chat_not_found"));
+    };
+    if status != "active" {
         return Err(GoalChatError::Conflict("goal_chat_not_active"));
     }
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT id FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
-        .bind(acting.tenant_id)
-        .bind(goal_chat_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(GoalChatError::NotFound("goal_chat_not_found"))?;
     let output_id = create_output_tx(&mut tx, acting.tenant_id, goal_chat_id, &req).await?;
     tx.commit().await?;
     get_output(pool, acting, goal_chat_id, output_id).await
@@ -418,10 +450,7 @@ pub async fn update_output(
     output_id: Uuid,
     req: UpdateOutputRequest,
 ) -> Result<OutputView, GoalChatError> {
-    let record = load_goal_chat(pool, acting, goal_chat_id).await?;
-    if record.status != "active" {
-        return Err(GoalChatError::Conflict("goal_chat_not_active"));
-    }
+    load_goal_chat(pool, acting, goal_chat_id).await?;
     let title = req.title.trim();
     let content = req.content.trim();
     if title.is_empty() {
@@ -434,6 +463,21 @@ pub async fn update_output(
     if !matches!(maturity, "draft" | "confirmed") {
         return Err(GoalChatError::Validation("invalid_output_maturity"));
     }
+    let mut tx = pool.begin().await?;
+    // 锁序：GoalChat 行 → 读锁定行 status → 业务写（同一事务，终态保护 HCI-23）。
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(status) = status else {
+        return Err(GoalChatError::NotFound("goal_chat_not_found"));
+    };
+    if status != "active" {
+        return Err(GoalChatError::Conflict("goal_chat_not_active"));
+    }
     let updated = sqlx::query(
         "UPDATE goal_chat.output \
             SET title = $3, content = $4, maturity = $5, revision = revision + 1, updated_at = now() \
@@ -445,12 +489,13 @@ pub async fn update_output(
     .bind(content)
     .bind(maturity)
     .bind(output_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
     if updated == 0 {
         return Err(GoalChatError::NotFound("output_not_found"));
     }
+    tx.commit().await?;
     get_output(pool, acting, goal_chat_id, output_id).await
 }
 
