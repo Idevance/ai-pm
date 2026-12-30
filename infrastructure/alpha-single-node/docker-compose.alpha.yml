@@ -171,6 +171,7 @@ services:
     volumes:
       - ./config/cognition:/etc/congition:ro
       - ${CONGITION_PROJC_REPO_DIR:-./data/cognition/projc/repo}:/var/lib/congition/projc/repo
+      - ${CONGITION_PROJC_DATA_DIR:-./data/cognition/projc/data}:/var/lib/congition/projc-data
     networks:
       - superpowers
     restart: unless-stopped
@@ -185,6 +186,7 @@ services:
     volumes:
       - ./config/cognition:/etc/congition:ro
       - ${CONGITION_KB_REPO_DIR:-./data/cognition/kb/repo}:/var/lib/congition/kb/repo
+      - ${CONGITION_KB_DATA_DIR:-./data/cognition/kb/data}:/var/lib/congition/kb-data
     networks:
       - superpowers
     restart: unless-stopped

@@ -15,10 +15,13 @@
 
 use axum::{
     extract::{Extension, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{SecondsFormat, Utc};
+use sha2::{Digest, Sha256};
 use pm_application::cut::CutRecord;
 use pm_application::cut_repo::{CutRepoError, PgCutRepository};
 use pm_domain::cut_evidence::validate_amp1_payload;
@@ -492,7 +495,10 @@ async fn abandon_handler(
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct CallbackBody {
-    cut_id: Uuid,
+    /// Present in the legacy internal shape; protocol-flat service callbacks
+    /// omit it and are resolved by `(service, request_uuid)`.
+    #[serde(default)]
+    cut_id: Option<Uuid>,
     request_uuid: String,
     outcome: String,
     #[serde(default)]
@@ -501,23 +507,118 @@ pub(crate) struct CallbackBody {
     evidence: Option<Value>,
     #[serde(default)]
     decided_at: Option<String>,
+    // Protocol-flat service callback fields (PC CUT 0.1.0 C-27 / ProjC CUT
+    // 0.1.0); folded into `evidence` when no nested evidence is supplied.
+    #[serde(default)]
+    contract_version: Option<String>,
+    #[serde(default)]
+    service: Option<String>,
+    #[serde(default)]
+    git_commit_sha: Option<String>,
+    #[serde(default)]
+    document_id: Option<String>,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    anchor_kind: Option<String>,
+    #[serde(default)]
+    anchor_id: Option<String>,
+    #[serde(default)]
+    changed_paths: Option<Vec<String>>,
+    #[serde(default)]
+    paths_truncated: Option<bool>,
+}
+
+impl CallbackBody {
+    fn flat_evidence(&self) -> Option<Value> {
+        if self.evidence.is_some() {
+            return self.evidence.clone();
+        }
+        let mut ev = serde_json::Map::new();
+        if let Some(v) = &self.git_commit_sha {
+            ev.insert("git_commit_sha".into(), json!(v));
+        }
+        if let Some(v) = &self.document_id {
+            ev.insert("document_id".into(), json!(v));
+        }
+        if let Some(v) = &self.project_id {
+            ev.insert("project_id".into(), json!(v));
+        }
+        if let Some(v) = &self.anchor_kind {
+            ev.insert("anchor_kind".into(), json!(v));
+        }
+        if let Some(v) = &self.anchor_id {
+            ev.insert("anchor_id".into(), json!(v));
+        }
+        if let Some(v) = &self.changed_paths {
+            ev.insert("changed_paths".into(), json!(v));
+        }
+        if let Some(v) = self.paths_truncated {
+            ev.insert("paths_truncated".into(), json!(v));
+        }
+        if ev.is_empty() {
+            None
+        } else {
+            Some(Value::Object(ev))
+        }
+    }
 }
 
 async fn callback_handler(
     State(state): State<AppState>,
-    Extension(caller): Extension<AuthedPrincipal>,
     Path(service): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<CallbackBody>,
 ) -> ApiResult<Json<Value>> {
     if !CUT_SERVICES.contains(&service.as_str()) {
         return Err(ApiError::NotFound("unknown_service"));
     }
+    // Callback service-JWT gate (HS256 with the same per-service shared
+    // secret AI-PM uses to mint outbound service tokens). In the bare
+    // test/off shape with no callback secrets configured this is skipped,
+    // matching the `off` auth mode used by the existing route tests.
+    verify_callback_service_token(&state, &service, &headers)?;
     let Some(outcome) = CallbackOutcomeKind::parse(&body.outcome) else {
         return Err(ApiError::BadRequest("invalid outcome"));
     };
-    // Callback is addressed to one CUT row; verify it belongs to caller tenant.
-    let tenant = caller.tenant_id.to_string();
-    let _ = load(&state, &tenant, &body.cut_id.to_string()).await?;
+    if let Some(body_service) = body.service.as_deref() {
+        if body_service != service {
+            return Err(ApiError::BadRequest("callback_service_mismatch"));
+        }
+    }
+    let _ = &body.contract_version;
+    // Resolve the owning tenant: either through the legacy cut_id field or by
+    // the request UUID recorded on the addressed service slot. Request UUIDs
+    // are unique per service dispatch and callback auth is service-scoped.
+    let tenant: Option<String> = if let Some(cut_id) = body.cut_id {
+        sqlx::query_scalar("SELECT tenant_id::text FROM cognition.cut WHERE id = $1")
+            .bind(cut_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(ApiError::Internal)?
+    } else {
+        let tenants: Vec<String> = sqlx::query_scalar(
+            "SELECT tenant_id::text FROM cognition.cut \
+             WHERE status = 'confirmed' AND service_state -> $1 ->> 'request_uuid' = $2 \
+             LIMIT 2",
+        )
+        .bind(&service)
+        .bind(&body.request_uuid)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(ApiError::Internal)?;
+        if tenants.len() > 1 {
+            return Err(ApiError::Conflict("cut_callback_ambiguous_request"));
+        }
+        tenants.into_iter().next()
+    };
+    let Some(tenant) = tenant else {
+        return Err(ApiError::NotFound("cut_callback_unknown_request"));
+    };
+    if body.cut_id.is_some() {
+        let _ = load(&state, &tenant, &body.cut_id.unwrap().to_string()).await?;
+    }
+    let evidence = body.flat_evidence();
     let result = PgCutRepository::new(&state.pool)
         .apply_callback(
             &tenant,
@@ -525,7 +626,7 @@ async fn callback_handler(
             &body.request_uuid,
             outcome,
             body.reason.as_deref(),
-            body.evidence.as_ref(),
+            evidence.as_ref(),
             body.decided_at.as_deref().unwrap_or(&now()),
             &now(),
         )
@@ -550,4 +651,168 @@ async fn callback_handler(
         return Err(ApiError::NotFound("cut_callback_unknown_request"));
     }
     Ok(Json(json!({ "result": name })))
+}
+
+/// Verify an HS256 service JWT minted by a cognition service:
+/// `Authorization: Bearer <jwt>`, `alg=HS256`, `sub=<service>`,
+/// `aud="ai-pm"`, `exp` in the future. `AppState::cut_callback_secrets`
+/// `None` is the explicit off/test shape.
+fn verify_callback_service_token(
+    state: &AppState,
+    service: &str,
+    headers: &HeaderMap,
+) -> ApiResult<()> {
+    let Some(secrets) = &state.cut_callback_secrets else {
+        return Ok(());
+    };
+    let Some(secret) = secrets.get(service) else {
+        return Err(ApiError::Text(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "CUT callback verification is not configured for this service".into(),
+        ));
+    };
+    let unauthorized = || {
+        ApiError::Text(
+            StatusCode::UNAUTHORIZED,
+            "invalid CUT callback service token".into(),
+        )
+    };
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(unauthorized)?;
+    if verify_service_jwt(secret, service, token).is_err() {
+        return Err(unauthorized());
+    }
+    Ok(())
+}
+
+fn verify_service_jwt(secret: &[u8], service: &str, token: &str) -> Result<(), ()> {
+    let mut parts = token.split('.');
+    let (header_b64, claims_b64, sig_b64) = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(h), Some(c), Some(s), None) => (h, c, s),
+        _ => return Err(()),
+    };
+    let signing_input = format!("{header_b64}.{claims_b64}");
+    let expected_sig = hmac_sha256(secret, signing_input.as_bytes());
+    let provided_sig = URL_SAFE_NO_PAD.decode(sig_b64).map_err(|_| ())?;
+    if !constant_time_eq(&expected_sig, &provided_sig) {
+        return Err(());
+    }
+    let header_raw = URL_SAFE_NO_PAD.decode(header_b64).map_err(|_| ())?;
+    let header: Value = serde_json::from_slice(&header_raw).map_err(|_| ())?;
+    if header.get("alg").and_then(Value::as_str) != Some("HS256") {
+        return Err(());
+    }
+    let claims_raw = URL_SAFE_NO_PAD.decode(claims_b64).map_err(|_| ())?;
+    let claims: Value = serde_json::from_slice(&claims_raw).map_err(|_| ())?;
+    if claims.get("sub").and_then(Value::as_str) != Some(service) {
+        return Err(());
+    }
+    let aud_ok = match claims.get("aud") {
+        Some(Value::String(s)) => s == "ai-pm",
+        Some(Value::Array(items)) => items.iter().any(|v| v.as_str() == Some("ai-pm")),
+        _ => false,
+    };
+    if !aud_ok {
+        return Err(());
+    }
+    let now_s = Utc::now().timestamp();
+    match claims.get("exp").and_then(Value::as_i64) {
+        Some(exp) if exp > now_s => Ok(()),
+        _ => Err(()),
+    }
+}
+
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    const BLOCK: usize = 64;
+    let mut k = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        let d = Sha256::digest(key);
+        k[..32].copy_from_slice(&d);
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; BLOCK];
+    let mut opad = [0x5cu8; BLOCK];
+    for i in 0..BLOCK {
+        ipad[i] ^= k[i];
+        opad[i] ^= k[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message);
+    let inner_hash = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    let out = outer.finalize();
+    let mut result = [0u8; 32];
+    result.copy_from_slice(&out);
+    result
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+#[cfg(test)]
+mod callback_tests {
+    use super::*;
+
+    fn mint(secret: &[u8], sub: &str, aud: &str, exp: i64) -> String {
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let claims = URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&json!({"sub": sub, "aud": aud, "exp": exp})).unwrap(),
+        );
+        let signing_input = format!("{header}.{claims}");
+        let sig = URL_SAFE_NO_PAD.encode(hmac_sha256(secret, signing_input.as_bytes()));
+        format!("{signing_input}.{sig}")
+    }
+
+    #[test]
+    fn service_jwt_verifies_and_rejects_wrong_sub_aud_or_exp() {
+        let secret = b"0123456789abcdef0123456789abcdef";
+        let future = Utc::now().timestamp() + 3600;
+        let good = mint(secret, "kb", "ai-pm", future);
+        assert!(verify_service_jwt(secret, "kb", &good).is_ok());
+        assert!(verify_service_jwt(b"another-secret-another-secret-01", "kb", &good).is_err());
+        assert!(verify_service_jwt(secret, "pc", &good).is_err());
+        let wrong_aud = mint(secret, "kb", "pc", future);
+        assert!(verify_service_jwt(secret, "kb", &wrong_aud).is_err());
+        let expired = mint(secret, "kb", "ai-pm", Utc::now().timestamp() - 1);
+        assert!(verify_service_jwt(secret, "kb", &expired).is_err());
+        assert!(verify_service_jwt(secret, "kb", "not-a-jwt").is_err());
+    }
+
+    #[test]
+    fn flat_protocol_callback_body_folds_into_evidence() {
+        let body: CallbackBody = serde_json::from_value(json!({
+            "contract_version": "0.1.0",
+            "service": "kb",
+            "request_uuid": "req-1",
+            "outcome": "accepted",
+            "decided_at": "2026-12-30T00:00:00Z",
+            "git_commit_sha": "sha1:abc",
+            "document_id": "cut-1",
+            "changed_paths": ["documents/cut-1.md"],
+            "paths_truncated": false
+        }))
+        .unwrap();
+        assert!(body.cut_id.is_none());
+        let ev = body.flat_evidence().unwrap();
+        assert_eq!(ev["git_commit_sha"], "sha1:abc");
+        assert_eq!(ev["document_id"], "cut-1");
+        assert_eq!(ev["changed_paths"][0], "documents/cut-1.md");
+    }
 }

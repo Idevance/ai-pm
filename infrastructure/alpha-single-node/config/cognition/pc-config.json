@@ -2,7 +2,9 @@
   "data_dir": "/var/lib/congition/pc-data",
   "listen": "0.0.0.0:8091",
   "pc_audience": "pc",
-  "allowed_callers": ["ai-pm"],
+  "allowed_callers": [
+    "ai-pm"
+  ],
   "allowed_tenants": [],
   "jwt": {
     "mode": "hs256",
@@ -10,5 +12,6 @@
   },
   "reservation_ttl_ms": 900000,
   "anchors": [],
-  "catalog_dir": "objects"
+  "catalog_dir": "objects",
+  "aipm_base_url": "http://pm-api:8090"
 }

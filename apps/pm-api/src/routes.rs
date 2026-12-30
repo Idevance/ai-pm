@@ -105,6 +105,43 @@ pub(crate) struct AppState {
     pub(crate) kb_read: Option<Arc<pm_infrastructure::kb_read_client::KbReadClient>>,
     /// 内容入口 → CUT 草案生成器（LLM；测试可注入固定生成器）。
     pub(crate) cut_generator: Arc<dyn crate::cut_generation::CutDraftGenerator>,
+    /// CUT 终态回调服务鉴权密钥（service -> HS256 shared secret bytes）。
+    /// `None` = 未配置任何 `AI_PM_*_READ_JWT_SECRET` / `AI_PM_CUT_*_JWT_SECRET`
+    /// （off 模式/测试），回调跳过服务鉴权；配置任意一把即强制校验对应服务。
+    pub(crate) cut_callback_secrets:
+        Option<Arc<std::collections::HashMap<String, Vec<u8>>>>,
+}
+
+fn cut_callback_secrets_from_env() -> Option<Arc<std::collections::HashMap<String, Vec<u8>>>> {
+    let mut map = std::collections::HashMap::new();
+    for (service, vars) in [
+        (
+            "kb",
+            ["AI_PM_CUT_KB_JWT_SECRET", "AI_PM_KB_READ_JWT_SECRET"],
+        ),
+        (
+            "pc",
+            ["AI_PM_CUT_PC_JWT_SECRET", "AI_PM_PC_READ_JWT_SECRET"],
+        ),
+        (
+            "projc",
+            ["AI_PM_CUT_PROJC_JWT_SECRET", "AI_PM_PROJC_READ_JWT_SECRET"],
+        ),
+    ] {
+        for var in vars {
+            if let Ok(secret) = std::env::var(var) {
+                if !secret.is_empty() {
+                    map.insert(service.to_string(), secret.into_bytes());
+                    break;
+                }
+            }
+        }
+    }
+    if map.is_empty() {
+        None
+    } else {
+        Some(Arc::new(map))
+    }
 }
 
 /// DK-A 对话载体判定装配：开关 + 意图分类器。生产 = [`ConversationRouting::from_env`]
@@ -306,6 +343,7 @@ fn build_router(
         projc_read: pm_infrastructure::projc_read_client::ProjCReadClient::from_env().map(Arc::new),
         kb_read: pm_infrastructure::kb_read_client::KbReadClient::from_env().map(Arc::new),
         cut_generator,
+        cut_callback_secrets: cut_callback_secrets_from_env(),
     };
     // The MCP service clones the pool inside its own state factory; it cannot
     // share `state` (different service type), hence a separate handle.
