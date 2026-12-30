@@ -258,6 +258,46 @@ impl Drop for HbAbort<'_> {
     }
 }
 
+/// fenced heartbeat 看护：周期续租，任一失败即置失效标志；返回 (存活标志, 任务句柄)。
+/// 调用方以 [`HbAbort`] 持有句柄，保证早退/返回时 abort（T0-4 兜底）。
+fn spawn_lease_heartbeat(
+    pool: &PgPool,
+    claimed: &super::execution::ClaimedExecution,
+) -> (
+    Arc<std::sync::atomic::AtomicBool>,
+    tokio::task::JoinHandle<()>,
+) {
+    let lease_alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let hb_pool = pool.clone();
+    let hb_claimed = claimed.clone();
+    let alive_flag = lease_alive.clone();
+    let hb_task = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(
+                u64::try_from(HEARTBEAT_SECS).unwrap_or(60),
+            ))
+            .await;
+            match heartbeat(
+                &hb_pool,
+                hb_claimed.tenant_id,
+                hb_claimed.goal_chat_id,
+                hb_claimed.execution_id,
+                hb_claimed.claim_generation,
+                &hb_claimed.lease_token,
+            )
+            .await
+            {
+                Ok(_) => {}
+                Err(_) => {
+                    alive_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+                    return;
+                }
+            }
+        }
+    });
+    (lease_alive, hb_task)
+}
+
 /// 执行一次已领取的 Goal-chat Execution：组装可见历史 → 单次团队模型调用
 ///（fenced heartbeat 看护）→ manifest 留痕 → envelope 解析 → finalize
 ///（回复 + 保留动作 + 工作认知同事务）。
@@ -283,6 +323,88 @@ async fn run_single_lead_execution(
     // 不使用任何"UI 当前 Subject"）。历史截断：最近 40 条（T0-2 修复后语义），
     // 符合 Alpha 上下文纪律（设计基线 §2.6：讨论历史是来源记录，不要求全部
     // 历史进上下文）。
+    let (history, rendered, mut turns) = load_lead_inputs(pool, claimed).await?;
+
+    // ② fenced heartbeat 看护：周期续租；任何一次失败即置失效标志。
+    let (lease_alive, hb_task) = spawn_lease_heartbeat(pool, claimed);
+    // T0-4（P0-5）：heartbeat 兜底中止——此前四处 `?` 早退未 abort，泄漏的
+    // 心跳任务会持续为无人收尾的 Execution 续租（卡 running）。现在任何早退
+    // 路径 drop guard 即 abort；成功路径由 guard 在函数返回时统一 abort。
+    // finalize/heartbeat 谓词本身 fenced，abort 时点不改变正确性。
+    let _hb_guard = HbAbort(&hb_task);
+    let lease_alive = lease_alive.as_ref();
+
+    // ③ 模型调用（timeout 由解析到的 Provider 配置给定）。心跳看护存活至
+    // 全部调用轮次结束（含至多一轮受控发现）。
+    let call_started = std::time::Instant::now();
+    let outcome = model.complete(turns.clone(), meta.timeout).await;
+    let latency_ms = Some(call_started.elapsed().as_millis() as i64);
+    if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
+        // 租约已易主/失效：本 Worker 从此不得写库（V0.2 §5.3）。
+        return Ok(RunOutcome::Requeued);
+    }
+
+    // ④ manifest 入账（fenced；每次实际调用一条，call_no 递增）。
+    match outcome {
+        Ok(completion) => {
+            let raw = completion.content.clone();
+            let m1 = build_lead_manifest(claimed, &history, &rendered, meta, "initial", None);
+            append_context_manifest(
+                pool,
+                claimed.tenant_id,
+                claimed.goal_chat_id,
+                claimed.execution_id,
+                claimed.claim_generation,
+                &claimed.lease_token,
+                &meta.provider_name,
+                &meta.model_name,
+                None,
+                completion.usage_prompt_tokens,
+                completion.usage_completion_tokens,
+                latency_ms,
+                m1.clone(),
+                manifest_fingerprint(&m1)?,
+            )
+            .await
+            .map_err(map_fencing)?;
+            let mut envelope =
+                normalize_lead_envelope(claimed, parse_envelope(&raw, claimed.source_subject_id));
+
+            // ④b 受控发现轮（至多一轮）：reply 为空且 discovery_query 非空时，
+            // 以消息主体的当前资格执行授权发现（OUT-03 同口径请求时检查），
+            // 注入最小 metadata 后做最终一次调用。不做通用工具循环。
+            if envelope.reply.trim().is_empty() {
+                if let Some(query) = envelope.discovery_query.clone() {
+                    match run_lead_discovery_round(
+                        pool,
+                        claimed,
+                        meta,
+                        model,
+                        &history,
+                        &rendered,
+                        lease_alive,
+                        &mut turns,
+                        &raw,
+                        &query,
+                    )
+                    .await?
+                    {
+                        LeadDiscoveryStep::Finished(outcome) => return Ok(outcome),
+                        LeadDiscoveryStep::Continue(updated) => envelope = updated,
+                    }
+                }
+            }
+            finalize_lead_reply(pool, claimed, envelope).await
+        }
+        Err(failure) => fail_execution_for(pool, claimed, &failure).await,
+    }
+}
+
+/// ① 单 Lead 回复的可见历史、渲染上下文与初始模型输入。
+async fn load_lead_inputs(
+    pool: &PgPool,
+    claimed: &super::execution::ClaimedExecution,
+) -> Result<(Vec<MessageView>, String, Vec<ModelTurn>), GoalChatError> {
     let history = super::discussion::visible_discussion_history_rows(
         pool,
         claimed.tenant_id,
@@ -315,238 +437,192 @@ async fn run_single_lead_execution(
             ),
         },
     ];
+    Ok((history, rendered, turns))
+}
 
-    // ② fenced heartbeat 看护：周期续租；任何一次失败即置失效标志。
-    let lease_alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let hb_pool = pool.clone();
-    let hb_claimed = claimed.clone();
-    let alive_flag = lease_alive.clone();
-    let hb_task = tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(Duration::from_secs(
-                u64::try_from(HEARTBEAT_SECS).unwrap_or(60),
-            ))
-            .await;
-            match heartbeat(
-                &hb_pool,
-                hb_claimed.tenant_id,
-                hb_claimed.goal_chat_id,
-                hb_claimed.execution_id,
-                hb_claimed.claim_generation,
-                &hb_claimed.lease_token,
-            )
-            .await
-            {
-                Ok(_) => {}
-                Err(_) => {
-                    alive_flag.store(false, std::sync::atomic::Ordering::SeqCst);
-                    return;
-                }
-            }
-        }
-    });
+/// ④ context manifest 构造（fenced；每次实际调用一条）。
+fn build_lead_manifest(
+    claimed: &super::execution::ClaimedExecution,
+    history: &[MessageView],
+    rendered: &str,
+    meta: &ModelMeta,
+    phase: &'static str,
+    discovery: Option<&[super::discovery::DiscoveryItem]>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "context_source": "discussion_timeline_with_persistent_references",
+        "discussion_kind": claimed.source_discussion_kind,
+        "discussion_id": claimed.source_discussion_id,
+        "subject_id": if claimed.source_subject_id.is_nil() { serde_json::Value::Null } else { serde_json::json!(claimed.source_subject_id) },
+        "rendered_timeline_context": rendered,
+        "visible_history": history.iter().map(|m| serde_json::json!({
+            "sequence": m.sequence,
+            "message_id": m.id,
+            "speaker": m.speaker,
+            "message_kind": m.message_kind,
+            "content": m.content,
+        })).collect::<Vec<_>>(),
+        "discovery_results": discovery.map(|items| items.iter().map(|d| serde_json::json!({
+            "output_id": d.output_id,
+            "title": d.title,
+            "summary": d.summary,
+            "subject_title": d.subject_title,
+            "matched_on": d.matched_on,
+        })).collect::<Vec<_>>()),
+        "phase": phase,
+        "provider_name": meta.provider_name,
+        "model_name": meta.model_name,
+    })
+}
 
-    // T0-4（P0-5）：heartbeat 兜底中止——此前四处 `?` 早退未 abort，泄漏的
-    // 心跳任务会持续为无人收尾的 Execution 续租（卡 running）。现在任何早退
-    // 路径 drop guard 即 abort；成功路径由 guard 在函数返回时统一 abort。
-    // finalize/heartbeat 谓词本身 fenced，abort 时点不改变正确性。
-    let _hb_guard = HbAbort(&hb_task);
-
-    // ③ 模型调用（timeout 由解析到的 Provider 配置给定）。心跳看护存活至
-    // 全部调用轮次结束（含至多一轮受控发现）。
-    let mut turns = turns;
-    let call_started = std::time::Instant::now();
-    let outcome = model.complete(turns.clone(), meta.timeout).await;
-    let latency_ms = Some(call_started.elapsed().as_millis() as i64);
-    if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
-        // 租约已易主/失效：本 Worker 从此不得写库（V0.2 §5.3）。
-        return Ok(RunOutcome::Requeued);
+/// GoalDiscussion 没有 Subject owner：Subject-only cognition 与 Subject-provenance
+/// Output actions 不作用于这条历史（envelope 清空两字段）。
+fn normalize_lead_envelope(
+    claimed: &super::execution::ClaimedExecution,
+    mut envelope: TeamEnvelope,
+) -> TeamEnvelope {
+    if claimed.source_discussion_kind == "goal" {
+        envelope.retain_action = None;
+        envelope.cognition_digest = None;
     }
+    envelope
+}
 
-    // ④ manifest 构造器（fenced；每次实际调用一条，call_no 递增）。
-    let base_manifest =
-        |phase: &'static str, discovery: Option<&Vec<super::discovery::DiscoveryItem>>| {
-            serde_json::json!({
-                "context_source": "discussion_timeline_with_persistent_references",
-                "discussion_kind": claimed.source_discussion_kind,
-                "discussion_id": claimed.source_discussion_id,
-                "subject_id": if claimed.source_subject_id.is_nil() { serde_json::Value::Null } else { serde_json::json!(claimed.source_subject_id) },
-                "rendered_timeline_context": rendered,
-                "visible_history": history.iter().map(|m| serde_json::json!({
-                    "sequence": m.sequence,
-                    "message_id": m.id,
-                    "speaker": m.speaker,
-                    "message_kind": m.message_kind,
-                    "content": m.content,
-                })).collect::<Vec<_>>(),
-                "discovery_results": discovery.map(|items| items.iter().map(|d| serde_json::json!({
-                    "output_id": d.output_id,
-                    "title": d.title,
-                    "summary": d.summary,
-                    "subject_title": d.subject_title,
-                    "matched_on": d.matched_on,
-                })).collect::<Vec<_>>()),
-                "phase": phase,
-                "provider_name": meta.provider_name,
-                "model_name": meta.model_name,
-            })
-        };
+/// ④b 受控发现轮的结果：继续最终化（新 envelope）或提前结束本轮。
+enum LeadDiscoveryStep {
+    Continue(TeamEnvelope),
+    Finished(RunOutcome),
+}
 
-    match outcome {
-        Ok(completion) => {
-            let raw = completion.content.clone();
-            let (usage_prompt, usage_completion) = (
-                completion.usage_prompt_tokens,
-                completion.usage_completion_tokens,
-            );
-            let m1 = base_manifest("initial", None);
-            append_context_manifest(
-                pool,
-                claimed.tenant_id,
-                claimed.goal_chat_id,
-                claimed.execution_id,
-                claimed.claim_generation,
-                &claimed.lease_token,
-                &meta.provider_name,
-                &meta.model_name,
-                None,
-                usage_prompt,
-                usage_completion,
-                latency_ms,
-                m1.clone(),
-                manifest_fingerprint(&m1)?,
+/// ④b 受控发现轮（至多一轮）：授权发现 → 注入最小 metadata → 第二次调用入账。
+#[allow(clippy::too_many_arguments)]
+async fn run_lead_discovery_round(
+    pool: &PgPool,
+    claimed: &super::execution::ClaimedExecution,
+    meta: &ModelMeta,
+    model: &dyn TeamReplyModel,
+    history: &[MessageView],
+    rendered: &str,
+    lease_alive: &std::sync::atomic::AtomicBool,
+    turns: &mut Vec<ModelTurn>,
+    raw_initial: &str,
+    query: &str,
+) -> Result<LeadDiscoveryStep, GoalChatError> {
+    let discovery =
+        run_authorized_discovery(pool, claimed.tenant_id, claimed.source_message_id, query).await;
+    let (note, results) = match &discovery {
+        Ok(items) => (
+            format!("发现到 {} 条候选（仅元数据）。", items.len()),
+            items.clone(),
+        ),
+        Err(_) => (
+            "（发现不可用：当前无权限或发生错误，结果为空。）".to_string(),
+            Vec::new(),
+        ),
+    };
+    let discovery_block: String = results
+        .iter()
+        .map(|d| {
+            format!(
+                "- output_id={} 标题={} 来源主题={} 匹配={} 摘要={}",
+                d.output_id,
+                d.title,
+                d.subject_title.clone().unwrap_or_default(),
+                d.matched_on,
+                d.summary
             )
-            .await
-            .map_err(map_fencing)?;
-            let mut envelope = parse_envelope(&raw, claimed.source_subject_id);
-            if claimed.source_discussion_kind == "goal" {
-                // GoalDiscussion has no Subject owner; Subject-only cognition and
-                // Subject-provenance Output actions are not applied to this history.
-                envelope.retain_action = None;
-                envelope.cognition_digest = None;
-            }
-
-            // ④b 受控发现轮（至多一轮）：reply 为空且 discovery_query 非空时，
-            // 以消息主体的当前资格执行授权发现（OUT-03 同口径请求时检查），
-            // 注入最小 metadata 后做最终一次调用。不做通用工具循环。
-            if envelope.reply.trim().is_empty() {
-                if let Some(query) = envelope.discovery_query.clone() {
-                    let discovery = run_authorized_discovery(
-                        pool,
-                        claimed.tenant_id,
-                        claimed.source_message_id,
-                        &query,
-                    )
-                    .await;
-                    let (note, results) = match &discovery {
-                        Ok(items) => (
-                            format!("发现到 {} 条候选（仅元数据）。", items.len()),
-                            items.clone(),
-                        ),
-                        Err(_) => (
-                            "（发现不可用：当前无权限或发生错误，结果为空。）".to_string(),
-                            Vec::new(),
-                        ),
-                    };
-                    let rendered: String = results
-                        .iter()
-                        .map(|d| {
-                            format!(
-                                "- output_id={} 标题={} 来源主题={} 匹配={} 摘要={}",
-                                d.output_id,
-                                d.title,
-                                d.subject_title.clone().unwrap_or_default(),
-                                d.matched_on,
-                                d.summary
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(
-                            "
-",
-                        );
-                    turns.push(ModelTurn {
-                        role: "assistant".to_string(),
-                        content: raw.clone(),
-                    });
-                    turns.push(ModelTurn {
-                        role: "user".to_string(),
-                        content: format!(
-                            "受控发现结果（授权过滤后，仅最小元数据；详情读取需用户明确请求）：
-{rendered}
-
-{note}
-请基于以上结果给出最终 JSON envelope（reply 必须非空）。"
-                        ),
-                    });
-                    let second_started = std::time::Instant::now();
-                    let second = model.complete(turns.clone(), meta.timeout).await;
-                    let second_latency = Some(second_started.elapsed().as_millis() as i64);
-                    if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
-                        return Ok(RunOutcome::Requeued);
-                    }
-                    let (raw2, second_usage) = match second {
-                        Ok(c) => (
-                            c.content,
-                            (c.usage_prompt_tokens, c.usage_completion_tokens),
-                        ),
-                        Err(f) => {
-                            return fail_execution_for(pool, claimed, &f).await;
-                        }
-                    };
-                    let m2 = base_manifest("discovery_round", Some(&results));
-                    append_context_manifest(
-                        pool,
-                        claimed.tenant_id,
-                        claimed.goal_chat_id,
-                        claimed.execution_id,
-                        claimed.claim_generation,
-                        &claimed.lease_token,
-                        &meta.provider_name,
-                        &meta.model_name,
-                        None,
-                        second_usage.0,
-                        second_usage.1,
-                        second_latency,
-                        m2.clone(),
-                        manifest_fingerprint(&m2)?,
-                    )
-                    .await
-                    .map_err(map_fencing)?;
-                    envelope = parse_envelope(&raw2, claimed.source_subject_id);
-                    if claimed.source_discussion_kind == "goal" {
-                        envelope.retain_action = None;
-                        envelope.cognition_digest = None;
-                    }
-                }
-            }
-            if envelope.reply.trim().is_empty() {
-                // 两轮后仍无 reply：不伪报成功（HCI-22）。
-                envelope.reply = "（模型未返回有效回复内容；请重试或换一种问法。）".to_string();
-            }
-            let reply = FinalReply {
-                content: envelope.reply,
-                metadata: serde_json::json!({ "goal_chat_envelope": envelope.structured }),
-                retain_outputs: envelope.retain_action.into_iter().collect(),
-                cognition_digest: envelope.cognition_digest,
-            };
-            match finalize_completed(
-                pool,
-                claimed.tenant_id,
-                claimed.goal_chat_id,
-                claimed.execution_id,
-                claimed.claim_generation,
-                &claimed.lease_token,
-                reply,
-            )
-            .await
-            {
-                Ok(_message) => Ok(RunOutcome::Completed),
-                Err(FencingError::Superseded) => Ok(RunOutcome::Superseded),
-                Err(e) => Err(map_fencing(e)),
-            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    turns.push(ModelTurn {
+        role: "assistant".to_string(),
+        content: raw_initial.to_string(),
+    });
+    turns.push(ModelTurn {
+        role: "user".to_string(),
+        content: format!(
+            "受控发现结果（授权过滤后，仅最小元数据；详情读取需用户明确请求）：\n{discovery_block}\n\n{note}\n请基于以上结果给出最终 JSON envelope（reply 必须非空）。"
+        ),
+    });
+    let second_started = std::time::Instant::now();
+    let second = model.complete(turns.clone(), meta.timeout).await;
+    let second_latency = Some(second_started.elapsed().as_millis() as i64);
+    if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(LeadDiscoveryStep::Finished(RunOutcome::Requeued));
+    }
+    let (raw2, second_usage) = match second {
+        Ok(c) => (
+            c.content,
+            (c.usage_prompt_tokens, c.usage_completion_tokens),
+        ),
+        Err(f) => {
+            return Ok(LeadDiscoveryStep::Finished(
+                fail_execution_for(pool, claimed, &f).await?,
+            ));
         }
-        Err(failure) => fail_execution_for(pool, claimed, &failure).await,
+    };
+    let m2 = build_lead_manifest(
+        claimed,
+        history,
+        rendered,
+        meta,
+        "discovery_round",
+        Some(results.as_slice()),
+    );
+    append_context_manifest(
+        pool,
+        claimed.tenant_id,
+        claimed.goal_chat_id,
+        claimed.execution_id,
+        claimed.claim_generation,
+        &claimed.lease_token,
+        &meta.provider_name,
+        &meta.model_name,
+        None,
+        second_usage.0,
+        second_usage.1,
+        second_latency,
+        m2.clone(),
+        manifest_fingerprint(&m2)?,
+    )
+    .await
+    .map_err(map_fencing)?;
+    let envelope = parse_envelope(&raw2, claimed.source_subject_id);
+    Ok(LeadDiscoveryStep::Continue(normalize_lead_envelope(
+        claimed, envelope,
+    )))
+}
+
+/// 最终化：空 reply 兜底（HCI-22）→ FinalReply → fenced finalize_completed。
+async fn finalize_lead_reply(
+    pool: &PgPool,
+    claimed: &super::execution::ClaimedExecution,
+    mut envelope: TeamEnvelope,
+) -> Result<RunOutcome, GoalChatError> {
+    if envelope.reply.trim().is_empty() {
+        // 两轮后仍无 reply：不伪报成功（HCI-22）。
+        envelope.reply = "（模型未返回有效回复内容；请重试或换一种问法。）".to_string();
+    }
+    let reply = FinalReply {
+        content: envelope.reply,
+        metadata: serde_json::json!({ "goal_chat_envelope": envelope.structured }),
+        retain_outputs: envelope.retain_action.into_iter().collect(),
+        cognition_digest: envelope.cognition_digest,
+    };
+    match finalize_completed(
+        pool,
+        claimed.tenant_id,
+        claimed.goal_chat_id,
+        claimed.execution_id,
+        claimed.claim_generation,
+        &claimed.lease_token,
+        reply,
+    )
+    .await
+    {
+        Ok(_message) => Ok(RunOutcome::Completed),
+        Err(FencingError::Superseded) => Ok(RunOutcome::Superseded),
+        Err(e) => Err(map_fencing(e)),
     }
 }
 
@@ -994,34 +1070,7 @@ pub async fn run_member_execution(
         claimed.claim_generation,
         &claimed.lease_token,
     );
-    let lease_alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let hb_pool = pool.clone();
-    let hb_claimed = claimed.clone();
-    let alive_flag = lease_alive.clone();
-    let hb_task = tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(Duration::from_secs(
-                u64::try_from(HEARTBEAT_SECS).unwrap_or(60),
-            ))
-            .await;
-            match heartbeat(
-                &hb_pool,
-                hb_claimed.tenant_id,
-                hb_claimed.goal_chat_id,
-                hb_claimed.execution_id,
-                hb_claimed.claim_generation,
-                &hb_claimed.lease_token,
-            )
-            .await
-            {
-                Ok(_) => {}
-                Err(_) => {
-                    alive_flag.store(false, std::sync::atomic::Ordering::SeqCst);
-                    return;
-                }
-            }
-        }
-    });
+    let (lease_alive, hb_task) = spawn_lease_heartbeat(pool, claimed);
     let _hb_guard = HbAbort(&hb_task);
 
     // ⓪ deadline 总账预检（§10.1）：member_team 到期即优雅终态化，
@@ -1060,129 +1109,25 @@ pub async fn run_member_execution(
     let owner = member::fetch_owner_context(pool, claimed.tenant_id, claimed.goal_chat_id).await?;
     let catalog = member::fetch_member_catalog(pool).await?;
 
-    // ② plan 步（≤2 次尝试：解析/校验失败各计一次修正；ModelFailure → Execution 级现有分类）。
-    let mut plan_turns = vec![
-        ModelTurn {
-            role: "system".to_string(),
-            content: GOAL_CHAT_PLAN_SYSTEM_PROMPT.to_string(),
-        },
-        ModelTurn {
-            role: "user".to_string(),
-            content: format!(
-                "当前讨论统一时间线如下（包含消息和显式持久引用）。\n\n{history_block}\n请输出协作计划 JSON。"
-            ),
-        },
-    ];
-    let mut plan_attempts = 0usize;
-    let (wire, plan_inputs) = loop {
-        plan_attempts += 1;
-        // R-02（T2 评审）：预算预检覆盖每一次非 synthesis 调用（含 plan 与其
-        // 修正重试）。触发 → 跳过 plan 段直接 synthesis（无成员、无分派），
-        // 保持 D7「用户必得回复」。
-        if member::max_call_no(pool, &fence).await? >= MEMBER_NON_SYNTHESIS_BUDGET_FLOOR {
-            let empty = (
-                member::PlanWire {
-                    need_members: false,
-                    reason: Some("lifetime call budget exhausted before plan".to_string()),
-                    assignments: Vec::new(),
-                },
-                Vec::new(),
-            );
-            break empty;
-        }
-        let plan_started = std::time::Instant::now();
-        let plan_completion = lead_model
-            .complete(plan_turns.clone(), lead_meta.timeout)
-            .await;
-        let plan_latency = Some(plan_started.elapsed().as_millis() as i64);
-        let (raw, plan_usage) = match plan_completion {
-            Ok(c) => (
-                c.content,
-                (c.usage_prompt_tokens, c.usage_completion_tokens),
-            ),
-            Err(f) => return fail_execution_for(pool, claimed, &f).await,
-        };
-        if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
-            return Ok(RunOutcome::Requeued);
-        }
-        let outcome = parse_plan(&raw)
-            .and_then(|wire| member::validate_plan(&wire, &catalog).map(|inputs| (wire, inputs)));
-        // R-01（T2 评审）：每次实际成功调用各落一行不可变 Manifest（CM-03），
-        // plan 原文入账（§6.2/D2 可审计的分派依据）。
-        let (accepted, violation) = match &outcome {
-            Ok(_) => (true, None),
-            Err(reason) => (false, Some(reason.clone())),
-        };
-        append_member_manifest(
-            pool,
-            claimed,
-            lead_meta,
-            "plan",
-            Some(TEAM_LEAD_ROLE_KEY),
-            &history,
-            serde_json::json!({
-                "attempt_no": plan_attempts,
-                "accepted": accepted,
-                "violation": violation,
-                "raw_output": raw,
-            }),
-            plan_usage.0,
-            plan_usage.1,
-            plan_latency,
-            // plan 为顺序段（无并发落账），既有预检即原子——不启用门控。
-            None,
-        )
-        .await?;
-        match outcome {
-            Ok(pair) => break pair,
-            Err(reason) if plan_attempts >= PLAN_MAX_ATTEMPTS => {
-                return member_fail_code(pool, claimed, "member_plan_unparseable", Some(&reason))
-                    .await;
-            }
-            Err(reason) => {
-                plan_turns.push(ModelTurn {
-                    role: "assistant".to_string(),
-                    content: raw.clone(),
-                });
-                plan_turns.push(ModelTurn {
-                    role: "user".to_string(),
-                    content: format!(
-                        "你上一次输出不是合法协作计划 JSON（解析错误：{reason}）。请重新只输出符合系统提示第 2 条结构的 JSON 对象，不要任何其他文字。"
-                    ),
-                });
-            }
-        }
+    // ② 计划（含落库与审计）→ need_members=false 退化单调用路径。
+    let wire = match run_plan_phase(
+        pool,
+        claimed,
+        lead_meta,
+        lead_model,
+        &fence,
+        &history,
+        &history_block,
+        &catalog,
+        owner,
+        lease_alive.as_ref(),
+    )
+    .await?
+    {
+        PlanPhaseStep::Finished(outcome) => return Ok(outcome),
+        PlanPhaseStep::Continue(wire) => wire,
     };
     let need_members = wire.need_members;
-
-    // ③ 计划落库 + 审计（同事务；幂等重放零插入则不重复审计）。
-    if !plan_inputs.is_empty() {
-        let mut tx = pool.begin().await?;
-        let inserted = member::insert_plan_assignments_tx(&mut tx, &fence, &plan_inputs)
-            .await
-            .map_err(map_fencing)?;
-        if inserted {
-            let after = serde_json::json!({
-                "need_members": need_members,
-                "plan_attempts": plan_attempts,
-                "assignments": plan_inputs.iter().enumerate().map(|(i, a)| serde_json::json!({
-                    "member_key": a.member_key,
-                    "seq_no": i + 1,
-                    "depends_on": a.depends_on,
-                })).collect::<Vec<_>>(),
-            });
-            audit_member_tx(
-                &mut tx,
-                owner,
-                "goal_chat_member_plan_created",
-                "goal_chat_execution",
-                Some(claimed.execution_id),
-                Some(after),
-            )
-            .await?;
-        }
-        tx.commit().await?;
-    }
 
     // ③b need_members=false → 退化单调用路径（现状含 discovery 行为；D8-1）。
     // RC-01（T2 复核）：委托前必须先收敛遗留分派——重领场景下此前尝试可能
@@ -1212,6 +1157,218 @@ pub async fn run_member_execution(
     // ⑤ 成员段：波次并发（R-01/§7.1）——同一波次内所有就绪成员（依赖全
     // completed）以信号量 GOAL_CHAT_MEMBER_CONCURRENCY=2 并发执行；波次间
     // 拓扑推进。失败/预算/deadline 处理与逐条版本语义一致。
+    if let Some(outcome) = run_member_waves(
+        pool,
+        claimed,
+        &fence,
+        owner,
+        &history,
+        &catalog,
+        &ports,
+        &lease_alive,
+    )
+    .await?
+    {
+        return Ok(outcome);
+    }
+
+    // ⑥ synthesis（预算豁免预检；deadline 仍把门；discovery_query 忽略并记录）。
+    run_synthesis_phase(
+        pool,
+        claimed,
+        lead_meta,
+        lead_model,
+        &fence,
+        &history,
+        &history_block,
+        &catalog,
+        lease_alive.as_ref(),
+    )
+    .await
+}
+
+/// ②③ plan 段的结果：继续（计划已校验并落库）或提前结束本轮。
+enum PlanPhaseStep {
+    Continue(member::PlanWire),
+    Finished(RunOutcome),
+}
+
+/// ②③ plan 步（≤2 次尝试：解析/校验失败各计一次修正；ModelFailure → Execution
+/// 级现有分类）+ 计划落库与审计（同事务；幂等重放零插入则不重复审计）。
+#[allow(clippy::too_many_arguments)]
+async fn run_plan_phase(
+    pool: &PgPool,
+    claimed: &super::execution::ClaimedExecution,
+    lead_meta: &ModelMeta,
+    lead_model: &dyn TeamReplyModel,
+    fence: &member::Fence,
+    history: &[MessageView],
+    history_block: &str,
+    catalog: &[member::MemberCatalogRow],
+    owner: member::OwnerContext,
+    lease_alive: &std::sync::atomic::AtomicBool,
+) -> Result<PlanPhaseStep, GoalChatError> {
+    let mut plan_turns = vec![
+        ModelTurn {
+            role: "system".to_string(),
+            content: GOAL_CHAT_PLAN_SYSTEM_PROMPT.to_string(),
+        },
+        ModelTurn {
+            role: "user".to_string(),
+            content: format!(
+                "当前讨论统一时间线如下（包含消息和显式持久引用）。\n\n{history_block}\n请输出协作计划 JSON。"
+            ),
+        },
+    ];
+    let mut plan_attempts = 0usize;
+    let (wire, plan_inputs) = loop {
+        plan_attempts += 1;
+        // R-02（T2 评审）：预算预检覆盖每一次非 synthesis 调用（含 plan 与其
+        // 修正重试）。触发 → 跳过 plan 段直接 synthesis（无成员、无分派），
+        // 保持 D7「用户必得回复」。
+        if member::max_call_no(pool, fence).await? >= MEMBER_NON_SYNTHESIS_BUDGET_FLOOR {
+            let empty = (
+                member::PlanWire {
+                    need_members: false,
+                    reason: Some("lifetime call budget exhausted before plan".to_string()),
+                    assignments: Vec::new(),
+                },
+                Vec::new(),
+            );
+            break empty;
+        }
+        let plan_started = std::time::Instant::now();
+        let plan_completion = lead_model
+            .complete(plan_turns.clone(), lead_meta.timeout)
+            .await;
+        let plan_latency = Some(plan_started.elapsed().as_millis() as i64);
+        let (raw, plan_usage) = match plan_completion {
+            Ok(c) => (
+                c.content,
+                (c.usage_prompt_tokens, c.usage_completion_tokens),
+            ),
+            Err(f) => {
+                return Ok(PlanPhaseStep::Finished(
+                    fail_execution_for(pool, claimed, &f).await?,
+                ));
+            }
+        };
+        if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(PlanPhaseStep::Finished(RunOutcome::Requeued));
+        }
+        let outcome = parse_plan(&raw)
+            .and_then(|wire| member::validate_plan(&wire, catalog).map(|inputs| (wire, inputs)));
+        // R-01（T2 评审）：每次实际成功调用各落一行不可变 Manifest（CM-03），
+        // plan 原文入账（§6.2/D2 可审计的分派依据）。
+        let (accepted, violation) = match &outcome {
+            Ok(_) => (true, None),
+            Err(reason) => (false, Some(reason.clone())),
+        };
+        append_member_manifest(
+            pool,
+            claimed,
+            lead_meta,
+            "plan",
+            Some(TEAM_LEAD_ROLE_KEY),
+            history,
+            serde_json::json!({
+                "attempt_no": plan_attempts,
+                "accepted": accepted,
+                "violation": violation,
+                "raw_output": raw,
+            }),
+            plan_usage.0,
+            plan_usage.1,
+            plan_latency,
+            // plan 为顺序段（无并发落账），既有预检即原子——不启用门控。
+            None,
+        )
+        .await?;
+        match outcome {
+            Ok(pair) => break pair,
+            Err(reason) if plan_attempts >= PLAN_MAX_ATTEMPTS => {
+                return Ok(PlanPhaseStep::Finished(
+                    member_fail_code(pool, claimed, "member_plan_unparseable", Some(&reason))
+                        .await?,
+                ));
+            }
+            Err(reason) => {
+                plan_turns.push(ModelTurn {
+                    role: "assistant".to_string(),
+                    content: raw.clone(),
+                });
+                plan_turns.push(ModelTurn {
+                    role: "user".to_string(),
+                    content: format!(
+                        "你上一次输出不是合法协作计划 JSON（解析错误：{reason}）。请重新只输出符合系统提示第 2 条结构的 JSON 对象，不要任何其他文字。"
+                    ),
+                });
+            }
+        }
+    };
+    let need_members = wire.need_members;
+
+    // ③ 计划落库 + 审计（同事务；幂等重放零插入则不重复审计）。
+    if !plan_inputs.is_empty() {
+        let mut tx = pool.begin().await?;
+        let inserted = member::insert_plan_assignments_tx(&mut tx, fence, &plan_inputs)
+            .await
+            .map_err(map_fencing)?;
+        if inserted {
+            let after = serde_json::json!({
+                "need_members": need_members,
+                "plan_attempts": plan_attempts,
+                "assignments": plan_inputs.iter().enumerate().map(|(i, a)| serde_json::json!({
+                    "member_key": a.member_key,
+                    "seq_no": i + 1,
+                    "depends_on": a.depends_on,
+                })).collect::<Vec<_>>(),
+            });
+            audit_member_tx(
+                &mut tx,
+                owner,
+                "goal_chat_member_plan_created",
+                "goal_chat_execution",
+                Some(claimed.execution_id),
+                Some(after),
+            )
+            .await?;
+        }
+        tx.commit().await?;
+    }
+    Ok(PlanPhaseStep::Continue(wire))
+}
+
+/// 依赖全部 completed 且仍有尝试额度的 pending 分派（下一波次就绪集）。
+fn ready_assignments(rows: &[member::MemberAssignmentRow]) -> Vec<member::MemberAssignmentRow> {
+    rows.iter()
+        .filter(|r| {
+            r.status == "pending"
+                && r.attempt_count < member::MAX_MEMBER_ATTEMPTS
+                && r.depends_on.iter().all(|d| {
+                    rows.iter()
+                        .find(|x| x.seq_no == *d)
+                        .map(|x| x.status == "completed")
+                        .unwrap_or(false)
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+/// ⑤ 成员段波次循环：上游失败传递跳过 → 预算/deadline 预检 → 就绪集并发执行。
+/// 返回 `Some(outcome)` 表示本轮提前终态化（deadline）；`None` 表示进入 synthesis。
+#[allow(clippy::too_many_arguments)]
+async fn run_member_waves(
+    pool: &PgPool,
+    claimed: &super::execution::ClaimedExecution,
+    fence: &member::Fence,
+    owner: member::OwnerContext,
+    history: &[MessageView],
+    catalog: &[member::MemberCatalogRow],
+    ports: &Arc<dyn MemberTeamPorts>,
+    lease_alive: &Arc<std::sync::atomic::AtomicBool>,
+) -> Result<Option<RunOutcome>, GoalChatError> {
     let member_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(member::MEMBER_CONCURRENCY));
     loop {
         // 上游失败 → 传递闭包跳过（循环至零行）。
@@ -1219,7 +1376,7 @@ pub async fn run_member_execution(
             let mut tx = pool.begin().await?;
             let n = member::skip_pending_dependents_tx(
                 &mut tx,
-                &fence,
+                fence,
                 member::failure_code::UPSTREAM_FAILED,
             )
             .await
@@ -1231,9 +1388,9 @@ pub async fn run_member_execution(
         }
 
         // 调用预算预检（触发 → 剩余 pending 批量 skipped + 直接 synthesis）。
-        if member::max_call_no(pool, &fence).await? >= MEMBER_NON_SYNTHESIS_BUDGET_FLOOR {
+        if member::max_call_no(pool, fence).await? >= MEMBER_NON_SYNTHESIS_BUDGET_FLOOR {
             let mut tx = pool.begin().await?;
-            member::skip_all_pending_tx(&mut tx, &fence)
+            member::skip_all_pending_tx(&mut tx, fence)
                 .await
                 .map_err(map_fencing)?;
             tx.commit().await?;
@@ -1241,31 +1398,20 @@ pub async fn run_member_execution(
         }
 
         // deadline 显式检查。
-        if member::execution_deadline_passed(pool, &fence).await? {
-            return member_fail_code(
-                pool,
-                claimed,
-                member::failure_code::EXECUTION_DEADLINE_EXCEEDED,
-                Some("execution deadline exceeded before member start"),
-            )
-            .await;
+        if member::execution_deadline_passed(pool, fence).await? {
+            return Ok(Some(
+                member_fail_code(
+                    pool,
+                    claimed,
+                    member::failure_code::EXECUTION_DEADLINE_EXCEEDED,
+                    Some("execution deadline exceeded before member start"),
+                )
+                .await?,
+            ));
         }
 
-        let rows = member::fetch_assignments(pool, &fence).await?;
-        let ready: Vec<member::MemberAssignmentRow> = rows
-            .iter()
-            .filter(|r| {
-                r.status == "pending"
-                    && r.attempt_count < member::MAX_MEMBER_ATTEMPTS
-                    && r.depends_on.iter().all(|d| {
-                        rows.iter()
-                            .find(|x| x.seq_no == *d)
-                            .map(|x| x.status == "completed")
-                            .unwrap_or(false)
-                    })
-            })
-            .cloned()
-            .collect();
+        let rows = member::fetch_assignments(pool, fence).await?;
+        let ready = ready_assignments(&rows);
         if ready.is_empty() {
             break;
         }
@@ -1282,7 +1428,7 @@ pub async fn run_member_execution(
                     let code = member_failure_code_of(&f);
                     let detail = model_failure_detail_of(&f);
                     let mut tx = pool.begin().await?;
-                    member::fail_assignment_tx(&mut tx, &fence, row.id, code, detail.as_deref())
+                    member::fail_assignment_tx(&mut tx, fence, row.id, code, detail.as_deref())
                         .await
                         .map_err(map_fencing)?;
                     audit_member_tx(
@@ -1302,20 +1448,20 @@ pub async fn run_member_execution(
                 }
             };
             // pending → running（attempt+1；fenced + deadline 前置）。
-            member::start_assignment(pool, &fence, row.id)
+            member::start_assignment(pool, fence, row.id)
                 .await
                 .map_err(map_fencing)?;
 
             let task_pool = pool.clone();
             let task_fence = fence.clone();
             let task_claimed = claimed.clone();
-            let task_history = history.clone();
+            let task_history = history.to_vec();
             let task_rows_snapshot: Vec<member::MemberAssignmentRow> = rows
                 .iter()
                 .filter(|r| r.status == "completed")
                 .cloned()
                 .collect();
-            let task_catalog = catalog.clone();
+            let task_catalog = catalog.to_vec();
             let task_owner = owner;
             let task_row = row.clone();
             let task_model = member_model;
@@ -1354,9 +1500,24 @@ pub async fn run_member_execution(
             }
         }
     }
+    Ok(None)
+}
 
+/// ⑥ synthesis：成员结果汇总 → 最终 envelope → fenced finalize_completed。
+#[allow(clippy::too_many_arguments)]
+async fn run_synthesis_phase(
+    pool: &PgPool,
+    claimed: &super::execution::ClaimedExecution,
+    lead_meta: &ModelMeta,
+    lead_model: &dyn TeamReplyModel,
+    fence: &member::Fence,
+    history: &[MessageView],
+    history_block: &str,
+    catalog: &[member::MemberCatalogRow],
+    lease_alive: &std::sync::atomic::AtomicBool,
+) -> Result<RunOutcome, GoalChatError> {
     // ⑥ synthesis（预算豁免预检；deadline 仍把门；discovery_query 忽略并记录）。
-    if member::execution_deadline_passed(pool, &fence).await? {
+    if member::execution_deadline_passed(pool, fence).await? {
         return member_fail_code(
             pool,
             claimed,
@@ -1365,7 +1526,7 @@ pub async fn run_member_execution(
         )
         .await;
     }
-    let final_rows = member::fetch_assignments(pool, &fence).await?;
+    let final_rows = member::fetch_assignments(pool, fence).await?;
     let mut results_block = String::new();
     let mut participation = Vec::with_capacity(final_rows.len());
     for (i, r) in final_rows.iter().enumerate() {
@@ -1441,7 +1602,7 @@ pub async fn run_member_execution(
     let mut envelope = parse_envelope(&raw, claimed.source_subject_id);
     // R-05（T2 评审 / §10.1 字面）：synthesis finalize 前置 deadline 校验——
     // 调用**期间**过期的交错在此收敛为准确终态码（成员写谓词已各自兜底）。
-    if member::execution_deadline_passed(pool, &fence).await? {
+    if member::execution_deadline_passed(pool, fence).await? {
         return member_fail_code(
             pool,
             claimed,
@@ -1461,7 +1622,7 @@ pub async fn run_member_execution(
         lead_meta,
         "synthesis",
         Some(TEAM_LEAD_ROLE_KEY),
-        &history,
+        history,
         serde_json::json!({
             "discovery_ignored": discovery_ignored,
             "participation_count": final_rows.len(),
@@ -1517,7 +1678,34 @@ async fn run_single_member_task(
     member_meta: &ModelMeta,
     lease_alive: &std::sync::atomic::AtomicBool,
 ) -> Result<(), GoalChatError> {
-    // 成员调用（尝试 ≤2：解析失败修正重试；transient 退避 2s 后重试）。
+    let mut member_turns = build_member_turns(pool, claimed, catalog, completed_rows, row).await?;
+    let Some(attempt) = run_member_attempts(
+        pool,
+        fence,
+        claimed,
+        history,
+        row,
+        member_model,
+        member_meta,
+        lease_alive,
+        &mut member_turns,
+    )
+    .await?
+    else {
+        // 租约已易主/失效：本 Worker 从此不得写库（V0.2 §5.3）。
+        return Ok(());
+    };
+    finish_member_task(pool, fence, owner, row, member_meta, attempt).await
+}
+
+/// 成员调用输入：角色契约 + instruction + 上游 completed 成员 findings。
+async fn build_member_turns(
+    pool: &PgPool,
+    claimed: &super::execution::ClaimedExecution,
+    catalog: &[member::MemberCatalogRow],
+    completed_rows: &[member::MemberAssignmentRow],
+    row: &member::MemberAssignmentRow,
+) -> Result<Vec<ModelTurn>, GoalChatError> {
     let discussion_context = super::discussion::render_discussion_context(
         pool,
         claimed.tenant_id,
@@ -1562,7 +1750,7 @@ async fn run_single_member_task(
             }
         }
     }
-    let mut member_turns = vec![
+    Ok(vec![
         ModelTurn {
             role: "system".to_string(),
             content: member_system,
@@ -1573,18 +1761,43 @@ async fn run_single_member_task(
                 "当前讨论统一时间线如下（包含消息和显式持久引用）。\n\n{discussion_context}{upstream_block}\n请按系统提示输出 JSON。"
             ),
         },
-    ];
+    ])
+}
+
+/// 成员调用尝试结果。
+enum MemberStep {
+    Done(member::MemberOutputWire),
+    Unparseable(String),
+    ModelFailed(ModelFailure),
+    /// RC-03（T2 复核）：任务体内每次调用前预算预检触发——该分派就地
+    /// skipped，波次收割后由主循环 skip_all_pending + 进 synthesis。
+    BudgetExhausted,
+}
+
+/// 成员调用的最后记账事实（完成态回写使用）。
+struct MemberAttemptOutcome {
+    step: MemberStep,
+    usage: (Option<i64>, Option<i64>),
+    latency: Option<i64>,
+}
+
+/// 成员调用（尝试 ≤2：解析失败修正重试；transient 退避 2s 后重试）。
+/// 返回 `None` 表示租约失效（不写库，调用方直接 Ok(()) 结束任务）。
+#[allow(clippy::too_many_arguments)]
+async fn run_member_attempts(
+    pool: &PgPool,
+    fence: &member::Fence,
+    claimed: &super::execution::ClaimedExecution,
+    history: &[MessageView],
+    row: &member::MemberAssignmentRow,
+    member_model: &dyn TeamReplyModel,
+    member_meta: &ModelMeta,
+    lease_alive: &std::sync::atomic::AtomicBool,
+    member_turns: &mut Vec<ModelTurn>,
+) -> Result<Option<MemberAttemptOutcome>, GoalChatError> {
     let mut attempts_used = 1usize;
     let mut final_call_usage: (Option<i64>, Option<i64>) = (None, None);
     let mut final_call_latency: Option<i64> = None;
-    enum MemberStep {
-        Done(member::MemberOutputWire),
-        Unparseable(String),
-        ModelFailed(ModelFailure),
-        /// RC-03（T2 复核）：任务体内每次调用前预算预检触发——该分派就地
-        /// skipped，波次收割后由主循环 skip_all_pending + 进 synthesis。
-        BudgetExhausted,
-    }
     let step = loop {
         // RC-03：预算预检覆盖任务体内每一次调用尝试（含修正重试）——
         // 波次级预检在重试场景下不足以守住 §7.2 上限 12。
@@ -1597,7 +1810,7 @@ async fn run_single_member_task(
             .await;
         let member_latency = Some(member_started.elapsed().as_millis() as i64);
         if !lease_alive.load(std::sync::atomic::Ordering::SeqCst) {
-            return Ok(());
+            return Ok(None);
         }
         let (raw, call_usage) = match call {
             Ok(c) => (
@@ -1676,7 +1889,23 @@ async fn run_single_member_task(
             }
         }
     };
-    match step {
+    Ok(Some(MemberAttemptOutcome {
+        step,
+        usage: final_call_usage,
+        latency: final_call_latency,
+    }))
+}
+
+/// 成员分派收尾：完成 / 不可解析 / 模型失败 / 预算耗尽（各自 fenced 落库）。
+async fn finish_member_task(
+    pool: &PgPool,
+    fence: &member::Fence,
+    owner: member::OwnerContext,
+    row: &member::MemberAssignmentRow,
+    member_meta: &ModelMeta,
+    attempt: MemberAttemptOutcome,
+) -> Result<(), GoalChatError> {
+    match attempt.step {
         MemberStep::Done(out) => {
             member::complete_assignment(
                 pool,
@@ -1686,123 +1915,114 @@ async fn run_single_member_task(
                 &out.to_payload(),
                 &member_meta.provider_name,
                 &member_meta.model_name,
-                final_call_usage.0,
-                final_call_usage.1,
-                final_call_latency,
+                attempt.usage.0,
+                attempt.usage.1,
+                attempt.latency,
             )
             .await
             .map_err(map_fencing)?;
         }
         MemberStep::Unparseable(reason) => {
-            let mut tx = pool.begin().await?;
-            member::fail_assignment_tx(
-                &mut tx,
+            fail_member_assignment(
+                pool,
                 fence,
-                row.id,
-                member::failure_code::LLM_OUTPUT_UNPARSEABLE,
-                Some(&reason),
-            )
-            .await
-            .map_err(map_fencing)?;
-            audit_member_tx(
-                &mut tx,
                 owner,
-                "goal_chat_member_assignment_failed",
-                "goal_chat_member_assignment",
-                Some(row.id),
-                Some(serde_json::json!({
-                    "member_key": row.member_key,
-                    "failure_code": member::failure_code::LLM_OUTPUT_UNPARSEABLE,
-                })),
+                row,
+                member::failure_code::LLM_OUTPUT_UNPARSEABLE,
+                Some(reason.as_str()),
             )
             .await?;
-            loop {
-                let n = member::skip_pending_dependents_tx(
-                    &mut tx,
-                    fence,
-                    member::failure_code::UPSTREAM_FAILED,
-                )
-                .await
-                .map_err(map_fencing)?;
-                if n == 0 {
-                    break;
-                }
-            }
-            tx.commit().await?;
         }
         MemberStep::ModelFailed(f) => {
             let code = member_failure_code_of(&f);
             let detail = model_failure_detail_of(&f);
-            let mut tx = pool.begin().await?;
-            member::fail_assignment_tx(&mut tx, fence, row.id, code, detail.as_deref())
-                .await
-                .map_err(map_fencing)?;
-            audit_member_tx(
-                &mut tx,
-                owner,
-                "goal_chat_member_assignment_failed",
-                "goal_chat_member_assignment",
-                Some(row.id),
-                Some(serde_json::json!({
-                    "member_key": row.member_key,
-                    "failure_code": code,
-                })),
-            )
-            .await?;
-            loop {
-                let n = member::skip_pending_dependents_tx(
-                    &mut tx,
-                    fence,
-                    member::failure_code::UPSTREAM_FAILED,
-                )
-                .await
-                .map_err(map_fencing)?;
-                if n == 0 {
-                    break;
-                }
-            }
-            tx.commit().await?;
+            fail_member_assignment(pool, fence, owner, row, code, detail.as_deref()).await?;
         }
         MemberStep::BudgetExhausted => {
-            // RC-03：预算触发 → 本分派就地 skipped（§10.4：call_budget_exhausted
-            // 为 skipped 原因码；其下游由波次收割后的 skip 传播处理）。
-            let mut tx = pool.begin().await?;
-            sqlx::query(
-                "UPDATE goal_chat.member_assignment \
-                    SET status = 'skipped', failure_code = 'call_budget_exhausted', \
-                        failure_detail = 'lifetime call budget exhausted before attempt', \
-                        finished_at = now(), updated_at = now() \
-                  WHERE id = $4 AND tenant_id = $1 AND goal_chat_id = $2 AND execution_id = $3 \
-                    AND status = 'running' \
-                    AND EXISTS ( \
-                        SELECT 1 FROM goal_chat.execution e \
-                         WHERE e.id = $3 AND e.tenant_id = $1 AND e.goal_chat_id = $2 \
-                           AND e.status = 'running' AND e.claim_generation = $5 \
-                           AND e.lease_token_hash = $6 AND e.lease_expires_at > now() \
-                           AND (e.deadline_at IS NULL OR e.deadline_at > now()))",
-            )
-            .bind(fence.tenant_id)
-            .bind(fence.goal_chat_id)
-            .bind(fence.execution_id)
-            .bind(row.id)
-            .bind(fence.claim_generation)
-            .bind(fence.token_hash().as_slice())
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| FencingError::Db)?;
-            loop {
-                let n = member::skip_pending_dependents_tx(
-                    &mut tx,
-                    fence,
-                    member::failure_code::UPSTREAM_FAILED,
-                )
+            skip_member_on_budget(pool, fence, row).await?;
+        }
+    }
+    Ok(())
+}
+
+/// 成员失败收尾：fail_assignment + 失败审计 + 传递闭包跳过下游（同事务）。
+async fn fail_member_assignment(
+    pool: &PgPool,
+    fence: &member::Fence,
+    owner: member::OwnerContext,
+    row: &member::MemberAssignmentRow,
+    code: &'static str,
+    detail: Option<&str>,
+) -> Result<(), GoalChatError> {
+    let mut tx = pool.begin().await?;
+    member::fail_assignment_tx(&mut tx, fence, row.id, code, detail)
+        .await
+        .map_err(map_fencing)?;
+    audit_member_tx(
+        &mut tx,
+        owner,
+        "goal_chat_member_assignment_failed",
+        "goal_chat_member_assignment",
+        Some(row.id),
+        Some(serde_json::json!({
+            "member_key": row.member_key,
+            "failure_code": code,
+        })),
+    )
+    .await?;
+    skip_pending_dependents_until_done(&mut tx, fence).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// RC-03：预算触发 → 本分派就地 skipped（§10.4：call_budget_exhausted 为
+/// skipped 原因码；其下游由传递闭包跳过处理）。
+async fn skip_member_on_budget(
+    pool: &PgPool,
+    fence: &member::Fence,
+    row: &member::MemberAssignmentRow,
+) -> Result<(), GoalChatError> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE goal_chat.member_assignment \
+            SET status = 'skipped', failure_code = 'call_budget_exhausted', \
+                failure_detail = 'lifetime call budget exhausted before attempt', \
+                finished_at = now(), updated_at = now() \
+          WHERE id = $4 AND tenant_id = $1 AND goal_chat_id = $2 AND execution_id = $3 \
+            AND status = 'running' \
+            AND EXISTS ( \
+                SELECT 1 FROM goal_chat.execution e \
+                 WHERE e.id = $3 AND e.tenant_id = $1 AND e.goal_chat_id = $2 \
+                   AND e.status = 'running' AND e.claim_generation = $5 \
+                   AND e.lease_token_hash = $6 AND e.lease_expires_at > now() \
+                   AND (e.deadline_at IS NULL OR e.deadline_at > now()))",
+    )
+    .bind(fence.tenant_id)
+    .bind(fence.goal_chat_id)
+    .bind(fence.execution_id)
+    .bind(row.id)
+    .bind(fence.claim_generation)
+    .bind(fence.token_hash().as_slice())
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| FencingError::Db)?;
+    skip_pending_dependents_until_done(&mut tx, fence).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// 传递闭包跳过：上游失败沿依赖链逐批 skip，直到零行。
+async fn skip_pending_dependents_until_done(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    fence: &member::Fence,
+) -> Result<(), GoalChatError> {
+    loop {
+        let n =
+            member::skip_pending_dependents_tx(tx, fence, member::failure_code::UPSTREAM_FAILED)
                 .await
                 .map_err(map_fencing)?;
-                if n == 0 {
-                    break;
-                }
-            }
-            tx.commit().await?;
+        if n == 0 {
+            break;
         }
     }
     Ok(())
