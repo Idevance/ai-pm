@@ -6,7 +6,9 @@
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use pm_api::cut_generation::{CutDraftGenerator, DraftSpec, GenerateError, GenerationInput};
+use pm_api::cut_generation::{
+    CutDraftGenerator, DraftSpec, GenerateError, GenerationInput, HandoffDraftInput,
+};
 use pm_api::routes::{router, router_with_cut_generator};
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::cut_repo::PgCutRepository;
@@ -30,6 +32,13 @@ impl CutDraftGenerator for StubCutGenerator {
         _input: GenerationInput,
     ) -> Result<Vec<DraftSpec>, GenerateError> {
         Ok(self.drafts.clone())
+    }
+
+    async fn generate_handoff_drafts(
+        &self,
+        _input: HandoffDraftInput,
+    ) -> Result<Vec<DraftSpec>, GenerateError> {
+        Ok(Vec::new())
     }
 }
 

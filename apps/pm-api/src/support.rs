@@ -163,6 +163,22 @@ impl From<pm_application::candidate_intake::CandidateIntakeError> for ApiError {
     }
 }
 
+/// Candidate Intake 阶段 2（已受理 handoff receipt → CUT 草案）：与阶段 1 同形
+/// 的 fail-closed 映射——NotFound 不泄露存在性、Conflict 表示未受理/绑定不一致、
+/// Forbidden 表示通道或授权拒绝、Validation 表示输入/来源不合法。
+impl From<pm_application::handoff_cut_draft::HandoffCutDraftError> for ApiError {
+    fn from(e: pm_application::handoff_cut_draft::HandoffCutDraftError) -> Self {
+        use pm_application::handoff_cut_draft::HandoffCutDraftError as E;
+        match e {
+            E::NotFound(m) => ApiError::NotFound(m),
+            E::Conflict(m) => ApiError::Conflict(m),
+            E::Validation(m) => ApiError::BadRequest(m),
+            E::Forbidden(m) => ApiError::Forbidden(m),
+            E::Db(err) => ApiError::Internal(err),
+        }
+    }
+}
+
 impl From<pm_application::outbox_ops::ReplayError> for ApiError {
     fn from(e: pm_application::outbox_ops::ReplayError) -> Self {
         match e {

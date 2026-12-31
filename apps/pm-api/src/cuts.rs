@@ -53,7 +53,7 @@ fn repo_err(e: CutRepoError) -> ApiError {
     }
 }
 
-fn record_json(r: &CutRecord) -> Value {
+pub(crate) fn record_json(r: &CutRecord) -> Value {
     json!({
         "id": r.id,
         "tenant_id": r.tenant_id,

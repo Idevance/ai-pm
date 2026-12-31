@@ -39,6 +39,7 @@ pub mod execution_resolve;
 pub mod external_commit;
 pub mod git_access;
 pub mod goal_chat;
+pub mod handoff_cut_draft;
 pub mod human_attention;
 pub mod human_consultation;
 pub mod ingestion;

@@ -391,7 +391,7 @@ async fn submit_in_tx(
 
 /// Project scope：同租户、未删除、owning-Team active human membership。
 /// Project Member Owner 责任行不单独授予受理权。
-async fn authorize_project_scope(
+pub(crate) async fn authorize_project_scope(
     conn: &mut sqlx::PgConnection,
     tenant_id: Uuid,
     project_id: Uuid,
@@ -431,7 +431,7 @@ async fn authorize_project_scope(
 /// Product scope：exact Product identity（同租户、'normal' 生命周期）+
 /// owning-Team active human membership（`product::product_profile` 同一规则；
 /// 不依赖 `product_member`，不从关联 Project 推导）。
-async fn authorize_product_scope(
+pub(crate) async fn authorize_product_scope(
     conn: &mut sqlx::PgConnection,
     tenant_id: Uuid,
     product_id: Uuid,
@@ -469,7 +469,7 @@ async fn authorize_product_scope(
 
 // ───────────────────────────────────────────── 审计（§20.7/§22.4）
 
-fn audit_actor(ctx: &TrustedHumanContext) -> AuditActor {
+pub(crate) fn audit_actor(ctx: &TrustedHumanContext) -> AuditActor {
     AuditActor {
         principal_id: ctx.principal_id,
         identity_id: ctx.identity_id,
@@ -769,6 +769,6 @@ fn scope_id(sender: &SenderHandoffRow) -> Uuid {
         .expect("owner-scope XOR is enforced by the database")
 }
 
-fn fingerprint_hex(bytes: &[u8]) -> String {
+pub(crate) fn fingerprint_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

@@ -816,6 +816,157 @@ async fn list_handoffs(
     Ok(Json(json!({ "items": items })))
 }
 
+/// 可信人类上下文（与 `mark_handoff_submitted` 同一信任模型：只由
+/// `AuthedPrincipal` 服务端鉴权字段构造，不接受请求 DTO 自报）。
+fn trusted_human_context(
+    caller: &AuthedPrincipal,
+) -> pm_application::candidate_intake::TrustedHumanContext {
+    pm_application::candidate_intake::TrustedHumanContext {
+        tenant_id: caller.tenant_id,
+        principal_id: caller.principal_id,
+        identity_id: caller.identity_id,
+        auth_mode: caller.auth_mode.clone(),
+    }
+}
+
+/// Handoff receipt → CUT 草案状态响应（GET / POST 共用形状）。
+///
+/// `generation.state`: `not_generated`（尚未成功生成，可触发/重试）|
+/// `generated`（已成功生成；`items` 可为 0 条）；`items` 为既有 CUT 记录投影。
+fn handoff_cut_draft_json(
+    source: &pm_application::handoff_cut_draft::HandoffCutSource,
+    state: &pm_application::handoff_cut_draft::HandoffCutDraftState,
+) -> serde_json::Value {
+    let ts =
+        |t: chrono::DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    json!({
+        "receipt": {
+            "receipt_id": source.receipt_id.to_string(),
+            "handoff_id": source.handoff_id.to_string(),
+            "goal_chat_id": source.goal_chat_id.to_string(),
+            "owner_scope_kind": source.owner_scope_kind(),
+            "owner_scope_id": source.owner_scope_id().to_string(),
+            "contract_version": source.contract_version,
+            "content_fingerprint": source.content_fingerprint,
+            "accepted_at": ts(source.accepted_at),
+        },
+        "generation": {
+            "state": if state.generated() { "generated" } else { "not_generated" },
+            "generated_at": state.generated_at.map(ts),
+        },
+        "items": state
+            .cuts
+            .iter()
+            .map(crate::cuts::record_json)
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// GET /v1/pm/goal-chats/{goal_chat_id}/handoffs/{handoff_id}/cut-drafts。
+///
+/// Candidate Intake 阶段 2：读取 `accepted` handoff receipt 的 CUT 草案状态与
+/// 已生成草案。授权：Goal-chat 可见性（tenant + OwnerScope，404 不泄露存在性）
+/// + receipt 精确 OwnerScope 的 Candidate Intake 同规则授权；未受理 → 409
+/// `candidate_intake_receipt_not_accepted`；无权限/跨租户 → 404。
+async fn list_handoff_cut_drafts(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, handoff_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let acting = acting(&caller);
+    goal_chat::load_goal_chat(&state.pool, &acting, goal_chat_id).await?;
+    let ctx = trusted_human_context(&caller);
+    let source = pm_application::handoff_cut_draft::load_authorized_source(
+        &state.pool,
+        &ctx,
+        goal_chat_id,
+        handoff_id,
+    )
+    .await?;
+    let draft_state = pm_application::handoff_cut_draft::load_state(
+        &state.pool,
+        caller.tenant_id,
+        source.receipt_id,
+    )
+    .await?;
+    Ok(Json(handoff_cut_draft_json(&source, &draft_state)))
+}
+
+/// POST /v1/pm/goal-chats/{goal_chat_id}/handoffs/{handoff_id}/cut-drafts。
+///
+/// 从 `accepted` receipt 的不可变候选包快照起草 0..n 条 CUT 草案（仅 draft）。
+/// - 与受理解耦：不修改 receipt；模型未配置（503）或调用失败（502）时不写任何
+///   记录，receipt 保持 accepted，可重试。
+/// - 幂等：已成功生成（含 0 条结果）直接返回既有结果，不重复调用模型、不新建
+///   CUT；并发触发由数据库唯一约束仲裁（败者返回胜者结果）。
+/// - 绝不自动确认、冻结或分发；用户须在 CUT 列表中逐条确认。
+async fn generate_handoff_cut_drafts(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path((goal_chat_id, handoff_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    use pm_application::handoff_cut_draft::{self, HandoffDraftSpec, PersistOutcome};
+
+    require_human_decision_context(&state.pool, &caller).await?;
+    let acting = acting(&caller);
+    goal_chat::load_goal_chat(&state.pool, &acting, goal_chat_id).await?;
+    let ctx = trusted_human_context(&caller);
+    let source =
+        handoff_cut_draft::load_authorized_source(&state.pool, &ctx, goal_chat_id, handoff_id)
+            .await?;
+
+    // 幂等快路径：已成功生成（含 0 条）→ 返回既有结果，不再调用模型。
+    let existing =
+        handoff_cut_draft::load_state(&state.pool, caller.tenant_id, source.receipt_id).await?;
+    if existing.generated() {
+        return Ok(Json(handoff_cut_draft_json(&source, &existing)));
+    }
+
+    let specs = state
+        .cut_generator
+        .generate_handoff_drafts(crate::cut_generation::HandoffDraftInput {
+            tenant_id: caller.tenant_id,
+            package_payload: source.package_payload.clone(),
+        })
+        .await
+        .map_err(|err| match err {
+            crate::cut_generation::GenerateError::NotConfigured(reason) => {
+                tracing::warn!(error = %reason, "handoff CUT generation model is not configured");
+                ApiError::Text(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "cut generation model is not configured for this team".to_string(),
+                )
+            }
+            crate::cut_generation::GenerateError::Upstream(reason) => {
+                tracing::warn!(error = %reason, "handoff CUT generation model call failed");
+                ApiError::Text(
+                    StatusCode::BAD_GATEWAY,
+                    "cut generation model failed to produce drafts".to_string(),
+                )
+            }
+        })?;
+    let drafts: Vec<HandoffDraftSpec> = specs
+        .into_iter()
+        .map(|d| HandoffDraftSpec {
+            title: d.title,
+            summary: d.summary,
+            statement: d.statement,
+        })
+        .collect();
+    let outcome = handoff_cut_draft::persist_generated_drafts(
+        &state.pool,
+        &ctx,
+        &source,
+        &drafts,
+        chrono::Utc::now(),
+    )
+    .await?;
+    let draft_state = match outcome {
+        PersistOutcome::Created(state) | PersistOutcome::AlreadyGenerated(state) => state,
+    };
+    Ok(Json(handoff_cut_draft_json(&source, &draft_state)))
+}
+
 /// 「找一下」（HCI-14/15）：授权前置过滤的 retained Outputs 最小 metadata。
 /// 详情读取走 GET /outputs/{id}（请求时再授权；引用不是授权 token）。
 async fn discover_outputs(
@@ -979,6 +1130,10 @@ pub(crate) fn router() -> axum::Router<AppState> {
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/handoffs/{handoff_id}/mark-submitted",
             post(mark_handoff_submitted),
+        )
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/handoffs/{handoff_id}/cut-drafts",
+            get(list_handoff_cut_drafts).post(generate_handoff_cut_drafts),
         )
         .route("/v1/pm/goal-chat-outputs/discover", get(discover_outputs))
 }

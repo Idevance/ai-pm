@@ -165,6 +165,33 @@ impl<'a> PgCutRepository<'a> {
         rows.into_iter().map(CutRow::into_record).collect()
     }
 
+    /// List the CUTs created by one handoff-receipt CUT draft batch, ordered by
+    /// the batch ordinal (Candidate Intake 阶段 2 traceability link).
+    pub async fn list_for_batch(
+        &self,
+        tenant_id: &str,
+        batch_id: Uuid,
+    ) -> Result<Vec<CutRecord>, CutRepoError> {
+        let rows: Vec<CutRow> = sqlx::query_as(
+            "SELECT c.id, c.tenant_id, c.title, c.payload, c.payload_digest, c.status, \
+                    c.draft_revision, c.user_edited_revision, c.llm_reviewed_revision, \
+                    c.llm_reviewed_at, c.source_kind, c.source_ref, c.created_by_kind, \
+                    c.created_by_id, c.confirmed_by, c.confirmed_at, c.frozen_at, \
+                    c.frozen_payload, c.frozen_payload_digest, c.service_state, \
+                    c.created_at, c.updated_at \
+               FROM cognition.cut c \
+               JOIN candidate_intake.cut_draft_link l \
+                 ON l.tenant_id = c.tenant_id AND l.cut_id = c.id \
+              WHERE l.tenant_id = $1 AND l.batch_id = $2 \
+              ORDER BY l.ordinal ASC",
+        )
+        .bind(parse_uuid(tenant_id)?)
+        .bind(batch_id)
+        .fetch_all(self.pool)
+        .await?;
+        rows.into_iter().map(CutRow::into_record).collect()
+    }
+
     pub async fn insert_draft(&self, rec: &CutRecord) -> Result<(), CutRepoError> {
         let created = DateTime::parse_from_rfc3339(&rec.created_at)
             .map_err(|_| CutRepoError::Timestamp(rec.created_at.clone()))?
