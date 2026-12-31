@@ -416,21 +416,15 @@ async fn main() {
     // 第八条循环：访谈编排（DK-B）。开关 off 时 spawn 立即返回。
     spawn_discovery_orchestrator(pool.clone());
 
-    // 第九条循环：HCI-01 Goal-chat 团队回复执行（S3）。开关
-    // `AI_PM_GOAL_CHAT_EXECUTION=off|on`（默认 off——计费型生产者谨慎传统；
-    // 实现准备设计 V0.2 §5.5）。claim/fencing/manifest/finalize 全部在
-    // `pm_application::goal_chat::{execution, orchestration}`；此处只做装配：
-    // OwnerScope → 模型解析（Project 四级 / Product 租户级）+ pm-ai 端口适配。
+    // 第九条循环：HCI-01 Goal-chat 团队回复执行（S3）。恒开、无配置开关
+    // （Owner 决策：团队回复执行属于常态能力，不设激活门）。
+    // claim/fencing/manifest/finalize 全部在
+    // `pm_application::goal_chat::{execution, orchestration}`；
+    // 此处只做装配：OwnerScope → 模型解析（Project 四级 / Product 租户级）+
+    // pm-ai 端口适配。
     let goal_chat_pool = pool.clone();
     tokio::spawn(async move {
-        let mode = pm_application::goal_chat::orchestration::GoalChatExecutionMode::from_env();
-        tracing::info!(
-            enabled = mode.enabled(),
-            "goal-chat execution loop (AI_PM_GOAL_CHAT_EXECUTION=off|on, default off)"
-        );
-        if !mode.enabled() {
-            return;
-        }
+        tracing::info!("goal-chat execution loop started (always on)");
         // T0-5（P0-7）：并发上限——此前无上限，每批 8 个 spawn 与全 worker 共享的
         // 5 连接池互相挤压；执行与刷新两循环各限 3 个在途任务。
         let goal_chat_sem =

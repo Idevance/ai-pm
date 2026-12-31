@@ -696,33 +696,6 @@ fn map_fencing(e: FencingError) -> GoalChatError {
 #[allow(unused)]
 fn _unused(_m: MessageView) {}
 
-/// Worker 激活开关（实现准备设计 V0.2 §5.5）：`AI_PM_GOAL_CHAT_EXECUTION=off|on`。
-/// 缺省、空值、拼写错误一律视为 off（计费型生产者不得在升级后静默启动）；
-/// 解析结果记入日志。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GoalChatExecutionMode {
-    pub enabled: bool,
-}
-
-impl GoalChatExecutionMode {
-    pub fn from_env() -> Self {
-        match std::env::var("AI_PM_GOAL_CHAT_EXECUTION").as_deref() {
-            Ok("on") => Self { enabled: true },
-            other => {
-                tracing::info!(
-                    raw = other.unwrap_or("<unset>"),
-                    "AI_PM_GOAL_CHAT_EXECUTION resolves to off (literal 'on' enables)"
-                );
-                Self { enabled: false }
-            }
-        }
-    }
-
-    pub fn enabled(self) -> bool {
-        self.enabled
-    }
-}
-
 // ═══════════════ DEV-TASK-168 T2：member_team 模式（设计 §6–§11）═══════════════
 //
 // 三段编排：plan（Team Lead 规划）→ members（≤4 个成员调用，DAG 依赖序 +

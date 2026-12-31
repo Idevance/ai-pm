@@ -49,9 +49,9 @@ pub const COGNITION_REFRESH_SYSTEM_PROMPT: &str = r#"你是 Goal-chat 工作认�
 3. affected 逐项指出受权威变化影响的工作认知条目（用 objects[].key 定位）与原因；无受影响项时为空数组。
 4. 权威对象无变化（change=none）时，保留原工作认知相应内容，不无中生有。"#;
 
-/// Worker 激活开关（与 [`super::orchestration::GoalChatExecutionMode`] 同款纪律）：
+/// Worker 激活开关：
 /// `AI_PM_GOAL_CHAT_COGNITION_REFRESH=off|on`，缺省、空值、拼写错误一律视为 off
-///（计费型生产者不得在升级后静默启动）；与聊天执行开关相互独立。
+///（计费型生产者不得在升级后静默启动）；与聊天执行循环相互独立。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CognitionRefreshMode {
     pub enabled: bool,
