@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthedPrincipal;
 use crate::routes::AppState;
-use crate::support::{ApiError, ApiResult};
+use crate::support::{require_human_decision_context, ApiError, ApiResult};
 use pm_application::goal_chat::{self, ActingPrincipal, CreateGoalChatRequest, OwnerScope};
 
 /// 服务层调用方上下文（principal/tenant/auth_mode 全部来自服务端鉴权结果）。
@@ -761,19 +761,49 @@ async fn create_handoff(
     Ok((StatusCode::CREATED, Json(json!({ "handoff": view }))))
 }
 
+/// POST /v1/pm/goal-chats/{id}/handoffs/{handoff_id}/mark-submitted——
+/// Goal-chat 提交触发 Candidate Intake（阶段 1 受理链路，IVP-AI-PM-CANDIDATE-INTAKE-001
+/// §20/§21；受控 in-process adapter，无独立服务/public HTTP intake endpoint）。
+///
+/// 流程（HCI G-6 §6.4/§6.5）：
+/// ① `require_human_decision_context`（interactive/off + 查库 kind='human'）；
+/// ② 以可信上下文（服务端鉴权字段构造，非请求 DTO）+ Goal-chat 已持久化的
+///    不可变 sender 快照调用 `candidate_intake::submit_from_goal_chat`——
+///    receipt + scope 审计在一个事务原子提交，commit 成功才返回；
+/// ③ 单独事务把 handoff 引用落为 `accepted` + receipt_id。
+///
+/// 失败/恢复语义：② 失败 → 整体回滚，handoff 保持可重试状态，不标记成功；
+/// ③ 未完成（中间态）→ 同 handoff_id 重试经幂等 replay 返回原 receipt 后落
+/// accepted，不产生第二份 receipt。Receipt 仅表示 durable accepted candidate
+/// package，不代表 CUT 已创建/确认/冻结/分发或 Task 已创建。
 async fn mark_handoff_submitted(
     State(state): State<AppState>,
     Extension(caller): Extension<AuthedPrincipal>,
     Path((goal_chat_id, handoff_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let view = goal_chat::lifecycle::mark_handoff_submitted(
+    require_human_decision_context(&state.pool, &caller).await?;
+    let ctx = pm_application::candidate_intake::TrustedHumanContext {
+        tenant_id: caller.tenant_id,
+        principal_id: caller.principal_id,
+        identity_id: caller.identity_id,
+        auth_mode: caller.auth_mode.clone(),
+    };
+    let receipt = pm_application::candidate_intake::submit_from_goal_chat(
         &state.pool,
-        &acting(&caller),
+        &ctx,
         goal_chat_id,
         handoff_id,
     )
     .await?;
-    Ok(Json(json!({ "handoff": view })))
+    let view = goal_chat::lifecycle::record_handoff_receipt(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        handoff_id,
+        receipt.receipt_id,
+    )
+    .await?;
+    Ok(Json(json!({ "handoff": view, "receipt": receipt })))
 }
 
 async fn list_handoffs(

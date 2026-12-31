@@ -390,7 +390,9 @@ async fn lifecycle_handoff_and_terminal_protection(pool: PgPool) {
         "不同 contract 先被词表拒绝"
     );
 
-    // ⑥ mark-submitted（sender-side；不代表接收端 Receipt）+ 幂等。
+    // ⑥ mark-submitted 触发 Candidate Intake（0091 阶段 1 受理链路）：
+    //    durable acceptance → handoff 落 accepted + receipt_id；重放幂等返回原
+    //    receipt，不产生第二份（IVP-AI-PM-CANDIDATE-INTAKE-001 §20.6/§20.7）。
     let (status, body) = send(
         &pool,
         post_json(
@@ -400,7 +402,10 @@ async fn lifecycle_handoff_and_terminal_protection(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert_eq!(body["handoff"]["state"], "submitted");
+    assert_eq!(body["handoff"]["state"], "accepted");
+    let receipt_id = body["receipt"]["receipt_id"].as_str().unwrap().to_string();
+    assert_eq!(body["handoff"]["receipt_id"], serde_json::json!(receipt_id));
+    assert_eq!(body["receipt"]["replayed"], serde_json::json!(false));
     let (status, body) = send(
         &pool,
         post_json(
@@ -410,11 +415,28 @@ async fn lifecycle_handoff_and_terminal_protection(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["handoff"]["state"], "submitted");
+    assert_eq!(body["handoff"]["state"], "accepted");
+    assert_eq!(body["receipt"]["replayed"], serde_json::json!(true));
+    assert_eq!(
+        body["receipt"]["receipt_id"],
+        serde_json::json!(receipt_id.clone()),
+        "重试复用原 receipt"
+    );
+    // 数据库层至多一份 receipt（唯一约束仲裁）。
+    let receipt_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM candidate_intake.handoff_receipt WHERE tenant_id = $1 AND handoff_id = $2",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(handoff_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(receipt_rows, 1);
 
-    // ⑦ Goal-chat 不伪造 CUT ID/状态：handoff 视图无任何 CUT 字段。
+    // ⑦ Goal-chat 不伪造 CUT ID/状态：handoff 视图无任何 CUT 字段；
+    //    receipt 仅表示 durable accepted candidate package（不创建 CUT/Task）。
     assert!(body["handoff"]["cut_id"].is_null());
-    assert!(body["handoff"]["receipt_id"].is_null());
+    assert_eq!(body["handoff"]["receipt_id"], serde_json::json!(receipt_id));
 }
 
 #[sqlx::test(migrations = "../../migrations")]

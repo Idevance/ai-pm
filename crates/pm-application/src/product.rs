@@ -99,8 +99,10 @@ fn role_of(raw: Option<&str>) -> Option<&'static str> {
 }
 
 /// 审计（governance.tenant_audit_log 管线；target_type="product"/"product_member"）。
+/// Candidate Intake Product 受理审计复用本 helper（IVP-AI-PM-CANDIDATE-INTAKE-001
+/// §21.3/§22.4：不得为 Product 伪造 Project anchor 或误用 Project audit pipeline）。
 #[allow(clippy::too_many_arguments)] // 审计行字段齐写
-async fn audit(
+pub(crate) async fn audit(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     tenant_id: Uuid,
     actor: &AuditActor,

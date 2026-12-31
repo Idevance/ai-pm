@@ -7,9 +7,10 @@
 //!   迟到 Worker 从此 fencing 失败）→ 置 completed。
 //! - Handoff 仅 sender-side（S0 V0.3 §6）：immutable 快照 + fingerprint +
 //!   `UNIQUE(tenant_id, handoff_id)` 并发仲裁；重试复用同一 handoff_id 与
-//!   同一快照，绑定/内容变化 → Conflict。`submitted` 仅表示发送动作已被调用方
-//!   确认，不代表接收端 Receipt 存在或成功——Candidate Intake receiver 与
-//!   CUT 权威完全不在本模块（协议 Draft 0.2.7 未启用，TB-006）。
+//!   同一快照，绑定/内容变化 → Conflict。阶段 1 受理链路（0091）后，REST
+//!   mark-submitted 经受控适配层触发 AI-PM Candidate Intake
+//!   （`crate::candidate_intake`），成功后 handoff 落 `accepted` + receipt_id。
+//!   CUT 权威完全不在本模块（协议 Draft 0.2.8 §20–§22）。
 //! - 选择成果不等于采纳，也不替代 AI-PM 中的逐条 CUT 确认（HCI-20）。
 
 use super::{load_goal_chat, ActingPrincipal, GoalChatError, GoalChatRecord};
@@ -90,6 +91,8 @@ pub struct HandoffRow {
     pub owner_product_id: Option<Uuid>,
     pub contract_version: String,
     pub state: String,
+    /// AI-PM Candidate Intake 受理回执引用（accepted 态非空，prepared 态为 NULL）。
+    pub receipt_id: Option<Uuid>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub submitted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -295,27 +298,37 @@ pub async fn create_handoff(
     load_handoff_row(pool, acting, goal_chat_id, req.handoff_id).await
 }
 
-/// 记录发送动作（sender-side；不代表接收端 Receipt 存在——HCI-20）。
-/// 幂等：重复 mark-submitted 返回既有 submitted 态。
-pub async fn mark_handoff_submitted(
+/// 记录 AI-PM Candidate Intake 受理结果（阶段 1 受理链路，0091）。
+///
+/// 语义（协议 Draft 0.2.8 §20.6/§20.7；HCI G-6 §6.5）：
+/// - `mark-submitted` 适配层先执行 Candidate Intake（receipt + audit 原子事务），
+///   成功后调用本函数把 handoff 引用写入为 `accepted`；两段之间崩溃产生的
+///   中间态（receipt 已提交、handoff 仍 prepared）由同 `handoff_id` 幂等重试
+///   恢复，唯一约束保证至多一份 receipt。
+/// - 受理失败时不调用本函数：handoff 保持 `prepared` 可重试；
+///   重试复用原 handoff_id 与同一不可变快照。
+/// - 已 `accepted` 的重复调用幂等回落到读取，不覆盖既有 receipt 引用。
+pub async fn record_handoff_receipt(
     pool: &PgPool,
     acting: &ActingPrincipal<'_>,
     goal_chat_id: Uuid,
     handoff_id: Uuid,
+    receipt_id: Uuid,
 ) -> Result<HandoffView, GoalChatError> {
     load_goal_chat(pool, acting, goal_chat_id).await?;
-    let updated = sqlx::query(
+    sqlx::query(
         "UPDATE goal_chat.handoff \
-            SET state = 'submitted', submitted_at = now() \
-          WHERE tenant_id = $1 AND goal_chat_id = $2 AND handoff_id = $3 AND state = 'prepared'",
+            SET state = 'accepted', submitted_at = now(), receipt_id = $4 \
+          WHERE tenant_id = $1 AND goal_chat_id = $2 AND handoff_id = $3 \
+            AND state = 'prepared' AND receipt_id IS NULL",
     )
     .bind(acting.tenant_id)
     .bind(goal_chat_id)
     .bind(handoff_id)
+    .bind(receipt_id)
     .execute(pool)
-    .await?
-    .rows_affected();
-    let _ = updated; // 幂等：已 submitted 直接回落到读取
+    .await?;
+    // 幂等：已 accepted（同 receipt）或无行（404）直接回落到读取。
     load_handoff_row(pool, acting, goal_chat_id, handoff_id).await
 }
 
@@ -327,7 +340,8 @@ pub async fn list_handoffs(
     load_goal_chat(pool, acting, goal_chat_id).await?;
     let rows: Vec<FlatHandoffRow> = sqlx::query_as(
         "SELECT id, handoff_id, goal_chat_id, actor_principal_id, owner_project_id, \
-                owner_product_id, contract_version, state, created_at, submitted_at, fingerprint \
+                owner_product_id, contract_version, state, receipt_id, created_at, \
+                submitted_at, fingerprint \
            FROM goal_chat.handoff WHERE tenant_id = $1 AND goal_chat_id = $2 \
           ORDER BY created_at DESC, id DESC",
     )
@@ -346,7 +360,8 @@ async fn load_handoff_row(
 ) -> Result<HandoffView, GoalChatError> {
     let row: Option<FlatHandoffRow> = sqlx::query_as(
         "SELECT id, handoff_id, goal_chat_id, actor_principal_id, owner_project_id, \
-                owner_product_id, contract_version, state, created_at, submitted_at, fingerprint \
+                owner_product_id, contract_version, state, receipt_id, created_at, \
+                submitted_at, fingerprint \
            FROM goal_chat.handoff WHERE tenant_id = $1 AND goal_chat_id = $2 AND handoff_id = $3",
     )
     .bind(acting.tenant_id)
@@ -370,6 +385,7 @@ type FlatHandoffRow = (
     Option<Uuid>,
     String,
     String,
+    Option<Uuid>,
     chrono::DateTime<chrono::Utc>,
     Option<chrono::DateTime<chrono::Utc>>,
     Vec<u8>,
@@ -387,10 +403,11 @@ impl HandoffView {
                 owner_product_id: flat.5,
                 contract_version: flat.6,
                 state: flat.7,
-                created_at: flat.8,
-                submitted_at: flat.9,
+                receipt_id: flat.8,
+                created_at: flat.9,
+                submitted_at: flat.10,
             },
-            fingerprint: fingerprint_hex(&flat.10),
+            fingerprint: fingerprint_hex(&flat.11),
         }
     }
 }

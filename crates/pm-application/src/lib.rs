@@ -14,6 +14,7 @@ pub mod archive;
 pub mod authz;
 pub mod bootstrap;
 pub mod caller;
+pub mod candidate_intake;
 pub mod comm_overview;
 pub mod command_center;
 pub mod command_executor;

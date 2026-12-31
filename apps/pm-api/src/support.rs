@@ -147,6 +147,22 @@ impl From<pm_application::goal_chat::GoalChatError> for ApiError {
     }
 }
 
+/// Candidate Intake（IVP-AI-PM-CANDIDATE-INTAKE-001 §20.8）：未认证/非 human/
+/// 非 interactive/inactive/OwnerScope 不匹配/资格无法验证/跨 tenant fail closed；
+/// 幂等冲突 409 不覆盖；受理失败不得返回成功。
+impl From<pm_application::candidate_intake::CandidateIntakeError> for ApiError {
+    fn from(e: pm_application::candidate_intake::CandidateIntakeError) -> Self {
+        use pm_application::candidate_intake::CandidateIntakeError as E;
+        match e {
+            E::NotFound(m) => ApiError::NotFound(m),
+            E::Conflict(m) => ApiError::Conflict(m),
+            E::Validation(m) => ApiError::BadRequest(m),
+            E::Forbidden(m) => ApiError::Forbidden(m),
+            E::Db(err) => ApiError::Internal(err),
+        }
+    }
+}
+
 impl From<pm_application::outbox_ops::ReplayError> for ApiError {
     fn from(e: pm_application::outbox_ops::ReplayError) -> Self {
         match e {
