@@ -319,16 +319,16 @@ async fn ensure_repo_cache(
 
     let is_ssh = url.starts_with("ssh://") || url.starts_with("git@");
     let key_material = if is_ssh {
-        let ciphertext = match ssh_key_id {
+        let resolved = match ssh_key_id {
             Some(key_id) => key_ciphertext_by_id(pool, project_id, key_id).await?,
             None => fallback_key_ciphertext(pool, project_id).await?,
         };
-        let Some(bytes) = ciphertext else {
+        let Some((bytes, context_id)) = resolved else {
             return Err(ExternalCommitError::Validation(
                 "no active ssh key bound to this repository".to_string(),
             ));
         };
-        let private = open_ssh_private_key(project_id, &bytes)?;
+        let private = open_ssh_private_key(context_id, &bytes)?;
         Some(git_access::write_temp_key(&private)?)
     } else {
         None

@@ -670,8 +670,8 @@ pub async fn run_import_job(
                 .map_err(|e| ImportError::Git(e.to_string()))?,
         };
         let key_material = match key_ciphertext {
-            Some(bytes) => {
-                let private = crate::repository::open_ssh_private_key(project_id, &bytes)
+            Some((bytes, context_id)) => {
+                let private = crate::repository::open_ssh_private_key(context_id, &bytes)
                     .map_err(|e| ImportError::Git(e.to_string()))?;
                 Some(
                     git_access::write_temp_key(&private)

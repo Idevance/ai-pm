@@ -544,17 +544,28 @@ pub async fn submit_delivery_with(
                 continue;
             }
             let submitted = submitted.expect("writable repository reported above");
-            // 迁移 0022：绑定把优先，未绑定（或绑定已失效）回退项目默认/最新 active。
-            let row: Option<(String, Option<Vec<u8>>)> = sqlx::query_as(
-                "SELECT pr.url, COALESCE(bound.private_key_ciphertext, fb.private_key_ciphertext) \
+            // 迁移 0090：绑定把优先（需对项目可见），未绑定回退项目 → 产品 → 团队默认/最新 active。
+            let row: Option<(String, Option<Vec<u8>>, Option<Uuid>)> = sqlx::query_as(
+                "SELECT pr.url, COALESCE(bound.private_key_ciphertext, fb.private_key_ciphertext), \
+                        COALESCE(bound.scope_id, fb.scope_id) \
                    FROM integration.project_repository pr \
                    LEFT JOIN integration.project_ssh_key bound \
                      ON bound.id = pr.ssh_key_id AND bound.status = 'active' \
                    LEFT JOIN LATERAL (\
-                     SELECT k.private_key_ciphertext \
+                     SELECT k.private_key_ciphertext, k.scope_id \
                        FROM integration.project_ssh_key k \
-                      WHERE k.project_id = pr.project_id AND k.status = 'active' \
-                      ORDER BY k.is_default DESC, k.created_at DESC LIMIT 1\
+                       JOIN core.project p ON p.id = pr.project_id AND p.tenant_id = k.tenant_id \
+                      WHERE k.status = 'active' \
+                        AND ( \
+                          (k.scope_type = 'project' AND k.scope_id = p.id) \
+                          OR (k.scope_type = 'team' AND k.scope_id = p.team_id) \
+                          OR (k.scope_type = 'product' AND EXISTS ( \
+                                SELECT 1 FROM core.product_project_link l \
+                                 WHERE l.product_id = k.scope_id AND l.project_id = p.id \
+                                   AND l.tenant_id = k.tenant_id AND l.withdrawn_at IS NULL)) \
+                        ) \
+                      ORDER BY CASE k.scope_type WHEN 'project' THEN 0 WHEN 'product' THEN 1 ELSE 2 END, \
+                               k.is_default DESC, k.created_at DESC LIMIT 1\
                    ) fb ON pr.ssh_key_id IS NULL \
                   WHERE pr.id = $1 AND pr.project_id = $2",
             )
@@ -665,13 +676,13 @@ pub async fn submit_delivery_with(
 /// 核心校验委托 [`verify_repository_head_remote`]。任何失败都归并为字符串
 /// 由调用方走 Rejected 路径——错误文案保持机器可读错误码前缀。
 async fn verify_remote_submission(
-    row: &Option<(String, Option<Vec<u8>>)>,
+    row: &Option<(String, Option<Vec<u8>>, Option<Uuid>)>,
     project_id: Uuid,
     base_commit: &str,
     submitted: &SubmittedRepository,
     timeout: Duration,
 ) -> Result<GitVerification, String> {
-    let (url, key_ciphertext) = row.as_ref().ok_or_else(|| {
+    let (url, key_ciphertext, key_context_id) = row.as_ref().ok_or_else(|| {
         format!(
             "workspace_unavailable: repository {} not found for project {project_id}",
             submitted.repository_id
@@ -681,7 +692,8 @@ async fn verify_remote_submission(
     let key_material =
         match (is_ssh, key_ciphertext) {
             (true, Some(cipher)) => {
-                let plain = crate::repository::open_ssh_private_key(project_id, cipher)
+                let context_id = key_context_id.unwrap_or(project_id);
+                let plain = crate::repository::open_ssh_private_key(context_id, cipher)
                     .map_err(|e| format!("git_verification_failed: deploy key unavailable: {e}"))?;
                 Some(crate::git_access::write_temp_key(&plain).map_err(|e| {
                     format!("git_verification_failed: temp key material failed: {e}")

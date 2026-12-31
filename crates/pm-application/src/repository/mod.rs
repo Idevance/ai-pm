@@ -44,6 +44,8 @@ pub use url::*;
 pub enum RepositoryError {
     #[error("project not found")]
     ProjectNotFound,
+    #[error("credential scope not found")]
+    ScopeNotFound,
     #[error("repository not found")]
     NotFound,
     #[error("repository ssh key not found")]
@@ -154,12 +156,15 @@ pub struct RepositoryRow {
     pub updated_at: DateTime<Utc>,
 }
 
-/// 对外只暴露公钥与指纹；私钥密文不出库。多把 key（迁移 0022）：
-/// `id` 供仓库绑定引用，`is_default` = 未绑定仓库的回退目标。
+/// 对外只暴露公钥与指纹；私钥密文不出库。Git 凭证统一按 scope 归属
+/// （project | product | team）：`scope_id` 同时是加密 AAD 上下文；
+/// `project_id` 仅为兼容字段（仅 project scope 非空）。
 #[derive(Debug, Clone, Serialize)]
 pub struct SshKeyView {
     pub id: Uuid,
-    pub project_id: Uuid,
+    pub project_id: Option<Uuid>,
+    pub scope_type: String,
+    pub scope_id: Uuid,
     pub label: String,
     pub public_key: String,
     pub fingerprint: String,

@@ -276,20 +276,27 @@ pub async fn bind_repository_ssh_key(
         return Err(RepositoryError::Archived);
     }
     if let Some(key_id) = ssh_key_id {
-        let key: Option<(Uuid, String)> = sqlx::query_as(
-            "SELECT project_id, status FROM integration.project_ssh_key WHERE id = $1",
+        let key: Option<(String, Uuid, String)> = sqlx::query_as(
+            "SELECT k.scope_type, k.scope_id, k.status \
+               FROM integration.project_ssh_key k \
+               JOIN core.project p ON p.id = $2 AND p.tenant_id = k.tenant_id \
+              WHERE k.id = $1 \
+                AND ( \
+                  (k.scope_type = 'project' AND k.scope_id = p.id) \
+                  OR (k.scope_type = 'team' AND k.scope_id = p.team_id) \
+                  OR (k.scope_type = 'product' AND EXISTS ( \
+                        SELECT 1 FROM core.product_project_link l \
+                         WHERE l.product_id = k.scope_id AND l.project_id = p.id \
+                           AND l.tenant_id = k.tenant_id AND l.withdrawn_at IS NULL)) \
+                )",
         )
         .bind(key_id)
+        .bind(project_id)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((key_project, key_status)) = key else {
+        let Some((_scope_type, _scope_id, key_status)) = key else {
             return Err(RepositoryError::SshKeyNotFound);
         };
-        if key_project != project_id {
-            return Err(RepositoryError::Validation(
-                "ssh key belongs to another project",
-            ));
-        }
         if key_status != "active" {
             return Err(RepositoryError::Validation("ssh key is revoked"));
         }
@@ -453,15 +460,14 @@ pub async fn verify_repository(
     .await?;
     let (project_id, url, current_branch, bound_key) = row.ok_or(RepositoryError::NotFound)?;
 
-    // 迁移 0022：仓库绑定了 key 用绑定把（失效 → 按 missing 处理，不 500）；
-    // 未绑定回退「项目默认 key → 最新 active」。
-    let key_ciphertext: Option<Vec<u8>> = match bound_key {
+    // 迁移 0090：绑定 key 必须对项目可见；未绑定回退项目默认 → 关联产品默认 → owning Team 默认。
+    let resolved_key: Option<(Vec<u8>, Uuid)> = match bound_key {
         Some(key_id) => key_ciphertext_by_id(pool, project_id, key_id).await?,
         None => fallback_key_ciphertext(pool, project_id).await?,
     };
 
     let is_ssh = url.starts_with("ssh://") || url.starts_with("git@");
-    let outcome = if is_ssh && key_ciphertext.is_none() {
+    let outcome = if is_ssh && resolved_key.is_none() {
         VerifyOutcome {
             repository_id,
             status: "unreachable".to_string(),
@@ -471,9 +477,9 @@ pub async fn verify_repository(
             error_detail: Some("no active ssh key bound to this repository".to_string()),
         }
     } else {
-        let material = match key_ciphertext {
-            Some(bytes) => {
-                let private = open_ssh_private_key(project_id, &bytes)?;
+        let material = match resolved_key {
+            Some((bytes, context_id)) => {
+                let private = open_ssh_private_key(context_id, &bytes)?;
                 Some(git_access::write_temp_key(&private)?)
             }
             None => None,

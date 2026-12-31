@@ -22,9 +22,12 @@ use crate::support::repos::guard_query_repo;
 use pm_application::repo::GuardQueryRepo;
 use pm_application::repository::{
     archive_repository, bind_repository_ssh_key, confirm_repository_version, create_repository,
-    delete_repository, ensure_ssh_key, import_ssh_key, list_repositories, list_ssh_keys,
-    rename_ssh_key, revoke_ssh_key, ssh_key_project_id, update_repository, verify_repository,
-    ConfirmVersionRequest, CreateRepositoryRequest, RepositoryError, UpdateRepositoryRequest,
+    delete_repository, ensure_ssh_key, ensure_ssh_key_in_scope, import_ssh_key,
+    import_ssh_key_in_scope, list_repositories, list_ssh_keys, list_ssh_keys_in_scope,
+    rename_ssh_key_in_scope, revoke_ssh_key_in_scope, ssh_key_scope, update_repository,
+    verify_repository, ConfirmVersionRequest, CreateRepositoryRequest, RepositoryError,
+    UpdateRepositoryRequest, CREDENTIAL_SCOPE_PRODUCT, CREDENTIAL_SCOPE_PROJECT,
+    CREDENTIAL_SCOPE_TEAM,
 };
 
 pub(crate) fn router() -> Router<AppState> {
@@ -64,7 +67,24 @@ pub(crate) fn router() -> Router<AppState> {
             "/v1/pm/projects/{project_id}/ssh-keys/import",
             post(import_key_handler),
         )
-        // 吊销指定 key（迁移 0022 多把模型；被 verified 仓库绑定 → 409 key_in_use）；
+        // 统一 Git 凭证：Product / Team 自有作用域（project 路由保持既有路径）。
+        .route(
+            "/v1/pm/products/{product_id}/ssh-keys",
+            get(list_product_keys_handler).post(create_product_key_handler),
+        )
+        .route(
+            "/v1/pm/products/{product_id}/ssh-keys/import",
+            post(import_product_key_handler),
+        )
+        .route(
+            "/v1/pm/teams/{team_id}/ssh-keys",
+            get(list_team_keys_handler).post(create_team_key_handler),
+        )
+        .route(
+            "/v1/pm/teams/{team_id}/ssh-keys/import",
+            post(import_team_key_handler),
+        )
+        // 吊销指定 key（被 verified 仓库绑定 → 409 key_in_use）；
         // 重命名（label 即名称；冲突 → 409 label_taken）供独立设置页改名。
         .route(
             "/v1/pm/ssh-keys/{key_id}",
@@ -76,6 +96,7 @@ pub(crate) fn router() -> Router<AppState> {
 fn repository_error(err: RepositoryError) -> Response {
     let (status, message) = match err {
         RepositoryError::ProjectNotFound => (StatusCode::NOT_FOUND, "project not found"),
+        RepositoryError::ScopeNotFound => (StatusCode::NOT_FOUND, "credential scope not found"),
         RepositoryError::NotFound => (StatusCode::NOT_FOUND, "repository not found"),
         RepositoryError::SshKeyNotFound => (StatusCode::NOT_FOUND, "ssh key not found"),
         RepositoryError::InvalidUrl => (StatusCode::BAD_REQUEST, "invalid repository url"),
@@ -146,6 +167,54 @@ async fn project_in_tenant(
         Ok(true) => Ok(()),
         Ok(false) => Err(repository_error(RepositoryError::ProjectNotFound)),
         Err(err) => Err(repository_error(RepositoryError::Db(err))),
+    }
+}
+
+/// Team 作用域边界：team 必须在调用者租户内，且调用者是该团队的有效成员
+/// （owner 或 member）；不可见一律 404（不泄露存在性）。
+async fn team_in_tenant(
+    pool: &sqlx::PgPool,
+    team_id: Uuid,
+    caller: &AuthedPrincipal,
+) -> Result<(), Response> {
+    let visible: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM core.team t \
+               JOIN core.team_member m \
+                 ON m.team_id = t.id AND m.tenant_id = t.tenant_id AND m.principal_id = $3 \
+              WHERE t.id = $1 AND t.tenant_id = $2)",
+    )
+    .bind(team_id)
+    .bind(caller.tenant_id)
+    .bind(caller.principal_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| repository_error(RepositoryError::Db(err)))?;
+    if visible {
+        Ok(())
+    } else {
+        Err(repository_error(RepositoryError::ScopeNotFound))
+    }
+}
+
+/// 统一 Git 凭证作用域授权（project / product / team）。
+async fn scope_in_tenant(
+    pool: &sqlx::PgPool,
+    scope_type: &str,
+    scope_id: Uuid,
+    caller: &AuthedPrincipal,
+) -> Result<(), Response> {
+    match scope_type {
+        CREDENTIAL_SCOPE_PROJECT => project_in_tenant(pool, scope_id, caller).await,
+        CREDENTIAL_SCOPE_PRODUCT => {
+            crate::support::require_product_member(pool, scope_id, caller)
+                .await
+                .map_err(IntoResponse::into_response)
+        }
+        CREDENTIAL_SCOPE_TEAM => team_in_tenant(pool, scope_id, caller).await,
+        _ => Err(repository_error(RepositoryError::Validation(
+            "invalid credential scope",
+        ))),
     }
 }
 
@@ -393,6 +462,127 @@ struct RenameKeyBody {
     label: String,
 }
 
+async fn list_keys_scoped_response(
+    state: &AppState,
+    principal: &AuthedPrincipal,
+    scope_type: &str,
+    scope_id: Uuid,
+) -> Response {
+    if let Err(resp) = scope_in_tenant(&state.pool, scope_type, scope_id, principal).await {
+        return resp;
+    }
+    match list_ssh_keys_in_scope(&state.pool, scope_type, scope_id).await {
+        Ok(items) => {
+            let total = items.len();
+            (
+                StatusCode::OK,
+                Json(json!({ "items": items, "total": total })),
+            )
+                .into_response()
+        }
+        Err(err) => repository_error(err),
+    }
+}
+
+async fn create_key_scoped_response(
+    state: &AppState,
+    principal: &AuthedPrincipal,
+    scope_type: &str,
+    scope_id: Uuid,
+    rotate: bool,
+) -> Response {
+    if let Err(resp) = scope_in_tenant(&state.pool, scope_type, scope_id, principal).await {
+        return resp;
+    }
+    let actor = principal.audit_actor();
+    match ensure_ssh_key_in_scope(&state.pool, scope_type, scope_id, &actor, rotate).await {
+        Ok(view) => (StatusCode::OK, Json(view)).into_response(),
+        Err(err) => repository_error(err),
+    }
+}
+
+async fn import_key_scoped_response(
+    state: &AppState,
+    principal: &AuthedPrincipal,
+    scope_type: &str,
+    scope_id: Uuid,
+    req: ImportKeyRequest,
+) -> Response {
+    if let Err(resp) = scope_in_tenant(&state.pool, scope_type, scope_id, principal).await {
+        return resp;
+    }
+    let actor = principal.audit_actor();
+    match import_ssh_key_in_scope(
+        &state.pool,
+        scope_type,
+        scope_id,
+        &actor,
+        &req.private_key,
+        req.label.as_deref().unwrap_or("imported"),
+    )
+    .await
+    {
+        Ok(view) => (StatusCode::OK, Json(view)).into_response(),
+        Err(err) => repository_error(err),
+    }
+}
+
+async fn list_product_keys_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthedPrincipal>,
+    Path(product_id): Path<Uuid>,
+) -> Response {
+    list_keys_scoped_response(&state, &principal, CREDENTIAL_SCOPE_PRODUCT, product_id).await
+}
+
+async fn create_product_key_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthedPrincipal>,
+    Path(product_id): Path<Uuid>,
+    body: Option<Json<CreateKeyRequest>>,
+) -> Response {
+    let rotate = body.map(|Json(req)| req.rotate).unwrap_or(false);
+    create_key_scoped_response(&state, &principal, CREDENTIAL_SCOPE_PRODUCT, product_id, rotate)
+        .await
+}
+
+async fn import_product_key_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthedPrincipal>,
+    Path(product_id): Path<Uuid>,
+    Json(req): Json<ImportKeyRequest>,
+) -> Response {
+    import_key_scoped_response(&state, &principal, CREDENTIAL_SCOPE_PRODUCT, product_id, req)
+        .await
+}
+
+async fn list_team_keys_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthedPrincipal>,
+    Path(team_id): Path<Uuid>,
+) -> Response {
+    list_keys_scoped_response(&state, &principal, CREDENTIAL_SCOPE_TEAM, team_id).await
+}
+
+async fn create_team_key_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthedPrincipal>,
+    Path(team_id): Path<Uuid>,
+    body: Option<Json<CreateKeyRequest>>,
+) -> Response {
+    let rotate = body.map(|Json(req)| req.rotate).unwrap_or(false);
+    create_key_scoped_response(&state, &principal, CREDENTIAL_SCOPE_TEAM, team_id, rotate).await
+}
+
+async fn import_team_key_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthedPrincipal>,
+    Path(team_id): Path<Uuid>,
+    Json(req): Json<ImportKeyRequest>,
+) -> Response {
+    import_key_scoped_response(&state, &principal, CREDENTIAL_SCOPE_TEAM, team_id, req).await
+}
+
 /// S2（2026-11-14）：重命名一把 key（label 即名称；独立设置页改名通道）。
 async fn rename_key_handler(
     State(state): State<AppState>,
@@ -400,19 +590,30 @@ async fn rename_key_handler(
     Path(key_id): Path<Uuid>,
     Json(body): Json<RenameKeyBody>,
 ) -> Response {
-    // key 不存在或越权一律按不存在处理（key → project_id → 租户/成员边界）。
-    let key_project = match ssh_key_project_id(&state.pool, key_id).await {
-        Ok(project_id) => project_id,
+    // key 不存在 / 跨租户 / 作用域不可见一律按不存在处理。
+    let scope = match ssh_key_scope(&state.pool, key_id).await {
+        Ok(Some(scope)) => scope,
+        Ok(None) => return repository_error(RepositoryError::SshKeyNotFound),
         Err(err) => return repository_error(err),
     };
-    let Some(project_id) = key_project else {
+    let (scope_type, scope_id, tenant_id) = scope;
+    if tenant_id != principal.tenant_id {
         return repository_error(RepositoryError::SshKeyNotFound);
-    };
-    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
+    }
+    if let Err(resp) = scope_in_tenant(&state.pool, &scope_type, scope_id, &principal).await {
         return resp;
     }
     let actor = principal.audit_actor();
-    match rename_ssh_key(&state.pool, project_id, &actor, key_id, &body.label).await {
+    match rename_ssh_key_in_scope(
+        &state.pool,
+        &scope_type,
+        scope_id,
+        &actor,
+        key_id,
+        &body.label,
+    )
+    .await
+    {
         Ok(view) => (StatusCode::OK, Json(view)).into_response(),
         Err(err) => repository_error(err),
     }
@@ -423,19 +624,20 @@ async fn revoke_one_key_handler(
     Extension(principal): Extension<AuthedPrincipal>,
     Path(key_id): Path<Uuid>,
 ) -> Response {
-    // key 不存在或越权一律按不存在处理（key → project_id → 租户/成员边界）。
-    let key_project = match ssh_key_project_id(&state.pool, key_id).await {
-        Ok(project_id) => project_id,
+    let scope = match ssh_key_scope(&state.pool, key_id).await {
+        Ok(Some(scope)) => scope,
+        Ok(None) => return repository_error(RepositoryError::SshKeyNotFound),
         Err(err) => return repository_error(err),
     };
-    let Some(project_id) = key_project else {
+    let (scope_type, scope_id, tenant_id) = scope;
+    if tenant_id != principal.tenant_id {
         return repository_error(RepositoryError::SshKeyNotFound);
-    };
-    if let Err(resp) = project_in_tenant(&state.pool, project_id, &principal).await {
+    }
+    if let Err(resp) = scope_in_tenant(&state.pool, &scope_type, scope_id, &principal).await {
         return resp;
     }
     let actor = principal.audit_actor();
-    match revoke_ssh_key(&state.pool, project_id, &actor, key_id).await {
+    match revoke_ssh_key_in_scope(&state.pool, &scope_type, scope_id, &actor, key_id).await {
         Ok(()) => (StatusCode::OK, Json(json!({ "id": key_id }))).into_response(),
         Err(err) => repository_error(err),
     }
