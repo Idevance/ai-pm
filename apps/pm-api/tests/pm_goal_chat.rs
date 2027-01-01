@@ -515,3 +515,162 @@ async fn v04_message_execution_id_consistent_across_first_replay_and_timeline(po
         .unwrap();
     assert_eq!(subject_timeline_execution_id, subject_execution_id);
 }
+
+// ---------------------------------------------------------------------------
+// 可读标题（0093）：LLM 生成 + 用户改名
+// ---------------------------------------------------------------------------
+
+async fn goal_chat_title(pool: &PgPool, goal_chat_id: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT title FROM goal_chat.goal_chat WHERE id = $1")
+        .bind(goal_chat_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn v04_title_create_is_null_and_user_rename_roundtrip(pool: PgPool) {
+    let (goal_chat_id, _goal_discussion_id, _project_id) =
+        fixture(&pool, "GC-V04-TITLE").await;
+
+    // 创建后 title 尚未生成（HTTP 契约：字段恒存在，值为 null）
+    let (status, body) = send(
+        &pool,
+        "GET",
+        &format!("/v1/pm/goal-chats/{goal_chat_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert!(body["goal_chat"]["title"].is_null());
+
+    // 用户改名：trim 非空生效，改名后 GET/list 均可见
+    let (status, body) = send(
+        &pool,
+        "PATCH",
+        &format!("/v1/pm/goal-chats/{goal_chat_id}/title"),
+        Some(serde_json::json!({ "title": "  认知服务联调  " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["goal_chat"]["title"], "认知服务联调");
+    assert_eq!(
+        goal_chat_title(&pool, goal_chat_id).await,
+        Some("认知服务联调".to_string())
+    );
+
+    let project_id: Uuid = sqlx::query_scalar(
+        "SELECT owner_project_id FROM goal_chat.goal_chat WHERE id = $1",
+    )
+    .bind(goal_chat_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (_, list) = send(
+        &pool,
+        "GET",
+        &format!(
+            "/v1/pm/goal-chats?owner_scope_kind=project&owner_scope_id={project_id}"
+        ),
+        None,
+    )
+    .await;
+    let items = list["items"].as_array().unwrap();
+    let item = items
+        .iter()
+        .find(|item| item["id"] == goal_chat_id.to_string())
+        .expect("renamed goal chat must appear in scope list");
+    assert_eq!(item["title"], "认知服务联调");
+
+    // 空标题 → 400；超长（>200 字符）→ 400
+    for bad in ["   ".to_string(), "标".repeat(201)] {
+        let (status, _) = send(
+            &pool,
+            "PATCH",
+            &format!("/v1/pm/goal-chats/{goal_chat_id}/title"),
+            Some(serde_json::json!({ "title": bad })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body title: {bad}");
+    }
+    // 失败请求不改动已有标题
+    assert_eq!(
+        goal_chat_title(&pool, goal_chat_id).await,
+        Some("认知服务联调".to_string())
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn v04_generated_title_store_is_idempotent_and_never_overwrites(pool: PgPool) {
+    let (goal_chat_id, _goal_discussion_id, _project_id) =
+        fixture(&pool, "GC-V04-GENTITLE").await;
+    let tenant = pm_domain::SYSTEM_TENANT;
+
+    // 服务端生成写入：压平空白，保留内容
+    pm_application::goal_chat::discussion::store_generated_title(
+        &pool,
+        tenant,
+        goal_chat_id,
+        "  LLM
+        生成标题  ",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        goal_chat_title(&pool, goal_chat_id).await,
+        Some("LLM 生成标题".to_string())
+    );
+
+    // 幂等：title 已存在时第二次生成不覆盖（不与用户改名竞争）
+    pm_application::goal_chat::discussion::store_generated_title(
+        &pool,
+        tenant,
+        goal_chat_id,
+        "第二个标题",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        goal_chat_title(&pool, goal_chat_id).await,
+        Some("LLM 生成标题".to_string())
+    );
+
+    // 空输出静默跳过（错误也不落库语义由调用方保证）
+    pm_application::goal_chat::discussion::store_generated_title(
+        &pool,
+        tenant,
+        goal_chat_id,
+        "   ",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        goal_chat_title(&pool, goal_chat_id).await,
+        Some("LLM 生成标题".to_string())
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn v04_first_goal_message_append_succeeds_without_provider(pool: PgPool) {
+    // 测试路由装配默认 LLM 生成器；团队未配置模型时解析失败 → 静默跳过：
+    // 消息照常写入、标题留 NULL（前端创建时间兜底），绝不影响 append 结果。
+    let (goal_chat_id, goal_discussion_id, _project_id) =
+        fixture(&pool, "GC-V04-NOGEN").await;
+
+    let (status, body) = send(
+        &pool,
+        "POST",
+        &format!(
+            "/v1/pm/goal-chats/{goal_chat_id}/discussions/{goal_discussion_id}/messages"
+        ),
+        Some(serde_json::json!({
+            "client_submission_id": Uuid::new_v4(),
+            "content": "帮我梳理认知服务的联调计划",
+            "metadata": {},
+            "attachments": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+    assert_eq!(goal_chat_title(&pool, goal_chat_id).await, None);
+}
