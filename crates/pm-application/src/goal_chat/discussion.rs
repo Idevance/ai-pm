@@ -133,6 +133,8 @@ pub struct GoalChatV04View {
     pub revision: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// 可读标题（LLM 依 Goal 首条用户消息生成，用户可改；NULL = 尚未生成）。
+    pub title: Option<String>,
 }
 
 /// Create a GoalChat with its single GoalDiscussion. V0.4 creates no Root Subject.
@@ -202,6 +204,7 @@ pub async fn create_goal_chat_v04(
         revision,
         created_at,
         updated_at,
+        title: None,
     })
 }
 
@@ -211,20 +214,21 @@ pub async fn load_goal_chat_v04(
     goal_chat_id: Uuid,
 ) -> Result<GoalChatV04View, GoalChatError> {
     let (status, scope) = authorized_goal_chat(pool, acting, goal_chat_id).await?;
-    let row: Option<(Uuid, String, i64, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT gc.goal_discussion_id, gc.collaboration_mode, gc.revision, \
-                gd.created_at, gc.updated_at \
+    let row: Option<(Uuid, String, i64, DateTime<Utc>, DateTime<Utc>, Option<String>)> =
+        sqlx::query_as(
+            "SELECT gc.goal_discussion_id, gc.collaboration_mode, gc.revision, \
+                gd.created_at, gc.updated_at, gc.title \
            FROM goal_chat.goal_chat gc \
            JOIN goal_chat.goal_discussion gd \
              ON gd.tenant_id = gc.tenant_id AND gd.goal_chat_id = gc.id \
             AND gd.id = gc.goal_discussion_id \
           WHERE gc.tenant_id = $1 AND gc.id = $2",
-    )
+        )
     .bind(acting.tenant_id)
     .bind(goal_chat_id)
     .fetch_optional(pool)
     .await?;
-    let (discussion_id, collaboration_mode, revision, created_at, updated_at) =
+    let (discussion_id, collaboration_mode, revision, created_at, updated_at, title) =
         row.ok_or(GoalChatError::NotFound("goal_chat_not_found"))?;
     Ok(GoalChatV04View {
         id: goal_chat_id,
@@ -235,6 +239,7 @@ pub async fn load_goal_chat_v04(
         revision,
         created_at,
         updated_at,
+        title,
     })
 }
 
@@ -248,8 +253,17 @@ pub async fn list_goal_chats_v04(
         OwnerScope::Project(id) => (Some(id), None),
         OwnerScope::Product(id) => (None, Some(id)),
     };
-    let rows: Vec<(Uuid, String, Uuid, String, i64, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT gc.id, gc.status, gc.goal_discussion_id, gc.collaboration_mode, gc.revision, gd.created_at, gc.updated_at \
+    let rows: Vec<(
+        Uuid,
+        String,
+        Uuid,
+        String,
+        i64,
+        DateTime<Utc>,
+        DateTime<Utc>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT gc.id, gc.status, gc.goal_discussion_id, gc.collaboration_mode, gc.revision, gd.created_at, gc.updated_at, gc.title \
            FROM goal_chat.goal_chat gc \
            JOIN goal_chat.goal_discussion gd \
              ON gd.tenant_id = gc.tenant_id AND gd.goal_chat_id = gc.id \
@@ -267,7 +281,7 @@ pub async fn list_goal_chats_v04(
     Ok(rows
         .into_iter()
         .map(
-            |(id, status, did, collaboration_mode, revision, created_at, updated_at)| {
+            |(id, status, did, collaboration_mode, revision, created_at, updated_at, title)| {
                 GoalChatV04View {
                     id,
                     owner_scope: scope.as_ref(),
@@ -277,10 +291,73 @@ pub async fn list_goal_chats_v04(
                     revision,
                     created_at,
                     updated_at,
+                    title,
                 }
             },
         )
         .collect())
+}
+
+/// 存储服务端生成的标题（方案 A，幂等）：仅在 title 仍为 NULL 时写入，
+/// 不覆盖用户显式改名；空标题静默跳过。超长截断到 200 字符（与 CHECK 一致）。
+pub async fn store_generated_title(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    goal_chat_id: Uuid,
+    title: &str,
+) -> Result<(), GoalChatError> {
+    let trimmed = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let title: String = trimmed.chars().take(200).collect();
+    sqlx::query(
+        "UPDATE goal_chat.goal_chat \
+            SET title = $3, updated_at = now() \
+          WHERE tenant_id = $1 AND id = $2 AND title IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(goal_chat_id)
+    .bind(title)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 用户改名：PATCH /v1/pm/goal-chats/{id}/title 的应用服务。
+/// 校验 trim 非空、≤200 字符（与 0093 的 CHECK 约束一致）；改名不改变
+/// LLM 生成语义（已有 title 被显式覆盖，不再自动重新生成）。
+pub async fn update_goal_chat_title(
+    pool: &PgPool,
+    acting: &ActingPrincipal<'_>,
+    goal_chat_id: Uuid,
+    title: &str,
+) -> Result<GoalChatV04View, GoalChatError> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return Err(GoalChatError::Validation("invalid_goal_chat_title"));
+    }
+    if trimmed.chars().count() > 200 {
+        return Err(GoalChatError::Validation("invalid_goal_chat_title"));
+    }
+    let (status, _) = authorized_goal_chat(pool, acting, goal_chat_id).await?;
+    if status != "active" {
+        return Err(GoalChatError::Conflict("goal_chat_not_active"));
+    }
+    let updated = sqlx::query(
+        "UPDATE goal_chat.goal_chat \
+            SET title = $3, updated_at = now() \
+          WHERE tenant_id = $1 AND id = $2 AND status = 'active'",
+    )
+    .bind(acting.tenant_id)
+    .bind(goal_chat_id)
+    .bind(trimmed)
+    .execute(pool)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(GoalChatError::Conflict("goal_chat_not_active"));
+    }
+    load_goal_chat_v04(pool, acting, goal_chat_id).await
 }
 
 pub async fn list_subjects_v04(
@@ -510,6 +587,9 @@ pub struct AppendDiscussionOutcome {
     pub message: DiscussionMessageView,
     pub execution: Option<super::ExecutionView>,
     pub replay: bool,
+    /// 本条消息是否为该 Goal 讨论的首条用户消息（仅 goal 讨论可能为 true）。
+    /// 供 HTTP 层触发 LLM 标题生成（方案 A：消息事务提交后同步生成）。
+    pub first_user_message: bool,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -697,6 +777,7 @@ pub async fn append_discussion_message(
             message,
             execution: Some(execution),
             replay: true,
+            first_user_message: false,
         });
     }
 
@@ -715,6 +796,24 @@ pub async fn append_discussion_message(
     if in_flight {
         return Err(GoalChatError::Conflict("discussion_execution_conflict"));
     }
+
+    // 首条用户消息标记（仅 goal 讨论）：供 HTTP 层在事务提交后触发 LLM
+    // 标题生成（方案 A）。标记与消息写入同事务判定，判定不含本条消息。
+    let first_user_message = if discussion_kind == "goal" {
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM goal_chat.message \
+              WHERE tenant_id = $1 AND goal_chat_id = $2 \
+                AND timeline_discussion_kind = 'goal' \
+                AND timeline_discussion_id = $3 AND message_kind = 'user')",
+        )
+        .bind(acting.tenant_id)
+        .bind(goal_chat_id)
+        .bind(discussion_id)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        false
+    };
 
     let message_id = Uuid::new_v4();
     let execution_id = Uuid::new_v4();
@@ -805,6 +904,7 @@ pub async fn append_discussion_message(
             updated_at: execution_updated_at,
         }),
         replay: false,
+        first_user_message,
     })
 }
 

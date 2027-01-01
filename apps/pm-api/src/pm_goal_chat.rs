@@ -21,6 +21,12 @@ use crate::routes::AppState;
 use crate::support::{require_human_decision_context, ApiError, ApiResult};
 use pm_application::goal_chat::{self, ActingPrincipal, CreateGoalChatRequest, OwnerScope};
 
+/// PATCH /title 请求体：用户显式改名（trim 非空、≤200 字符，服务层校验）。
+#[derive(Debug, serde::Deserialize)]
+pub struct UpdateGoalChatTitleRequest {
+    pub title: String,
+}
+
 /// 服务层调用方上下文（principal/tenant/auth_mode 全部来自服务端鉴权结果）。
 fn acting(caller: &AuthedPrincipal) -> ActingPrincipal<'_> {
     ActingPrincipal {
@@ -73,6 +79,24 @@ async fn list_subjects(
         goal_chat::discussion::list_subjects_v04(&state.pool, &acting(&caller), goal_chat_id)
             .await?;
     Ok(Json(json!({ "subjects": subjects })))
+}
+
+/// `PATCH /v1/pm/goal-chats/{goal_chat_id}/title`——用户显式改名。
+/// 非活跃 GoalChat → 409；空/超长标题 → 400（invalid_goal_chat_title）。
+async fn update_goal_chat_title(
+    State(state): State<AppState>,
+    Extension(caller): Extension<AuthedPrincipal>,
+    Path(goal_chat_id): Path<Uuid>,
+    Json(body): Json<UpdateGoalChatTitleRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = goal_chat::discussion::update_goal_chat_title(
+        &state.pool,
+        &acting(&caller),
+        goal_chat_id,
+        &body.title,
+    )
+    .await?;
+    Ok(Json(json!({ "goal_chat": view })))
 }
 
 async fn set_current_direction(
@@ -294,6 +318,16 @@ async fn append_discussion_message(
         body,
     )
     .await?;
+    // 方案 A：Goal 讨论首条用户消息事务提交后同步生成可读标题。生成失败
+    // 静默（WARN + 标题留 NULL，前端以创建时间兜底），不影响本响应结果。
+    let first_user_message = outcome.first_user_message;
+    let first_message_content = outcome.message.content.clone();
+    if !outcome.replay && first_user_message {
+        state
+            .goal_chat_title_generator
+            .generate_and_store(caller.tenant_id, goal_chat_id, &first_message_content)
+            .await;
+    }
     let status = if outcome.replay {
         StatusCode::OK
     } else {
@@ -995,6 +1029,10 @@ pub(crate) fn router() -> axum::Router<AppState> {
             post(create_goal_chat).get(list_goal_chats),
         )
         .route("/v1/pm/goal-chats/{goal_chat_id}", get(get_goal_chat))
+        .route(
+            "/v1/pm/goal-chats/{goal_chat_id}/title",
+            axum::routing::patch(update_goal_chat_title),
+        )
         .route(
             "/v1/pm/goal-chats/{goal_chat_id}/discussions",
             get(list_discussions),
