@@ -459,6 +459,7 @@ async fn member_team_happy_path_linear_with_upstream_injection(pool: PgPool) {
         &meta("team-lead"),
         lead.as_ref(),
         std::sync::Arc::new(ports.clone()),
+        None,
     )
     .await
     .unwrap();
@@ -545,6 +546,7 @@ async fn plan_invalid_output_retries_once_then_succeeds(pool: PgPool) {
         &meta("team-lead"),
         lead.as_ref(),
         std::sync::Arc::new(ports.clone()),
+        None,
     )
     .await
     .unwrap();
@@ -583,6 +585,7 @@ async fn plan_unparseable_after_two_attempts_fails_execution(pool: PgPool) {
         &meta("team-lead"),
         lead.as_ref(),
         std::sync::Arc::new(StubPorts::new()),
+        None,
     )
     .await
     .unwrap();
@@ -623,6 +626,7 @@ async fn need_members_false_delegates_to_single_lead_path(pool: PgPool) {
         &meta("team-lead"),
         lead.as_ref(),
         std::sync::Arc::new(ports.clone()),
+        None,
     )
     .await
     .unwrap();
@@ -668,6 +672,7 @@ async fn member_resolve_failure_isolated_and_downstream_skipped(pool: PgPool) {
         &meta("team-lead"),
         lead.as_ref(),
         std::sync::Arc::new(ports.clone()),
+        None,
     )
     .await
     .unwrap();
@@ -714,6 +719,7 @@ async fn member_output_parse_retry_then_success(pool: PgPool) {
         &meta("team-lead"),
         lead.as_ref(),
         std::sync::Arc::new(ports.clone()),
+        None,
     )
     .await
     .unwrap();
@@ -760,6 +766,7 @@ async fn member_output_unparseable_twice_fails_and_skips_downstream(pool: PgPool
         &meta("team-lead"),
         lead.as_ref(),
         std::sync::Arc::new(ports.clone()),
+        None,
     )
     .await
     .unwrap();
@@ -816,6 +823,7 @@ async fn call_budget_exhaustion_skips_pending_and_synthesis_still_runs(pool: PgP
         &meta("team-lead"),
         lead.as_ref(),
         std::sync::Arc::new(ports.clone()),
+        None,
     )
     .await
     .unwrap();
@@ -886,6 +894,7 @@ async fn concurrent_wave_budget_gate_records_exactly_one_and_skips_other(pool: P
         &meta("team-lead"),
         lead.as_ref(),
         std::sync::Arc::new(ports.clone()),
+        None,
     )
     .await
     .unwrap();
@@ -942,6 +951,7 @@ async fn synthesis_discovery_query_is_ignored_and_recorded(pool: PgPool) {
         &meta("team-lead"),
         lead.as_ref(),
         std::sync::Arc::new(ports.clone()),
+        None,
     )
     .await
     .unwrap();
@@ -1038,6 +1048,7 @@ async fn resume_reuses_completed_assignments_and_reruns_running(pool: PgPool) {
         &meta("team-lead"),
         lead.as_ref(),
         std::sync::Arc::new(ports.clone()),
+        None,
     )
     .await
     .unwrap();
@@ -1111,6 +1122,7 @@ async fn budget_break_at_plan_terminalizes_orphan_assignments(pool: PgPool) {
         &meta("team-lead"),
         lead.as_ref(),
         std::sync::Arc::new(ports.clone()),
+        None,
     )
     .await
     .unwrap();
@@ -1174,6 +1186,7 @@ async fn ops_execution_detail_assignments_patch_cancel(pool: PgPool) {
         &meta("team-lead"),
         lead.as_ref(),
         std::sync::Arc::new(ports.clone()),
+        None,
     )
     .await
     .unwrap();
@@ -1389,6 +1402,7 @@ async fn matrix9_usage_and_latency_persisted_for_all_member_team_calls(pool: PgP
         &meta("team-lead"),
         lead.as_ref(),
         Arc::new(ports),
+        None,
     )
     .await
     .unwrap();
@@ -1545,6 +1559,7 @@ async fn product_scope_cancel_and_member_plan_audits_are_tenant_scoped(pool: PgP
         &meta("team-lead"),
         lead.as_ref(),
         Arc::new(ports),
+        None,
     )
     .await
     .unwrap();
@@ -1622,6 +1637,7 @@ async fn matrix2_diamond_runs_middle_branches_in_parallel_and_joins_upstream(poo
         &meta("team-lead"),
         lead.as_ref(),
         Arc::new(ports),
+        None,
     )
     .await
     .unwrap();
@@ -1727,6 +1743,7 @@ async fn matrix2_three_ready_members_capped_at_two_concurrent_calls(pool: PgPool
         &meta("team-lead"),
         lead.as_ref(),
         Arc::new(ports),
+        None,
     )
     .await
     .unwrap();
@@ -1803,6 +1820,7 @@ async fn member_retry_pre_call_budget_exhausted_skips_in_place(pool: PgPool) {
         &meta("team-lead"),
         lead.as_ref(),
         Arc::new(ports),
+        None,
     )
     .await
     .unwrap();

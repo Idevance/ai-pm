@@ -6,6 +6,7 @@ pub mod bootstrap_token;
 pub mod cut_dispatch;
 pub mod docproc_store;
 pub mod docproc_worker;
+pub mod goal_chat_context_port;
 pub mod job_queue;
 pub mod kb_read_client;
 pub mod outbox;

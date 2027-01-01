@@ -393,7 +393,33 @@ impl ResolverRegistry {
         }
     }
 
-    fn get(&self, authority: &str) -> Result<&Arc<dyn DomainObjectResolver>, GoalChatError> {
+    /// congition 读侧接通构造（DEV-TASK-187）：kb/pc/projc 解析器经
+    /// [`super::context_provider::CognitionReadPort`] 出站；port 缺配置时
+    /// provider 调用自身返回 Unavailable（fail-closed，不伪造）。
+    pub fn with_port(port: std::sync::Arc<dyn super::context_provider::CognitionReadPort>) -> Self {
+        let mut resolvers: HashMap<&'static str, Arc<dyn DomainObjectResolver>> = HashMap::new();
+        resolvers.insert("delivery", Arc::new(DeliveryResolver));
+        resolvers.insert(
+            "kb",
+            Arc::new(super::context_provider::KbAuthorityResolver { port: port.clone() }),
+        );
+        resolvers.insert(
+            "pc",
+            Arc::new(super::context_provider::PcAuthorityResolver { port: port.clone() }),
+        );
+        resolvers.insert(
+            "projc",
+            Arc::new(super::context_provider::ProjcAuthorityResolver { port }),
+        );
+        Self {
+            resolvers: Arc::new(resolvers),
+        }
+    }
+
+    pub(crate) fn get(
+        &self,
+        authority: &str,
+    ) -> Result<&Arc<dyn DomainObjectResolver>, GoalChatError> {
         self.resolvers
             .get(authority)
             .ok_or_else(|| GoalChatError::NotFound("unknown_domain_object_authority"))

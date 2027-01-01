@@ -103,6 +103,10 @@ pub(crate) struct PlanWire {
     pub reason: Option<String>,
     #[serde(default)]
     pub assignments: Vec<PlanAssignmentWire>,
+    /// 受控只读请求（DEV-TASK-187 §6：plan 调用放行一轮；原始 JSON 数组，
+    /// V1–V12 校验在服务端执行。D8 不变：成员段 / synthesis 段不接受）。
+    #[serde(default)]
+    pub context_reads: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
