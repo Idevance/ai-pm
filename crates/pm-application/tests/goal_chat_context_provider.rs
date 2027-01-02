@@ -30,7 +30,7 @@ use pm_application::goal_chat::context_provider::{
     render_read_results, AuthorizedScope, CognitionReadPort, ContextProviderConfig, ContextRuntime,
     ProviderError, ProviderErrorKind, ReadOutcome, HARD_CODE_MAX_FILE_BYTES,
     HARD_MAX_READ_REQUESTS, HARD_MAX_SINCE_DAYS, HARD_PACK_MAX_CHARS, HARD_READ_RESULT_MAX_CHARS,
-    HARD_READ_ROUND_MAX_CHARS, MIN_READ_RESULT_MAX_CHARS,
+    HARD_READ_ROUND_MAX_CHARS, MAX_REVISION_CHARS, MIN_READ_RESULT_MAX_CHARS,
 };
 use pm_application::goal_chat::domain_object::ResolverRegistry;
 use pm_application::goal_chat::execution;
@@ -50,6 +50,8 @@ struct StubPort {
     kb_calls: AtomicUsize,
     /// >0 时 pc_get / projc_get 返回该长度的 blob 字段（用于单结果截断测试）。
     big_field_chars: usize,
+    /// P2-03（第三轮）夹具：kb_get 响应携带的 provider `revision`（默认无）。
+    kb_revision: Option<String>,
 }
 
 impl StubPort {
@@ -60,11 +62,17 @@ impl StubPort {
             pc_calls: AtomicUsize::new(0),
             kb_calls: AtomicUsize::new(0),
             big_field_chars: 0,
+            kb_revision: None,
         }
     }
 
     fn with_big_field(mut self, chars: usize) -> Self {
         self.big_field_chars = chars;
+        self
+    }
+
+    fn with_kb_revision(mut self, revision: impl Into<String>) -> Self {
+        self.kb_revision = Some(revision.into());
         self
     }
 
@@ -90,15 +98,18 @@ impl CognitionReadPort for StubPort {
 
     async fn kb_get(&self, document_id: &str) -> Result<serde_json::Value, ProviderError> {
         self.kb_calls.fetch_add(1, Ordering::SeqCst);
-        self.kb_docs
-            .lock()
-            .unwrap()
-            .get(document_id)
-            .cloned()
-            .ok_or(ProviderError {
+        match self.kb_docs.lock().unwrap().get(document_id).cloned() {
+            Some(mut body) => {
+                if let Some(revision) = &self.kb_revision {
+                    body["revision"] = serde_json::json!(revision);
+                }
+                Ok(body)
+            }
+            None => Err(ProviderError {
                 kind: ProviderErrorKind::NotFound,
                 code: "DOCUMENT_NOT_FOUND".to_string(),
-            })
+            }),
+        }
     }
 
     async fn pc_list(
@@ -2928,4 +2939,196 @@ async fn unicode_results_truncate_on_char_boundaries_within_budget(pool: PgPool)
         .expect("超限结果应为前缀预览字符串");
     assert!(!preview.contains('\u{FFFD}'));
     assert!(preview.ends_with('…'));
+}
+
+/// P2-03（第三轮独立审查）：provider 回传超长 `revision`——在应用边界规范化
+///（截断到 `MAX_REVISION_CHARS`），截断经既有 `truncated` 语义披露；最终序列化
+/// Outcome 不超过有效预算，Manifest 不再包含超长 revision，正常 revision 不受
+/// 影响，V8 必需字段完整保留。
+#[sqlx::test(migrations = "../../migrations")]
+async fn oversized_provider_revision_is_normalized_and_disclosed(pool: PgPool) {
+    let (gc, _subject, acting, _project) = product_fixture(&pool, "CTX-P2-03R").await;
+    let limit = HARD_READ_RESULT_MAX_CHARS;
+    let oversized_revision = "r".repeat(4_000);
+
+    // 超长 revision：应用边界截断 + truncated 披露 + 预算满足 + Manifest 无超长原文。
+    let port = Arc::new(StubPort::new().with_kb_revision(oversized_revision.clone()));
+    port.seed_kb("doc-rev", "revision 测试文档", "正常摘要");
+    let ctx = stub_runtime(port.clone());
+    let (parsed, _) = parse_context_reads(
+        &[serde_json::json!({"kind": "kb_doc", "op": "read", "ref": "kb/document/doc-rev"})],
+        &ctx.config,
+    );
+    let (outcomes, manifest) = execute_context_reads(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc,
+        &acting,
+        &ctx,
+        &parsed,
+        false,
+    )
+    .await
+    .unwrap();
+    let o = &outcomes[0];
+    assert_eq!(o.status, "ok", "revision 截断不改变成功状态语义");
+    assert!(o.truncated, "revision 截断必须经既有 truncated 语义披露");
+    assert_eq!(
+        o.revision.as_ref().map(|r| r.chars().count()),
+        Some(MAX_REVISION_CHARS),
+        "revision 被规范化到应用边界上限"
+    );
+    assert!(
+        o.revision.as_deref().unwrap_or_default().starts_with('r'),
+        "保留 revision 前缀（溯源可用性）"
+    );
+    let rendered = serde_json::to_string(o).unwrap();
+    assert!(
+        rendered.chars().count() <= limit,
+        "最终序列化 Outcome 不超过有效预算 {limit}（实际 {}）",
+        rendered.chars().count()
+    );
+    // V8 必需字段完整保留。
+    assert_eq!(o.kind, "kb_doc");
+    assert_eq!(o.op, "read");
+    assert_eq!(
+        o.authorization.get("predicate").and_then(|v| v.as_str()),
+        Some("product_member_plus_product_project_link")
+    );
+    let manifest_str = serde_json::to_string(&manifest).unwrap();
+    assert!(
+        !manifest_str.contains(&oversized_revision),
+        "Manifest 不得包含超长 revision 原文"
+    );
+    assert!(
+        manifest_str.contains("observed_at"),
+        "必需字段进入 Manifest"
+    );
+
+    // 正常 revision 不受影响：完整保留、不误标截断。
+    let normal_port = Arc::new(StubPort::new().with_kb_revision("rev-7c9f2a"));
+    normal_port.seed_kb("doc-rev-normal", "正常 revision 文档", "正常摘要");
+    let normal_ctx = ContextRuntime::new(
+        normal_port.clone(),
+        ResolverRegistry::with_port(normal_port),
+        ContextProviderConfig::default(),
+    );
+    let (parsed, _) = parse_context_reads(
+        &[serde_json::json!({"kind": "kb_doc", "op": "read", "ref": "kb/document/doc-rev-normal"})],
+        &normal_ctx.config,
+    );
+    let (outcomes, _) = execute_context_reads(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc,
+        &acting,
+        &normal_ctx,
+        &parsed,
+        false,
+    )
+    .await
+    .unwrap();
+    let o = &outcomes[0];
+    assert_eq!(o.status, "ok");
+    assert_eq!(
+        o.revision.as_deref(),
+        Some("rev-7c9f2a"),
+        "正常 revision 完整保留"
+    );
+    assert!(!o.truncated, "未截断时不得误标 truncated");
+}
+
+/// P2-03（第三轮独立审查）：超长多字节 `revision` 按字符（Unicode scalar）
+/// 截断——无损坏字符、边界落在完整字符上；最小有效预算下最终序列化同样
+/// 不超预算。
+#[sqlx::test(migrations = "../../migrations")]
+async fn oversized_unicode_revision_truncates_on_char_boundaries(pool: PgPool) {
+    let (gc, _subject, acting, _project) = product_fixture(&pool, "CTX-P2-03RU").await;
+    // 4,000 个多字节字符（𠮷 4 字节 × 1,000 + 修 3 字节 × 3,000 = 13,000 字节）。
+    let oversized = format!("{}{}", "𠮷".repeat(1_000), "修".repeat(3_000));
+
+    let port = Arc::new(StubPort::new().with_kb_revision(oversized.clone()));
+    port.seed_kb("doc-rev-uni", "Unicode revision 文档", "正常摘要");
+    let ctx = stub_runtime(port.clone());
+    let (parsed, _) = parse_context_reads(
+        &[serde_json::json!({"kind": "kb_doc", "op": "read", "ref": "kb/document/doc-rev-uni"})],
+        &ctx.config,
+    );
+    let (outcomes, manifest) = execute_context_reads(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc,
+        &acting,
+        &ctx,
+        &parsed,
+        false,
+    )
+    .await
+    .unwrap();
+    let o = &outcomes[0];
+    assert_eq!(o.status, "ok");
+    assert!(o.truncated, "revision 截断必须披露");
+    let revision = o.revision.as_deref().unwrap_or_default();
+    assert_eq!(revision.chars().count(), MAX_REVISION_CHARS);
+    assert!(
+        !revision.contains('\u{FFFD}'),
+        "按字符边界截断不得产生损坏字符"
+    );
+    assert!(
+        revision.starts_with("𠮷"),
+        "截断落在完整字符边界（保留前缀为完整 Unicode scalar）"
+    );
+    let rendered = serde_json::to_string(o).unwrap();
+    assert!(
+        rendered.chars().count() <= HARD_READ_RESULT_MAX_CHARS,
+        "最终序列化 Outcome 不超过有效预算（实际 {}）",
+        rendered.chars().count()
+    );
+    assert!(
+        !serde_json::to_string(&manifest)
+            .unwrap()
+            .contains(&oversized),
+        "Manifest 不得包含超长 revision 原文"
+    );
+
+    // 最小有效预算（512 字符）下：规范化后的 revision（≤64 字符）仍在必需
+    // 信封内完整表达，最终序列化不超预算。
+    let port_min = Arc::new(StubPort::new().with_kb_revision(oversized));
+    port_min.seed_kb("doc-rev-uni-min", "Unicode revision 文档", "正常摘要");
+    let ctx_min = ContextRuntime::new(
+        port_min.clone(),
+        ResolverRegistry::with_port(port_min),
+        ContextProviderConfig {
+            read_result_max_chars: 1,
+            ..Default::default()
+        },
+    );
+    let (parsed, _) = parse_context_reads(
+        &[
+            serde_json::json!({"kind": "kb_doc", "op": "read", "ref": "kb/document/doc-rev-uni-min"}),
+        ],
+        &ctx_min.config,
+    );
+    let (outcomes, _) = execute_context_reads(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc,
+        &acting,
+        &ctx_min,
+        &parsed,
+        false,
+    )
+    .await
+    .unwrap();
+    let o = &outcomes[0];
+    assert_eq!(o.status, "ok");
+    let revision = o.revision.as_deref().unwrap_or_default();
+    assert_eq!(revision.chars().count(), MAX_REVISION_CHARS);
+    assert!(!revision.contains('\u{FFFD}'));
+    let rendered = serde_json::to_string(o).unwrap();
+    assert!(
+        rendered.chars().count() <= MIN_READ_RESULT_MAX_CHARS,
+        "最小预算下最终序列化 Outcome 同样不超预算（实际 {}）",
+        rendered.chars().count()
+    );
 }

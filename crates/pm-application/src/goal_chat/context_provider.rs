@@ -48,9 +48,17 @@ pub const HARD_MAX_READ_REQUESTS: usize = 3;
 pub const HARD_MAX_SINCE_DAYS: i64 = 90;
 pub const HARD_CODE_MAX_FILE_BYTES: usize = 64 * 1024;
 
+/// P2-03（第三轮独立审查）：provider 回传 `revision` 的应用边界长度上限。
+/// revision 是不透明短标签（如 git-ish revision / 版本号），provider 侧无
+/// 隐含长度约定可依赖——进入 [`ReadOutcome`] 前在应用边界规范化（超长按
+/// 字符截断，截断经既有 `truncated` 语义披露）。取值与最小预算信封推导
+///（[`MIN_READ_RESULT_MAX_CHARS`]，回归断言采用同长 revision）一致。
+pub const MAX_REVISION_CHARS: usize = 64;
+
 /// P2-03（第二轮独立审查）：单结果预算最小有效值。V8 Outcome 必需字段信封
 ///（index/kind/op/status/reason/authorization/truncated/revision/commit_sha/
-/// observed_at，`result` 缺席）的最坏情形序列化长度低于该值（回归测试
+/// observed_at，`result` 缺席；revision/commit_sha 按各自边界上限取值）的
+/// 最坏情形序列化长度低于该值（回归测试
 /// `min_result_budget_envelope_preserves_mandatory_v8_fields` 断言）。低于该值
 /// 的配置在规范化阶段提升到该值（与硬上限夹取同一机制）——不出现「配置
 /// 1 字符却在输出时静默超限」；必需字段在任何被接受的配置下都完整保留。
@@ -1210,11 +1218,14 @@ fn finalize_read_outcome(mut outcome: ReadOutcome, max_chars: usize) -> ReadOutc
 /// P2-03：单条受控读取结果注入上限。口径 = 该条 `ReadOutcome` 的渲染 JSON
 /// 字符数（`render_read_results` 直接逐行输出它）。超限时把 `result` 换成
 /// 原结果 JSON 文本的前缀预览（字符串值，仍是合法 JSON），置 `truncated=true`，
-/// 并保留 V8 必需字段（kind/authorization/revision/commit_sha/observed_at）。
-/// 第二轮审查：`result` 丢弃后仍超预算（如 provider 错误码回显过长的
-/// `reason`）时，继续截断 `reason` 直至满足预算——`truncated=true` 即为披露。
-/// 必需字段信封 ≤ [`MIN_READ_RESULT_MAX_CHARS`] ≤ 生效预算（回归断言），
-/// 故 `reason` 清空后必然满足预算。返回是否发生截断。
+/// 并保留 V8 必需字段（kind/authorization/revision/commit_sha/observed_at，
+/// 不删除；`revision` 已在应用边界按 [`MAX_REVISION_CHARS`] 规范化）。
+/// 第二轮/第三轮审查：`result` 丢弃后仍超预算（如 provider 错误码回显过长
+/// 的 `reason`、超长 `revision`）时，按 reason → revision → commit_sha 顺序
+/// 逐级截断非必需长字段直至满足预算——`truncated=true` 即为披露。必需字段
+/// 信封（含边界上限内的 revision/commit_sha）≤ [`MIN_READ_RESULT_MAX_CHARS`]
+/// ≤ 生效预算（回归断言），故级联必然收敛：本函数返回后序列化 Outcome 必然
+/// 不超过生效预算。返回是否发生截断。
 fn enforce_result_char_limit(outcome: &mut ReadOutcome, max_chars: usize) -> bool {
     let serialized_len = |o: &ReadOutcome| {
         serde_json::to_string(o)
@@ -1248,24 +1259,44 @@ fn enforce_result_char_limit(outcome: &mut ReadOutcome, max_chars: usize) -> boo
         }
         if keep == 0 {
             // 极端小预算下连空预览都放不下：丢弃 result，仅保留必需字段；
-            // 仍超预算则逐级截断 `reason`（非必需诊断字段，截断由
-            // truncated=true 披露）。
+            // 仍超预算则按 reason → revision → commit_sha 顺序逐级截断
+            // 非必需长字段（provider/来源可控的诊断与溯源字段；截断由
+            // truncated=true 披露，V8 必需字段不删除）。必需字段信封（含
+            // 边界上限内的 revision/commit_sha）≤ MIN_READ_RESULT_MAX_CHARS
+            // ≤ 生效预算（回归断言），故级联必然在必需信封下界前收敛——
+            // 不存在「静默违反字符上限」的返回路径。
             candidate.result = None;
             let mut len = serialized_len(&candidate);
-            while len > max_chars {
-                match candidate.reason.as_mut() {
-                    Some(reason) if !reason.is_empty() => {
-                        // 至少收缩已超出的字符数（JSON 转义可能放大长度）。
-                        let keep_reason = reason
-                            .chars()
-                            .count()
-                            .saturating_sub((len - max_chars).max(1));
-                        *reason = reason.chars().take(keep_reason).collect();
+            for field_idx in 0..3 {
+                loop {
+                    if len <= max_chars {
+                        break;
                     }
-                    // 必需字段信封已到下界（MIN 预算规范化保证其 ≤ 生效预算）。
-                    _ => break,
+                    let overshoot = (len - max_chars).max(1);
+                    // 至少收缩已超出的字符数（JSON 转义可能放大长度）。
+                    let exhausted = {
+                        let field = match field_idx {
+                            0 => &mut candidate.reason,
+                            1 => &mut candidate.revision,
+                            _ => &mut candidate.commit_sha,
+                        };
+                        match field.as_mut() {
+                            Some(s) if !s.is_empty() => {
+                                let keep_chars = s.chars().count().saturating_sub(overshoot);
+                                *s = s.chars().take(keep_chars).collect();
+                                s.is_empty()
+                            }
+                            _ => true,
+                        }
+                    };
+                    len = serialized_len(&candidate);
+                    if exhausted {
+                        break;
+                    }
                 }
-                len = serialized_len(&candidate);
+                if len <= max_chars {
+                    break;
+                }
             }
             *outcome = candidate;
             return true;
@@ -1399,6 +1430,17 @@ async fn execute_cognition_object(
                                 .or_else(|| body.get("content"))
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("");
+                            // P2-03（第三轮）：provider 回传的 revision 在应用
+                            // 边界规范化——不依赖 provider 遵守隐含长度约定；
+                            // 超长按字符（Unicode scalar）截断到
+                            // MAX_REVISION_CHARS，截断经既有 truncated 语义披露，
+                            // V8 必需字段保留、状态语义不变。
+                            let raw_revision = body.get("revision").and_then(|v| v.as_str());
+                            let revision_trimmed = raw_revision
+                                .map(|r| r.chars().count() > MAX_REVISION_CHARS)
+                                .unwrap_or(false);
+                            let revision = raw_revision
+                                .map(|r| r.chars().take(MAX_REVISION_CHARS).collect::<String>());
                             finish(
                                 ok_outcome(
                                     index,
@@ -1409,12 +1451,10 @@ async fn execute_cognition_object(
                                         "snippet": snippet,
                                         "note": "权威文档片段（引用不等于采纳）",
                                     }),
-                                    false,
+                                    revision_trimmed,
                                 ),
                                 auth,
-                                body.get("revision")
-                                    .and_then(|v| v.as_str())
-                                    .map(str::to_string),
+                                revision,
                                 None,
                             )
                         }
