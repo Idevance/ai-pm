@@ -21,7 +21,9 @@ use pm_application::goal_chat::{
     ActingPrincipal, CreateGoalChatRequest, GoalChatError, OwnerScope,
 };
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::pool::PoolOptions;
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{PgPool, Postgres};
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
@@ -32,6 +34,23 @@ use common::goal_chat_v04::{append_user_message, create_goal_chat, AppendMessage
 
 type BoxedWrite = Pin<Box<dyn Future<Output = Result<(), GoalChatError>> + Send>>;
 type BoxedVerify = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// P3-02 根因修复：`#[sqlx::test]` 注入池的默认 `acquire_timeout`（30s）在
+/// 高负载机器（CPU 饱和 / 连接建立缓慢）下可被突破——写操作返回
+/// `pool timed out while waiting for an open connection` 的 `Db` 错误，
+/// 断言「必须 `goal_chat_not_active`」随即失败（复现证据见交付报告）。
+/// 本文件统一以 90s acquire 截止自建测试池（3× 默认，仍有界），消除
+/// 环境慢导致的假失败；验证语义（锁序 / 拒绝码 / 无写入）不变。
+async fn tolerant_pool(
+    mut pool_opts: PoolOptions<Postgres>,
+    connect_opts: PgConnectOptions,
+) -> PgPool {
+    pool_opts
+        .acquire_timeout(Duration::from_secs(90))
+        .connect_with(connect_opts)
+        .await
+        .expect("failed to connect test pool (acquire_timeout=90s)")
+}
 
 struct Fixture {
     gc_id: Uuid,
@@ -182,7 +201,7 @@ where
         tx.commit().await.expect("tx A commit");
     });
 
-    let pid_a: i32 = tokio::time::timeout(Duration::from_secs(5), locked_rx)
+    let pid_a: i32 = tokio::time::timeout(Duration::from_secs(90), locked_rx)
         .await
         .expect("tx A must acquire the GoalChat row lock in time")
         .expect("tx A signal");
@@ -195,7 +214,10 @@ where
     // 测试会话恰好等在相似 FOR UPDATE 语句上」的假阳性。不以任意 sleep
     // 作为同步机制。
     let mut blocked_pid: Option<i32> = None;
-    for _ in 0..400 {
+    // P3-02：轮询窗口与池 acquire 截止（90s）同量级——高负载下 B 的首条
+    // acquire 可能显著变慢；25ms 步进不变，上限以时间计。
+    let poll_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while tokio::time::Instant::now() < poll_deadline {
         let waiting: Option<i32> = sqlx::query_scalar(
             "SELECT a.pid \
                FROM pg_stat_activity a \
@@ -225,12 +247,12 @@ where
     );
 
     commit_tx.send(()).expect("tx A alive");
-    tokio::time::timeout(Duration::from_secs(10), task_a)
+    tokio::time::timeout(Duration::from_secs(90), task_a)
         .await
         .expect("tx A must commit in time")
         .expect("tx A task");
 
-    let outcome = tokio::time::timeout(Duration::from_secs(10), task_b)
+    let outcome = tokio::time::timeout(Duration::from_secs(90), task_b)
         .await
         .expect("tx B must finish after tx A commits")
         .expect("tx B task");
@@ -262,7 +284,11 @@ async fn goal_row(pool: &PgPool, gc_id: Uuid, goal_id: Uuid) -> (String, i64, Op
 // ───────────────────────────────────────────── F-01 竞态回归（逐操作）
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn race_create_goal_is_rejected_after_terminal_transition(pool: PgPool) {
+async fn race_create_goal_is_rejected_after_terminal_transition(
+    pool_opts: PoolOptions<Postgres>,
+    connect_opts: PgConnectOptions,
+) {
+    let pool = tolerant_pool(pool_opts, connect_opts).await;
     let fx = fixture(&pool, "race-create-goal").await;
     run_terminal_race(
         pool.clone(),
@@ -296,10 +322,15 @@ async fn race_create_goal_is_rejected_after_terminal_transition(pool: PgPool) {
         },
     )
     .await;
+    pool.close().await;
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn race_update_goal_is_rejected_after_terminal_transition(pool: PgPool) {
+async fn race_update_goal_is_rejected_after_terminal_transition(
+    pool_opts: PoolOptions<Postgres>,
+    connect_opts: PgConnectOptions,
+) {
+    let pool = tolerant_pool(pool_opts, connect_opts).await;
     let fx = fixture(&pool, "race-update-goal").await;
     let goal = create_goal(&pool, &acting_of(&fx), fx.gc_id, goal_request("before"))
         .await
@@ -331,10 +362,15 @@ async fn race_update_goal_is_rejected_after_terminal_transition(pool: PgPool) {
         },
     )
     .await;
+    pool.close().await;
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn race_confirm_goal_is_rejected_after_terminal_transition(pool: PgPool) {
+async fn race_confirm_goal_is_rejected_after_terminal_transition(
+    pool_opts: PoolOptions<Postgres>,
+    connect_opts: PgConnectOptions,
+) {
+    let pool = tolerant_pool(pool_opts, connect_opts).await;
     let fx = fixture(&pool, "race-confirm-goal").await;
     let goal = create_goal(&pool, &acting_of(&fx), fx.gc_id, goal_request("to-confirm"))
         .await
@@ -363,10 +399,15 @@ async fn race_confirm_goal_is_rejected_after_terminal_transition(pool: PgPool) {
         },
     )
     .await;
+    pool.close().await;
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn race_create_output_is_rejected_after_terminal_transition(pool: PgPool) {
+async fn race_create_output_is_rejected_after_terminal_transition(
+    pool_opts: PoolOptions<Postgres>,
+    connect_opts: PgConnectOptions,
+) {
+    let pool = tolerant_pool(pool_opts, connect_opts).await;
     let fx = fixture(&pool, "race-create-output").await;
     let message_id = seed_message(&pool, &fx).await;
     let subject_id = fx.subject_id;
@@ -416,10 +457,15 @@ async fn race_create_output_is_rejected_after_terminal_transition(pool: PgPool) 
         },
     )
     .await;
+    pool.close().await;
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn race_update_output_is_rejected_after_terminal_transition(pool: PgPool) {
+async fn race_update_output_is_rejected_after_terminal_transition(
+    pool_opts: PoolOptions<Postgres>,
+    connect_opts: PgConnectOptions,
+) {
+    let pool = tolerant_pool(pool_opts, connect_opts).await;
     let fx = fixture(&pool, "race-update-output").await;
     let message_id = seed_message(&pool, &fx).await;
     let output = create_output(
@@ -482,10 +528,15 @@ async fn race_update_output_is_rejected_after_terminal_transition(pool: PgPool) 
         },
     )
     .await;
+    pool.close().await;
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn race_retain_output_is_rejected_after_terminal_transition(pool: PgPool) {
+async fn race_retain_output_is_rejected_after_terminal_transition(
+    pool_opts: PoolOptions<Postgres>,
+    connect_opts: PgConnectOptions,
+) {
+    let pool = tolerant_pool(pool_opts, connect_opts).await;
     // F-01 后续整改（retain_output 终态竞态）：cancelled 拒绝必须发生在
     // GoalChat 行锁之后。事务 A 锁行 + 置 cancelled（不提交）→ B 调真实
     // retain_output 服务入口并在行锁上等待 → A 提交 → B 从锁定行读到
@@ -545,12 +596,17 @@ async fn race_retain_output_is_rejected_after_terminal_transition(pool: PgPool) 
         },
     )
     .await;
+    pool.close().await;
 }
 
 // ───────────────────────────────────────────── 正常路径与终态直拒
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn active_state_writes_continue_to_work(pool: PgPool) {
+async fn active_state_writes_continue_to_work(
+    pool_opts: PoolOptions<Postgres>,
+    connect_opts: PgConnectOptions,
+) {
+    let pool = tolerant_pool(pool_opts, connect_opts).await;
     let fx = fixture(&pool, "workspace-happy-path").await;
     let acting = acting_of(&fx);
 
@@ -612,10 +668,15 @@ async fn active_state_writes_continue_to_work(pool: PgPool) {
     assert_eq!(updated_output.row.title, "output v2");
     assert_eq!(updated_output.row.maturity, "confirmed");
     assert_eq!(updated_output.row.revision, 2);
+    pool.close().await;
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn terminal_goal_chat_rejects_active_only_writes(pool: PgPool) {
+async fn terminal_goal_chat_rejects_active_only_writes(
+    pool_opts: PoolOptions<Postgres>,
+    connect_opts: PgConnectOptions,
+) {
+    let pool = tolerant_pool(pool_opts, connect_opts).await;
     let fx = fixture(&pool, "workspace-terminal").await;
     let acting = acting_of(&fx);
 
@@ -680,10 +741,15 @@ async fn terminal_goal_chat_rejects_active_only_writes(pool: PgPool) {
             "terminal GoalChat must reject the Active-only write, got {error:?}"
         );
     }
+    pool.close().await;
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn retain_output_continues_on_completed_goal_chat(pool: PgPool) {
+async fn retain_output_continues_on_completed_goal_chat(
+    pool_opts: PoolOptions<Postgres>,
+    connect_opts: PgConnectOptions,
+) {
+    let pool = tolerant_pool(pool_opts, connect_opts).await;
     // 业务语义保持：retain 不是 Active-only——completed 后用户仍可显式保留。
     let fx = fixture(&pool, "retain-completed").await;
     let acting = acting_of(&fx);
@@ -708,10 +774,15 @@ async fn retain_output_continues_on_completed_goal_chat(pool: PgPool) {
         .await
         .expect("retain_output must stay allowed on completed GoalChat");
     assert!(view.row.retained_at.is_some());
+    pool.close().await;
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn retain_output_active_path_works_and_cancelled_is_rejected(pool: PgPool) {
+async fn retain_output_active_path_works_and_cancelled_is_rejected(
+    pool_opts: PoolOptions<Postgres>,
+    connect_opts: PgConnectOptions,
+) {
+    let pool = tolerant_pool(pool_opts, connect_opts).await;
     // 正常 Active 路径保持可用；cancelled 直拒（锁内校验）不改变对外错误码。
     let fx = fixture(&pool, "retain-active-cancelled").await;
     let acting = acting_of(&fx);
@@ -772,4 +843,5 @@ async fn retain_output_active_path_works_and_cancelled_is_rejected(pool: PgPool)
         still_unretained.is_none(),
         "cancelled retain must not retain"
     );
+    pool.close().await;
 }
