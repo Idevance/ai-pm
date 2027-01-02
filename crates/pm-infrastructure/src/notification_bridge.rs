@@ -52,6 +52,11 @@ pub const MAX_BODY_CHARS: usize = 4000;
 
 /// 协议 §5.1 推荐的幂等键前缀：`pm:notification:{notification_id}`。
 const DEDUPE_KEY_PREFIX: &str = "pm:notification:";
+/// 通知刷新信号（SSE）的 PG NOTIFY 频道（DEV-TASK-188 WP-4；pm-api
+/// `notification_stream::CHANNEL` 复用本常量）。
+pub const NOTIFICATION_STREAM_CHANNEL: &str = "pm_notification";
+/// 信号载荷里的业务事件类别（`integration.notification.kind`）。
+const SIGNAL_KIND_RUN_COMPLETED: &str = "run_completed";
 const CONNECT_TIMEOUT_SECS: u64 = 2;
 const REQUEST_TIMEOUT_SECS: u64 = 5;
 
@@ -290,7 +295,7 @@ impl NotificationBridge {
         status: Option<&str>,
     ) -> Result<NotifyOutcome, BridgeError> {
         let row = sqlx::query(
-            "SELECT p.name, t.provider, t.external_key \
+            "SELECT p.name, p.tenant_id, t.provider, t.external_key \
                FROM core.project p \
                JOIN core.tenant t ON t.id = p.tenant_id \
               WHERE p.id = $1",
@@ -305,6 +310,7 @@ impl NotificationBridge {
             )));
         };
         let project_name: String = row.get("name");
+        let tenant_id: Uuid = row.get("tenant_id");
         let provider: String = row.get("provider");
         let external_key: String = row.get("external_key");
         if provider != "lmms" {
@@ -329,12 +335,46 @@ impl NotificationBridge {
         let request =
             build_run_completed_request(notification_id, run_id, &project_name, status, recipients);
         let ack = self.deliver(tid, &request).await?;
+        // 通知已在 notification-service 生效（201 新建 / 200 幂等命中）后才发
+        // 刷新信号：避免「信号早于公告落库」的竞态（设计 §4.4 R-3）。信号只是
+        // 刷新提示，失败只 warn（通知已生效，不应让 outbox 因信号失败重投）。
+        if let Err(error) =
+            emit_notification_signal(pool, tenant_id, project_id, SIGNAL_KIND_RUN_COMPLETED).await
+        {
+            tracing::warn!(
+                %project_id,
+                error = %error,
+                "notification delivered but refresh signal failed"
+            );
+        }
         Ok(NotifyOutcome::Delivered {
             announcement_id: ack.id,
             created: ack.created,
             recipient_count: ack.recipient_count,
         })
     }
+}
+
+/// 发通知刷新信号（`pg_notify('pm_notification', …)`）：仅 tenant/project/kind，
+/// 不含标题/正文。
+async fn emit_notification_signal(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    kind: &str,
+) -> Result<(), sqlx::Error> {
+    let payload = serde_json::json!({
+        "tenant_id": tenant_id.to_string(),
+        "project_id": project_id.to_string(),
+        "kind": kind,
+    })
+    .to_string();
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(NOTIFICATION_STREAM_CHANNEL)
+        .bind(payload)
+        .execute(pool)
+        .await
+        .map(|_| ())
 }
 
 /// `NOTIFICATION_SERVICE_URL` 解析：未设置 ⇒ 默认地址；空串 / `off` ⇒ 关闭；

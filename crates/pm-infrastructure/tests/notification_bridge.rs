@@ -265,11 +265,37 @@ async fn run_completed_delivers_contract_request_to_owning_team_lmms_members(poo
     let token_svc = mount_token_service().await;
     let notify_svc = mount_notification_service(201, ack_body(2), 1).await;
 
+    // 订阅 PG NOTIFY：投递成功后应发一条刷新信号（仅标识，不含正文）。
+    let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    listener
+        .listen(pm_infrastructure::notification_bridge::NOTIFICATION_STREAM_CHANNEL)
+        .await
+        .unwrap();
+
     let run_id = Uuid::new_v4();
     let event = seed_run_completed_event(&pool, project_id, run_id, "run_completed:e2e").await;
     let handler = RunCompletedHandler::new(pool.clone())
         .with_bridge(Some(bridge_for(&token_svc.uri(), &notify_svc.uri())));
     handler.handle(&event).await.expect("handler delivers");
+
+    let signal = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+        .await
+        .expect("notification refresh signal within timeout")
+        .unwrap();
+    let signal: serde_json::Value = serde_json::from_str(signal.payload()).unwrap();
+    assert_eq!(signal["tenant_id"], tenant_id.to_string());
+    assert_eq!(signal["project_id"], project_id.to_string());
+    assert_eq!(signal["kind"], "run_completed");
+    assert!(
+        signal.get("title").is_none(),
+        "signal must not carry content"
+    );
+    assert!(
+        signal.get("body").is_none(),
+        "signal must not carry content"
+    );
 
     let (notification_id, _) = notification_row(&pool, project_id, run_id)
         .await
@@ -401,6 +427,15 @@ async fn upstream_5xx_fails_the_handler_but_keeps_recorded_facts_and_outbox_retr
     let bridge = bridge_for(&token_svc.uri(), &notify_svc.uri());
 
     let run_id = Uuid::new_v4();
+    // 投递失败不得发刷新信号（避免前端在通知未生效时被误导刷新）。
+    let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+        .await
+        .unwrap();
+    listener
+        .listen(pm_infrastructure::notification_bridge::NOTIFICATION_STREAM_CHANNEL)
+        .await
+        .unwrap();
+
     let event = seed_run_completed_event(&pool, project_id, run_id, "run_completed:retry").await;
     let handler = RunCompletedHandler::new(pool.clone()).with_bridge(Some(Arc::clone(&bridge)));
     let error = handler
@@ -409,6 +444,12 @@ async fn upstream_5xx_fails_the_handler_but_keeps_recorded_facts_and_outbox_retr
         .expect_err("5xx must surface as handler error");
     assert!(error.contains("503"), "error: {error}");
     assert!(error.contains("UNAVAILABLE"), "error: {error}");
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(300), listener.recv())
+            .await
+            .is_err(),
+        "failed delivery must not emit a refresh signal"
+    );
     // 业务事实已提交：审计 + 内部通知仍在（不因桥接失败回滚）。
     assert!(notification_row(&pool, project_id, run_id).await.is_some());
 
