@@ -30,7 +30,7 @@ use pm_application::goal_chat::context_provider::{
     render_read_results, AuthorizedScope, CognitionReadPort, ContextProviderConfig, ContextRuntime,
     ProviderError, ProviderErrorKind, ReadOutcome, HARD_CODE_MAX_FILE_BYTES,
     HARD_MAX_READ_REQUESTS, HARD_MAX_SINCE_DAYS, HARD_PACK_MAX_CHARS, HARD_READ_RESULT_MAX_CHARS,
-    HARD_READ_ROUND_MAX_CHARS,
+    HARD_READ_ROUND_MAX_CHARS, MIN_READ_RESULT_MAX_CHARS,
 };
 use pm_application::goal_chat::domain_object::ResolverRegistry;
 use pm_application::goal_chat::execution;
@@ -2151,7 +2151,8 @@ fn provider_config_effective_values_are_clamped_to_protocol_hard_ceilings() {
     );
 
     // 0 / 极小值收敛到协议下界（0 请求 / 0 字节等会被非法放大或除零的配置
-    // 不得生效）。
+    // 不得生效）；P2-03（第二轮）：单结果预算的下界是 V8 必需字段信封的
+    // 最小有效值，不得再低于该值。
     let mut zero = ContextProviderConfig {
         pack_max_chars: 0,
         read_result_max_chars: 0,
@@ -2163,7 +2164,7 @@ fn provider_config_effective_values_are_clamped_to_protocol_hard_ceilings() {
     };
     zero.clamp_to_hard_ceilings();
     assert_eq!(zero.pack_max_chars, 1);
-    assert_eq!(zero.read_result_max_chars, 1);
+    assert_eq!(zero.read_result_max_chars, MIN_READ_RESULT_MAX_CHARS);
     assert_eq!(zero.read_round_max_chars, 1);
     assert_eq!(zero.max_read_requests, 1);
     assert_eq!(zero.max_since_days, 0);
@@ -2224,6 +2225,13 @@ fn from_env_cannot_raise_protocol_hard_ceilings() {
     assert_eq!(tightened_cfg.max_read_requests, 2);
     assert_eq!(tightened_cfg.max_since_days, 30);
     assert_eq!(tightened_cfg.code_max_file_bytes, 4_096);
+
+    // 阶段 3（P2-03 第二轮）：环境值低于最小有效预算 → 规范化提升到最小值，
+    // 不得以低于 V8 必需字段信封的预算生效（不静默接受必然超限的配置）。
+    std::env::set_var("AI_PM_GOAL_CHAT_CTX_RESULT_MAX_CHARS", "1");
+    let below_min = ContextProviderConfig::from_env();
+    std::env::remove_var("AI_PM_GOAL_CHAT_CTX_RESULT_MAX_CHARS");
+    assert_eq!(below_min.read_result_max_chars, MIN_READ_RESULT_MAX_CHARS);
 }
 
 /// P2-04 回归：`since` 窗口按真实时间差比较（不再被 `num_days()` 截断小数
@@ -2384,4 +2392,540 @@ async fn work_items_query_failure_is_unavailable_and_does_not_block_later_reques
     assert!(outcomes[0].result.is_none(), "不得伪造空列表结果");
     assert_eq!(outcomes[1].status, "ok", "reason: {:?}", outcomes[1].reason);
     assert_eq!(outcomes[1].result.as_ref().unwrap()["title"], "KB 文档");
+}
+
+// ── P2-03（第二轮独立审查）：提前返回绕过统一限制器 + 最小有效预算 ─────────
+
+/// 夹具：所有方法返回带超长错误码的 `Unauthorized`——模拟 provider 错误体
+/// 回显把 Outcome 的 envelope 字段（reason）撑破单结果预算。
+struct HugeProviderCodePort {
+    code_len: usize,
+}
+
+impl HugeProviderCodePort {
+    fn err(&self) -> ProviderError {
+        ProviderError {
+            kind: ProviderErrorKind::Unauthorized,
+            code: "z".repeat(self.code_len),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl CognitionReadPort for HugeProviderCodePort {
+    fn source_availability(&self) -> (bool, bool, bool) {
+        (true, true, true)
+    }
+
+    async fn kb_list(&self, _limit: Option<u32>) -> Result<serde_json::Value, ProviderError> {
+        Err(self.err())
+    }
+
+    async fn kb_get(&self, _document_id: &str) -> Result<serde_json::Value, ProviderError> {
+        Err(self.err())
+    }
+
+    async fn pc_list(
+        &self,
+        _product_id: &str,
+        _limit: Option<u32>,
+    ) -> Result<serde_json::Value, ProviderError> {
+        Err(self.err())
+    }
+
+    async fn pc_get(
+        &self,
+        _product_id: &str,
+        _object_id: &str,
+    ) -> Result<serde_json::Value, ProviderError> {
+        Err(self.err())
+    }
+
+    async fn projc_list_projects(&self) -> Result<serde_json::Value, ProviderError> {
+        Err(self.err())
+    }
+
+    async fn projc_list(
+        &self,
+        _project_id: &str,
+        _limit: Option<u32>,
+    ) -> Result<serde_json::Value, ProviderError> {
+        Err(self.err())
+    }
+
+    async fn projc_get(
+        &self,
+        _project_id: &str,
+        _object_id: &str,
+    ) -> Result<serde_json::Value, ProviderError> {
+        Err(self.err())
+    }
+}
+
+/// Test A（P2-03 第二轮）：超长非法 kind——解析阶段即按同一 reason 码拒绝为
+/// 清晰 rejected 占位；超长原文不进入 Outcome/Manifest；不触发 provider
+/// 调用；outcome 满足单结果字符预算。
+#[sqlx::test(migrations = "../../migrations")]
+async fn oversized_invalid_kind_is_rejected_bounded_and_skips_provider(pool: PgPool) {
+    let (gc, _subject, acting, _project) = product_fixture(&pool, "CTX-P2-03A").await;
+    let port = Arc::new(StubPort::new());
+    port.seed_kb("doc-1", "KB 文档标题", "KB 摘要正文");
+    let ctx = stub_runtime(port.clone());
+
+    let oversized_kind = "x".repeat(4_000);
+    let (parsed, truncated) = parse_context_reads(
+        &[serde_json::json!({ "kind": oversized_kind, "op": "get" })],
+        &ctx.config,
+    );
+    assert!(!truncated);
+    assert!(
+        matches!(parsed[0], Err("invalid_context_read_request")),
+        "超长 kind 必须在解析阶段按同一既有 reason 码拒绝"
+    );
+
+    let (outcomes, manifest) = execute_context_reads(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc,
+        &acting,
+        &ctx,
+        &parsed,
+        truncated,
+    )
+    .await
+    .unwrap();
+    let o = &outcomes[0];
+    assert_eq!(o.status, "rejected", "非法请求保持清晰 rejected 语义");
+    assert_eq!(o.reason.as_deref(), Some("invalid_context_read_request"));
+    assert_eq!(o.kind, "_invalid", "超长原文不得回显进 Outcome");
+    let rendered = serde_json::to_string(o).unwrap();
+    let budget = ctx.config.effective_read_result_max_chars();
+    assert!(
+        rendered.chars().count() <= budget,
+        "outcome 必须满足单结果字符预算 {budget}（实际 {}）",
+        rendered.chars().count()
+    );
+    let manifest_str = serde_json::to_string(&manifest).unwrap();
+    assert!(
+        !manifest_str.contains(&oversized_kind),
+        "超长请求字段不得完整进入 Context Read Manifest"
+    );
+    assert_eq!(
+        port.kb_calls.load(Ordering::SeqCst),
+        0,
+        "非法 kind 不得触发 provider 调用"
+    );
+    assert_eq!(port.pc_calls.load(Ordering::SeqCst), 0);
+}
+
+/// Test B（P2-03 第二轮）：超长非法 op——与 Test A 同口径。
+#[sqlx::test(migrations = "../../migrations")]
+async fn oversized_invalid_op_is_rejected_bounded_and_skips_provider(pool: PgPool) {
+    let (gc, _subject, acting, _project) = product_fixture(&pool, "CTX-P2-03B").await;
+    let port = Arc::new(StubPort::new());
+    let ctx = stub_runtime(port.clone());
+
+    let oversized_op = "y".repeat(4_000);
+    let (parsed, truncated) = parse_context_reads(
+        &[serde_json::json!({ "kind": "kb_doc", "op": oversized_op })],
+        &ctx.config,
+    );
+    assert!(!truncated);
+    assert!(
+        matches!(parsed[0], Err("invalid_context_read_request")),
+        "超长 op 必须在解析阶段按同一既有 reason 码拒绝"
+    );
+
+    let (outcomes, manifest) = execute_context_reads(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc,
+        &acting,
+        &ctx,
+        &parsed,
+        truncated,
+    )
+    .await
+    .unwrap();
+    let o = &outcomes[0];
+    assert_eq!(o.status, "rejected", "非法请求保持清晰 rejected 语义");
+    assert_eq!(o.reason.as_deref(), Some("invalid_context_read_request"));
+    assert_eq!(o.op, "_invalid", "超长原文不得回显进 Outcome");
+    let rendered = serde_json::to_string(o).unwrap();
+    let budget = ctx.config.effective_read_result_max_chars();
+    assert!(
+        rendered.chars().count() <= budget,
+        "outcome 必须满足单结果字符预算 {budget}（实际 {}）",
+        rendered.chars().count()
+    );
+    let manifest_str = serde_json::to_string(&manifest).unwrap();
+    assert!(
+        !manifest_str.contains(&oversized_op),
+        "超长请求字段不得完整进入 Context Read Manifest"
+    );
+    assert_eq!(
+        port.kb_calls.load(Ordering::SeqCst),
+        0,
+        "非法 op 不得触发 provider 调用"
+    );
+    assert_eq!(port.pc_calls.load(Ordering::SeqCst), 0);
+}
+
+/// Test C（P2-03 第二轮）：所有失败路径统一限长——unavailable（含 provider
+/// 错误码回显超长的 envelope 字段）、rejected（非法请求占位）与授权失败
+///（关联撤销 → not_found）均经同一 finalization 出口，outcome 与 Manifest
+/// 均不超单结果预算。
+#[sqlx::test(migrations = "../../migrations")]
+async fn all_failure_paths_share_unified_budget_finalization(pool: PgPool) {
+    let (gc, _subject, acting, project_id) = product_fixture(&pool, "CTX-P2-03C").await;
+    let limit = HARD_READ_RESULT_MAX_CHARS;
+
+    // (1) unavailable：provider 错误码回显 4,000 字符 → reason 由统一
+    //     finalization 截断压回预算；失败语义保留；truncated 披露。
+    let huge = Arc::new(HugeProviderCodePort { code_len: 4_000 });
+    let ctx_huge = ContextRuntime::new(
+        huge.clone(),
+        ResolverRegistry::with_port(huge),
+        ContextProviderConfig::default(),
+    );
+    let (parsed, _) = parse_context_reads(
+        &[serde_json::json!({"kind": "kb_doc", "op": "search", "query": "doc"})],
+        &ctx_huge.config,
+    );
+    let (outcomes, _) = execute_context_reads(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc,
+        &acting,
+        &ctx_huge,
+        &parsed,
+        false,
+    )
+    .await
+    .unwrap();
+    let unavailable = &outcomes[0];
+    assert_eq!(
+        unavailable.status, "unavailable",
+        "失败语义不被预算处理改写"
+    );
+    assert!(unavailable.truncated, "统一 finalization 的截断必须披露");
+    let rendered = serde_json::to_string(unavailable).unwrap();
+    assert!(
+        rendered.chars().count() <= limit,
+        "unavailable outcome 必须满足单结果预算（实际 {}）",
+        rendered.chars().count()
+    );
+    assert!(
+        unavailable
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with("provider_unauthorized:"),
+        "reason 保留前缀诊断可用性"
+    );
+
+    // (2) rejected（非法请求占位）与授权失败（关联撤销 → not_found）同轮
+    //     执行，均经同一 finalization 出口。
+    sqlx::query(
+        "UPDATE core.product_project_link SET withdrawn_at = now() \
+          WHERE product_id = (SELECT owner_product_id FROM goal_chat.goal_chat WHERE id = $1) \
+            AND project_id = $2",
+    )
+    .bind(gc)
+    .bind(project_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let port = Arc::new(StubPort::new());
+    let ctx = stub_runtime(port);
+    let (parsed, _) = parse_context_reads(
+        &[
+            serde_json::json!({ "no_kind": true }),
+            serde_json::json!({
+                "kind": "projc_object", "op": "read",
+                "project_id": project_id.to_string(),
+                "ref": "projc/object/01JABCDEF"
+            }),
+        ],
+        &ctx.config,
+    );
+    let (outcomes, manifest) = execute_context_reads(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc,
+        &acting,
+        &ctx,
+        &parsed,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcomes[0].status, "rejected");
+    assert_eq!(outcomes[1].status, "not_found", "授权失败路径（V5）");
+    for o in &outcomes {
+        let rendered = serde_json::to_string(o).unwrap();
+        assert!(
+            rendered.chars().count() <= limit,
+            "所有失败 outcome 均须满足单结果预算（实际 {}）",
+            rendered.chars().count()
+        );
+    }
+    let manifest_len = serde_json::to_string(&manifest).unwrap().chars().count();
+    assert!(
+        manifest_len <= 2 * limit + 512,
+        "Manifest 序列化同样受统一预算约束（实际 {manifest_len}）"
+    );
+}
+
+/// Test D（P2-03 第二轮，纯函数部分）：最小有效结果预算——低于最小值的配置
+/// 在规范化阶段提升；最坏情形 V8 必需字段信封（result 缺席）在该预算下完整
+/// 表达。
+#[test]
+fn min_result_budget_envelope_preserves_mandatory_v8_fields() {
+    // 配置规范化：低于最小值 → 提升到 MIN_READ_RESULT_MAX_CHARS。
+    let mut low = ContextProviderConfig {
+        read_result_max_chars: 1,
+        ..Default::default()
+    };
+    low.clamp_to_hard_ceilings();
+    assert_eq!(low.read_result_max_chars, MIN_READ_RESULT_MAX_CHARS);
+
+    // 直接赋值/旧调用方来源：生效访问器同样把生效值夹到最小有效预算。
+    let assigned = ContextProviderConfig {
+        read_result_max_chars: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        assigned.effective_read_result_max_chars(),
+        MIN_READ_RESULT_MAX_CHARS,
+        "生效值不得低于最小有效预算（不出现配置 1 字符却静默超限）"
+    );
+
+    // 最坏情形必需字段信封（result 缺席）：全部 V8 必需字段 + 最长合法
+    // kind/op + 最长谓词 + 满长 revision/commit_sha + 最大 index + 现实长度
+    // 的 reason/observed_at。
+    let envelope = ReadOutcome {
+        index: usize::MAX,
+        kind: "project_context".to_string(),
+        op: "read_file".to_string(),
+        status: "unavailable".to_string(),
+        reason: Some("provider_unauthorized:SOME_PROVIDER_ERROR_CODE_0123456789".to_string()),
+        result: None,
+        truncated: true,
+        authorization: serde_json::json!({
+            "predicate": "product_member_plus_product_project_link"
+        }),
+        revision: Some("r".repeat(64)),
+        commit_sha: Some("a".repeat(40)),
+        observed_at: chrono::Utc::now(),
+    };
+    let envelope_chars = serde_json::to_string(&envelope).unwrap().chars().count();
+    assert!(
+        envelope_chars < MIN_READ_RESULT_MAX_CHARS,
+        "V8 必需字段信封最坏情形（{envelope_chars} 字符）必须低于最小有效预算 {MIN_READ_RESULT_MAX_CHARS}"
+    );
+}
+
+/// Test D（P2-03 第二轮，DB 用例）：最小有效预算下的真实读取轮——必需字段
+/// 完整保留、非必需 result 内容截断、输出不超过最终生效预算。
+#[sqlx::test(migrations = "../../migrations")]
+async fn minimum_budget_round_preserves_mandatory_fields_and_discloses_truncation(pool: PgPool) {
+    let (gc, _subject, acting, _project) = product_fixture(&pool, "CTX-P2-03D").await;
+    let port = Arc::new(StubPort::new());
+    port.seed_kb("doc-min", "最小预算文档", &"c".repeat(9_000));
+    let ctx = ContextRuntime::new(
+        port.clone(),
+        ResolverRegistry::with_port(port),
+        ContextProviderConfig {
+            read_result_max_chars: 1,
+            ..Default::default()
+        },
+    );
+    // 生效预算 = 最小有效值（使用点统一夹取，不出现更低预算）。
+    assert_eq!(
+        ctx.config.effective_read_result_max_chars(),
+        MIN_READ_RESULT_MAX_CHARS
+    );
+
+    // 超限成功读取：非必需 result 被截断为前缀预览，必需字段完整保留。
+    let (parsed, _) = parse_context_reads(
+        &[serde_json::json!({"kind": "kb_doc", "op": "read", "ref": "kb/document/doc-min"})],
+        &ctx.config,
+    );
+    let (outcomes, manifest) = execute_context_reads(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc,
+        &acting,
+        &ctx,
+        &parsed,
+        false,
+    )
+    .await
+    .unwrap();
+    let o = &outcomes[0];
+    assert_eq!(o.status, "ok");
+    assert!(o.truncated, "非必需 result 内容被截断");
+    assert_eq!(o.kind, "kb_doc", "必需字段 kind 完整保留");
+    assert_eq!(o.op, "read", "必需字段 op 完整保留");
+    assert_eq!(
+        o.authorization.get("predicate").and_then(|v| v.as_str()),
+        Some("product_member_plus_product_project_link"),
+        "必需 authorization 完整保留"
+    );
+    let rendered = serde_json::to_string(o).unwrap();
+    let chars = rendered.chars().count();
+    assert!(
+        chars <= MIN_READ_RESULT_MAX_CHARS,
+        "输出不得超过最终生效预算（实际 {chars} > {MIN_READ_RESULT_MAX_CHARS}）"
+    );
+    assert!(
+        rendered.contains("observed_at"),
+        "必需字段 observed_at 完整进入序列化输出"
+    );
+    let preview = o
+        .result
+        .as_ref()
+        .and_then(|v| v.as_str())
+        .expect("超限结果应为前缀预览字符串");
+    // serde_json 默认按字典序输出对象键（note → ref → snippet → title），
+    // 512 字符预览的前缀必然覆盖 ref 字段（title 位于 9,000 字符 snippet
+    // 之后，本就不在最小预算的预览窗口内）。
+    assert!(
+        preview.contains("\"ref\":\"kb/document/doc-min\""),
+        "预览保留原结果前缀"
+    );
+    assert!(preview.ends_with('…'), "截断以明确标记披露");
+    let manifest_str = serde_json::to_string(&manifest).unwrap();
+    assert!(
+        manifest_str.contains("observed_at"),
+        "必需字段完整进入 Context Read Manifest"
+    );
+
+    // 未超限的失败读取（provider 404）：最小预算下完整表达，不误标截断、
+    // 不丢弃 reason。
+    let (parsed, _) = parse_context_reads(
+        &[serde_json::json!({"kind": "kb_doc", "op": "read", "ref": "kb/document/doc-missing"})],
+        &ctx.config,
+    );
+    let (outcomes, _) = execute_context_reads(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc,
+        &acting,
+        &ctx,
+        &parsed,
+        false,
+    )
+    .await
+    .unwrap();
+    let miss = &outcomes[0];
+    assert_eq!(miss.status, "not_found");
+    assert!(!miss.truncated, "预算足以容纳必需信封时不得误标截断");
+    assert_eq!(miss.reason.as_deref(), Some("provider_not_found"));
+    let rendered = serde_json::to_string(miss).unwrap();
+    assert!(rendered.chars().count() <= MIN_READ_RESULT_MAX_CHARS);
+}
+
+/// Test E（P2-03 第二轮）：多字节 Unicode 边界——预算口径为字符数（Unicode
+/// scalar），不与字节数混用；截断只落在字符边界（不产生损坏字符）；截断
+/// 标记不使最终结果超预算。
+#[sqlx::test(migrations = "../../migrations")]
+async fn unicode_results_truncate_on_char_boundaries_within_budget(pool: PgPool) {
+    let (gc, _subject, acting, _project) = product_fixture(&pool, "CTX-P2-03E").await;
+    // 𠮷（4 字节）+ 漢（3 字节）：字节长度 ≫ 字符数。
+    let summary = format!("{}{}", "𠮷".repeat(1_500), "漢".repeat(1_500));
+
+    // 默认预算（3,000 字符）：按字符数计量保留内容；按字节截断只能保留
+    // <1,000 个多字节字符，此断言同时区分两种口径。
+    let port = Arc::new(StubPort::new());
+    port.seed_kb("doc-uni", "Unicode 文档", &summary);
+    let ctx = ContextRuntime::new(
+        port.clone(),
+        ResolverRegistry::with_port(port),
+        ContextProviderConfig::default(),
+    );
+    let limit = HARD_READ_RESULT_MAX_CHARS;
+    let (parsed, _) = parse_context_reads(
+        &[serde_json::json!({"kind": "kb_doc", "op": "read", "ref": "kb/document/doc-uni"})],
+        &ctx.config,
+    );
+    let (outcomes, _) = execute_context_reads(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc,
+        &acting,
+        &ctx,
+        &parsed,
+        false,
+    )
+    .await
+    .unwrap();
+    let o = &outcomes[0];
+    assert_eq!(o.status, "ok");
+    assert!(o.truncated);
+    let rendered = serde_json::to_string(o).unwrap();
+    assert!(
+        rendered.chars().count() <= limit,
+        "最终序列化（含截断标记）不得超过生效预算（实际 {}）",
+        rendered.chars().count()
+    );
+    let preview = o
+        .result
+        .as_ref()
+        .and_then(|v| v.as_str())
+        .expect("超限结果应为前缀预览字符串");
+    assert!(
+        !preview.contains('\u{FFFD}'),
+        "按字符边界截断不得产生损坏字符"
+    );
+    assert!(preview.ends_with('…'), "截断以明确标记披露");
+    let cjk = preview.chars().filter(|c| *c == '𠮷' || *c == '漢').count();
+    assert!(
+        cjk > 2_000,
+        "按字符数计量保留内容（实际 {cjk}；按字节截断仅能保留 <1,000 个多字节字符）"
+    );
+
+    // 最小有效预算（512 字符）下同样成立。
+    let port_min = Arc::new(StubPort::new());
+    port_min.seed_kb("doc-uni-min", "Unicode 文档", &summary);
+    let ctx_min = ContextRuntime::new(
+        port_min.clone(),
+        ResolverRegistry::with_port(port_min),
+        ContextProviderConfig {
+            read_result_max_chars: 1,
+            ..Default::default()
+        },
+    );
+    let (parsed, _) = parse_context_reads(
+        &[serde_json::json!({"kind": "kb_doc", "op": "read", "ref": "kb/document/doc-uni-min"})],
+        &ctx_min.config,
+    );
+    let (outcomes, _) = execute_context_reads(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc,
+        &acting,
+        &ctx_min,
+        &parsed,
+        false,
+    )
+    .await
+    .unwrap();
+    let o = &outcomes[0];
+    assert_eq!(o.status, "ok");
+    assert!(o.truncated);
+    let rendered = serde_json::to_string(o).unwrap();
+    assert!(
+        rendered.chars().count() <= MIN_READ_RESULT_MAX_CHARS,
+        "最小预算下最终序列化（含截断标记）同样不超预算（实际 {}）",
+        rendered.chars().count()
+    );
+    let preview = o
+        .result
+        .as_ref()
+        .and_then(|v| v.as_str())
+        .expect("超限结果应为前缀预览字符串");
+    assert!(!preview.contains('\u{FFFD}'));
+    assert!(preview.ends_with('…'));
 }

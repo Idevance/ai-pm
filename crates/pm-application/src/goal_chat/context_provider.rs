@@ -48,13 +48,22 @@ pub const HARD_MAX_READ_REQUESTS: usize = 3;
 pub const HARD_MAX_SINCE_DAYS: i64 = 90;
 pub const HARD_CODE_MAX_FILE_BYTES: usize = 64 * 1024;
 
+/// P2-03（第二轮独立审查）：单结果预算最小有效值。V8 Outcome 必需字段信封
+///（index/kind/op/status/reason/authorization/truncated/revision/commit_sha/
+/// observed_at，`result` 缺席）的最坏情形序列化长度低于该值（回归测试
+/// `min_result_budget_envelope_preserves_mandatory_v8_fields` 断言）。低于该值
+/// 的配置在规范化阶段提升到该值（与硬上限夹取同一机制）——不出现「配置
+/// 1 字符却在输出时静默超限」；必需字段在任何被接受的配置下都完整保留。
+pub const MIN_READ_RESULT_MAX_CHARS: usize = 512;
+
 /// 上下文供给层预算配置。默认值取设计候选 §7；可用环境变量覆盖（OD-6），
 /// 但覆盖值只能收紧，生效值由 `effective_*` 系列统一夹到硬上限。
 #[derive(Debug, Clone)]
 pub struct ContextProviderConfig {
     /// 自动上下文包注入总量上限（字符）。
     pub pack_max_chars: usize,
-    /// 单条受控读取结果注入上限（字符）。
+    /// 单条受控读取结果注入上限（字符）。生效值不低于
+    /// [`MIN_READ_RESULT_MAX_CHARS`]（P2-03：必需字段信封最小预算）。
     pub read_result_max_chars: usize,
     /// 受控只读轮总注入上限（字符）。
     pub read_round_max_chars: usize,
@@ -120,12 +129,14 @@ impl ContextProviderConfig {
         cfg
     }
 
-    /// 把全部可配置预算夹到协议硬上限（环境变量与任何来源的配置都不得放宽）。
+    /// 把全部可配置预算夹到协议硬上限（环境变量与任何来源的配置都不得放宽）；
+    /// 单结果预算同时提升到最小有效值 [`MIN_READ_RESULT_MAX_CHARS`]（P2-03：
+    /// 低于 V8 必需字段信封的配置不得被接受为「生效配置」）。
     pub fn clamp_to_hard_ceilings(&mut self) {
         self.pack_max_chars = self.pack_max_chars.clamp(1, HARD_PACK_MAX_CHARS);
         self.read_result_max_chars = self
             .read_result_max_chars
-            .clamp(1, HARD_READ_RESULT_MAX_CHARS);
+            .clamp(MIN_READ_RESULT_MAX_CHARS, HARD_READ_RESULT_MAX_CHARS);
         self.read_round_max_chars = self
             .read_round_max_chars
             .clamp(1, HARD_READ_ROUND_MAX_CHARS);
@@ -141,7 +152,7 @@ impl ContextProviderConfig {
 
     pub fn effective_read_result_max_chars(&self) -> usize {
         self.read_result_max_chars
-            .clamp(1, HARD_READ_RESULT_MAX_CHARS)
+            .clamp(MIN_READ_RESULT_MAX_CHARS, HARD_READ_RESULT_MAX_CHARS)
     }
 
     pub fn effective_read_round_max_chars(&self) -> usize {
@@ -995,6 +1006,13 @@ fn kind_allows(kind: &str, op: &str) -> bool {
         .any(|(k, ops)| *k == kind && ops.contains(&op))
 }
 
+/// P2-03（第二轮）：kind/op 是被原样回显进每条 Outcome 与 Context Read
+/// Manifest 的请求字段，必须在解析阶段限长——合法 kind/op 全部远低于该值
+///（白名单最长 15/9 字符），超长字段只可能来自非法请求。取值同时保证
+/// `execute_one` 对未知 kind/op 的 rejected 回显（各 ≤64 字符）加上 V8 必需
+/// 字段信封仍低于 [`MIN_READ_RESULT_MAX_CHARS`]，最坏情形也不击穿单结果预算。
+const MAX_REQUEST_FIELD_CHARS: usize = 64;
+
 /// 单条读取的执行结果（V8/V9：成功与失败都以稳定结构记录，不中断其他请求）。
 #[derive(Debug, Clone, Serialize)]
 pub struct ReadOutcome {
@@ -1047,9 +1065,18 @@ pub fn parse_context_reads(
     let truncated = raw.len() > max_requests;
     let mut out = Vec::new();
     for item in raw.iter().take(max_requests) {
-        match serde_json::from_value::<ContextReadRequest>(item.clone()) {
-            Ok(req) => out.push(Ok(req)),
-            Err(_) => out.push(Err("invalid_context_read_request")),
+        let req = serde_json::from_value::<ContextReadRequest>(item.clone()).ok();
+        match req {
+            // P2-03（第二轮）：超长 kind/op 与形状非法同样按 V9 占位 rejected
+            //（同一既有 reason 码，保持清晰 rejected 语义、不变成成功、不触发
+            // provider 调用）；超长原文不得进入任何 Outcome 或 Manifest。
+            Some(req)
+                if req.kind.chars().count() <= MAX_REQUEST_FIELD_CHARS
+                    && req.op.chars().count() <= MAX_REQUEST_FIELD_CHARS =>
+            {
+                out.push(Ok(req))
+            }
+            _ => out.push(Err("invalid_context_read_request")),
         }
     }
     (out, truncated)
@@ -1070,20 +1097,28 @@ pub async fn execute_context_reads(
     round_truncated: bool,
 ) -> Result<(Vec<ReadOutcome>, serde_json::Value), GoalChatError> {
     let mut outcomes = Vec::new();
+    // P2-03（第二轮）：统一 Outcome finalization——轮截断占位、非法请求占位
+    // 与 `execute_one` 全部返回路径（含非法 kind/op 与授权失败的提前返回）都
+    // 在此处经过同一单结果字符预算后才进入结果集与 Manifest；不存在绕过
+    // finalization 的提前返回出口。
+    let max_chars = ctx.config.effective_read_result_max_chars();
     if round_truncated {
-        outcomes.push(ReadOutcome {
-            index: usize::MAX,
-            kind: "_round".to_string(),
-            op: "_round".to_string(),
-            status: "rejected".to_string(),
-            reason: Some("read_requests_truncated".to_string()),
-            result: None,
-            truncated: true,
-            authorization: serde_json::Value::Null,
-            revision: None,
-            commit_sha: None,
-            observed_at: Utc::now(),
-        });
+        outcomes.push(finalize_read_outcome(
+            ReadOutcome {
+                index: usize::MAX,
+                kind: "_round".to_string(),
+                op: "_round".to_string(),
+                status: "rejected".to_string(),
+                reason: Some("read_requests_truncated".to_string()),
+                result: None,
+                truncated: true,
+                authorization: serde_json::Value::Null,
+                revision: None,
+                commit_sha: None,
+                observed_at: Utc::now(),
+            },
+            max_chars,
+        ));
     }
     for (index, req) in requests.iter().enumerate() {
         let outcome = match req {
@@ -1107,7 +1142,7 @@ pub async fn execute_context_reads(
                 outcome
             }
         };
-        outcomes.push(outcome);
+        outcomes.push(finalize_read_outcome(outcome, max_chars));
     }
     let manifest = serde_json::json!({
         "context_read_results": outcomes
@@ -1143,7 +1178,7 @@ async fn execute_one(
         Err(_) => return not_found_outcome(index, req),
     };
     // work_items：since 校验（§6.3：ISO-8601、窗口 ≤90 天；缺省 is_new=null）。
-    let mut outcome = if req.kind == "work_items" {
+    let outcome = if req.kind == "work_items" {
         execute_work_items(pool, tenant_id, &scope, req, index, &ctx.config).await
     } else {
         match req.kind.as_str() {
@@ -1158,9 +1193,17 @@ async fn execute_one(
             _ => ReadOutcome::rejected(index, req, "unknown_kind_or_op"),
         }
     };
-    // P2-03：单结果注入字符上限（设计 §7 ≤3,000 字符）对所有 kind 统一生效，
-    // 不只限于 code_read；超限安全截断并标 truncated。
-    enforce_result_char_limit(&mut outcome, ctx.config.effective_read_result_max_chars());
+    // P2-03：单结果注入字符上限（设计 §7 ≤3,000 字符）对所有 kind 统一生效。
+    // 第二轮审查：finalization 不在此处进行——本函数的全部返回路径（含非法
+    // kind/op 与授权失败的提前返回）统一由 [`execute_context_reads`] 的单一
+    // finalization 出口处理，任何路径都不得绕过。
+    outcome
+}
+
+/// P2-03（第二轮）：统一 Outcome finalization 出口——所有成功/失败路径共享
+/// 同一单结果字符预算处理（[`enforce_result_char_limit`]）。
+fn finalize_read_outcome(mut outcome: ReadOutcome, max_chars: usize) -> ReadOutcome {
+    enforce_result_char_limit(&mut outcome, max_chars);
     outcome
 }
 
@@ -1168,7 +1211,10 @@ async fn execute_one(
 /// 字符数（`render_read_results` 直接逐行输出它）。超限时把 `result` 换成
 /// 原结果 JSON 文本的前缀预览（字符串值，仍是合法 JSON），置 `truncated=true`，
 /// 并保留 V8 必需字段（kind/authorization/revision/commit_sha/observed_at）。
-/// 返回是否发生截断。
+/// 第二轮审查：`result` 丢弃后仍超预算（如 provider 错误码回显过长的
+/// `reason`）时，继续截断 `reason` 直至满足预算——`truncated=true` 即为披露。
+/// 必需字段信封 ≤ [`MIN_READ_RESULT_MAX_CHARS`] ≤ 生效预算（回归断言），
+/// 故 `reason` 清空后必然满足预算。返回是否发生截断。
 fn enforce_result_char_limit(outcome: &mut ReadOutcome, max_chars: usize) -> bool {
     let serialized_len = |o: &ReadOutcome| {
         serde_json::to_string(o)
@@ -1201,8 +1247,26 @@ fn enforce_result_char_limit(outcome: &mut ReadOutcome, max_chars: usize) -> boo
             return true;
         }
         if keep == 0 {
-            // 极端小预算下连空预览都放不下：丢弃 result，仅保留必需字段。
+            // 极端小预算下连空预览都放不下：丢弃 result，仅保留必需字段；
+            // 仍超预算则逐级截断 `reason`（非必需诊断字段，截断由
+            // truncated=true 披露）。
             candidate.result = None;
+            let mut len = serialized_len(&candidate);
+            while len > max_chars {
+                match candidate.reason.as_mut() {
+                    Some(reason) if !reason.is_empty() => {
+                        // 至少收缩已超出的字符数（JSON 转义可能放大长度）。
+                        let keep_reason = reason
+                            .chars()
+                            .count()
+                            .saturating_sub((len - max_chars).max(1));
+                        *reason = reason.chars().take(keep_reason).collect();
+                    }
+                    // 必需字段信封已到下界（MIN 预算规范化保证其 ≤ 生效预算）。
+                    _ => break,
+                }
+                len = serialized_len(&candidate);
+            }
             *outcome = candidate;
             return true;
         }
