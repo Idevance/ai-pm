@@ -431,8 +431,15 @@ fn context_read_request_limit_cannot_exceed_three_even_when_configured_higher() 
 
     let (parsed, truncated) = parse_context_reads(&raw, &config);
 
-    assert_eq!(parsed.len(), 3, "V1 hard limit cannot be raised by configuration");
-    assert!(truncated, "the fourth request must be disclosed as truncated");
+    assert_eq!(
+        parsed.len(),
+        3,
+        "V1 hard limit cannot be raised by configuration"
+    );
+    assert!(
+        truncated,
+        "the fourth request must be disclosed as truncated"
+    );
 }
 
 // ───────────────────────────── V2/V3/V9：校验与请求隔离
