@@ -109,13 +109,11 @@ pub(crate) struct AppState {
     /// 内容入口 → CUT 草案生成器（LLM；测试可注入固定生成器）。
     pub(crate) cut_generator: Arc<dyn crate::cut_generation::CutDraftGenerator>,
     /// GoalChat 首条用户消息 → 可读标题生成器（LLM；测试可注入固定生成器）。
-    pub(crate) goal_chat_title_generator:
-        Arc<dyn crate::goal_chat_title::GoalChatTitleGenerator>,
+    pub(crate) goal_chat_title_generator: Arc<dyn crate::goal_chat_title::GoalChatTitleGenerator>,
     /// CUT 终态回调服务鉴权密钥（service -> HS256 shared secret bytes）。
     /// `None` = 未配置任何 `AI_PM_*_READ_JWT_SECRET` / `AI_PM_CUT_*_JWT_SECRET`
     /// （off 模式/测试），回调跳过服务鉴权；配置任意一把即强制校验对应服务。
-    pub(crate) cut_callback_secrets:
-        Option<Arc<std::collections::HashMap<String, Vec<u8>>>>,
+    pub(crate) cut_callback_secrets: Option<Arc<std::collections::HashMap<String, Vec<u8>>>>,
 }
 
 fn cut_callback_secrets_from_env() -> Option<Arc<std::collections::HashMap<String, Vec<u8>>>> {
@@ -388,9 +386,15 @@ fn build_router(
         VizPublisherWiring::Explicit(wired) => (wired, None),
     };
     let cut_generator: Arc<dyn crate::cut_generation::CutDraftGenerator> = cut_generator
-        .unwrap_or_else(|| Arc::new(crate::cut_generation::LlmCutDraftGenerator::new(pool.clone())));
+        .unwrap_or_else(|| {
+            Arc::new(crate::cut_generation::LlmCutDraftGenerator::new(
+                pool.clone(),
+            ))
+        });
     let goal_chat_title_generator: Arc<dyn crate::goal_chat_title::GoalChatTitleGenerator> =
-        Arc::new(crate::goal_chat_title::LlmGoalChatTitleGenerator::new(pool.clone()));
+        Arc::new(crate::goal_chat_title::LlmGoalChatTitleGenerator::new(
+            pool.clone(),
+        ));
     let state = AppState {
         pool,
         executor,
