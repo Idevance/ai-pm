@@ -26,18 +26,19 @@ use std::time::Duration as StdDuration;
 use common::goal_chat_v04::{append_user_message, create_goal_chat, AppendMessageRequest};
 use pm_application::bootstrap::{bootstrap_project, BootstrapRequest};
 use pm_application::goal_chat::context_provider::{
-    assemble_context_pack, authorize_for_execution, execute_context_reads, parse_context_reads,
-    render_read_results, AuthorizedScope, CognitionReadPort, ContextProviderConfig, ContextRuntime,
-    ProviderError, ProviderErrorKind, ReadOutcome, HARD_CODE_MAX_FILE_BYTES,
-    HARD_MAX_READ_REQUESTS, HARD_MAX_SINCE_DAYS, HARD_PACK_MAX_CHARS, HARD_READ_RESULT_MAX_CHARS,
-    HARD_READ_ROUND_MAX_CHARS, MAX_REVISION_CHARS, MIN_READ_RESULT_MAX_CHARS,
+    assemble_context_pack, authorize_for_execution, execute_context_reads, list_open_work_items,
+    parse_context_reads, render_read_results, AuthorizedScope, CognitionReadPort,
+    ContextProviderConfig, ContextRuntime, ProviderError, ProviderErrorKind, ReadOutcome,
+    HARD_CODE_MAX_FILE_BYTES, HARD_MAX_READ_REQUESTS, HARD_MAX_SINCE_DAYS, HARD_PACK_MAX_CHARS,
+    HARD_READ_RESULT_MAX_CHARS, HARD_READ_ROUND_MAX_CHARS, MAX_REVISION_CHARS,
+    MIN_READ_RESULT_MAX_CHARS,
 };
 use pm_application::goal_chat::domain_object::ResolverRegistry;
 use pm_application::goal_chat::execution;
 use pm_application::goal_chat::orchestration::{
     parse_envelope, run_execution_with_context, ModelMeta, TeamReplyModel,
 };
-use pm_application::goal_chat::{CreateGoalChatRequest, OwnerScope};
+use pm_application::goal_chat::{CreateGoalChatRequest, GoalChatError, OwnerScope};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -3130,5 +3131,265 @@ async fn oversized_unicode_revision_truncates_on_char_boundaries(pool: PgPool) {
         rendered.chars().count() <= MIN_READ_RESULT_MAX_CHARS,
         "最小预算下最终序列化 Outcome 同样不超预算（实际 {}）",
         rendered.chars().count()
+    );
+}
+
+// ── P2-05（测试覆盖补齐）：Product/Project 两条查询路径的真实数据库失败注入 ──
+//
+// 注入机制与既有 `work_items_query_failure_is_unavailable_and_does_not_block_
+// later_requests` 相同：`ALTER TABLE … RENAME` 让 `list_open_work_items` 的
+// 目标 SQL（delivery.task / delivery.requirement / delivery.work_package 三段
+// 查询）在数据库执行时报 relation 不存在——故障发生在目标查询对数据库执行的
+// 时刻，而非测试数据准备、连接初始化或 fixture 创建阶段（重命名前同一路径刚
+// 以非空结果成功执行，见各测试的对照断言）。重命名影响面仅限目标函数的 SQL：
+// 授权重查（goal_chat/core.*）与 provider 桩读不受影响。
+
+/// P2-05（Product Scope）：注入真实数据库执行失败后——
+/// 1) `list_open_work_items` 直接调用返回 `Err`（`GoalChatError::Db`），错误
+///    信息为数据库层「relation does not exist」，不得吞成 `Ok(vec![])`；
+/// 2) 受控只读轮映射为 `unavailable/work_items_query_failed`（非 ok 空列表）；
+/// 3) `assemble_context_pack` 向上传播错误（`?` 透传），不产出表面成功的包。
+#[sqlx::test(migrations = "../../migrations")]
+async fn product_scope_work_items_db_failure_propagates_to_read_and_pack(pool: PgPool) {
+    let (gc, _subject, acting, project_id) = product_fixture(&pool, "CTX-P2-05-PROD").await;
+    seed_requirement(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        project_id,
+        "P2-05 Product 需求",
+    )
+    .await;
+    seed_task(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        project_id,
+        "P2-05 Product 任务",
+    )
+    .await;
+
+    let scope = {
+        let record = pm_application::goal_chat::load_goal_chat(&pool, &acting, gc)
+            .await
+            .unwrap();
+        AuthorizedScope::resolve(&pool, pm_domain::SYSTEM_TENANT, record.owner_scope())
+            .await
+            .unwrap()
+    };
+
+    // 对照：注入前同一调用经 Product 分支查询以非空结果成功——证明随后失败
+    // 只能来自注入本身（数据、连接、fixture 均正常）。
+    let before = list_open_work_items(&pool, pm_domain::SYSTEM_TENANT, &scope, 10)
+        .await
+        .expect("注入前 Product scope 查询应成功");
+    assert!(
+        before.iter().any(|i| i.kind == "requirement"),
+        "注入前应能看到已种子化的 Requirement"
+    );
+    assert!(
+        before.iter().any(|i| i.kind == "task"),
+        "注入前应能看到已种子化的 Task"
+    );
+
+    // 注入：重命名目标函数查询的全部三张表 → 其第一条目标 SQL 即执行失败。
+    // （RENAME TO 后为不带 schema 的新表名。）
+    for table in [
+        "delivery.task",
+        "delivery.requirement",
+        "delivery.work_package",
+    ] {
+        let bare = table.rsplit('.').next().unwrap();
+        sqlx::query(&format!("ALTER TABLE {table} RENAME TO {bare}_p2_05_gone"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    // 1) 直接调用：错误向上传播（Err + Db 变体 + 数据库层报错），非 Ok(vec![])。
+    let direct = list_open_work_items(&pool, pm_domain::SYSTEM_TENANT, &scope, 10).await;
+    let err = direct.expect_err("注入后 list_open_work_items 必须返回 Err，不得吞成空列表");
+    assert!(
+        matches!(err, GoalChatError::Db(_)),
+        "错误应为 GoalChatError::Db（sqlx 错误透传），实际: {err}"
+    );
+    let err_text = err.to_string();
+    println!("P2-05 Product 注入证据（目标 SQL 数据库报错）: {err_text}");
+    assert!(
+        err_text.contains("does not exist"),
+        "错误信息应来自数据库执行目标 SQL（relation 不存在），实际: {err_text}"
+    );
+
+    // 2) 受控只读轮：显式 unavailable/work_items_query_failed，非 ok 空列表。
+    let port = Arc::new(StubPort::new());
+    let ctx = stub_runtime(port);
+    let (parsed, truncated) = parse_context_reads(
+        &[serde_json::json!({"kind": "work_items", "op": "list"})],
+        &ctx.config,
+    );
+    assert!(!truncated);
+    let (outcomes, _) = execute_context_reads(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc,
+        &acting,
+        &ctx,
+        &parsed,
+        truncated,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcomes[0].status, "unavailable");
+    assert_eq!(
+        outcomes[0].reason.as_deref(),
+        Some("work_items_query_failed")
+    );
+    assert!(outcomes[0].result.is_none(), "不得伪造正常成功的空列表结果");
+
+    // 3) 自动包路径：错误经 `?` 透传，assemble_context_pack 不得产出表面成功包。
+    let pack_err = match assemble_context_pack(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc,
+        None,
+        &scope,
+        &ctx,
+    )
+    .await
+    {
+        Ok(_) => panic!("注入后 assemble_context_pack 必须失败，不得产出表面成功包"),
+        Err(e) => e,
+    };
+    assert!(
+        matches!(pack_err, GoalChatError::Db(_)),
+        "pack 错误应为 GoalChatError::Db，实际: {pack_err}"
+    );
+}
+
+/// P2-05（Project Scope）：与 Product Scope 同口径的独立注入测试。
+#[sqlx::test(migrations = "../../migrations")]
+async fn project_scope_work_items_db_failure_propagates_to_read_and_pack(pool: PgPool) {
+    let boot = bootstrap_project(
+        &pool,
+        BootstrapRequest {
+            project_code: "CTX-P2-05-PROJ".to_string(),
+            project_name: "P2-05 Project scope".to_string(),
+            tenant_id: pm_domain::SYSTEM_TENANT,
+            team_id: pm_domain::FIXTURE_TEAM,
+        },
+    )
+    .await
+    .unwrap();
+    let acting = human_principal(&pool).await;
+    let gc = create_goal_chat(
+        &pool,
+        &acting,
+        CreateGoalChatRequest {
+            owner_scope: OwnerScope::Project(boot.project_id),
+            collaboration_mode: None,
+        },
+    )
+    .await
+    .unwrap();
+    seed_requirement(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        boot.project_id,
+        "P2-05 Project 需求",
+    )
+    .await;
+    seed_task(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        boot.project_id,
+        "P2-05 Project 任务",
+    )
+    .await;
+
+    let scope = {
+        let record = pm_application::goal_chat::load_goal_chat(&pool, &acting, gc.id)
+            .await
+            .unwrap();
+        AuthorizedScope::resolve(&pool, pm_domain::SYSTEM_TENANT, record.owner_scope())
+            .await
+            .unwrap()
+    };
+
+    // 对照：注入前同一调用经 Project 分支查询（owner_project_id / project_id
+    // 直查）以非空结果成功。
+    let before = list_open_work_items(&pool, pm_domain::SYSTEM_TENANT, &scope, 10)
+        .await
+        .expect("注入前 Project scope 查询应成功");
+    assert!(
+        before.iter().any(|i| i.kind == "requirement"),
+        "注入前应能看到已种子化的 Requirement"
+    );
+    assert!(
+        before.iter().any(|i| i.kind == "task"),
+        "注入前应能看到已种子化的 Task"
+    );
+
+    // 注入：与 Product Scope 相同机制，重命名目标函数查询的全部三张表。
+    for table in [
+        "delivery.task",
+        "delivery.requirement",
+        "delivery.work_package",
+    ] {
+        let bare = table.rsplit('.').next().unwrap();
+        sqlx::query(&format!("ALTER TABLE {table} RENAME TO {bare}_p2_05_gone"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    // 1) 直接调用：错误向上传播（Err + Db 变体 + 数据库层报错），非 Ok(vec![])。
+    let direct = list_open_work_items(&pool, pm_domain::SYSTEM_TENANT, &scope, 10).await;
+    let err = direct.expect_err("注入后 list_open_work_items 必须返回 Err，不得吞成空列表");
+    assert!(
+        matches!(err, GoalChatError::Db(_)),
+        "错误应为 GoalChatError::Db（sqlx 错误透传），实际: {err}"
+    );
+    let err_text = err.to_string();
+    println!("P2-05 Project 注入证据（目标 SQL 数据库报错）: {err_text}");
+    assert!(
+        err_text.contains("does not exist"),
+        "错误信息应来自数据库执行目标 SQL（relation 不存在），实际: {err_text}"
+    );
+
+    // 2) 受控只读轮：显式 unavailable/work_items_query_failed，非 ok 空列表。
+    let port = Arc::new(StubPort::new());
+    let ctx = stub_runtime(port);
+    let (parsed, truncated) = parse_context_reads(
+        &[serde_json::json!({"kind": "work_items", "op": "list"})],
+        &ctx.config,
+    );
+    assert!(!truncated);
+    let (outcomes, _) = execute_context_reads(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc.id,
+        &acting,
+        &ctx,
+        &parsed,
+        truncated,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcomes[0].status, "unavailable");
+    assert_eq!(
+        outcomes[0].reason.as_deref(),
+        Some("work_items_query_failed")
+    );
+    assert!(outcomes[0].result.is_none(), "不得伪造正常成功的空列表结果");
+
+    // 3) 自动包路径：错误经 `?` 透传，assemble_context_pack 不得产出表面成功包。
+    let pack_err =
+        match assemble_context_pack(&pool, pm_domain::SYSTEM_TENANT, gc.id, None, &scope, &ctx)
+            .await
+        {
+            Ok(_) => panic!("注入后 assemble_context_pack 必须失败，不得产出表面成功包"),
+            Err(e) => e,
+        };
+    assert!(
+        matches!(pack_err, GoalChatError::Db(_)),
+        "pack 错误应为 GoalChatError::Db，实际: {pack_err}"
     );
 }
