@@ -1850,3 +1850,143 @@ async fn member_retry_pre_call_budget_exhausted_skips_in_place(pool: PgPool) {
     assert_eq!(phases.len(), 12, "synthesis 追加第 12 行");
     assert_eq!(phases.last().unwrap().2, "synthesis");
 }
+
+// ───────────────────────── AC-08（DEV-TASK-187）：成员段 / synthesis 段拒读
+
+struct CountingReadPort {
+    calls: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl pm_application::goal_chat::context_provider::CognitionReadPort for CountingReadPort {
+    async fn kb_list(
+        &self,
+        _: Option<u32>,
+    ) -> Result<serde_json::Value, pm_application::goal_chat::context_provider::ProviderError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(serde_json::json!({ "documents": [] }))
+    }
+    async fn kb_get(
+        &self,
+        _: &str,
+    ) -> Result<serde_json::Value, pm_application::goal_chat::context_provider::ProviderError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(serde_json::json!({}))
+    }
+    async fn pc_list(
+        &self,
+        _: &str,
+        _: Option<u32>,
+    ) -> Result<serde_json::Value, pm_application::goal_chat::context_provider::ProviderError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(serde_json::json!({ "objects": [] }))
+    }
+    async fn pc_get(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<serde_json::Value, pm_application::goal_chat::context_provider::ProviderError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(serde_json::json!({}))
+    }
+    async fn projc_list_projects(
+        &self,
+    ) -> Result<serde_json::Value, pm_application::goal_chat::context_provider::ProviderError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(serde_json::json!({ "projects": [] }))
+    }
+    async fn projc_list(
+        &self,
+        _: &str,
+        _: Option<u32>,
+    ) -> Result<serde_json::Value, pm_application::goal_chat::context_provider::ProviderError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(serde_json::json!({ "objects": [] }))
+    }
+    async fn projc_get(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<serde_json::Value, pm_application::goal_chat::context_provider::ProviderError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(serde_json::json!({}))
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn member_and_synthesis_read_requests_are_ignored_even_when_provider_enabled(pool: PgPool) {
+    use pm_application::goal_chat::context_provider::{ContextProviderConfig, ContextRuntime};
+    use pm_application::goal_chat::domain_object::ResolverRegistry;
+
+    let (gc, subject, acting) = fixture(&pool, "GC-MT-AC08").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = claim_one(&pool, exec).await;
+
+    let reads = serde_json::json!([
+        {"kind": "kb_doc", "op": "read", "ref": "kb/document/doc-1"}
+    ]);
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_json(&[("goal_chat_member_pm", vec![], "分析")]))
+            .push(
+                &serde_json::json!({
+                    "reply": "基于成员结论作答。",
+                    "context_reads": reads,
+                })
+                .to_string(),
+            ),
+    );
+    let member = ScriptedModel::new("pm").push(
+        &serde_json::json!({
+            "findings_markdown": "PM 结论",
+            "key_points": ["PM 结论"],
+            "open_questions": [],
+            "confidence": "high",
+            "citations": [],
+            "context_reads": reads,
+        })
+        .to_string(),
+    );
+    let ports = StubPorts::new().member("goal_chat_member_pm", member);
+
+    let port = Arc::new(CountingReadPort {
+        calls: AtomicUsize::new(0),
+    });
+    let ctx = ContextRuntime::new(
+        port.clone(),
+        ResolverRegistry::with_port(port.clone()),
+        ContextProviderConfig::default(),
+    );
+
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        Arc::new(ports),
+        Some(&ctx),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+    assert_eq!(lead.calls(), 2, "synthesis 不得因 context_reads 追加调用");
+    assert_eq!(
+        port.calls.load(Ordering::SeqCst),
+        0,
+        "成员段/synthesis 段不得执行任何读取"
+    );
+
+    let ignored: Vec<(String, Option<bool>)> = sqlx::query_as(
+        "SELECT manifest->>'phase', (manifest->'extra'->>'context_reads_ignored')::boolean \
+           FROM goal_chat.context_manifest \
+          WHERE execution_id = $1 AND manifest->>'phase' IN ('member', 'synthesis') \
+          ORDER BY call_no",
+    )
+    .bind(exec)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(ignored.len(), 2);
+    assert_eq!(ignored[0], ("member".to_string(), Some(true)));
+    assert_eq!(ignored[1], ("synthesis".to_string(), Some(true)));
+}

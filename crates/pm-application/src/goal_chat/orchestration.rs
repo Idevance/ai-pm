@@ -1740,8 +1740,14 @@ pub async fn run_member_execution(
         .await;
     }
     let discovery_ignored = envelope.discovery_query.is_some();
-    // D8-2：member_team 的 synthesis 段不支持发现轮——忽略该键并在 Manifest 记录。
+    // D8-2 / AC-08：member_team 的 synthesis 段不支持发现轮与受控只读——
+    // 忽略这些键并在 Manifest 显式记录，不执行任何读取。
+    let context_reads_ignored = !envelope.context_reads.is_empty();
     envelope.discovery_query = None;
+    envelope.context_reads.clear();
+    if context_reads_ignored {
+        envelope.structured["read_round_exhausted"] = serde_json::json!(true);
+    }
     // participation 由服务端计算注入（模型声明不采信——设计 §11.3）。
     envelope.structured["participation"] = serde_json::Value::Array(participation);
     append_member_manifest(
@@ -1753,6 +1759,7 @@ pub async fn run_member_execution(
         &history,
         serde_json::json!({
             "discovery_ignored": discovery_ignored,
+            "context_reads_ignored": context_reads_ignored,
             "participation_count": final_rows.len(),
         }),
         synthesis_usage.0,
@@ -1915,6 +1922,9 @@ async fn run_single_member_task(
             // 超限」在此收口为 Ok(None)（§7.2 上限硬约束；预检退化为快路径）。
             let parsed = parse_member_output(&raw);
             let accepted = parsed.is_ok();
+            // D8 / AC-08：成员段无工具与读权限；即使输出含 context_reads
+            // 也忽略并在 Manifest 显式记录。
+            let context_reads_ignored = raw.contains("\"context_reads\"");
             let recorded = append_member_manifest(
                 pool,
                 claimed,
@@ -1928,6 +1938,7 @@ async fn run_single_member_task(
                     "upstream": row.depends_on,
                     "attempt_no": attempts_used,
                     "accepted": accepted,
+                    "context_reads_ignored": context_reads_ignored,
                     "raw_output": raw,
                 }),
                 call_usage.0,
