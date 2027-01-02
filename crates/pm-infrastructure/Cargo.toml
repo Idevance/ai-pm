@@ -21,6 +21,7 @@ pm-application = { path = "../pm-application" }
 cut-sdk.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 thiserror.workspace = true

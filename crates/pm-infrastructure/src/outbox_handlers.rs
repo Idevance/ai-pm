@@ -23,6 +23,7 @@ use std::sync::Arc;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::notification_bridge::{NotificationBridge, NotifyOutcome};
 use crate::outbox::ClaimedOutboxEvent;
 use crate::outbox_worker::{OutboxHandler, OutboxWorker};
 
@@ -328,11 +329,21 @@ impl OutboxHandler for DeliverySubmittedHandler {
 /// 任一失败则两项一起回滚，事件不标记 delivered。
 pub struct RunCompletedHandler {
     pool: PgPool,
+    /// DEV-TASK-188：事件投递桥（`None` = 未配置 / 降级跳过，行为退化为仅记录）。
+    /// 桥接在**业务事实事务提交之后**调用，失败返回 `Err` 让 outbox 重试整个
+    /// handler（幂等：审计/通知锚点不重复，桥接以 `pm:notification:{id}` 幂等）。
+    bridge: Option<Arc<NotificationBridge>>,
 }
 
 impl RunCompletedHandler {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self { pool, bridge: None }
+    }
+
+    /// 装配投递桥（`None` 等价于不装配，用于显式降级 / 测试）。
+    pub fn with_bridge(mut self, bridge: Option<Arc<NotificationBridge>>) -> Self {
+        self.bridge = bridge;
+        self
     }
 }
 
@@ -406,9 +417,73 @@ impl OutboxHandler for RunCompletedHandler {
         .await
         .map_err(|e| e.to_string())?;
 
+        // ③b 取通知行 id（幂等键 `pm:notification:{id}` 的锚点）。重复消费时
+        //     已存在同一行（同 project + kind + run_id），拿到的是同一个 id。
+        let notification_id: Uuid = sqlx::query_scalar(
+            "SELECT id FROM integration.notification \
+              WHERE project_id = $1 AND kind = 'run_completed' \
+                AND payload->>'run_id' = $2 \
+              ORDER BY created_at, id LIMIT 1",
+        )
+        .bind(event.project_id)
+        .bind(run_id.to_string())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
         // ④ 审计与通知同事务提交：不可能出现「审计成功、通知失败、却 delivered」。
         tx.commit().await.map_err(|e| e.to_string())?;
-        tracing::info!(%run_id, "RunCompleted consumed: audit + notification recorded");
+        tracing::info!(%run_id, %notification_id, "RunCompleted consumed: audit + notification recorded");
+
+        // ⑤ 业务事实已落库后桥接到 notification-service（DEV-TASK-188）。
+        //    在事务外调用：不持锁做 HTTP；失败回 Err 由 outbox 退避重试（重入
+        //    本 handler 时 ①~④ 幂等、桥接 dedupe_key 不变）。未装配 / 桥接降级
+        //    （租户未映射 / 无收件人）不阻塞事件确认。
+        if let Some(bridge) = &self.bridge {
+            let status = event.payload.get("status").and_then(|value| value.as_str());
+            match bridge
+                .notify_run_completed(
+                    &self.pool,
+                    event.project_id,
+                    notification_id,
+                    run_id,
+                    status,
+                )
+                .await
+            {
+                Ok(NotifyOutcome::Delivered {
+                    announcement_id,
+                    created,
+                    recipient_count,
+                }) => {
+                    tracing::info!(
+                        %run_id,
+                        %notification_id,
+                        announcement_id,
+                        created,
+                        recipient_count,
+                        "RunCompleted notified via notification-service"
+                    );
+                }
+                Ok(NotifyOutcome::Skipped(reason)) => {
+                    tracing::warn!(
+                        %run_id,
+                        %notification_id,
+                        %reason,
+                        "RunCompleted notification bridge skipped"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %run_id,
+                        %notification_id,
+                        error = %error,
+                        "RunCompleted notification bridge failed; leaving event for outbox retry"
+                    );
+                    return Err(format!("notification bridge failed: {error}"));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -445,7 +520,19 @@ impl OutboxHandler for DocprocSettleHandler {
     }
 }
 
+/// 统一装配入口：按环境变量构造通知桥（`NOTIFICATION_SERVICE_URL` /
+/// `SERVICE_BOOTSTRAP_FILE` / `AI_PM_TOKEN_SERVICE_URL`；缺配置 ⇒ 降级跳过，
+/// 仅 warn 不阻塞 outbox）。
 pub fn register_all_handlers(worker: OutboxWorker, pool: &PgPool) -> OutboxWorker {
+    register_all_handlers_with_bridge(worker, pool, NotificationBridge::from_env())
+}
+
+/// 同 [`register_all_handlers`]，但由调用方显式注入通知桥（测试 / 定制装配）。
+pub fn register_all_handlers_with_bridge(
+    worker: OutboxWorker,
+    pool: &PgPool,
+    notification_bridge: Option<Arc<NotificationBridge>>,
+) -> OutboxWorker {
     worker
         .with_handler("TaskReady", Arc::new(TaskReadyHandler::new(pool.clone())))
         .with_handler(
@@ -454,7 +541,7 @@ pub fn register_all_handlers(worker: OutboxWorker, pool: &PgPool) -> OutboxWorke
         )
         .with_handler(
             "RunCompleted",
-            Arc::new(RunCompletedHandler::new(pool.clone())),
+            Arc::new(RunCompletedHandler::new(pool.clone()).with_bridge(notification_bridge)),
         )
         .with_handler("DocprocJobCompleted", Arc::new(DocprocSettleHandler))
         .with_handler("DocprocJobFailed", Arc::new(DocprocSettleHandler))
