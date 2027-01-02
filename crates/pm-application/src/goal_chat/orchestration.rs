@@ -1330,6 +1330,10 @@ pub async fn run_member_execution(
             Ok(_) => (true, None),
             Err(reason) => (false, Some(reason.clone())),
         };
+        // P2-01：plan 第二轮（首轮只读已用尽）再次提出 context_reads → 拒绝执行，
+        // 并在本次 plan manifest 显式记录 read_round_exhausted（不覆盖首轮结果）。
+        let member_second_round_reads = member_read_round_done
+            && matches!(&outcome, Ok(pair) if !pair.0.context_reads.is_empty());
         append_member_manifest(
             pool,
             claimed,
@@ -1344,6 +1348,7 @@ pub async fn run_member_execution(
                 "raw_output": raw,
                 "context_pack": member_pack_manifest,
                 "context_read_results": member_read_round_manifest,
+                "read_round_exhausted": member_second_round_reads,
             }),
             plan_usage.0,
             plan_usage.1,
@@ -1415,6 +1420,11 @@ pub async fn run_member_execution(
                         ),
                     });
                     continue;
+                }
+                // P2-01：第二轮 plan 读取请求被拒——不执行、不追加调用；本次
+                // plan manifest 已记录 read_round_exhausted=true。
+                if member_second_round_reads {
+                    break pair;
                 }
                 if !pair.0.context_reads.is_empty() && member_read_round_manifest.is_none() {
                     member_read_round_manifest = Some(serde_json::json!({
