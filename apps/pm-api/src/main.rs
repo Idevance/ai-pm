@@ -41,6 +41,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         audit_feed.clone(),
     ));
 
+    // 通知刷新信号（DEV-TASK-188 WP-4）：同样一条专用 LISTEN 连接喂进程内
+    // broadcast；信号由 outbox worker 的 NotificationBridge 在投递成功后发。
+    let notification_feed = pm_api::notification_stream::NotificationFeed::new();
+    tokio::spawn(pm_api::notification_stream::run_listener(
+        pool.clone(),
+        notification_feed.clone(),
+    ));
+
     let mode = std::env::var("AI_PM_AUTH_MODE").unwrap_or_else(|_| "jwks".to_string());
     // DEV-TASK-038-SECURITY-04 / F-1 + R1 / R-04-04：off 模式是本地开发/测试
     // 信任域（dev-off Owner principal 免鉴权），启动守卫为严格允许列表——
@@ -52,7 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let app = if mode == "off" {
         tracing::warn!("AI_PM_AUTH_MODE=off — bearer auth disabled (local development only)");
-        pm_api::routes::router_with_feed(pool, audit_feed)
+        pm_api::routes::router_with_feeds(pool, audit_feed, notification_feed)
     } else {
         let jwks_url = std::env::var("AI_PM_JWKS_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:8082/.well-known/jwks.json".to_string());
@@ -74,7 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .init_with_refresh_loop(Duration::from_secs(30))
             .await;
         tracing::info!(mode = "jwks", "pm-api bearer auth enabled");
-        pm_api::routes::router_with_auth_and_feed(pool, jwks, audit_feed)
+        pm_api::routes::router_with_auth_and_feeds(pool, jwks, audit_feed, notification_feed)
     };
     tracing::info!(port, "pm-api listening");
 

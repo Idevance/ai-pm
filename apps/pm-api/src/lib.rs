@@ -27,6 +27,7 @@ pub mod human_consultations;
 pub mod issue_risk;
 pub mod mcp_hosts;
 pub mod metrics;
+pub mod notification_stream;
 pub mod onboarding;
 pub mod outbox_ops;
 pub mod pm_acceptance;

@@ -640,7 +640,8 @@ async fn ensure_tenant(
 }
 
 /// SSE 路径：`EventSource` 不能带自定义头，只能把 token 放 query。
-const SSE_PATH: &str = "/v1/pm/events/stream";
+/// 仅两条 SSE 流（审计流 / 通知刷新信号）放行，token-in-URL 面不扩大。
+const SSE_PATHS: [&str; 2] = ["/v1/pm/events/stream", "/v1/pm/notifications/stream"];
 
 /// MCP endpoint gate (integration spec Phase 1 §3). 方案 A 权限解耦
 /// （lmms 1.9.0 起 LMMS 不再签发任何 `PM_*` 业务权限码）后按 provider 分流：
@@ -746,11 +747,11 @@ fn required_tool_permission(body: &[u8]) -> Option<&'static str> {
         .map(|(_, permission)| *permission)
 }
 
-/// Header first; the query fallback is scoped to the one SSE endpoint so the
-/// token-in-URL surface never widens beyond it.
+/// Header first; the query fallback is scoped to the SSE endpoints so the
+/// token-in-URL surface never widens beyond them.
 fn request_token<'a>(headers: &'a HeaderMap, uri: &'a axum::http::Uri) -> Option<&'a str> {
     bearer_token(headers).or_else(|| {
-        if uri.path() == SSE_PATH {
+        if SSE_PATHS.contains(&uri.path()) {
             query_access_token(uri)
         } else {
             None

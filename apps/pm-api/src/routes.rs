@@ -62,6 +62,9 @@ pub(crate) struct AppState {
     pub(crate) pool: PgPool,
     pub(crate) executor: Arc<PgCommandExecutor>,
     pub(crate) audit_feed: crate::audit_stream::AuditFeed,
+    /// 通知刷新信号（DEV-TASK-188 WP-4）：`pm_notification` PG NOTIFY 的进程内
+    /// 广播；`main.rs` 持同一实例并 spawn LISTEN 循环。
+    pub(crate) notification_feed: crate::notification_stream::NotificationFeed,
     /// S02-I2：需求投影的知识库根（submit 绑定点写 Git）。测试经
     /// [`router_with_feed_and_knowledge`] 注入独立临时根，避免并行用例的
     /// Git index 竞态；生产 = `KnowledgeRoot::from_env()`。
@@ -106,13 +109,11 @@ pub(crate) struct AppState {
     /// 内容入口 → CUT 草案生成器（LLM；测试可注入固定生成器）。
     pub(crate) cut_generator: Arc<dyn crate::cut_generation::CutDraftGenerator>,
     /// GoalChat 首条用户消息 → 可读标题生成器（LLM；测试可注入固定生成器）。
-    pub(crate) goal_chat_title_generator:
-        Arc<dyn crate::goal_chat_title::GoalChatTitleGenerator>,
+    pub(crate) goal_chat_title_generator: Arc<dyn crate::goal_chat_title::GoalChatTitleGenerator>,
     /// CUT 终态回调服务鉴权密钥（service -> HS256 shared secret bytes）。
     /// `None` = 未配置任何 `AI_PM_*_READ_JWT_SECRET` / `AI_PM_CUT_*_JWT_SECRET`
     /// （off 模式/测试），回调跳过服务鉴权；配置任意一把即强制校验对应服务。
-    pub(crate) cut_callback_secrets:
-        Option<Arc<std::collections::HashMap<String, Vec<u8>>>>,
+    pub(crate) cut_callback_secrets: Option<Arc<std::collections::HashMap<String, Vec<u8>>>>,
 }
 
 fn cut_callback_secrets_from_env() -> Option<Arc<std::collections::HashMap<String, Vec<u8>>>> {
@@ -197,7 +198,26 @@ pub fn router(pool: PgPool) -> Router {
 /// The `/mcp` Host allow-list comes from the environment (T-081): cross-machine
 /// access is a deployment decision, not a code change.
 pub fn router_with_feed(pool: PgPool, audit_feed: crate::audit_stream::AuditFeed) -> Router {
-    router_with_feed_and_hosts(pool, audit_feed, crate::mcp_hosts::McpHosts::from_env())
+    router_with_feeds(
+        pool,
+        audit_feed,
+        crate::notification_stream::NotificationFeed::new(),
+    )
+}
+
+/// [`router_with_feed`] over an explicit notification refresh feed
+/// （`main.rs` 持同一实例并 spawn `pm_notification` LISTEN 循环）。
+pub fn router_with_feeds(
+    pool: PgPool,
+    audit_feed: crate::audit_stream::AuditFeed,
+    notification_feed: crate::notification_stream::NotificationFeed,
+) -> Router {
+    router_with_feed_and_hosts_and_notification_feed(
+        pool,
+        audit_feed,
+        notification_feed,
+        crate::mcp_hosts::McpHosts::from_env(),
+    )
 }
 
 /// [`router_with_feed`] with an explicit `/mcp` Host allow-list (T-081).
@@ -206,9 +226,25 @@ pub fn router_with_feed_and_hosts(
     audit_feed: crate::audit_stream::AuditFeed,
     mcp_hosts: crate::mcp_hosts::McpHosts,
 ) -> Router {
-    router_with_feed_and_knowledge(
+    router_with_feed_and_hosts_and_notification_feed(
         pool,
         audit_feed,
+        crate::notification_stream::NotificationFeed::new(),
+        mcp_hosts,
+    )
+}
+
+/// [`router_with_feed_and_hosts`] over an explicit notification refresh feed.
+pub fn router_with_feed_and_hosts_and_notification_feed(
+    pool: PgPool,
+    audit_feed: crate::audit_stream::AuditFeed,
+    notification_feed: crate::notification_stream::NotificationFeed,
+    mcp_hosts: crate::mcp_hosts::McpHosts,
+) -> Router {
+    router_with_feed_and_knowledge_and_notification_feed(
+        pool,
+        audit_feed,
+        notification_feed,
         mcp_hosts,
         pm_application::knowledge::KnowledgeRoot::from_env(),
     )
@@ -222,6 +258,24 @@ pub fn router_with_feed_and_knowledge(
     mcp_hosts: crate::mcp_hosts::McpHosts,
     knowledge: pm_application::knowledge::KnowledgeRoot,
 ) -> Router {
+    router_with_feed_and_knowledge_and_notification_feed(
+        pool,
+        audit_feed,
+        crate::notification_stream::NotificationFeed::new(),
+        mcp_hosts,
+        knowledge,
+    )
+}
+
+/// [`router_with_feed_and_knowledge`] over an explicit notification refresh
+/// feed（`off` 模式生产入口 `router_with_feeds` / 测试）。
+pub fn router_with_feed_and_knowledge_and_notification_feed(
+    pool: PgPool,
+    audit_feed: crate::audit_stream::AuditFeed,
+    notification_feed: crate::notification_stream::NotificationFeed,
+    mcp_hosts: crate::mcp_hosts::McpHosts,
+    knowledge: pm_application::knowledge::KnowledgeRoot,
+) -> Router {
     // `off` 模式不再拆掉身份门：注入固定的 `dev-off` principal
     // （写请求时落库），handlers 与审计仍有 actor（v1 §6 / C42）。
     let auth = crate::auth::AuthState {
@@ -232,6 +286,7 @@ pub fn router_with_feed_and_knowledge(
     build_router(
         pool,
         audit_feed,
+        notification_feed,
         false,
         mcp_hosts,
         knowledge,
@@ -259,6 +314,7 @@ pub fn router_with_cut_generator(
     build_router(
         pool,
         crate::audit_stream::AuditFeed::new(),
+        crate::notification_stream::NotificationFeed::new(),
         false,
         crate::mcp_hosts::McpHosts::default(),
         pm_application::knowledge::KnowledgeRoot::from_env(),
@@ -284,9 +340,11 @@ pub(crate) enum VizPublisherWiring {
     ),
 }
 
+#[allow(clippy::too_many_arguments)] // 路由装配：审计/通知 feed 各占一参，继续显式传递便于测试注入
 fn build_router(
     pool: PgPool,
     audit_feed: crate::audit_stream::AuditFeed,
+    notification_feed: crate::notification_stream::NotificationFeed,
     guard_mcp: bool,
     mcp_hosts: crate::mcp_hosts::McpHosts,
     knowledge: pm_application::knowledge::KnowledgeRoot,
@@ -328,13 +386,20 @@ fn build_router(
         VizPublisherWiring::Explicit(wired) => (wired, None),
     };
     let cut_generator: Arc<dyn crate::cut_generation::CutDraftGenerator> = cut_generator
-        .unwrap_or_else(|| Arc::new(crate::cut_generation::LlmCutDraftGenerator::new(pool.clone())));
+        .unwrap_or_else(|| {
+            Arc::new(crate::cut_generation::LlmCutDraftGenerator::new(
+                pool.clone(),
+            ))
+        });
     let goal_chat_title_generator: Arc<dyn crate::goal_chat_title::GoalChatTitleGenerator> =
-        Arc::new(crate::goal_chat_title::LlmGoalChatTitleGenerator::new(pool.clone()));
+        Arc::new(crate::goal_chat_title::LlmGoalChatTitleGenerator::new(
+            pool.clone(),
+        ));
     let state = AppState {
         pool,
         executor,
         audit_feed,
+        notification_feed,
         knowledge,
         file: crate::files::FileProxy::from_env(),
         docproc_store: pm_infrastructure::docproc_store::FileServiceStore::from_env("pm-api")
@@ -505,6 +570,13 @@ fn build_router(
             "/v1/pm/events/stream",
             get(crate::audit_stream::stream_handler),
         )
+        // 通知刷新信号（SSE，DEV-TASK-188 WP-4）：AI-PM 业务通知成功投递到
+        // notification-service 后发 `pm_notification` NOTIFY；前端 EventSource
+        // 收到后重拉既有公告/未读接口。token 同走 `?access_token=`（auth 白名单）。
+        .route(
+            "/v1/pm/notifications/stream",
+            get(crate::notification_stream::stream_handler),
+        )
         // 知识空间（只读 + 树检索）：正文来自 Git 知识仓库，见 knowledge-space plan。
         .route("/v1/pm/documents", get(crate::documents::list_handler))
         .route(
@@ -592,11 +664,28 @@ pub fn router_with_auth_and_feed(
     jwks: Arc<digua_common_jwt::JWKSCache>,
     audit_feed: crate::audit_stream::AuditFeed,
 ) -> Router {
+    router_with_auth_and_feeds(
+        pool,
+        jwks,
+        audit_feed,
+        crate::notification_stream::NotificationFeed::new(),
+    )
+}
+
+/// [`router_with_auth_and_feed`] over an explicit notification refresh feed
+/// （**Production entry** `main.rs`：同一 feed 交给 `notification_stream::run_listener`）。
+pub fn router_with_auth_and_feeds(
+    pool: PgPool,
+    jwks: Arc<digua_common_jwt::JWKSCache>,
+    audit_feed: crate::audit_stream::AuditFeed,
+    notification_feed: crate::notification_stream::NotificationFeed,
+) -> Router {
     authed_router(
         pool,
         jwks,
         crate::auth::AuthConfig::from_env(),
         audit_feed,
+        notification_feed,
         crate::mcp_hosts::McpHosts::from_env(),
         None,
         VizPublisherWiring::FromEnv,
@@ -648,7 +737,29 @@ pub fn router_with_auth_config_and_feed_and_hosts(
         jwks,
         config,
         audit_feed,
+        crate::notification_stream::NotificationFeed::new(),
         mcp_hosts,
+        None,
+        VizPublisherWiring::Explicit(None),
+    )
+}
+
+/// [`router_with_auth_config_and_feed`] over an explicit notification refresh
+/// feed（测试：经真实 `pg_notify('pm_notification', …)` + LISTEN 驱动 SSE）。
+pub fn router_with_auth_config_and_feeds(
+    pool: PgPool,
+    jwks: Arc<digua_common_jwt::JWKSCache>,
+    config: crate::auth::AuthConfig,
+    audit_feed: crate::audit_stream::AuditFeed,
+    notification_feed: crate::notification_stream::NotificationFeed,
+) -> Router {
+    authed_router(
+        pool,
+        jwks,
+        config,
+        audit_feed,
+        notification_feed,
+        crate::mcp_hosts::McpHosts::default(),
         None,
         VizPublisherWiring::Explicit(None),
     )
@@ -668,6 +779,7 @@ pub fn router_with_auth_config_and_routing(
         jwks,
         config,
         crate::audit_stream::AuditFeed::new(),
+        crate::notification_stream::NotificationFeed::new(),
         crate::mcp_hosts::McpHosts::default(),
         Some(routing),
         VizPublisherWiring::Explicit(None),
@@ -691,17 +803,20 @@ pub fn router_with_auth_config_and_viz_publisher(
         jwks,
         config,
         crate::audit_stream::AuditFeed::new(),
+        crate::notification_stream::NotificationFeed::new(),
         crate::mcp_hosts::McpHosts::default(),
         None,
         VizPublisherWiring::Explicit(viz_publisher),
     )
 }
 
+#[allow(clippy::too_many_arguments)] // 鉴权装配：同 build_router，feed 显式传递便于测试注入
 fn authed_router(
     pool: PgPool,
     jwks: Arc<digua_common_jwt::JWKSCache>,
     config: crate::auth::AuthConfig,
     audit_feed: crate::audit_stream::AuditFeed,
+    notification_feed: crate::notification_stream::NotificationFeed,
     mcp_hosts: crate::mcp_hosts::McpHosts,
     routing: Option<ConversationRouting>,
     viz_publisher: VizPublisherWiring,
@@ -714,6 +829,7 @@ fn authed_router(
     build_router(
         pool,
         audit_feed,
+        notification_feed,
         true,
         mcp_hosts,
         pm_application::knowledge::KnowledgeRoot::from_env(),
