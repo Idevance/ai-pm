@@ -418,6 +418,23 @@ async fn unassociated_project_selector_is_indistinguishable_from_missing(pool: P
     assert!(outcomes[0].result.is_none());
 }
 
+#[test]
+fn context_read_request_limit_cannot_exceed_three_even_when_configured_higher() {
+    let mut config = ContextProviderConfig::default();
+    config.max_read_requests = 10;
+    let raw = vec![
+        serde_json::json!({"kind": "kb_doc", "op": "read", "ref": "kb/document/1"}),
+        serde_json::json!({"kind": "kb_doc", "op": "read", "ref": "kb/document/2"}),
+        serde_json::json!({"kind": "kb_doc", "op": "read", "ref": "kb/document/3"}),
+        serde_json::json!({"kind": "kb_doc", "op": "read", "ref": "kb/document/4"}),
+    ];
+
+    let (parsed, truncated) = parse_context_reads(&raw, &config);
+
+    assert_eq!(parsed.len(), 3, "V1 hard limit cannot be raised by configuration");
+    assert!(truncated, "the fourth request must be disclosed as truncated");
+}
+
 // ───────────────────────────── V2/V3/V9：校验与请求隔离
 
 #[sqlx::test(migrations = "../../migrations")]

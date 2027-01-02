@@ -997,9 +997,12 @@ pub fn parse_context_reads(
     raw: &[serde_json::Value],
     config: &ContextProviderConfig,
 ) -> (Vec<Result<ContextReadRequest, &'static str>>, bool) {
-    let truncated = raw.len() > config.max_read_requests;
+    // V1 是协议硬上限；部署配置只能收紧，不能将每轮请求数提高到 3 以上。
+    const HARD_MAX_READ_REQUESTS: usize = 3;
+    let max_requests = config.max_read_requests.min(HARD_MAX_READ_REQUESTS);
+    let truncated = raw.len() > max_requests;
     let mut out = Vec::new();
-    for item in raw.iter().take(config.max_read_requests) {
+    for item in raw.iter().take(max_requests) {
         match serde_json::from_value::<ContextReadRequest>(item.clone()) {
             Ok(req) => out.push(Ok(req)),
             Err(_) => out.push(Err("invalid_context_read_request")),
