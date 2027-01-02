@@ -257,6 +257,29 @@ pub async fn authorize_for_execution(
     Ok((acting, scope))
 }
 
+/// 逐请求重新授权（P1）：每条 Context Read 执行前，按当前数据库状态重新
+/// 校验 `acting` 对 `goal_chat_id` 所有者范围的访问资格（active human +
+/// Project 成员 / Product 成员，见 [`super::ensure_scope_access`]），并重新
+/// 解析有效的 Product–Project 关联集合（`withdrawn_at IS NULL` 且 Project
+/// 未软删）。
+///
+/// 身份、GoalChat 与当前授权状态都参与本次判定：成员资格或关联被撤销时
+/// 返回 `NotFound`（fail-closed；调用方转为 `not_found` 读取结果，不泄露
+/// 对象内容）。禁止在整轮内复用旧 [`AuthorizedScope`]。
+async fn reauthorize_for_read(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    goal_chat_id: Uuid,
+    acting: &ActingPrincipal<'_>,
+) -> Result<AuthorizedScope, GoalChatError> {
+    // 租户隔离：acting 必须属于本次执行租户（tenant_id 不匹配即按不存在处理）。
+    if acting.tenant_id != tenant_id {
+        return Err(GoalChatError::NotFound("goal_chat_not_found"));
+    }
+    let record = super::load_goal_chat(pool, acting, goal_chat_id).await?;
+    AuthorizedScope::resolve(pool, tenant_id, record.owner_scope()).await
+}
+
 // ───────────────────────────── 运行时装配（worker / pm-api 注入）
 
 /// 上下文供给层运行时：读端口 + 解析器注册表 + 预算配置。由 worker 装配层
@@ -985,18 +1008,20 @@ pub fn parse_context_reads(
     (out, truncated)
 }
 
-/// 执行受控只读轮。**每次调用前调用方必须已按请求用户重新授权**（D2）；本
-/// 函数内部再按 V1–V12 逐条校验与执行，单请求失败不中断其他请求（V9）。
+/// 执行受控只读轮。`acting` 为消息主体的当前身份，`goal_chat_id` 为本次只读
+/// 轮所属 GoalChat；函数**不接收整轮级 `AuthorizedScope`**——每条请求执行前
+/// 都经 [`reauthorize_for_read`] 按当前数据库状态重新授权（D2/P1），因此
+/// Product 成员资格或 Product–Project 关联在轮中被撤销时，后续请求立即拒绝。
+/// 本函数按 V1–V12 逐条校验与执行，单请求失败不中断其他请求（V9）。
 pub async fn execute_context_reads(
     pool: &PgPool,
     tenant_id: Uuid,
+    goal_chat_id: Uuid,
     acting: &ActingPrincipal<'_>,
-    scope: &AuthorizedScope,
     ctx: &ContextRuntime,
     requests: &[Result<ContextReadRequest, &'static str>],
     round_truncated: bool,
 ) -> Result<(Vec<ReadOutcome>, serde_json::Value), GoalChatError> {
-    let _ = acting; // 授权已在 authorize_for_execution 完成；签名携带以示每次读取绑定主体。
     let mut outcomes = Vec::new();
     if round_truncated {
         outcomes.push(ReadOutcome {
@@ -1029,7 +1054,8 @@ pub async fn execute_context_reads(
                 observed_at: Utc::now(),
             },
             Ok(req) => {
-                let mut outcome = execute_one(pool, tenant_id, scope, ctx, req, index).await;
+                let mut outcome =
+                    execute_one(pool, tenant_id, goal_chat_id, acting, ctx, req, index).await;
                 outcome.index = index;
                 outcome
             }
@@ -1049,7 +1075,8 @@ pub async fn execute_context_reads(
 async fn execute_one(
     pool: &PgPool,
     tenant_id: Uuid,
-    scope: &AuthorizedScope,
+    goal_chat_id: Uuid,
+    acting: &ActingPrincipal<'_>,
     ctx: &ContextRuntime,
     req: &ContextReadRequest,
     index: usize,
@@ -1058,17 +1085,27 @@ async fn execute_one(
     if !kind_allows(&req.kind, &req.op) {
         return ReadOutcome::rejected(index, req, "unknown_kind_or_op");
     }
+    // P1：每条请求执行前独立重新授权，禁止复用整轮开始时的 scope。
+    // TOCTOU 边界：本次重查与随后读取（含 provider HTTP / git 子进程）之间
+    // 仍是 READ COMMITTED 下的毫秒级窗口——撤销对下一次请求立即生效，但无法
+    // 回溯中止本请求已发出的 provider 调用；不为外部调用持有长事务/锁（权衡
+    // 见交付报告）。
+    let scope = match reauthorize_for_read(pool, tenant_id, goal_chat_id, acting).await {
+        Ok(scope) => scope,
+        // fail-closed 且不区分「无权限」与「不存在」（V5）。
+        Err(_) => return not_found_outcome(index, req),
+    };
     // work_items：since 校验（§6.3：ISO-8601、窗口 ≤90 天；缺省 is_new=null）。
     if req.kind == "work_items" {
-        return execute_work_items(pool, tenant_id, scope, req, index, &ctx.config).await;
+        return execute_work_items(pool, tenant_id, &scope, req, index, &ctx.config).await;
     }
     match req.kind.as_str() {
-        "product_context" => execute_product_context(pool, tenant_id, scope, req, index).await,
-        "project_context" => execute_project_context(pool, tenant_id, scope, req, index).await,
+        "product_context" => execute_product_context(pool, tenant_id, &scope, req, index).await,
+        "project_context" => execute_project_context(pool, tenant_id, &scope, req, index).await,
         "kb_doc" | "pc_object" | "projc_object" => {
-            execute_cognition_object(pool, tenant_id, scope, ctx, req, index).await
+            execute_cognition_object(pool, tenant_id, &scope, ctx, req, index).await
         }
-        "code_read" => execute_code_read(pool, tenant_id, scope, req, index, &ctx.config).await,
+        "code_read" => execute_code_read(pool, tenant_id, &scope, req, index, &ctx.config).await,
         _ => ReadOutcome::rejected(index, req, "unknown_kind_or_op"),
     }
 }

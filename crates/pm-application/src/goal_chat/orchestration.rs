@@ -583,7 +583,7 @@ async fn run_single_lead_execution(
                             )
                             .await
                             {
-                                Ok((acting, scope)) => {
+                                Ok((acting, _scope)) => {
                                     let (parsed, truncated) =
                                         super::context_provider::parse_context_reads(
                                             &envelope.context_reads,
@@ -593,8 +593,8 @@ async fn run_single_lead_execution(
                                         super::context_provider::execute_context_reads(
                                             pool,
                                             claimed.tenant_id,
+                                            claimed.goal_chat_id,
                                             &acting,
-                                            &scope,
                                             ctx,
                                             &parsed,
                                             truncated,
@@ -1376,7 +1376,7 @@ pub async fn run_member_execution(
                     )
                     .await
                     {
-                        Ok((acting, scope)) => {
+                        Ok((acting, _scope)) => {
                             let (parsed, truncated) = super::context_provider::parse_context_reads(
                                 &pair.0.context_reads,
                                 &ctx_v.config,
@@ -1385,8 +1385,8 @@ pub async fn run_member_execution(
                                 super::context_provider::execute_context_reads(
                                     pool,
                                     claimed.tenant_id,
+                                    claimed.goal_chat_id,
                                     &acting,
-                                    &scope,
                                     ctx_v,
                                     &parsed,
                                     truncated,

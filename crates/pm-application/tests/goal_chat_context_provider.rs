@@ -17,7 +17,7 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::goal_chat_v04::{append_user_message, create_goal_chat, AppendMessageRequest};
@@ -405,8 +405,8 @@ async fn unassociated_project_selector_is_indistinguishable_from_missing(pool: P
     let (outcomes, _) = execute_context_reads(
         &pool,
         pm_domain::SYSTEM_TENANT,
+        gc,
         &acting,
-        &scope,
         &ctx,
         &parsed,
         false,
@@ -423,14 +423,6 @@ async fn unassociated_project_selector_is_indistinguishable_from_missing(pool: P
 #[sqlx::test(migrations = "../../migrations")]
 async fn invalid_kind_rejected_valid_read_executed_in_same_round(pool: PgPool) {
     let (gc, _subject, acting, _project) = product_fixture(&pool, "CTX-V2-1").await;
-    let scope = {
-        let record = pm_application::goal_chat::load_goal_chat(&pool, &acting, gc)
-            .await
-            .unwrap();
-        AuthorizedScope::resolve(&pool, pm_domain::SYSTEM_TENANT, record.owner_scope())
-            .await
-            .unwrap()
-    };
     let port = Arc::new(StubPort::new());
     port.seed_kb("doc-1", "KB 文档标题", "KB 摘要正文");
     let ctx = stub_runtime(port);
@@ -448,8 +440,8 @@ async fn invalid_kind_rejected_valid_read_executed_in_same_round(pool: PgPool) {
     let (outcomes, manifest) = execute_context_reads(
         &pool,
         pm_domain::SYSTEM_TENANT,
+        gc,
         &acting,
-        &scope,
         &ctx,
         &parsed,
         truncated,
@@ -478,8 +470,8 @@ async fn invalid_kind_rejected_valid_read_executed_in_same_round(pool: PgPool) {
     let (outcomes2, _) = execute_context_reads(
         &pool,
         pm_domain::SYSTEM_TENANT,
+        gc,
         &acting,
-        &scope,
         &ctx,
         &parsed2,
         truncated2,
@@ -495,14 +487,6 @@ async fn invalid_kind_rejected_valid_read_executed_in_same_round(pool: PgPool) {
 async fn work_items_is_new_only_computed_when_since_provided(pool: PgPool) {
     let (gc, _subject, acting, project_id) = product_fixture(&pool, "CTX-WP-1").await;
     seed_task(&pool, pm_domain::SYSTEM_TENANT, project_id, "窗口任务").await;
-    let scope = {
-        let record = pm_application::goal_chat::load_goal_chat(&pool, &acting, gc)
-            .await
-            .unwrap();
-        AuthorizedScope::resolve(&pool, pm_domain::SYSTEM_TENANT, record.owner_scope())
-            .await
-            .unwrap()
-    };
     let port = Arc::new(StubPort::new());
     let ctx = stub_runtime(port);
     let mk = |since: Option<&str>| {
@@ -516,8 +500,8 @@ async fn work_items_is_new_only_computed_when_since_provided(pool: PgPool) {
     let (outcomes, _) = execute_context_reads(
         &pool,
         pm_domain::SYSTEM_TENANT,
+        gc,
         &acting,
-        &scope,
         &ctx,
         &parsed,
         false,
@@ -537,8 +521,8 @@ async fn work_items_is_new_only_computed_when_since_provided(pool: PgPool) {
     let (outcomes, _) = execute_context_reads(
         &pool,
         pm_domain::SYSTEM_TENANT,
+        gc,
         &acting,
-        &scope,
         &ctx,
         &parsed,
         false,
@@ -556,8 +540,8 @@ async fn work_items_is_new_only_computed_when_since_provided(pool: PgPool) {
     let (outcomes, _) = execute_context_reads(
         &pool,
         pm_domain::SYSTEM_TENANT,
+        gc,
         &acting,
-        &scope,
         &ctx,
         &parsed,
         false,
@@ -593,8 +577,8 @@ async fn provider_unavailable_is_disclosed_not_fabricated(pool: PgPool) {
     let (outcomes, _) = execute_context_reads(
         &pool,
         pm_domain::SYSTEM_TENANT,
+        gc,
         &acting,
-        &scope,
         &ctx,
         &parsed,
         false,
@@ -635,14 +619,6 @@ async fn pc_object_requires_product_scope(pool: PgPool) {
     )
     .await
     .unwrap();
-    let scope = {
-        let record = pm_application::goal_chat::load_goal_chat(&pool, &acting, gc_view.id)
-            .await
-            .unwrap();
-        AuthorizedScope::resolve(&pool, pm_domain::SYSTEM_TENANT, record.owner_scope())
-            .await
-            .unwrap()
-    };
     let port = Arc::new(StubPort::new());
     let ctx = stub_runtime(port);
     let (parsed, _) = parse_context_reads(
@@ -652,8 +628,8 @@ async fn pc_object_requires_product_scope(pool: PgPool) {
     let (outcomes, _) = execute_context_reads(
         &pool,
         pm_domain::SYSTEM_TENANT,
+        gc_view.id,
         &acting,
-        &scope,
         &ctx,
         &parsed,
         false,
@@ -672,14 +648,6 @@ async fn pc_object_requires_product_scope(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn code_read_rejects_unsafe_paths_and_unauthorized_projects(pool: PgPool) {
     let (gc, _subject, acting, project_id) = product_fixture(&pool, "CTX-CODE-1").await;
-    let scope = {
-        let record = pm_application::goal_chat::load_goal_chat(&pool, &acting, gc)
-            .await
-            .unwrap();
-        AuthorizedScope::resolve(&pool, pm_domain::SYSTEM_TENANT, record.owner_scope())
-            .await
-            .unwrap()
-    };
     let port = Arc::new(StubPort::new());
     let ctx = stub_runtime(port);
     let mk = |op: &str, project: &str, r#ref: &str, path: &str| {
@@ -697,8 +665,8 @@ async fn code_read_rejects_unsafe_paths_and_unauthorized_projects(pool: PgPool) 
     let (outcomes, _) = execute_context_reads(
         &pool,
         pm_domain::SYSTEM_TENANT,
+        gc,
         &acting,
-        &scope,
         &ctx,
         &parsed,
         false,
@@ -719,8 +687,8 @@ async fn code_read_rejects_unsafe_paths_and_unauthorized_projects(pool: PgPool) 
     let (outcomes, _) = execute_context_reads(
         &pool,
         pm_domain::SYSTEM_TENANT,
+        gc,
         &acting,
-        &scope,
         &ctx,
         &parsed,
         false,
@@ -742,8 +710,8 @@ async fn code_read_rejects_unsafe_paths_and_unauthorized_projects(pool: PgPool) 
     let (outcomes, _) = execute_context_reads(
         &pool,
         pm_domain::SYSTEM_TENANT,
+        gc,
         &acting,
-        &scope,
         &ctx,
         &parsed,
         false,
@@ -764,8 +732,8 @@ async fn code_read_rejects_unsafe_paths_and_unauthorized_projects(pool: PgPool) 
     let (outcomes, _) = execute_context_reads(
         &pool,
         pm_domain::SYSTEM_TENANT,
+        gc,
         &acting,
-        &scope,
         &ctx,
         &parsed,
         false,
@@ -943,8 +911,8 @@ async fn revoking_link_denies_next_read(pool: PgPool) {
     let (outcomes, _) = execute_context_reads(
         &pool,
         pm_domain::SYSTEM_TENANT,
+        gc,
         &acting,
-        &scope,
         &ctx,
         &parsed,
         false,
@@ -952,6 +920,190 @@ async fn revoking_link_denies_next_read(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(outcomes[0].status, "not_found");
+}
+
+/// P1 回归夹具：在第一次读取（`pc_get`）返回前撤销 Product–Project link，
+/// 模拟「同一轮两条请求之间授权状态变化」。撤销由测试桩触发，生产路径无
+/// 专用测试逻辑。
+struct RevokeBetweenReadsPort {
+    pool: PgPool,
+    product_id: Uuid,
+    project_id: Uuid,
+    revoked: AtomicBool,
+    projc_calls: AtomicUsize,
+}
+
+impl RevokeBetweenReadsPort {
+    async fn revoke(&self) {
+        if !self.revoked.swap(true, Ordering::SeqCst) {
+            sqlx::query(
+                "UPDATE core.product_project_link SET withdrawn_at = now() \
+                  WHERE tenant_id = $1 AND product_id = $2 AND project_id = $3",
+            )
+            .bind(pm_domain::SYSTEM_TENANT)
+            .bind(self.product_id)
+            .bind(self.project_id)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl CognitionReadPort for RevokeBetweenReadsPort {
+    async fn kb_list(&self, _limit: Option<u32>) -> Result<serde_json::Value, ProviderError> {
+        Ok(serde_json::json!({ "documents": [] }))
+    }
+
+    async fn kb_get(&self, _document_id: &str) -> Result<serde_json::Value, ProviderError> {
+        Err(ProviderError {
+            kind: ProviderErrorKind::NotFound,
+            code: "DOCUMENT_NOT_FOUND".to_string(),
+        })
+    }
+
+    async fn pc_list(
+        &self,
+        _product_id: &str,
+        _limit: Option<u32>,
+    ) -> Result<serde_json::Value, ProviderError> {
+        Ok(serde_json::json!({ "objects": [] }))
+    }
+
+    async fn pc_get(
+        &self,
+        _product_id: &str,
+        object_id: &str,
+    ) -> Result<serde_json::Value, ProviderError> {
+        // 第一条请求已通过授权检查并读取到 provider 结果；返回前撤销 link。
+        self.revoke().await;
+        Ok(serde_json::json!({ "object_id": object_id, "title": "PC 对象一" }))
+    }
+
+    async fn projc_list_projects(&self) -> Result<serde_json::Value, ProviderError> {
+        Ok(serde_json::json!({ "projects": [] }))
+    }
+
+    async fn projc_list(
+        &self,
+        _project_id: &str,
+        _limit: Option<u32>,
+    ) -> Result<serde_json::Value, ProviderError> {
+        self.projc_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(serde_json::json!({ "objects": [] }))
+    }
+
+    async fn projc_get(
+        &self,
+        _project_id: &str,
+        object_id: &str,
+    ) -> Result<serde_json::Value, ProviderError> {
+        self.projc_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(serde_json::json!({ "object_id": object_id, "title": "ProjC 受保护对象" }))
+    }
+}
+
+/// P1 回归（原问题复现）：同一轮 Context Read 内，第一条请求执行后撤销
+/// Product–Project link，第二条请求必须基于**当前**授权状态重新判定并拒绝；
+/// 第一条已完成的读取结果不受影响，第二条不得泄露受保护对象内容。
+#[sqlx::test(migrations = "../../migrations")]
+async fn revoking_link_denies_later_read_in_same_context_read_round(pool: PgPool) {
+    let (gc, _subject, acting, project_id) = product_fixture(&pool, "CTX-REVOKE-ROUND").await;
+    // 前置：初始授权有效（Product scope 含该 Project）。
+    let record = pm_application::goal_chat::load_goal_chat(&pool, &acting, gc)
+        .await
+        .unwrap();
+    let initial_scope =
+        AuthorizedScope::resolve(&pool, pm_domain::SYSTEM_TENANT, record.owner_scope())
+            .await
+            .unwrap();
+    assert!(initial_scope.allows_project(project_id));
+
+    let product_id: Uuid = sqlx::query_scalar(
+        "SELECT owner_product_id FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(pm_domain::SYSTEM_TENANT)
+    .bind(gc)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let port = Arc::new(RevokeBetweenReadsPort {
+        pool: pool.clone(),
+        product_id,
+        project_id,
+        revoked: AtomicBool::new(false),
+        projc_calls: AtomicUsize::new(0),
+    });
+    let ctx = ContextRuntime::new(
+        port.clone(),
+        ResolverRegistry::with_port(port.clone()),
+        ContextProviderConfig::default(),
+    );
+
+    let (parsed, truncated) = parse_context_reads(
+        &[
+            serde_json::json!({
+                "kind": "pc_object", "op": "read", "ref": "pc/object/obj-1"
+            }),
+            serde_json::json!({
+                "kind": "projc_object", "op": "read",
+                "project_id": project_id.to_string(),
+                "ref": "projc/object/01JABCDEF"
+            }),
+        ],
+        &ctx.config,
+    );
+    assert_eq!(parsed.len(), 2, "同一轮包含两条读取请求");
+    assert!(!truncated);
+
+    let (outcomes, manifest) = execute_context_reads(
+        &pool,
+        pm_domain::SYSTEM_TENANT,
+        gc,
+        &acting,
+        &ctx,
+        &parsed,
+        truncated,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcomes.len(), 2);
+
+    // 第一条读取：在其执行过程中撤销发生，已通过本次授权检查 → 结果不受影响。
+    assert_eq!(outcomes[0].status, "ok", "第一条读取应正常完成");
+    assert_eq!(
+        outcomes[0].result.as_ref().unwrap()["object"]["title"],
+        "PC 对象一"
+    );
+    assert!(
+        port.revoked.load(Ordering::SeqCst),
+        "link 已在第一条读取返回前撤销"
+    );
+
+    // 第二条读取：执行前按当前授权状态重新判定 → 拒绝（与未授权不可区分），
+    // 不调用 provider，不携带任何受保护对象内容。
+    assert_eq!(outcomes[1].status, "not_found");
+    assert_eq!(
+        outcomes[1].reason.as_deref(),
+        Some("not_in_authorized_scope")
+    );
+    assert!(outcomes[1].result.is_none());
+    assert_eq!(
+        port.projc_calls.load(Ordering::SeqCst),
+        0,
+        "第二条读取不得到达 provider"
+    );
+    let second_json = serde_json::to_string(&outcomes[1]).unwrap();
+    assert!(!second_json.contains("ProjC 受保护对象"));
+    assert!(!second_json.contains("01JABCDEF"));
+
+    // Manifest 记录两条结果，第二条为拒绝。
+    let results = manifest["context_read_results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["status"], "ok");
+    assert_eq!(results[1]["status"], "not_found");
 }
 
 // ───────────────────────────── envelope 解析（context_reads 键）
