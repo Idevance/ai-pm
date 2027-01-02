@@ -1990,3 +1990,115 @@ async fn member_and_synthesis_read_requests_are_ignored_even_when_provider_enabl
     assert_eq!(ignored[0], ("member".to_string(), Some(true)));
     assert_eq!(ignored[1], ("synthesis".to_string(), Some(true)));
 }
+
+/// P2-01 回归（DEV-TASK-176 × 187 独立审查）：member-team plan 携带
+/// `context_reads` 时首轮执行且仅执行一轮；follow-up plan 再次提出
+/// `context_reads` 不得执行第二轮读取、不得追加模型调用，并在该次 plan
+/// manifest 显式记录 `read_round_exhausted=true`（首轮读取结果不丢失）。
+#[sqlx::test(migrations = "../../migrations")]
+async fn member_team_second_plan_round_read_requests_are_rejected_and_marked(pool: PgPool) {
+    use pm_application::goal_chat::context_provider::{ContextProviderConfig, ContextRuntime};
+    use pm_application::goal_chat::domain_object::ResolverRegistry;
+
+    let (gc, subject, _product_id, acting) = product_fixture(&pool, "GC-MT-P2-01").await;
+    let (_msg, exec) = submit_message(&pool, &acting, gc, subject).await;
+    let claimed = claim_one(&pool, exec).await;
+
+    let reads = serde_json::json!([
+        {"kind": "kb_doc", "op": "read", "ref": "kb/document/doc-1"}
+    ]);
+    // 两次 plan 都携带 context_reads；第三次为 synthesis 回复。
+    let plan_with_reads = serde_json::json!({
+        "need_members": true,
+        "reason": "带只读请求的计划",
+        "assignments": [{
+            "member_key": "goal_chat_member_pm",
+            "instruction": "分析",
+            "depends_on": [],
+            "context": "history",
+        }],
+        "context_reads": reads,
+    })
+    .to_string();
+    let lead = Arc::new(
+        ScriptedModel::new("lead")
+            .push(&plan_with_reads)
+            .push(&plan_with_reads)
+            .push(&envelope_json("基于首轮读取结果作答。", None)),
+    );
+    let ports = StubPorts::new().member(
+        "goal_chat_member_pm",
+        ScriptedModel::new("pm").push(&default_member_output("PM 结论")),
+    );
+
+    let port = Arc::new(CountingReadPort {
+        calls: AtomicUsize::new(0),
+    });
+    let ctx = ContextRuntime::new(
+        port.clone(),
+        ResolverRegistry::with_port(port.clone()),
+        ContextProviderConfig::default(),
+    );
+
+    let outcome = run_member_execution(
+        &pool,
+        &claimed,
+        &meta("team-lead"),
+        lead.as_ref(),
+        Arc::new(ports),
+        Some(&ctx),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, RunOutcome::Completed);
+
+    // 只执行首轮一次读取；第二轮被拒绝，不追加方案外模型调用（lead = plan×2 + synthesis）。
+    assert_eq!(
+        port.calls.load(Ordering::SeqCst),
+        1,
+        "第二轮 context_reads 不得执行读取"
+    );
+    assert_eq!(lead.calls(), 3, "lead 调用 = 2 次 plan + 1 次 synthesis");
+
+    let plans: Vec<(i32, Option<bool>, Option<bool>, String)> = sqlx::query_as(
+        "SELECT call_no, \
+                (manifest->'extra'->>'read_round_exhausted')::boolean, \
+                (manifest->'extra'->'context_read_results' IS NOT NULL \
+                 AND manifest->'extra'->'context_read_results' <> 'null'::jsonb), \
+                manifest->'extra'->>'accepted' \
+           FROM goal_chat.context_manifest \
+          WHERE execution_id = $1 AND manifest->>'phase' = 'plan' \
+          ORDER BY call_no",
+    )
+    .bind(exec)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(plans.len(), 2, "两次 plan 调用各落一行 manifest: {plans:?}");
+    assert_eq!(plans[0].1, Some(false), "首轮 plan 未耗尽 read round");
+    assert_eq!(
+        plans[1].1,
+        Some(true),
+        "第二轮 plan 必须记录 read_round_exhausted=true"
+    );
+    assert_eq!(
+        plans[1].2,
+        Some(true),
+        "首轮读取结果必须保留在后续 plan manifest"
+    );
+    assert_eq!(plans[1].3, "true", "第二轮 plan 仍被接受为分派依据");
+
+    let results: serde_json::Value = sqlx::query_scalar(
+        "SELECT manifest->'extra'->'context_read_results' \
+           FROM goal_chat.context_manifest \
+          WHERE execution_id = $1 AND manifest->>'phase' = 'plan' \
+          ORDER BY call_no DESC LIMIT 1",
+    )
+    .bind(exec)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let arr = results["context_read_results"].as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["status"], "ok", "首轮 kb_doc 读取成功: {results}");
+}
