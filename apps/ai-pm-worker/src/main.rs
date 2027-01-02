@@ -826,7 +826,10 @@ async fn process_goal_chat_execution(
     pool: PgPool,
     claimed: pm_application::goal_chat::execution::ClaimedExecution,
 ) {
-    use pm_application::goal_chat::orchestration::{run_execution, ModelMeta, GOAL_CHAT_ROLE_KEY};
+    use pm_application::goal_chat::orchestration::{ModelMeta, GOAL_CHAT_ROLE_KEY};
+    // DEV-TASK-187：上下文供给层运行时（HTTP 读端口 + congition 解析器注册表
+    // + 预算配置；provider 缺配置 fail-closed 披露）。
+    let ctx_runtime = pm_infrastructure::goal_chat_context_port::http_context_runtime();
     let scope: Option<(Option<uuid::Uuid>, Option<uuid::Uuid>)> = sqlx::query_as(
         "SELECT owner_project_id, owner_product_id \
          FROM goal_chat.goal_chat WHERE tenant_id = $1 AND id = $2",
@@ -903,7 +906,12 @@ async fn process_goal_chat_execution(
                 owner_product_id: scope.as_ref().and_then(|(_, pr)| *pr),
             });
         match pm_application::goal_chat::orchestration::run_member_execution(
-            &pool, &claimed, &meta, &port, ports,
+            &pool,
+            &claimed,
+            &meta,
+            &port,
+            ports,
+            Some(&ctx_runtime),
         )
         .await
         {
@@ -915,7 +923,15 @@ async fn process_goal_chat_execution(
             }
         }
     } else {
-        match run_execution(&pool, &claimed, &meta, &port).await {
+        match pm_application::goal_chat::orchestration::run_execution_with_context(
+            &pool,
+            &claimed,
+            &meta,
+            &port,
+            Some(&ctx_runtime),
+        )
+        .await
+        {
             Ok(outcome) => {
                 tracing::info!(?outcome, execution = %claimed.execution_id, "goal-chat execution processed");
             }
@@ -1045,7 +1061,11 @@ async fn process_goal_chat_cognition_refresh(
             u64::try_from(resolved.timeout_secs).unwrap_or(120),
         ),
     };
-    let registry = pm_application::goal_chat::domain_object::ResolverRegistry::alpha_default();
+    // DEV-TASK-187：刷新路径的解析器注册表同样接通 congition 读端口
+    //（provider 缺配置 → 显式 unavailable，fail-closed）。
+    let registry = pm_application::goal_chat::domain_object::ResolverRegistry::with_port(
+        pm_infrastructure::goal_chat_context_port::http_cognition_port(),
+    );
     match run_cognition_refresh(&pool, &claimed, &meta, &port, &registry).await {
         Ok(outcome) => {
             tracing::info!(?outcome, refresh = %claimed.refresh_id, "goal-chat cognition refresh processed");

@@ -476,9 +476,12 @@ async fn get_workspace(
 
 // ───────────────────────────────────── Domain Context（DEV-TASK-119）
 
-/// 解析器注册表：每请求构建（alpha 默认集；Arc 内共享，开销可忽略）。
+/// 解析器注册表：每请求构建（DEV-TASK-187：经 HTTP 读端口接通 kb/pc/projc；
+/// provider 缺部署配置时各 resolver 显式 unavailable，fail-closed）。
 fn domain_object_registry() -> goal_chat::domain_object::ResolverRegistry {
-    goal_chat::domain_object::ResolverRegistry::alpha_default()
+    goal_chat::domain_object::ResolverRegistry::with_port(
+        pm_infrastructure::goal_chat_context_port::http_cognition_port(),
+    )
 }
 
 /// `GET …/subjects/{sid}/domain-objects`——正式领域对象列表（active 激活引用
